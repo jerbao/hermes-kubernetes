@@ -59,6 +59,17 @@ parent.mkdir(parents=True, mode=0o700, exist_ok=True)
 if parent.stat().st_uid != os.getuid():
     raise RuntimeError('Runtime directory belongs to another user')
 parent.chmod(0o700)
+# SELinux (Fedora/EL) denies sshd creating the forwarded socket in user_home_t;
+# ssh_home_t allows it and the owner may relabel without root. Relabelling on
+# every lease also survives a restorecon.
+if hasattr(os, 'getxattr') and os.path.exists('/sys/fs/selinux/enforce'):
+    try:
+        label = os.getxattr(parent, 'security.selinux').rstrip(b'\0').decode().split(':')
+        if len(label) >= 4 and label[2] == 'user_home_t':
+            label[2] = 'ssh_home_t'
+            os.setxattr(parent, 'security.selinux', ':'.join(label).encode())
+    except OSError:
+        pass
 lock = os.open(parent / 'lease.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
 if os.fstat(lock).st_uid != os.getuid():
     raise RuntimeError('Lease belongs to another user')
