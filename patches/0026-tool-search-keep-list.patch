@@ -1,17 +1,3 @@
-diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
-index 5e472b68..1522f851 100644
---- a/hermes_cli/config_defaults.py
-+++ b/hermes_cli/config_defaults.py
-@@ -2005,6 +2005,9 @@ DEFAULT_CONFIG = {
-                 "show_tip", "desktop_project", "close_terminal",
-                 "set_theme", "read_terminal", "read_window_below", "focus_pane",
-             ],
-+            # Tools that are never deferred, plugin and MCP tools included: they stay in the
-+            # model-facing array with their full schema. For a plugin tool the persona relies on.
-+            "keep": [],
-         },
-         # Remote connector discovery/lifecycle through the Nous tool gateway.
-         # The flag is the user's off switch; availability additionally requires
 diff --git a/tests/tools/test_tool_search.py b/tests/tools/test_tool_search.py
 index 2a89fab8..53c2fe37 100644
 --- a/tests/tools/test_tool_search.py

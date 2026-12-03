@@ -1,6 +1,6 @@
 diff --git a/tests/tui_gateway/test_approval_cold_agent.py b/tests/tui_gateway/test_approval_cold_agent.py
 new file mode 100644
-index 0000000000..9139d68c92
+index 00000000..9139d68c
 --- /dev/null
 +++ b/tests/tui_gateway/test_approval_cold_agent.py
 @@ -0,0 +1,54 @@
@@ -59,7 +59,7 @@ index 0000000000..9139d68c92
 +                                      "params": {"session_id": "unknown-cold-session"}})
 +    assert response["error"]["code"] == 4001
 diff --git a/tui_gateway/methods_prompt.py b/tui_gateway/methods_prompt.py
-index c7e939d3ab..4875592a0c 100644
+index 0b2baf07..4b26d07a 100644
 --- a/tui_gateway/methods_prompt.py
 +++ b/tui_gateway/methods_prompt.py
 @@ -1309,9 +1309,11 @@ def _(rid, params: dict) -> dict:

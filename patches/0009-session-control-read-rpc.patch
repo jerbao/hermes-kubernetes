@@ -1,5 +1,5 @@
 diff --git a/hermes_cli/goals.py b/hermes_cli/goals.py
-index 96ee695e28..b7238cd651 100644
+index 96ee695e..b7238cd6 100644
 --- a/hermes_cli/goals.py
 +++ b/hermes_cli/goals.py
 @@ -747,6 +747,37 @@ def _session_waiting(session_id: str) -> bool:
@@ -70,7 +70,7 @@ index 96ee695e28..b7238cd651 100644
          return still
  
 diff --git a/hermes_cli/loops.py b/hermes_cli/loops.py
-index ab93f87785..20e60f1925 100644
+index ab93f877..20e60f19 100644
 --- a/hermes_cli/loops.py
 +++ b/hermes_cli/loops.py
 @@ -610,15 +610,17 @@ class LoopManager:
@@ -94,10 +94,63 @@ index ab93f87785..20e60f1925 100644
          return mgr.is_active() and not mgr.is_waiting()
      except Exception:
 diff --git a/hermes_state.py b/hermes_state.py
-index 6a7ae61540..270abe600e 100644
+index fe0249d6..ea18813e 100644
 --- a/hermes_state.py
 +++ b/hermes_state.py
-@@ -1650,6 +1650,24 @@ class SessionDB(
+@@ -59,6 +59,7 @@ from hermes_state_schema import SessionSchemaMixin
+ import hermes_state_holders as _state_holders
+ import hermes_state_lockguard as _lockguard
+ from hermes_state_lockowners import log_write_lock_holders
++from hermes_state_lock_timing import TimedLock
+ from hermes_state_dbfile import (
+     _connect_tracked_db, _fd_is_truly_unlinked, _prepare_connection_retirement,
+     _read_sqlite_application_id, _stat_sqlite_sidecar_identity,
+@@ -597,7 +598,7 @@ class SessionDB(
+             pass  # Diagnostic metadata must not prevent opening the database.
+         finally:
+             del caller
+-        self._lock = threading.Lock()
++        self._lock = TimedLock(str(self.db_path), read_only=read_only)
+         # Read-path split (WAL only): reads borrow from a BOUNDED read-only pool so they
+         # never queue behind writer flushes on self._lock (see _read_ctx); unbounded
+         # per-thread connections pinned fds for the process lifetime and hit EMFILE.
+@@ -865,14 +866,18 @@ class SessionDB(
+         readers hit SQLITE_BUSY storms, so the legacy locked path stays. Autocommit
+         reads see everything committed so far (read-your-writes for flush-then-search)."""
+         if not self._wal_active or self.read_only:
++            if not self.read_only:
++                self._lock.note_read_fallback("wal_unconfirmed")
+             return None
+         with self._read_conns_lock:
+             failed_at = self._read_open_failed_at
+             backing_off = failed_at and time.monotonic() - failed_at < _READ_OPEN_RETRY_SECONDS
+             if self._read_conns_closed or backing_off:
++                self._lock.note_read_fallback("closed" if self._read_conns_closed else "open_backoff")
+                 return None
+         # Permit BEFORE the open: openers race for permits, not descriptors.
+         if not self._read_budget.acquire(self):
++            self._lock.note_read_fallback("read_budget_unavailable")
+             logger.debug(
+                 "read pool at capacity (%d) for %s; serving this read from the "
+                 "locked writer connection", _READ_POOL_MAX, self.db_path,
+@@ -893,6 +898,7 @@ class SessionDB(
+                 raise
+             with self._read_conns_lock:
+                 self._read_open_failed_at = time.monotonic()
++            self._lock.note_read_fallback(f"open_failed:{type(exc).__name__}")
+             logger.debug("read-only connection open failed for %s", self.db_path, exc_info=True)
+             return None
+         return conn
+@@ -918,6 +924,8 @@ class SessionDB(
+         """Borrow a read connection, opening on a miss; None when the read path is unavailable.
+         A pool hit costs no permit (the connection already holds one)."""
+         if not self._wal_active or self.read_only:
++            if not self.read_only:
++                self._lock.note_read_fallback("wal_unconfirmed")
+             return None
+         try:
+             return self._read_pool.get_nowait()
+@@ -1654,6 +1662,24 @@ class SessionDB(
              row = self._conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
          return None if row is None else row[0]
  
@@ -123,7 +176,7 @@ index 6a7ae61540..270abe600e 100644
          """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
          transaction — nesting BEGIN IMMEDIATE would deadlock)."""
 diff --git a/tests/hermes_cli/test_loops.py b/tests/hermes_cli/test_loops.py
-index 79366838d9..e16394a10a 100644
+index 79366838..e16394a1 100644
 --- a/tests/hermes_cli/test_loops.py
 +++ b/tests/hermes_cli/test_loops.py
 @@ -580,6 +580,36 @@ class TestGoalMixing:
@@ -164,7 +217,7 @@ index 79366838d9..e16394a10a 100644
  # ──────────────────────────────────────────────────────────────────────
  # dispatch_loop_command (shared slash handler)
 diff --git a/tests/tui_gateway/test_session_control.py b/tests/tui_gateway/test_session_control.py
-index a7bf5044b9..330e2ab6c5 100644
+index a7bf5044..330e2ab6 100644
 --- a/tests/tui_gateway/test_session_control.py
 +++ b/tests/tui_gateway/test_session_control.py
 @@ -4,9 +4,11 @@ from __future__ import annotations
@@ -230,7 +283,7 @@ index a7bf5044b9..330e2ab6c5 100644
          from hermes_cli.goals import GoalContract, GoalGate
  
 diff --git a/tui_gateway/methods_session_control.py b/tui_gateway/methods_session_control.py
-index 456132b9c0..4898a50c14 100644
+index 456132b9..4898a50c 100644
 --- a/tui_gateway/methods_session_control.py
 +++ b/tui_gateway/methods_session_control.py
 @@ -136,17 +136,33 @@ def _safe_heartbeat_snapshot(state) -> dict | None:
@@ -330,13 +383,14 @@ index 456132b9c0..4898a50c14 100644
  
  @method("session.control")
 diff --git a/tui_gateway/server.py b/tui_gateway/server.py
-index 8ed1c785c8..f196118923 100644
+index c3cc3d2c..091980aa 100644
 --- a/tui_gateway/server.py
 +++ b/tui_gateway/server.py
-@@ -199,6 +199,7 @@ _LONG_HANDLERS = frozenset({
+@@ -199,6 +199,8 @@ _LONG_HANDLERS = frozenset({
      "wake.status", "session.active_list", "session.branch", "session.compress", "session.list",
      "session.resume", "session.save", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
      "onboarding.start", "onboarding.state", "subagent.roster",
++    "session.context_breakdown", "subagent.list", "pet.info.meta", "commands.catalog",
 +    "session.control.read",  # WAL snapshot read; keep shared-DB contention off the WS dispatcher
      "command.dispatch",  # /goal draft invokes the auxiliary model; never block the RPC reader
      "shared_metrics.set",  # consent reconcile waits on the metrics store's write lock

@@ -12,7 +12,7 @@
   "patches": [
     {
       "path": "patches/0001-runtime-almalinux.patch",
-      "sha256": "94f8765eaa01ba70d000cfa67623fad1b8b0c936f1fcab7fef013362999ba575",
+      "sha256": "dd27db5ef0ed48c657736e3c8a8e723d5e96025ce55b7d6164dd664d74399f04",
       "description": "AlmaLinux x86-64-v2 image and runtime dependencies",
       "native_tests": []
     },
@@ -34,7 +34,7 @@
     },
     {
       "path": "patches/0003-anthropic-usage.patch",
-      "sha256": "8dc2aa2203dcbb38fecee9cdc83fd354437d5685f56c5199acd542b11058c70f",
+      "sha256": "86488ddc400d2b188ed98949592c18a067d34ae16b8defa42a4914bab7f16985",
       "description": "Native Anthropic token and cache accounting in the auxiliary adapter",
       "native_tests": [
         "tests/agent/test_anthropic_auxiliary_usage.py",
@@ -44,7 +44,7 @@
     },
     {
       "path": "patches/0004-mcp-stdio-executor.patch",
-      "sha256": "6bf16cf82843a2703f631c2d283c3b29c84642b6609d6e435323c86c4f4434b1",
+      "sha256": "ba3d4d6a9195a574f7fd5142a2ff52a49d6c08b8177d69a72cf18278a7dadf96",
       "description": "External stdio executor and MCP catalog transport in the interface API",
       "native_tests": [
         "tests/tools/test_mcp_stdio_executor.py",
@@ -53,13 +53,13 @@
     },
     {
       "path": "patches/0005-managed-skills.patch",
-      "sha256": "94f8c0f6ea2e91c70809f4b796f848b78440a9095e62f2312dd330d104397774",
+      "sha256": "9a5b415a91edbe9b6c52679dc49e67647c1b26ea6a4806d2db3427a46103c54f",
       "description": "Official skills adapted to the separate runtime and self-management bridge",
       "native_tests": []
     },
     {
       "path": "patches/0006-proxy-subscription-usage.patch",
-      "sha256": "5d66362fe33803914dbfb33551cadff76fd8b4aa8948a28ee1d52f5785e20046",
+      "sha256": "920d55f46fce52d6e3e626503f537df1344273af49d2a4c3ad3735b5e3430c59",
       "description": "Read-only subscription telemetry for custom proxy providers",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py"
@@ -67,14 +67,14 @@
     },
     {
       "path": "patches/0007-desktop-quota-windows.patch",
-      "sha256": "bd9d673c784f2322c6436b997bbe8aa0e5da2c897b1a34366d9109ebae9818ab",
+      "sha256": "0e30e3de7a27364cab383d78f9379bc01dc7b671da53214986a537e4bbb04f63",
       "description": "Show every reported subscription window in the Desktop account tooltip",
       "native_tests": []
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "sha256": "99cb44c08b7dd06930144bfea6b882476bc96fd9a08a29d8d8b910a7f8e8d352",
-      "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership",
+      "sha256": "cfef60ac2a959ee845e0c0f80fdbc9f48d724f1b0b3199a627ba8600ce6b6adb",
+      "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
         "tests/hermes_cli/test_user_providers_model_switch.py"
@@ -82,7 +82,7 @@
     },
     {
       "path": "patches/0009-session-control-read-rpc.patch",
-      "sha256": "430852fa5cdba17446d864e74cc71b9f2b90e5f5b98919d0f955414f04badff3",
+      "sha256": "ff74b1c2c73b35eec4dc85a8342f1eabe8d4b9f99a3f8f109710fd2bb5f33fd8",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -97,7 +97,7 @@
     },
     {
       "path": "patches/0011-approval-rpc-cold-agent.patch",
-      "sha256": "dee4d7a883f32df4672b763cd078d25bfd0b5f2cc5bb30fc8dcff3cb3dd808d6",
+      "sha256": "3b03cbd00b5814208c276d286ec37abeba250964894bab334d9bc6394285e511",
       "description": "Keep approval controls responsive during cold or failed agent initialization",
       "native_tests": [
         "tests/tui_gateway/test_approval_cold_agent.py",
@@ -106,8 +106,8 @@
     },
     {
       "path": "patches/0012-db-lock-and-inline-rpc-timing.patch",
-      "sha256": "d12c2656c6d63c314b8381ecf3b4f8d5085458a269cab8eded734446c0a9d8d5",
-      "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader",
+      "sha256": "9a41f97edbaa2fd48cb0f521879471694ddcad227908f382562e02512bf405c7",
+      "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader (requires 0009: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_state/test_lock_timing.py",
         "tests/tui_gateway/test_inline_rpc_timing.py",
@@ -116,16 +116,16 @@
     },
     {
       "path": "patches/0013-slow-ui-poll-dispatch.patch",
-      "sha256": "ef2f70882887a998156bff5fa593c061f3fb2a5ccb5762b67785b5a5b9f86094",
-      "description": "Keep expensive UI polls off the serial WebSocket dispatcher",
+      "sha256": "78975e9f0b16d1b2332d02678028c687ac12754f9827440801e46b28ccaf5bfe",
+      "description": "Keep expensive UI polls off the serial WebSocket dispatcher (requires 0009: shared files live in the first group)",
       "native_tests": [
         "tests/tui_gateway/test_slow_poll_dispatch.py"
       ]
     },
     {
       "path": "patches/0014-read-lock-diagnostics.patch",
-      "sha256": "7d2a7c0578c343a6dab5d53a17b89434871812fa97b06f88abf4fe924a7f7dda",
-      "description": "Distinguish read-only handles and report writable read-pool fallback causes",
+      "sha256": "241551a2bff53bf4da1f6427f3a871edb6ccabc85768460e1168ffa0a392923b",
+      "description": "Distinguish read-only handles and report writable read-pool fallback causes (requires 0009, 0012: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_state/test_read_path_diagnostics.py",
         "tests/hermes_state/test_lock_timing.py",
@@ -134,8 +134,8 @@
     },
     {
       "path": "patches/0015-command-catalog-dispatch.patch",
-      "sha256": "ccb32715a426dbec05893fa882229c4e4cb61d2e864d51237c1c0ff091176e9d",
-      "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages",
+      "sha256": "79f9200c90070d2590f6a01c8ac0600b0a55c4e152b1cc06c0c85a0ea54f1e77",
+      "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages (requires 0009, 0013: shared files live in the first group)",
       "native_tests": [
         "tests/tui_gateway/test_slow_poll_dispatch.py",
         "tests/tui_gateway/test_command_description_fidelity.py"
@@ -143,7 +143,7 @@
     },
     {
       "path": "patches/0016-skill-catalog-cache-scopes.patch",
-      "sha256": "46e00b8f7642390594e6f7a89400e3c8d06e6e6d9e80efa3ab31b27a5742bc28",
+      "sha256": "55bab63701a130900df7e246f2a9b78d9546ac04f6f2fc59b6a45b1cc7a25872",
       "description": "Reuse separate skill catalogs across profile switches and start TTL after discovery",
       "native_tests": [
         "tests/tools/test_skill_catalog_cache_scopes.py",
@@ -165,7 +165,7 @@
     },
     {
       "path": "patches/0018-skill-frontmatter-cache.patch",
-      "sha256": "1fa2e7e878dce9260c6646f35c5332cf8bcdc843dd3d5b4116123206dff52e3a",
+      "sha256": "e8be1a9126d3deb31011fe49c25177ba3e7f844ebfd68e43bdc069201adb9795",
       "description": "Parse each distinct skill frontmatter once per process",
       "native_tests": [
         "tests/agent/test_skill_frontmatter_cache.py",
@@ -177,7 +177,7 @@
     },
     {
       "path": "patches/0019-cwd-marker-xtrace.patch",
-      "sha256": "2cce0e0dbb98c1e8a3fb07306900cb6a93aeb03d6cb97216ca11a1add7bf2d4a",
+      "sha256": "11d31d60e404ce54305df9d924cac3ead32de6bc5a1471e5782a983df0de88b7",
       "description": "Keep shell xtrace out of internal CWD markers",
       "native_tests": [
         "tests/tools/test_base_environment.py"
@@ -185,10 +185,11 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "f04663dea0a4df41c9863bed26c984e2deae329b6fb1ad2f4b0155d768eb5e61",
-      "description": "Backport MiniMax-M3.1-Flash catalog and reasoning support from upstream PR #141412",
+      "sha256": "2683bcc05a28d70bdb3a1807ecf7f326644b8578cd849bd4d68675455554a35f",
+      "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire",
       "native_tests": [
         "tests/plugins/model_providers/test_minimax_m31_flash.py",
+        "tests/agent/test_minimax_effort_thinking.py",
         "tests/plugins/model_providers/test_minimax_profile.py",
         "tests/plugins/model_providers/test_custom_profile.py",
         "tests/hermes_cli/test_models.py",
@@ -197,7 +198,7 @@
     },
     {
       "path": "patches/0021-anthropic-explicit-5m-cache-ttl.patch",
-      "sha256": "2540ebe6198f0ca72a0f8edae43a5f169b411e3435cfe674fc9656b04e993ce8",
+      "sha256": "c9e717a58ce2ff061d37ec9bc2293c9a4e75a2a1ad2870f9306eb7d7c9519f26",
       "description": "Write ttl 5m explicitly on native Anthropic cache markers so CLIProxyAPI does not promote subagent caches to 1h",
       "native_tests": [
         "tests/agent/test_prompt_caching.py",
@@ -209,7 +210,7 @@
     },
     {
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
-      "sha256": "b4c019e4c00e7e38bd1c6f871613c3a0d776c47754406d5af3f388f65b1e56cd",
+      "sha256": "c268af5f49e51ac2bc572631a5d0f9e850099f60cc0ec3138691cfb6415b59b6",
       "description": "Name the continuation offset when a refused read_file re-read follows a truncated read",
       "native_tests": [
         "tests/tools/test_file_read_continue_hint.py",
@@ -219,7 +220,7 @@
     },
     {
       "path": "patches/0023-whatsapp-bridge-cluster-bind.patch",
-      "sha256": "692d74c0f6e42ff5bd3188b5f8f5890dcff97417d0b1f220db483298d263d04f",
+      "sha256": "b3a78be2affe4cd47e8e42bb62e69d06828551208526682cef54569125d5c5a3",
       "description": "Let the WhatsApp bridge listen beyond loopback and accept named cluster hosts, opt-in by env",
       "native_tests": [
         "tests/gateway/test_whatsapp_bridge_host_env.py"
@@ -244,8 +245,8 @@
     },
     {
       "path": "patches/0026-tool-search-keep-list.patch",
-      "sha256": "c02077aa9780656a96373ffa66c66ea0639ebb2cdf1887de7d693b74f92c7296",
-      "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array",
+      "sha256": "1a20b49a158a731378bd13044c326e044fc7538144d44d3989ff65e6ac4d4776",
+      "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array (requires 0004: shared files live in the first group)",
       "native_tests": [
         "tests/tools/test_tool_search.py"
       ]
@@ -303,6 +304,7 @@
     "tests/tools/test_skills_tool_discovery_cache.py",
     "tests/tools/test_base_environment.py",
     "tests/plugins/model_providers/test_minimax_m31_flash.py",
+    "tests/agent/test_minimax_effort_thinking.py",
     "tests/plugins/model_providers/test_minimax_profile.py",
     "tests/plugins/model_providers/test_custom_profile.py",
     "tests/hermes_cli/test_models.py",

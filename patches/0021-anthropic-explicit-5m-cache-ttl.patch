@@ -1,5 +1,5 @@
 diff --git a/agent/prompt_caching.py b/agent/prompt_caching.py
-index 1612ef56ab..5ca63805bc 100644
+index 1612ef56..5ca63805 100644
 --- a/agent/prompt_caching.py
 +++ b/agent/prompt_caching.py
 @@ -114,9 +114,16 @@ def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool
@@ -41,7 +41,7 @@ index 1612ef56ab..5ca63805bc 100644
      breakpoints_used = 0
      if messages[0].get("role") == "system":
 diff --git a/tests/agent/test_anthropic_adapter.py b/tests/agent/test_anthropic_adapter.py
-index 132c84163c..770700720c 100644
+index 132c8416..77070072 100644
 --- a/tests/agent/test_anthropic_adapter.py
 +++ b/tests/agent/test_anthropic_adapter.py
 @@ -768,7 +768,7 @@ class TestConvertMessages:
@@ -72,7 +72,7 @@ index 132c84163c..770700720c 100644
  
      def test_empty_user_message_string_gets_placeholder(self):
 diff --git a/tests/agent/test_prompt_cache_boundary.py b/tests/agent/test_prompt_cache_boundary.py
-index 40eb5b6fde..3b09eb871a 100644
+index 40eb5b6f..3b09eb87 100644
 --- a/tests/agent/test_prompt_cache_boundary.py
 +++ b/tests/agent/test_prompt_cache_boundary.py
 @@ -30,6 +30,7 @@ from agent.prompt_caching import (
@@ -102,7 +102,7 @@ index 40eb5b6fde..3b09eb871a 100644
          assert "ticket=one" not in first_blocks[0]["text"]
          assert "cache_control" not in first_blocks[1]
 diff --git a/tests/agent/test_prompt_cache_ttl_propagation.py b/tests/agent/test_prompt_cache_ttl_propagation.py
-index 668af18165..716590ed08 100644
+index 668af181..716590ed 100644
 --- a/tests/agent/test_prompt_cache_ttl_propagation.py
 +++ b/tests/agent/test_prompt_cache_ttl_propagation.py
 @@ -150,7 +150,7 @@ class TestMoACacheControlThreadsTtl:
@@ -124,7 +124,7 @@ index 668af18165..716590ed08 100644
  
  class TestAuxFallbackReplanThreadsTtl:
 diff --git a/tests/agent/test_prompt_caching.py b/tests/agent/test_prompt_caching.py
-index f4179ac5be..c8def531b0 100644
+index f4179ac5..c8def531 100644
 --- a/tests/agent/test_prompt_caching.py
 +++ b/tests/agent/test_prompt_caching.py
 @@ -16,6 +16,7 @@ from agent.prompt_caching import (
