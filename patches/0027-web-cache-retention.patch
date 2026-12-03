@@ -25,6 +25,99 @@ index 2de09616..727a0d65 100644
          (60, "Paste sweep", _housekeeping_paste_sweep)]
      # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
      chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
+diff --git a/tests/gateway/test_cron_delivery_housekeeping.py b/tests/gateway/test_cron_delivery_housekeeping.py
+index ae45f894..5c65c54a 100644
+--- a/tests/gateway/test_cron_delivery_housekeeping.py
++++ b/tests/gateway/test_cron_delivery_housekeeping.py
+@@ -296,3 +296,88 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
+     # Hosts whose SQLite runs the queue in WAL mode write to the -wal file first.
+     (tmp_path / "deliveries.db-wal").write_bytes(b"frame")
+     assert watch.changed() is True
++
++
++WEB_CHORE = "Web full-text cleanup"
++
++
++class _TicksStopEvent:
++    def __init__(self, ticks):
++        self.ticks, self.waits = ticks, 0
++
++    def is_set(self):
++        return self.waits >= self.ticks
++
++    def wait(self, timeout=None):
++        self.waits += 1
++        return self.is_set()
++
++
++def _run_ticks(monkeypatch, runner=None, ticks=60):
++    """Run the housekeeping loop for *ticks* ticks, executing ONLY the web chore; returns the
++    ticks on which it came due."""
++    due = []
++    stop = _TicksStopEvent(ticks)
++
++    def only_web_chore(label, fn, *args, **kwargs):
++        if label == WEB_CHORE:
++            due.append(stop.waits + 1)
++            fn(*args, **kwargs)
++
++    monkeypatch.setattr(gateway_run, "_housekeeping_chore", only_web_chore)
++    gateway_run._start_gateway_housekeeping(stop, interval=0, runner=runner)
++    return due
++
++
++def test_housekeeping_web_full_text_calls_cleanup_and_logs_count(monkeypatch, caplog):
++    import logging
++    from tools import web_tools_truncate
++
++    calls = []
++    monkeypatch.setattr(web_tools_truncate, "cleanup_full_text_cache", lambda: calls.append(1) or 3)
++    with caplog.at_level(logging.INFO, logger="gateway.run"):
++        gateway_run._housekeeping_web_full_text()
++    assert calls == [1]
++    assert "Web full-text cleanup: removed 3 stale file(s)" in caplog.text
++
++
++def test_housekeeping_web_full_text_is_silent_when_nothing_removed(monkeypatch, caplog):
++    import logging
++    from tools import web_tools_truncate
++
++    monkeypatch.setattr(web_tools_truncate, "cleanup_full_text_cache", lambda: 0)
++    with caplog.at_level(logging.INFO, logger="gateway.run"):
++        gateway_run._housekeeping_web_full_text()
++    assert "Web full-text cleanup" not in caplog.text
++
++
++def test_web_full_text_chore_is_registered_every_60_ticks(monkeypatch):
++    calls = []
++    monkeypatch.setattr(gateway_run, "_housekeeping_web_full_text", lambda: calls.append(1))
++    assert _run_ticks(monkeypatch, ticks=59) == []
++    assert _run_ticks(monkeypatch, ticks=60) == [60]
++    assert calls == [1]
++
++
++def test_web_full_text_chore_runs_once_per_served_profile_under_its_home(tmp_path, monkeypatch):
++    from hermes_constants import (
++        get_hermes_home, reset_hermes_home_override, set_hermes_home_override,
++    )
++
++    homes = {"alpha": tmp_path / "alpha", "beta": tmp_path / "beta"}
++    seen = []
++    monkeypatch.setattr(gateway_run, "_housekeeping_web_full_text", lambda: seen.append(get_hermes_home()))
++    monkeypatch.setattr(gateway_run, "_multiplex_profile_homes", lambda _config: list(homes.items()))
++
++    @contextmanager
++    def fake_scope(home):
++        token = set_hermes_home_override(str(home))
++        try:
++            yield
++        finally:
++            reset_hermes_home_override(token)
++
++    monkeypatch.setattr(gateway_run, "_profile_runtime_scope", fake_scope)
++    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True))
++    assert _run_ticks(monkeypatch, runner=runner) == [60]
++    assert seen == [homes["alpha"], homes["beta"]]
 diff --git a/tests/tools/test_web_result_cache.py b/tests/tools/test_web_result_cache.py
 index 255d7cd9..28f6e928 100644
 --- a/tests/tools/test_web_result_cache.py
@@ -78,10 +171,10 @@ index 255d7cd9..28f6e928 100644
 +    assert plain.exists()
 +    assert (_isolated_cache / "keep.cache.md").exists()
 diff --git a/tests/tools/test_web_tools_truncate.py b/tests/tools/test_web_tools_truncate.py
-index fd4cf5c0..9a12ee0e 100644
+index fd4cf5c0..0ceab253 100644
 --- a/tests/tools/test_web_tools_truncate.py
 +++ b/tests/tools/test_web_tools_truncate.py
-@@ -138,3 +138,25 @@ def test_origin_error_page_keeps_its_error_and_stays_inside_the_budget():
+@@ -138,3 +138,56 @@ def test_origin_error_page_keeps_its_error_and_stays_inside_the_budget():
      assert results[0]["error"] == "HTTP 403 from origin: Forbidden"
      assert "error page line 0" in results[0]["content"]
      assert len(results[0]["content"]) < len(body) // 4
@@ -107,6 +200,37 @@ index fd4cf5c0..9a12ee0e 100644
 +def test_cleanup_full_text_cache_without_cache_dir_returns_zero(tmp_path, monkeypatch):
 +    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
 +    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=1) == 0
++
++
++def test_cleanup_full_text_cache_leaves_old_symlink_and_its_target(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
++    cache = tmp_path / ".hermes" / "cache" / "web"
++    cache.mkdir(parents=True)
++    target = tmp_path / "outside.md"
++    target.write_text("x", encoding="utf-8")
++    link = cache / "link-1.md"
++    link.symlink_to(target)
++    long_ago = __import__("time").time() - 48 * 3600
++    os.utime(target, (long_ago, long_ago))
++    os.utime(link, (long_ago, long_ago), follow_symlinks=False)
++    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=24) == 0
++    assert link.is_symlink()
++    assert target.exists()
++
++
++def test_cleanup_full_text_cache_uses_legacy_web_cache_dir_when_it_is_the_only_one(tmp_path, monkeypatch):
++    home = tmp_path / ".hermes"
++    monkeypatch.setenv("HERMES_HOME", str(home))
++    legacy = home / "web_cache"
++    legacy.mkdir(parents=True)
++    old, fresh = legacy / "a-1.md", legacy / "b-2.md"
++    for p in (old, fresh):
++        p.write_text("x", encoding="utf-8")
++    long_ago = __import__("time").time() - 48 * 3600
++    os.utime(old, (long_ago, long_ago))
++    assert not (home / "cache" / "web").exists()
++    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=24) == 1
++    assert not old.exists() and fresh.exists()
 diff --git a/tools/web_result_cache.py b/tools/web_result_cache.py
 index a16bd2a9..fa1788d2 100644
 --- a/tools/web_result_cache.py

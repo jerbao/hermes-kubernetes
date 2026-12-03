@@ -1,5 +1,5 @@
 diff --git a/tests/tools/test_file_sync.py b/tests/tools/test_file_sync.py
-index 007d9266..b03b1882 100644
+index 007d9266..d9a2be22 100644
 --- a/tests/tools/test_file_sync.py
 +++ b/tests/tools/test_file_sync.py
 @@ -10,7 +10,7 @@ from unittest.mock import MagicMock, patch
@@ -11,7 +11,7 @@ index 007d9266..b03b1882 100644
  
  
  @pytest.fixture
-@@ -465,3 +465,129 @@ class TestBulkUpload:
+@@ -465,3 +465,137 @@ class TestBulkUpload:
          mgr.sync(force=True)
          bulk_upload.assert_called_once()
          assert len(bulk_upload.call_args[0][0]) == 3
@@ -141,6 +141,14 @@ index 007d9266..b03b1882 100644
 +            t.start()
 +            t.join(10)
 +        assert get_files.call_count == 1
++
++
++def test_force_env_var_still_scans_inside_without_file_sync(tmp_files):
++    get_files = MagicMock(side_effect=_make_get_files(tmp_files))
++    mgr = FileSyncManager(get_files_fn=get_files, upload_fn=MagicMock(), delete_fn=MagicMock(), sync_interval=0)
++    with without_file_sync(), patch.dict(os.environ, {_FORCE_SYNC_ENV: "1"}):
++        mgr.sync()
++    assert get_files.call_count == 1
 diff --git a/tests/tools/test_ssh_command_batches.py b/tests/tools/test_ssh_command_batches.py
 new file mode 100644
 index 00000000..a1e89119
