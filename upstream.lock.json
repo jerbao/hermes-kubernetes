@@ -18,8 +18,8 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "6076a66d01d175f77b3443a467873d4a960d1008ddeb688a7417122593d8cdda",
-      "description": "SSH transport, file synchronization and profile isolation",
+      "sha256": "a0a797a1bda543bee396234e0f58655143fcd18e4a7a3ba98789bd958723241f",
+      "description": "SSH transport, file synchronization, sync coalescing and profile isolation",
       "native_tests": [
         "tests/tools/test_ssh_command_batches.py",
         "tests/tools/test_ssh_bulk_upload.py",
@@ -249,6 +249,17 @@
       "native_tests": [
         "tests/tools/test_tool_search.py"
       ]
+    },
+    {
+      "path": "patches/0027-web-cache-retention.patch",
+      "sha256": "62e9973f761add41de1ee0ed7061bd665306584240ff32d2a0a25965238ceec6",
+      "description": "Delete web_extract cache bodies evicted from the index and expire full-text copies after 30 days",
+      "native_tests": [
+        "tests/tools/test_web_result_cache.py",
+        "tests/tools/test_web_tools_truncate.py",
+        "tests/tools/test_tool_result_storage.py",
+        "tests/gateway/test_cron_delivery_housekeeping.py"
+      ]
     }
   ],
   "native_tests": [
@@ -308,6 +319,10 @@
     "tests/gateway/test_whatsapp_bridge_dir_resolution.py",
     "tests/gateway/test_unviewed_completion_notes.py",
     "tests/tools/test_process_registry.py",
-    "tests/tools/test_tool_search.py"
+    "tests/tools/test_tool_search.py",
+    "tests/tools/test_web_result_cache.py",
+    "tests/tools/test_web_tools_truncate.py",
+    "tests/tools/test_tool_result_storage.py",
+    "tests/gateway/test_cron_delivery_housekeeping.py"
   ]
 }

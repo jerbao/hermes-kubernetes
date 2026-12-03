@@ -11,14 +11,15 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "description": "SSH transport, file synchronization and profile isolation",
+      "description": "SSH transport, file synchronization, sync coalescing and profile isolation",
       "files": [
         "tools/environments/file_sync.py",
         "tools/environments/ssh.py",
         "tests/tools/test_ssh_command_batches.py",
         "tests/tools/test_ssh_profile_sync.py",
         "tests/tools/test_ssh_return_scope.py",
-        "tests/tools/test_ssh_incremental_sync.py"
+        "tests/tools/test_ssh_incremental_sync.py",
+        "tests/tools/test_file_sync.py"
       ],
       "native_tests": [
         "tests/tools/test_ssh_command_batches.py",
@@ -373,6 +374,24 @@
       ],
       "native_tests": [
         "tests/tools/test_tool_search.py"
+      ]
+    },
+    {
+      "path": "patches/0027-web-cache-retention.patch",
+      "description": "Delete web_extract cache bodies evicted from the index and expire full-text copies after 30 days",
+      "files": [
+        "tools/web_result_cache.py",
+        "tools/web_tools_truncate.py",
+        "gateway/run.py",
+        "gateway/run_housekeeping_disk.py",
+        "tests/tools/test_web_result_cache.py",
+        "tests/tools/test_web_tools_truncate.py"
+      ],
+      "native_tests": [
+        "tests/tools/test_web_result_cache.py",
+        "tests/tools/test_web_tools_truncate.py",
+        "tests/tools/test_tool_result_storage.py",
+        "tests/gateway/test_cron_delivery_housekeeping.py"
       ]
     }
   ]

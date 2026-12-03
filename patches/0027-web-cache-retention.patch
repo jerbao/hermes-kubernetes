@@ -1,0 +1,190 @@
+diff --git a/gateway/run.py b/gateway/run.py
+index 2de09616..727a0d65 100644
+--- a/gateway/run.py
++++ b/gateway/run.py
+@@ -4313,6 +4313,13 @@ def _housekeeping_paste_sweep() -> None:
+         logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
+ 
+ 
++def _housekeeping_web_full_text() -> None:
++    from tools.web_tools_truncate import cleanup_full_text_cache
++    removed = cleanup_full_text_cache()
++    if removed:
++        logger.info("Web full-text cleanup: removed %d stale file(s)", removed)
++
++
+ def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
+     """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
+     loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
+@@ -4475,6 +4482,8 @@ def _start_gateway_housekeeping(
+     chores += [
+         (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
+         (60, "Media cache cleanup", housekeeping_media_caches),
++        # Each profile keeps its own cache/web, so the full-text TTL runs under every served profile.
++        (60, "Web full-text cleanup", profile_scoped_chore(runner, _housekeeping_web_full_text)),
+         (60, "Paste sweep", _housekeeping_paste_sweep)]
+     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
+     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
+diff --git a/tests/tools/test_web_result_cache.py b/tests/tools/test_web_result_cache.py
+index 255d7cd9..28f6e928 100644
+--- a/tests/tools/test_web_result_cache.py
++++ b/tests/tools/test_web_result_cache.py
+@@ -336,3 +336,47 @@ def test_ttl_clamping(monkeypatch):
+     assert wrc.ttl_seconds() == 1440 * 60.0   # ceiling 24h
+     monkeypatch.setattr(wrc, "_web_config", lambda: {"cache_ttl_minutes": "bogus"})
+     assert wrc.ttl_seconds() == 20 * 60.0     # default on garbage
++
++
++# ── eviction deletes bodies ──────────────────────────────────────────────
++
++def _entry(cache_dir, name, fetched_at):
++    body = cache_dir / name
++    body.write_text("x", encoding="utf-8")
++    return {"url": name, "file": str(body), "title": "", "fetched_at": fetched_at}
++
++
++def test_save_index_deletes_bodies_of_evicted_entries_only(_isolated_cache, monkeypatch):
++    monkeypatch.setattr(wrc, "_INDEX_MAX_ENTRIES", 2)
++    index = {k: _entry(_isolated_cache, f"{k}.cache.md", t) for k, t in (("old", 1), ("mid", 2), ("new", 3))}
++    wrc._save_index(index)
++    assert not (_isolated_cache / "old.cache.md").exists()
++    assert (_isolated_cache / "mid.cache.md").exists()
++    assert (_isolated_cache / "new.cache.md").exists()
++    assert set(wrc._load_index()) == {"mid", "new"}
++
++
++def test_save_index_keeps_body_still_referenced_by_a_kept_entry(_isolated_cache, monkeypatch):
++    monkeypatch.setattr(wrc, "_INDEX_MAX_ENTRIES", 1)
++    shared = _entry(_isolated_cache, "shared.cache.md", 1)
++    index = {"old": shared, "new": {**shared, "fetched_at": 2}}
++    wrc._save_index(index)
++    assert (_isolated_cache / "shared.cache.md").exists()
++
++
++def test_save_index_does_not_delete_outside_cache_or_without_cache_md_suffix(_isolated_cache, tmp_path, monkeypatch):
++    monkeypatch.setattr(wrc, "_INDEX_MAX_ENTRIES", 1)
++    outside = tmp_path / "outside.cache.md"
++    outside.write_text("x", encoding="utf-8")
++    plain = _isolated_cache / "notes.md"
++    plain.write_text("x", encoding="utf-8")
++    index = {
++        "keep": _entry(_isolated_cache, "keep.cache.md", 9),
++        "out": {"url": "o", "file": str(outside), "fetched_at": 1},
++        "plain": {"url": "p", "file": str(plain), "fetched_at": 2},
++        "traversal": {"url": "t", "file": str(_isolated_cache / ".." / "outside.cache.md"), "fetched_at": 3},
++    }
++    wrc._save_index(index)
++    assert outside.exists()
++    assert plain.exists()
++    assert (_isolated_cache / "keep.cache.md").exists()
+diff --git a/tests/tools/test_web_tools_truncate.py b/tests/tools/test_web_tools_truncate.py
+index fd4cf5c0..9a12ee0e 100644
+--- a/tests/tools/test_web_tools_truncate.py
++++ b/tests/tools/test_web_tools_truncate.py
+@@ -138,3 +138,25 @@ def test_origin_error_page_keeps_its_error_and_stays_inside_the_budget():
+     assert results[0]["error"] == "HTTP 403 from origin: Forbidden"
+     assert "error page line 0" in results[0]["content"]
+     assert len(results[0]["content"]) < len(body) // 4
++
++
++def test_cleanup_full_text_cache_removes_old_md_keeps_cache_md_and_fresh(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
++    cache = tmp_path / ".hermes" / "cache" / "web"
++    cache.mkdir(parents=True)
++    old_full, fresh_full, old_body = cache / "a-1.md", cache / "b-2.md", cache / "c-3.cache.md"
++    for p in (old_full, fresh_full, old_body):
++        p.write_text("x", encoding="utf-8")
++    long_ago = __import__("time").time() - 48 * 3600
++    for p in (old_full, old_body):
++        os.utime(p, (long_ago, long_ago))
++    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=24) == 1
++    assert not old_full.exists()
++    assert fresh_full.exists()
++    assert old_body.exists()
++    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=24) == 0
++
++
++def test_cleanup_full_text_cache_without_cache_dir_returns_zero(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
++    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=1) == 0
+diff --git a/tools/web_result_cache.py b/tools/web_result_cache.py
+index a16bd2a9..fa1788d2 100644
+--- a/tools/web_result_cache.py
++++ b/tools/web_result_cache.py
+@@ -180,16 +180,35 @@ def _save_index(index: dict) -> None:
+         return
+     path = d / _INDEX_FILENAME
+     try:
++        dropped: list = []
+         if len(index) > _INDEX_MAX_ENTRIES:
+             newest = sorted(index.items(), key=lambda kv: kv[1].get("fetched_at", 0), reverse=True)
+             index = dict(newest[:_INDEX_MAX_ENTRIES])
++            dropped = [entry for _key, entry in newest[_INDEX_MAX_ENTRIES:]]
+         # CLI, gateway, cron, and subagents all write this index; the replace is atomic, so the worst case
+         # under concurrent writers is a lost insert, never a truncated index.
+         atomic_json_write(path, index, indent=None)
++        _unlink_evicted_bodies(d, dropped, index)
+     except Exception as exc:
+         logger.debug("Failed to save web extract cache index: %s", exc)
+ 
+ 
++def _unlink_evicted_bodies(cache_root: Path, dropped: list, kept: dict) -> None:
++    """Delete the body files of evicted entries: nothing reads them again, and every remote backend
++    re-syncs the whole cache/web tree before each command."""
++    root = cache_root.resolve()
++    still_used = {str(entry.get("file", "")) for entry in kept.values()}
++    for entry in dropped:
++        name = str(entry.get("file", "")) if isinstance(entry, dict) else ""
++        if not name or name in still_used:
++            continue
++        with suppress(OSError):
++            body = Path(name)
++            # The index is plain JSON on disk; never let a tampered entry delete outside cache/web.
++            if body.resolve().parent == root and body.name.endswith(".cache.md"):
++                body.unlink()
++
++
+ def _url_digest(url: str, format: Optional[str], provider: str = "") -> str:
+     # format AND provider are part of the key: html != markdown, and one backend's rendering is not another's.
+     raw = f"{url}\n{format or 'markdown'}\n{provider or ''}"
+diff --git a/tools/web_tools_truncate.py b/tools/web_tools_truncate.py
+index d6a965c3..9363f02c 100644
+--- a/tools/web_tools_truncate.py
++++ b/tools/web_tools_truncate.py
+@@ -20,6 +20,8 @@ DEFAULT_EXTRACT_CHAR_LIMIT = 15000
+ # Ceiling on the full-text file written to cache/web so a multi-MB page can't write unbounded bytes on
+ # every extract; the model only ever sees char_limit.
+ MAX_STORED_TEXT_CHARS = 2_000_000
++# Full-text copies only serve read_file paging from the footer of the turn that made them.
++FULL_TEXT_MAX_AGE_HOURS = 30 * 24
+ 
+ _CHAR_LIMIT_FLOOR, _CHAR_LIMIT_CEILING = 2000, 500_000
+ 
+@@ -83,6 +85,27 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
+         return None
+ 
+ 
++def cleanup_full_text_cache(max_age_hours: float = FULL_TEXT_MAX_AGE_HOURS) -> int:
++    """Delete full-text copies older than *max_age_hours*; extract-cache bodies (``*.cache.md``) are
++    owned by the extract index and left alone. Returns how many files were removed."""
++    import time
++    from contextlib import suppress
++    from pathlib import Path
++    from hermes_constants import get_hermes_dir
++    cache_dir = Path(get_hermes_dir("cache/web", "web_cache"))
++    cutoff = time.time() - max_age_hours * 3600
++    removed = 0
++    with suppress(OSError):
++        for path in cache_dir.glob("*.md"):
++            if path.name.endswith(".cache.md"):
++                continue
++            with suppress(OSError):
++                if path.is_file() and not path.is_symlink() and path.stat().st_mtime < cutoff:
++                    path.unlink()
++                    removed += 1
++    return removed
++
++
+ def _truncate_with_footer(content: str, url: str, char_limit: int) -> tuple[str, bool]:
+     """Return (model_text, was_truncated). Pages over ``char_limit`` become a ~75% head / ~25% tail window cut
+     on line boundaries, plus a footer saying how much is shown, where the full text is stored, and the
