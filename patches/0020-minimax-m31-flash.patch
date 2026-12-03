@@ -1,5 +1,5 @@
 diff --git a/agent/anthropic_adapter.py b/agent/anthropic_adapter.py
-index 0477632e..ee9d5560 100644
+index 0477632e..5618cc78 100644
 --- a/agent/anthropic_adapter.py
 +++ b/agent/anthropic_adapter.py
 @@ -104,6 +104,8 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claud
@@ -11,7 +11,19 @@ index 0477632e..ee9d5560 100644
  
  
  def _is_claude_model(model: str | None) -> bool:
-@@ -630,6 +632,9 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
+@@ -616,8 +618,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
+ 
+ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int) -> dict[str, Any]:
+     """Map ``reasoning_config`` to Anthropic thinking kwargs. Adaptive models (Claude 4.6+,
+-    Kimi/Moonshot) get ``thinking.type=adaptive`` + ``output_config.effort``; older models and
+-    manual-only compat endpoints (MiniMax) get budget_tokens. Haiku through 4.5 gets none. On
++    Kimi/Moonshot) get ``thinking.type=adaptive`` + ``output_config.effort``; MiniMax M3.1/M4 get
++    only ``output_config.effort``; older models and manual-only compat endpoints (MiniMax M3/M2.x)
++    get budget_tokens. Haiku through 4.5 gets none. On
+     4.7+ ``thinking.display`` defaults to "omitted", hiding the reasoning Hermes shows in its CLI,
+     so "summarized" is requested to keep the activity feed populated."""
+     if reasoning_config.get("enabled") is False:
+@@ -630,6 +633,9 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
      if _is_pre_thinking_haiku(model):
          return {}
      effort = str(reasoning_config.get("effort", "medium")).lower()

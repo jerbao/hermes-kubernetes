@@ -102,7 +102,7 @@
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership",
+      "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "files": [
         "hermes_cli/model_switch_providers.py",
         "tests/hermes_cli/test_user_providers_model_switch.py",
@@ -163,7 +163,7 @@
     },
     {
       "path": "patches/0012-db-lock-and-inline-rpc-timing.patch",
-      "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader",
+      "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader (requires 0009: shared files live in the first group)",
       "files": [
         "hermes_state_lock_timing.py",
         "tui_gateway/rpc_dispatch.py",
@@ -178,7 +178,7 @@
     },
     {
       "path": "patches/0013-slow-ui-poll-dispatch.patch",
-      "description": "Keep expensive UI polls off the serial WebSocket dispatcher",
+      "description": "Keep expensive UI polls off the serial WebSocket dispatcher (requires 0009: shared files live in the first group)",
       "files": [
         "tests/tui_gateway/test_slow_poll_dispatch.py"
       ],
@@ -188,7 +188,7 @@
     },
     {
       "path": "patches/0014-read-lock-diagnostics.patch",
-      "description": "Distinguish read-only handles and report writable read-pool fallback causes",
+      "description": "Distinguish read-only handles and report writable read-pool fallback causes (requires 0009, 0012: shared files live in the first group)",
       "files": [
         "tests/hermes_state/test_read_path_diagnostics.py"
       ],
@@ -200,7 +200,7 @@
     },
     {
       "path": "patches/0015-command-catalog-dispatch.patch",
-      "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages",
+      "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages (requires 0009, 0013: shared files live in the first group)",
       "files": [
         "tui_gateway/command_discovery.py"
       ],
@@ -360,7 +360,7 @@
     },
     {
       "path": "patches/0026-tool-search-keep-list.patch",
-      "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array",
+      "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array (requires 0004: shared files live in the first group)",
       "files": [
         "tests/tools/test_tool_search.py",
         "tools/tool_search.py"

@@ -74,7 +74,7 @@
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
       "sha256": "cfef60ac2a959ee845e0c0f80fdbc9f48d724f1b0b3199a627ba8600ce6b6adb",
-      "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership",
+      "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
         "tests/hermes_cli/test_user_providers_model_switch.py"
@@ -107,7 +107,7 @@
     {
       "path": "patches/0012-db-lock-and-inline-rpc-timing.patch",
       "sha256": "9a41f97edbaa2fd48cb0f521879471694ddcad227908f382562e02512bf405c7",
-      "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader",
+      "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader (requires 0009: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_state/test_lock_timing.py",
         "tests/tui_gateway/test_inline_rpc_timing.py",
@@ -117,7 +117,7 @@
     {
       "path": "patches/0013-slow-ui-poll-dispatch.patch",
       "sha256": "78975e9f0b16d1b2332d02678028c687ac12754f9827440801e46b28ccaf5bfe",
-      "description": "Keep expensive UI polls off the serial WebSocket dispatcher",
+      "description": "Keep expensive UI polls off the serial WebSocket dispatcher (requires 0009: shared files live in the first group)",
       "native_tests": [
         "tests/tui_gateway/test_slow_poll_dispatch.py"
       ]
@@ -125,7 +125,7 @@
     {
       "path": "patches/0014-read-lock-diagnostics.patch",
       "sha256": "241551a2bff53bf4da1f6427f3a871edb6ccabc85768460e1168ffa0a392923b",
-      "description": "Distinguish read-only handles and report writable read-pool fallback causes",
+      "description": "Distinguish read-only handles and report writable read-pool fallback causes (requires 0009, 0012: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_state/test_read_path_diagnostics.py",
         "tests/hermes_state/test_lock_timing.py",
@@ -135,7 +135,7 @@
     {
       "path": "patches/0015-command-catalog-dispatch.patch",
       "sha256": "79f9200c90070d2590f6a01c8ac0600b0a55c4e152b1cc06c0c85a0ea54f1e77",
-      "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages",
+      "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages (requires 0009, 0013: shared files live in the first group)",
       "native_tests": [
         "tests/tui_gateway/test_slow_poll_dispatch.py",
         "tests/tui_gateway/test_command_description_fidelity.py"
@@ -185,7 +185,7 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "16eead9ae98222cb769a5e14d4bf2fdf1ef5fbcf679fff3c1e342bfd1041ffaf",
+      "sha256": "2683bcc05a28d70bdb3a1807ecf7f326644b8578cd849bd4d68675455554a35f",
       "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire",
       "native_tests": [
         "tests/plugins/model_providers/test_minimax_m31_flash.py",
@@ -246,7 +246,7 @@
     {
       "path": "patches/0026-tool-search-keep-list.patch",
       "sha256": "1a20b49a158a731378bd13044c326e044fc7538144d44d3989ff65e6ac4d4776",
-      "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array",
+      "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array (requires 0004: shared files live in the first group)",
       "native_tests": [
         "tests/tools/test_tool_search.py"
       ]
