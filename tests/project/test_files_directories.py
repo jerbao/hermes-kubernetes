@@ -41,16 +41,22 @@ class ProjectDirectoriesTests(unittest.TestCase):
         self.assertFalse(allowed(".nyra/x.key", WITH))
 
     def test_layout_rejects_invalid_directory_names(self):
-        for name in ("../x", "A", "a/b", ""):
+        for name in ("../x", "A", "a/b", "", "runtime", "skills", "memories", "sessions"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
                 with self.assertRaisesRegex(ValueError, "Invalid project directory"):
                     write_layout(root, {**BASE, "directories": [name]})
 
     def test_layout_rejects_reserved_directory_names(self):
-        for name in (".git", ".venv", "runtime", "skills"):
+        for name in (".git", ".venv", ".ssh", ".hermes", ".cache"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as root:
                 with self.assertRaisesRegex(ValueError, "reserved"):
                     write_layout(root, {**BASE, "directories": [name]})
+
+    def test_layout_rejects_directories_that_is_not_a_list_of_strings(self):
+        for bad in ("nyra", {".nyra": 1}, [1]):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as root:
+                with self.assertRaisesRegex(ValueError, "Invalid project directory"):
+                    write_layout(root, {**BASE, "directories": bad})
 
     def test_layout_accepts_valid_directories(self):
         with tempfile.TemporaryDirectory() as root:
