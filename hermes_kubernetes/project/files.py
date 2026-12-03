@@ -68,6 +68,12 @@ def layout(root):
         raise ValueError("Runtime entries must be Python source filenames")
     if not all(re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) for name in value["skills"]):
         raise ValueError("Invalid distribution skill name")
+    if not all(
+        re.fullmatch(r"\.?[a-z0-9][a-z0-9_-]*", name) for name in value.get("directories", [])
+    ):
+        raise ValueError("Invalid project directory name")
+    if set(value.get("directories", [])) & (PRIVATE_PARTS | {"runtime", "skills"}):
+        raise ValueError("Project directory overlaps a reserved name")
     return value
 
 
@@ -99,7 +105,7 @@ def allowed(name, value):
         return False
     if len(parts) == 1:
         return name in ROOT_FILES
-    if parts[0] in CODE_DIRECTORIES:
+    if parts[0] in CODE_DIRECTORIES or parts[0] in value.get("directories", []):
         return True
     if parts[0] == "runtime":
         return len(parts) == 2 and parts[1].endswith(".py")
@@ -113,6 +119,7 @@ def ignore_text(value):
     ]
     lines += ["!/" + name for name in sorted(ROOT_FILES)]
     lines += ["!/" + name + "/" for name in sorted(CODE_DIRECTORIES)]
+    lines += ["!/" + name + "/" for name in sorted(value.get("directories", []))]
     lines += ["!/runtime/", "/runtime/*"]
     lines += ["!/runtime/*.py"]
     lines += ["!/skills/", "/skills/*"]
