@@ -104,15 +104,11 @@
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
       "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership",
       "files": [
-        "hermes_cli/inventory.py",
         "hermes_cli/model_switch_providers.py",
-        "hermes_cli/config.py",
-        "tests/hermes_cli/test_proxy_subscription_usage.py",
         "tests/hermes_cli/test_user_providers_model_switch.py",
         "tui_gateway/contracts/config_free_tier_control.py",
         "tui_gateway/methods_complete.py",
         "apps/desktop/src/app/shell/model-catalog-menu.tsx",
-        "apps/desktop/src/app/shell/model-menu-panel.test.tsx",
         "apps/desktop/src/app/shell/use-model-menu-controller.ts",
         "apps/desktop/src/lib/model-options.ts",
         "apps/desktop/src/lib/model-options.test.ts",
@@ -169,7 +165,6 @@
       "path": "patches/0012-db-lock-and-inline-rpc-timing.patch",
       "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader",
       "files": [
-        "hermes_state.py",
         "hermes_state_lock_timing.py",
         "tui_gateway/rpc_dispatch.py",
         "tests/hermes_state/test_lock_timing.py",
@@ -185,7 +180,6 @@
       "path": "patches/0013-slow-ui-poll-dispatch.patch",
       "description": "Keep expensive UI polls off the serial WebSocket dispatcher",
       "files": [
-        "tui_gateway/server.py",
         "tests/tui_gateway/test_slow_poll_dispatch.py"
       ],
       "native_tests": [
@@ -196,8 +190,6 @@
       "path": "patches/0014-read-lock-diagnostics.patch",
       "description": "Distinguish read-only handles and report writable read-pool fallback causes",
       "files": [
-        "hermes_state.py",
-        "hermes_state_lock_timing.py",
         "tests/hermes_state/test_read_path_diagnostics.py"
       ],
       "native_tests": [
@@ -210,9 +202,7 @@
       "path": "patches/0015-command-catalog-dispatch.patch",
       "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages",
       "files": [
-        "tui_gateway/server.py",
-        "tui_gateway/command_discovery.py",
-        "tests/tui_gateway/test_slow_poll_dispatch.py"
+        "tui_gateway/command_discovery.py"
       ],
       "native_tests": [
         "tests/tui_gateway/test_slow_poll_dispatch.py",
@@ -275,15 +265,19 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "description": "Backport MiniMax-M3.1-Flash catalog and reasoning support from upstream PR #141412",
+      "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire",
       "files": [
         "hermes_cli/models_catalog_static.py",
         "plugins/model-providers/custom/__init__.py",
         "plugins/model-providers/minimax/__init__.py",
-        "tests/plugins/model_providers/test_minimax_m31_flash.py"
+        "tests/plugins/model_providers/test_minimax_m31_flash.py",
+        "agent/anthropic_adapter.py",
+        "agent/model_metadata.py",
+        "tests/agent/test_minimax_effort_thinking.py"
       ],
       "native_tests": [
         "tests/plugins/model_providers/test_minimax_m31_flash.py",
+        "tests/agent/test_minimax_effort_thinking.py",
         "tests/plugins/model_providers/test_minimax_profile.py",
         "tests/plugins/model_providers/test_custom_profile.py",
         "tests/hermes_cli/test_models.py",
@@ -368,7 +362,6 @@
       "path": "patches/0026-tool-search-keep-list.patch",
       "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array",
       "files": [
-        "hermes_cli/config_defaults.py",
         "tests/tools/test_tool_search.py",
         "tools/tool_search.py"
       ],

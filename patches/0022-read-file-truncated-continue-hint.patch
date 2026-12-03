@@ -1,6 +1,6 @@
 diff --git a/tests/tools/test_file_read_continue_hint.py b/tests/tools/test_file_read_continue_hint.py
 new file mode 100644
-index 0000000000..c2eaee9cef
+index 00000000..c2eaee9c
 --- /dev/null
 +++ b/tests/tools/test_file_read_continue_hint.py
 @@ -0,0 +1,201 @@
@@ -206,7 +206,7 @@ index 0000000000..c2eaee9cef
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/tools/file_tools.py b/tools/file_tools.py
-index ae718bb2cb..9a9f0caaad 100644
+index ae718bb2..9a9f0caa 100644
 --- a/tools/file_tools.py
 +++ b/tools/file_tools.py
 @@ -498,6 +498,12 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
@@ -267,7 +267,7 @@ index ae718bb2cb..9a9f0caaad 100644
                  already_read=count,
                  **{GUARDRAIL_REFUSAL_KEY: True})
 diff --git a/tools/file_tools_read_tracking.py b/tools/file_tools_read_tracking.py
-index 1054a42220..1303273829 100644
+index 1054a422..13032738 100644
 --- a/tools/file_tools_read_tracking.py
 +++ b/tools/file_tools_read_tracking.py
 @@ -54,7 +54,7 @@ def _task_data(task_id: str) -> dict:

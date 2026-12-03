@@ -1,5 +1,5 @@
 diff --git a/hermes_cli/config.py b/hermes_cli/config.py
-index efb88b892b..9f7969079e 100644
+index 1bebf668..27a8c61f 100644
 --- a/hermes_cli/config.py
 +++ b/hermes_cli/config.py
 @@ -946,6 +946,7 @@ def get_missing_skill_config_vars() -> list[dict[str, Any]]:
@@ -11,7 +11,7 @@ index efb88b892b..9f7969079e 100644
      "fallback_model",    # optional single dict or chain list; omitted when disabled
      "mcp_servers",       # MCP server definitions written by setup/tools flows
 diff --git a/hermes_cli/inventory.py b/hermes_cli/inventory.py
-index d7d17649a0..b76a80c174 100644
+index a54eed7a..96ca449a 100644
 --- a/hermes_cli/inventory.py
 +++ b/hermes_cli/inventory.py
 @@ -356,6 +356,13 @@ def _apply_usage(rows: list[dict]) -> None:
@@ -30,7 +30,7 @@ index d7d17649a0..b76a80c174 100644
  # A window this spent counts as exhausted when computing an account's recovery time.
 diff --git a/tests/hermes_cli/test_proxy_subscription_usage.py b/tests/hermes_cli/test_proxy_subscription_usage.py
 new file mode 100644
-index 0000000000..a7969bf1bc
+index 00000000..a7969bf1
 --- /dev/null
 +++ b/tests/hermes_cli/test_proxy_subscription_usage.py
 @@ -0,0 +1,43 @@

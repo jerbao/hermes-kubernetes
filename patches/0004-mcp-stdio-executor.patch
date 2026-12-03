@@ -1,8 +1,8 @@
 diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
-index dd17e45334..151f09ebb6 100644
+index 59a9cc85..1522f851 100644
 --- a/hermes_cli/config_defaults.py
 +++ b/hermes_cli/config_defaults.py
-@@ -525,6 +525,9 @@ DEFAULT_CONFIG = {
+@@ -524,6 +524,9 @@ DEFAULT_CONFIG = {
      # still only wait their real handshake time.
      "mcp_single_query_discovery_timeout": 15.0,
      "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
@@ -12,9 +12,19 @@ index dd17e45334..151f09ebb6 100644
          # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
          # reload rebuilds the tool surface and INVALIDATES the provider prompt cache (next message
          # re-sends the full prefix) — costly on long-context models. When false the watcher still
+@@ -2002,6 +2005,9 @@ DEFAULT_CONFIG = {
+                 "show_tip", "desktop_project", "close_terminal",
+                 "set_theme", "read_terminal", "read_window_below", "focus_pane",
+             ],
++            # Tools that are never deferred, plugin and MCP tools included: they stay in the
++            # model-facing array with their full schema. For a plugin tool the persona relies on.
++            "keep": [],
+         },
+         # Remote connector discovery/lifecycle through the Nous tool gateway.
+         # The flag is the user's off switch; availability additionally requires
 diff --git a/tests/tools/test_mcp_stdio_executor.py b/tests/tools/test_mcp_stdio_executor.py
 new file mode 100644
-index 0000000000..4f97046c66
+index 00000000..4f97046c
 --- /dev/null
 +++ b/tests/tools/test_mcp_stdio_executor.py
 @@ -0,0 +1,65 @@
@@ -85,7 +95,7 @@ index 0000000000..4f97046c66
 +    assert checked == [('npx', ['fixture@1.0'])]
 diff --git a/tests/tui_gateway/test_mcp_catalog_rpc_transport.py b/tests/tui_gateway/test_mcp_catalog_rpc_transport.py
 new file mode 100644
-index 0000000000..4d93168d90
+index 00000000..4d93168d
 --- /dev/null
 +++ b/tests/tui_gateway/test_mcp_catalog_rpc_transport.py
 @@ -0,0 +1,52 @@
@@ -142,7 +152,7 @@ index 0000000000..4d93168d90
 +    }
 +    assert all("TransportSpec" not in row["transport"] for row in rows)
 diff --git a/tools/mcp_tool.py b/tools/mcp_tool.py
-index 8992500c5e..5357707af3 100644
+index 8992500c..5357707a 100644
 --- a/tools/mcp_tool.py
 +++ b/tools/mcp_tool.py
 @@ -35,7 +35,7 @@ from tools.mcp_tool_health import MCPServerHealthMixin
@@ -165,7 +175,7 @@ index 8992500c5e..5357707af3 100644
      # supervisor), so a cached package is spawned directly; a cache miss leaves npx untouched.
 diff --git a/tools/mcp_tool_executor.py b/tools/mcp_tool_executor.py
 new file mode 100644
-index 0000000000..067c2f1949
+index 00000000..067c2f19
 --- /dev/null
 +++ b/tools/mcp_tool_executor.py
 @@ -0,0 +1,34 @@
@@ -204,7 +214,7 @@ index 0000000000..067c2f1949
 +                                                  "state_home": str(home), "ssh_home": str(root)})
 +    return executor["command"], executor.get("args", []), child_env, None
 diff --git a/tools/mcp_tool_transport.py b/tools/mcp_tool_transport.py
-index 8aa7249f2b..72b852a798 100644
+index 8aa7249f..72b852a7 100644
 --- a/tools/mcp_tool_transport.py
 +++ b/tools/mcp_tool_transport.py
 @@ -126,7 +126,11 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
@@ -238,10 +248,10 @@ index 8aa7249f2b..72b852a798 100644
              command=command, args=args, env=safe_env or None, cwd=stdio_cwd,
              # Windows pipes can split non-UTF-8 bytes at chunk boundaries; substitute, don't raise.
 diff --git a/tui_gateway/methods_tools.py b/tui_gateway/methods_tools.py
-index 2bd46cb1db..194a2dfc32 100644
+index 1fe36999..98c1d1dd 100644
 --- a/tui_gateway/methods_tools.py
 +++ b/tui_gateway/methods_tools.py
-@@ -1451,13 +1451,15 @@ def _(rid, params: dict) -> dict:
+@@ -1457,13 +1457,15 @@ def _(rid, params: dict) -> dict:
              requires = [str(k) for k in (getattr(entry, "env_keys", None) or [])]
          except Exception:
              requires = []

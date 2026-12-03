@@ -1,5 +1,5 @@
 diff --git a/plugins/platforms/whatsapp/adapter.py b/plugins/platforms/whatsapp/adapter.py
-index 6d305f9..bfea49a 100644
+index 6d305f9f..bfea49a9 100644
 --- a/plugins/platforms/whatsapp/adapter.py
 +++ b/plugins/platforms/whatsapp/adapter.py
 @@ -391,6 +391,7 @@ _BRIDGE_PASSTHROUGH_ENV = (
@@ -12,7 +12,7 @@ index 6d305f9..bfea49a 100644
  _MAX_TEXT_INJECT_BYTES = 100 * 1024  # matches Telegram/Discord/Slack
 diff --git a/scripts/whatsapp-bridge/bridge.host.test.mjs b/scripts/whatsapp-bridge/bridge.host.test.mjs
 new file mode 100644
-index 0000000..ce52d6b
+index 00000000..ce52d6bf
 --- /dev/null
 +++ b/scripts/whatsapp-bridge/bridge.host.test.mjs
 @@ -0,0 +1,100 @@
@@ -117,7 +117,7 @@ index 0000000..ce52d6b
 +  });
 +});
 diff --git a/scripts/whatsapp-bridge/bridge.js b/scripts/whatsapp-bridge/bridge.js
-index db12f33..c34c7e6 100644
+index db12f337..c34c7e61 100644
 --- a/scripts/whatsapp-bridge/bridge.js
 +++ b/scripts/whatsapp-bridge/bridge.js
 @@ -876,8 +876,18 @@ const _ACCEPTED_HOST_VALUES = new Set([
@@ -177,7 +177,7 @@ index db12f33..c34c7e6 100644
      }
 diff --git a/tests/gateway/test_whatsapp_bridge_host_env.py b/tests/gateway/test_whatsapp_bridge_host_env.py
 new file mode 100644
-index 0000000..d181a89
+index 00000000..d181a891
 --- /dev/null
 +++ b/tests/gateway/test_whatsapp_bridge_host_env.py
 @@ -0,0 +1,47 @@
