@@ -39,7 +39,7 @@ index 50cb0f1b..24426b96 100644
  
      # Load config once for memory, skills, and compression sections
 diff --git a/agent/tool_executor.py b/agent/tool_executor.py
-index 019de243..2309793e 100644
+index 019de243..d8a2b072 100644
 --- a/agent/tool_executor.py
 +++ b/agent/tool_executor.py
 @@ -102,6 +102,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
@@ -60,7 +60,7 @@ index 019de243..2309793e 100644
 +        if env is not None:
 +            agent._checkpoint_mgr.ensure_remote(env, str(resolved_path), f"before {function_name}")
 +        else:
-+            logger.info("checkpoint skipped before %s %s: no live ssh terminal yet", function_name, resolved_path)
++            agent._checkpoint_mgr.skip_remote(f"{function_name} {resolved_path}")
 +        return
      agent._checkpoint_mgr.ensure_checkpoint(
          agent._checkpoint_mgr.get_working_dir_for_path(str(resolved_path)), f"before {function_name}",
@@ -78,7 +78,7 @@ index 019de243..2309793e 100644
 +                    if env is not None and cwd:
 +                        agent._checkpoint_mgr.ensure_remote(env, cwd, f"before terminal: {command[:60]}", is_dir=True)
 +                    else:
-+                        logger.info("checkpoint skipped before terminal %r: no live ssh terminal yet", command[:60])
++                        agent._checkpoint_mgr.skip_remote(f"terminal: {command[:60]}")
 +                elif container_backend_for_task(effective_task_id or "default") is None:
                      from agent.runtime_cwd import scope_terminal_cwd
                      cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()
@@ -154,10 +154,10 @@ index 45acd081..19821c0f 100644
          side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
 diff --git a/tests/tools/test_checkpoint_inheritance.py b/tests/tools/test_checkpoint_inheritance.py
 new file mode 100644
-index 00000000..f4c9f346
+index 00000000..ef842164
 --- /dev/null
 +++ b/tests/tools/test_checkpoint_inheritance.py
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,181 @@
 +"""Subagents inherit the parent's checkpoint settings; ssh checkpoints that cannot run say so in the log."""
 +
 +import logging
@@ -263,8 +263,7 @@ index 00000000..f4c9f346
 +    caplog.set_level(logging.INFO)
 +    _begin_tool_execution(agent, _ToolCallRef("terminal", {"command": "rm -rf build"}, "t1", "c1", []), None)
 +    msgs = _skipped(caplog)
-+    assert len(msgs) == 1
-+    assert "before terminal 'rm -rf build'" in msgs[0] and "no live ssh terminal yet" in msgs[0]
++    assert msgs == ["checkpoint skipped before terminal: rm -rf build: no live ssh terminal yet"]
 +
 +
 +def test_live_env_does_not_log_the_no_terminal_skip(monkeypatch, agent, caplog, tmp_path):
@@ -289,6 +288,57 @@ index 00000000..f4c9f346
 +    monkeypatch.setattr(cr, "call", lambda *a, **k: {"workdir": "/w", "taken": True})
 +    assert CheckpointManager(enabled=True).ensure_remote(object(), "/w/a.txt", "r") is True
 +    assert _skipped(caplog) == []
++
++
++# ── skip_remote: once per turn, with the reason ──────────────────────────────
++
++def test_skip_remote_logs_once_per_turn_and_again_after_new_turn(monkeypatch, caplog):
++    caplog.set_level(logging.INFO)
++    monkeypatch.setattr(cr, "remote_envs", list)
++    m = CheckpointManager(enabled=True)
++    for i in range(3):
++        m.skip_remote(f"write_file /w/{i}")
++    assert _skipped(caplog) == ["checkpoint skipped before write_file /w/0: no live ssh terminal yet"]
++    m.new_turn()
++    m.skip_remote("patch /w/9")
++    assert len(_skipped(caplog)) == 2 and "patch /w/9" in _skipped(caplog)[1]
++
++
++@pytest.mark.parametrize("hosts,why", [
++    (0, "no live ssh terminal yet"), (1, "no live ssh terminal yet"), (2, "several ssh hosts are live"),
++])
++def test_skip_remote_reason_depends_on_live_hosts(monkeypatch, caplog, hosts, why):
++    caplog.set_level(logging.INFO)
++    monkeypatch.setattr(cr, "remote_envs", lambda: [object() for _ in range(hosts)])
++    CheckpointManager(enabled=True).skip_remote("terminal: rm x")
++    assert _skipped(caplog) == [f"checkpoint skipped before terminal: rm x: {why}"]
++
++
++def test_tool_hooks_share_one_skip_line_per_turn(ssh_no_env, agent, caplog, tmp_path):
++    caplog.set_level(logging.INFO)
++    _ensure_file_checkpoint(agent, "write_file", {"path": str(tmp_path / "a.txt")}, "t1")
++    _begin_tool_execution(agent, _ToolCallRef("terminal", {"command": "rm -rf build"}, "t1", "c1", []), None)
++    assert len(_skipped(caplog)) == 1
++
++
++# ── parent and subagent share one store without duplicating snapshots ────────
++
++def test_parent_and_child_managers_do_not_duplicate_unchanged_snapshot(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
++    monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", tmp_path / "home" / "checkpoints")
++    proj = tmp_path / "proj"
++    proj.mkdir()
++    (proj / "pyproject.toml").write_text("x\n")
++    f = proj / "a.txt"
++    f.write_text("v1\n")
++    parent, child = CheckpointManager(enabled=True), CheckpointManager(enabled=True)
++    assert parent.ensure_checkpoint(str(proj), "parent") is True
++    assert child.ensure_checkpoint(str(proj), "child, unchanged") is False
++    assert [c["reason"] for c in child.list_checkpoints(str(proj))] == ["parent"]
++    f.write_text("v2\n")
++    child.new_turn()  # the per-turn dedup would otherwise skip the folder
++    assert child.ensure_checkpoint(str(proj), "child, after parent edit") is True
++    assert [c["reason"] for c in parent.list_checkpoints(str(proj))] == ["child, after parent edit", "parent"]
 diff --git a/tests/tools/test_checkpoint_remote.py b/tests/tools/test_checkpoint_remote.py
 new file mode 100644
 index 00000000..0ebd0566
@@ -848,7 +898,7 @@ index 575c1dc1..c2cea2d6 100644
                  pruner.reclaim()
              if not pruner.enforce_size(max_total_size_mb * 1024 * 1024):
 diff --git a/tools/checkpoint_manager.py b/tools/checkpoint_manager.py
-index 3f711194..24175831 100644
+index 3f711194..ad63408f 100644
 --- a/tools/checkpoint_manager.py
 +++ b/tools/checkpoint_manager.py
 @@ -911,6 +911,8 @@ class CheckpointManager:
@@ -860,7 +910,7 @@ index 3f711194..24175831 100644
      max_file_size_mb : int
          Skip adding any single file larger than this to a checkpoint.
          (Implemented via pre-stage pathspec excludes + a post-stage size check.)
-@@ -922,12 +924,15 @@ class CheckpointManager:
+@@ -922,12 +924,16 @@ class CheckpointManager:
          max_snapshots: int = 20,
          max_total_size_mb: int = 500,
          max_file_size_mb: int = 10,
@@ -873,18 +923,29 @@ index 3f711194..24175831 100644
          self.max_file_size_mb = max(0, int(max_file_size_mb))
          self._checkpointed_dirs: set[str] = set()
 +        self._failed_remote_dirs: set[str] = set()
++        self._skip_logged = False
  
      # ------------------------------------------------------------------
      # Turn lifecycle
-@@ -936,6 +941,7 @@ class CheckpointManager:
+@@ -936,6 +942,17 @@ class CheckpointManager:
      def new_turn(self) -> None:
          """Reset per-turn dedup.  Call at the start of each agent iteration."""
          self._checkpointed_dirs.clear()
 +        self._failed_remote_dirs.clear()
++        self._skip_logged = False
++
++    def skip_remote(self, what: str) -> None:
++        """ssh backend without a usable env: say why, once per turn."""
++        if self._skip_logged:
++            return
++        self._skip_logged = True
++        from tools import checkpoint_remote
++        why = "several ssh hosts are live" if len(checkpoint_remote.remote_envs()) > 1 else "no live ssh terminal yet"
++        logger.info("checkpoint skipped before %s: %s", what, why)
  
      def unsupported_backend_reason(self, task_id: str = "default") -> Optional[str]:
          """Explain why host checkpoints are off limits for a container-backed session.
-@@ -955,6 +961,34 @@ class CheckpointManager:
+@@ -955,6 +972,34 @@ class CheckpointManager:
      # Public API
      # ------------------------------------------------------------------
  
@@ -919,7 +980,7 @@ index 3f711194..24175831 100644
      def record_agent_write(self, file_path: str) -> None:
          """Record the content hash of a file Hermes just successfully wrote.
  
-@@ -1081,6 +1115,9 @@ class CheckpointManager:
+@@ -1081,6 +1126,9 @@ class CheckpointManager:
  
      def list_checkpoints(self, working_dir: str) -> list[dict]:
          """List available checkpoints for a directory (most recent first)."""
@@ -929,7 +990,7 @@ index 3f711194..24175831 100644
          abs_dir = str(_normalize_path(working_dir))
          store = _store_path()
  
-@@ -1129,6 +1166,9 @@ class CheckpointManager:
+@@ -1129,6 +1177,9 @@ class CheckpointManager:
          entry carries the extra ``workdir`` key so callers can label which
          project a checkpoint belongs to.
          """
@@ -939,7 +1000,7 @@ index 3f711194..24175831 100644
          store = _store_path()
          if not (store / "HEAD").exists():
              return []
-@@ -1158,6 +1198,9 @@ class CheckpointManager:
+@@ -1158,6 +1209,9 @@ class CheckpointManager:
  
      def diff(self, working_dir: str, commit_hash: str) -> dict:
          """Show diff between a checkpoint and the current working tree."""
@@ -949,7 +1010,7 @@ index 3f711194..24175831 100644
          from tools.checkpoint_pruning import PruneError, store_lock
  
          try:
-@@ -1238,6 +1281,9 @@ class CheckpointManager:
+@@ -1238,6 +1292,9 @@ class CheckpointManager:
          the call still *succeeds* with empty output and ``"empty": True`` so
          callers can show a friendly "no changes" message rather than an error.
          """
@@ -959,7 +1020,7 @@ index 3f711194..24175831 100644
          checkpoints = self.list_checkpoints(working_dir)
          if not checkpoints:
              return {"success": True, "stat": "", "diff": "", "empty": True}
-@@ -1267,6 +1313,11 @@ class CheckpointManager:
+@@ -1267,6 +1324,11 @@ class CheckpointManager:
          them from every checkpoint, and — only when a delete failed —
          ``failed_deletes`` listing paths that could not be removed.
          """
@@ -971,7 +1032,7 @@ index 3f711194..24175831 100644
          from tools.checkpoint_pruning import PruneError, store_lock
  
          try:
-@@ -1834,6 +1885,8 @@ class CheckpointManager:
+@@ -1834,6 +1896,8 @@ class CheckpointManager:
  
          pruner = Pruner(_run_git, store, working_dir, _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
          try:
