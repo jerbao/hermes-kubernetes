@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "a98e1560aeba95eebb82d69c398d021909538a801d6b129ce7c1600bf40ee377",
+      "sha256": "31776166c5e806751c4e5b36f3713cc7e2ed206c40090e91b87924aa80547a22",
       "description": "SSH transport, file synchronization, sync coalescing and profile isolation",
       "native_tests": [
         "tests/tools/test_ssh_command_batches.py",
@@ -44,7 +44,7 @@
     },
     {
       "path": "patches/0004-mcp-stdio-executor.patch",
-      "sha256": "ba3d4d6a9195a574f7fd5142a2ff52a49d6c08b8177d69a72cf18278a7dadf96",
+      "sha256": "4c1ed551f0bcb9f8b3e71e78c224fefde983436a3bb1263c4d789a9822a58e8f",
       "description": "External stdio executor and MCP catalog transport in the interface API",
       "native_tests": [
         "tests/tools/test_mcp_stdio_executor.py",
@@ -253,13 +253,14 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "9c9b14bcb98104fe60da4fd429761e49cafee5a2407837183db68217a7faddba",
-      "description": "Delete web_extract cache bodies evicted from the index and expire full-text copies after 30 days",
+      "sha256": "75d039f4746e094246a4b242fbae59a570dea2496211f0cd7ac6b49807847389",
+      "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
         "tests/tools/test_web_tools_truncate.py",
         "tests/tools/test_tool_result_storage.py",
-        "tests/gateway/test_cron_delivery_housekeeping.py"
+        "tests/gateway/test_cron_delivery_housekeeping.py",
+        "tests/gateway/test_attachment_cleanup.py"
       ]
     },
     {
@@ -268,6 +269,14 @@
       "description": "Do not warn that a remote terminal backend's cwd is missing on the Hermes host",
       "native_tests": [
         "tests/agent/test_runtime_cwd.py"
+      ]
+    },
+    {
+      "path": "patches/0029-remote-checkpoints.patch",
+      "sha256": "8918322804e0e00e94d06e045140f612acdc25e278ccabf73d5785d4d10e27c2",
+      "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
+      "native_tests": [
+        "tests/tools/test_checkpoint_remote.py"
       ]
     }
   ],
@@ -334,6 +343,8 @@
     "tests/tools/test_web_tools_truncate.py",
     "tests/tools/test_tool_result_storage.py",
     "tests/gateway/test_cron_delivery_housekeeping.py",
-    "tests/agent/test_runtime_cwd.py"
+    "tests/gateway/test_attachment_cleanup.py",
+    "tests/agent/test_runtime_cwd.py",
+    "tests/tools/test_checkpoint_remote.py"
   ]
 }

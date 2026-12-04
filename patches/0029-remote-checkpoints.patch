@@ -1,0 +1,1062 @@
+diff --git a/agent/agent_init.py b/agent/agent_init.py
+index 50cb0f1b..24426b96 100644
+--- a/agent/agent_init.py
++++ b/agent/agent_init.py
+@@ -1077,7 +1077,8 @@ def _publish_session_id(session_id: str) -> None:
+ 
+ 
+ def _init_session_state(agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
+-    checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb):
++    checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
++    checkpoint_retention_days):
+     agent.session_start = datetime.now()
+     agent.session_id = session_id or new_session_id(agent.session_start)
+     _publish_session_id(agent.session_id)
+@@ -1092,7 +1093,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
+     agent._checkpoint_mgr = CheckpointManager(
+         enabled=checkpoints_enabled, max_snapshots=checkpoint_max_snapshots,
+         max_total_size_mb=checkpoint_max_total_size_mb,
+-        max_file_size_mb=checkpoint_max_file_size_mb,
++        max_file_size_mb=checkpoint_max_file_size_mb, retention_days=checkpoint_retention_days,
+     )
+ 
+     agent._session_db = session_db  # optional SQLite store (CLI/gateway-provided)
+@@ -2088,7 +2089,7 @@ def init_agent(
+     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
+     fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
+     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
+-    checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
++    checkpoint_max_file_size_mb: int = 10, checkpoint_retention_days: int = 7, pass_session_id: bool = False,
+     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
+     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
+     tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+@@ -2172,6 +2173,7 @@ def init_agent(
+     _init_session_state(
+         agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
+         checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
++        checkpoint_retention_days,
+     )
+ 
+     # Load config once for memory, skills, and compression sections
+diff --git a/agent/tool_executor.py b/agent/tool_executor.py
+index 019de243..0f4e1888 100644
+--- a/agent/tool_executor.py
++++ b/agent/tool_executor.py
+@@ -102,6 +102,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
+     if not file_path:
+         return
+     from agent.file_safety import is_nt_namespace_path
++    from tools import checkpoint_remote
+     from tools.file_tools_paths import _resolve_path_for_task, container_backend_for_task
+ 
+     if container_backend_for_task(effective_task_id or "default") is not None:
+@@ -112,6 +113,12 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
+     if is_nt_namespace_path(file_path):
+         return
+     resolved_path = _resolve_path_for_task(file_path, effective_task_id or "default")
++    if checkpoint_remote.is_remote_backend():
++        # No live ssh env yet = the session's first mutation goes uncheckpointed (the tool opens the env).
++        env = checkpoint_remote.remote_env(effective_task_id)
++        if env is not None:
++            agent._checkpoint_mgr.ensure_remote(env, str(resolved_path), f"before {function_name}")
++        return
+     agent._checkpoint_mgr.ensure_checkpoint(
+         agent._checkpoint_mgr.get_working_dir_for_path(str(resolved_path)), f"before {function_name}",
+     )
+@@ -1038,8 +1045,14 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
+         elif function_name == "terminal":
+             command = function_args.get("command", "")
+             if _is_destructive_command(command):
++                from tools import checkpoint_remote
+                 from tools.file_tools_paths import container_backend_for_task
+-                if container_backend_for_task(effective_task_id or "default") is None:
++                if checkpoint_remote.is_remote_backend():
++                    env = checkpoint_remote.remote_env(effective_task_id)  # no env yet: not checkpointed
++                    cwd = function_args.get("workdir") or getattr(env, "cwd", "")
++                    if env is not None and cwd:
++                        agent._checkpoint_mgr.ensure_remote(env, cwd, f"before terminal: {command[:60]}", is_dir=True)
++                elif container_backend_for_task(effective_task_id or "default") is None:
+                     from agent.runtime_cwd import scope_terminal_cwd
+                     cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()
+                     agent._checkpoint_mgr.ensure_checkpoint(cwd, f"before terminal: {command[:60]}")
+diff --git a/agent/turn_explainers.py b/agent/turn_explainers.py
+index 70081d01..24b3bb3d 100644
+--- a/agent/turn_explainers.py
++++ b/agent/turn_explainers.py
+@@ -140,8 +140,13 @@ class TurnExplainersMixin:
+             # Hermes-authored content from later user hand-edits.
+             mgr = getattr(self, "_checkpoint_mgr", None)
+             if mgr is not None and getattr(mgr, "enabled", False):
++                from tools import checkpoint_remote
+                 from tools.file_tools_paths import container_backend_for_task
+-                if container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
++                if checkpoint_remote.is_remote_backend():
++                    env = checkpoint_remote.remote_env(task_id)
++                    if env is not None:
++                        mgr.record_remote(env, landed_paths)
++                elif container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
+                     for _p in landed_paths:
+                         with suppress(Exception):
+                             mgr.record_agent_write(_p)
+diff --git a/gateway/session_worker_construct.py b/gateway/session_worker_construct.py
+index 8bfa4ee9..49892185 100644
+--- a/gateway/session_worker_construct.py
++++ b/gateway/session_worker_construct.py
+@@ -234,7 +234,8 @@ def checkpoint_agent_kwargs(config):
+         "checkpoints_enabled": cp_cfg.get("enabled", defaults["enabled"]),
+         "checkpoint_max_snapshots": cp_cfg.get("max_snapshots", defaults["max_snapshots"]),
+         "checkpoint_max_total_size_mb": cp_cfg.get("max_total_size_mb", defaults["max_total_size_mb"]),
+-        "checkpoint_max_file_size_mb": cp_cfg.get("max_file_size_mb", defaults["max_file_size_mb"])}
++        "checkpoint_max_file_size_mb": cp_cfg.get("max_file_size_mb", defaults["max_file_size_mb"]),
++        "checkpoint_retention_days": cp_cfg.get("retention_days", defaults["retention_days"])}
+ 
+ 
+ def routing_agent_kwargs(config, model, provider, base_url):
+diff --git a/hermes_cli/cli_agent_setup_mixin.py b/hermes_cli/cli_agent_setup_mixin.py
+index ef175c12..6a1caeec 100644
+--- a/hermes_cli/cli_agent_setup_mixin.py
++++ b/hermes_cli/cli_agent_setup_mixin.py
+@@ -728,6 +728,7 @@ class CLIAgentSetupMixin:
+                 checkpoint_max_snapshots=self.checkpoint_max_snapshots,
+                 checkpoint_max_total_size_mb=self.checkpoint_max_total_size_mb,
+                 checkpoint_max_file_size_mb=self.checkpoint_max_file_size_mb,
++                checkpoint_retention_days=self.checkpoint_retention_days,
+                 pass_session_id=self.pass_session_id, skip_context_files=self.ignore_rules,
+                 skip_memory=self.ignore_rules, tool_progress_callback=self._on_tool_progress,
+                 tool_start_callback=self._on_tool_start if self._inline_diffs_enabled else None,
+diff --git a/hermes_cli/cli_init_mixin.py b/hermes_cli/cli_init_mixin.py
+index 1eef85d5..2b12d130 100644
+--- a/hermes_cli/cli_init_mixin.py
++++ b/hermes_cli/cli_init_mixin.py
+@@ -334,6 +334,7 @@ class CLIInitMixin:
+         self.checkpoint_max_snapshots = cp_cfg.get("max_snapshots", 20)
+         self.checkpoint_max_total_size_mb = cp_cfg.get("max_total_size_mb", 500)
+         self.checkpoint_max_file_size_mb = cp_cfg.get("max_file_size_mb", 10)
++        self.checkpoint_retention_days = cp_cfg.get("retention_days", 7)
+         self.pass_session_id = pass_session_id
+         # --ignore-rules: AIAgent skips context files (AGENTS.md/SOUL.md/...) and memory.
+         self.ignore_rules = ignore_rules or is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))
+diff --git a/run_agent.py b/run_agent.py
+index 45acd081..19821c0f 100644
+--- a/run_agent.py
++++ b/run_agent.py
+@@ -274,6 +274,7 @@ class AIAgent(
+         fallback_model: dict[str, Any] | None = None, credential_pool=None,
+         checkpoints_enabled: bool = False, checkpoint_max_snapshots: int = 20,
+         checkpoint_max_total_size_mb: int = 500, checkpoint_max_file_size_mb: int = 10,
++        checkpoint_retention_days: int = 7,
+         pass_session_id: bool = False, requested_provider: str | None = None,
+         capabilities: dict[str, bool] | None = None, cwd: str | None = None,
+         side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
+diff --git a/tests/tools/test_checkpoint_remote.py b/tests/tools/test_checkpoint_remote.py
+new file mode 100644
+index 00000000..0ebd0566
+--- /dev/null
++++ b/tests/tools/test_checkpoint_remote.py
+@@ -0,0 +1,537 @@
++"""Remote (ssh backend) checkpoints: tools/checkpoint_remote.py and the hooks that feed it."""
++
++import json
++import os
++import subprocess
++import time
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++from agent.tool_executor import _ToolCallRef, _begin_tool_execution, _ensure_file_checkpoint
++from agent.turn_explainers import TurnExplainersMixin
++from tools import checkpoint_remote as cr
++from tools.checkpoint_manager import CheckpointManager
++from tools.checkpoint_pruning import Pruner
++
++CFG = {"max_snapshots": 20, "max_total_size_mb": 500, "max_file_size_mb": 10, "retention_days": 7}
++
++
++class LocalPythonEnv:
++    """Stands in for the ssh env: `python3 -` runs locally with HOME/HERMES_HOME in tmp."""
++
++    def __init__(self, home: Path):
++        self.home = home
++        self.cwd = str(home)
++        self.calls = 0
++
++    def execute(self, cmd, stdin_data=None, timeout=60):
++        self.calls += 1
++        p = subprocess.run(
++            cmd.split(), input=stdin_data, capture_output=True, text=True, timeout=timeout, check=False,
++            env={**os.environ, "HOME": str(self.home), "HERMES_HOME": str(self.home / ".hermes")},
++        )
++        return {"output": p.stdout + p.stderr, "returncode": p.returncode}
++
++
++class StubEnv:
++    def __init__(self, result=None, exc=None):
++        self.result, self.exc = result, exc
++
++    def execute(self, cmd, stdin_data=None, timeout=60):
++        if self.exc:
++            raise self.exc
++        return self.result
++
++
++@pytest.fixture
++def env(tmp_path):
++    home = tmp_path / "home"
++    home.mkdir()
++    return LocalPythonEnv(home)
++
++
++@pytest.fixture
++def work(tmp_path):
++    d = tmp_path / "my proj's dir"
++    d.mkdir()
++    (d / ".git").mkdir()  # project-root marker
++    return d
++
++
++def c(env, op, args, **cfg):
++    return cr.call(env, op, args, {**CFG, **cfg}, 60)
++
++
++# ── 1/2: round trip on a real python3 subprocess ─────────────────────────────
++
++def test_take_list_diff_restore_round_trip_with_space_and_quote(env, work):
++    f = work / "a b'c.txt"
++    f.write_text("one\n")
++    r = c(env, "take", {"path": str(f), "reason": "before write_file", "is_dir": False})
++    assert r == {"workdir": str(work), "taken": True}
++
++    f.write_text("two\n")
++    (work / "new.txt").write_text("x\n")
++    ls = c(env, "list", {"cwd": str(work)})
++    assert len(ls) == 1 and ls[0]["reason"] == "before write_file"
++    h = ls[0]["hash"]
++    d = c(env, "diff", {"cwd": str(work), "hash": h})
++    assert d["success"] and "-one" in d["diff"] and "+two" in d["diff"]
++    assert c(env, "session_diff", {"cwd": str(work)})["success"]
++    assert len(c(env, "list_all", {})) == 1
++
++    r = c(env, "restore", {"cwd": str(work), "hash": h, "file_path": None, "safe": False})
++    assert r["success"] and f.read_text() == "one\n"
++
++    r = c(env, "take", {"path": str(work), "reason": "before terminal: rm", "is_dir": True})
++    assert r["workdir"] == str(work)
++
++
++def test_safe_restore_keeps_hand_edit_made_after_agent_record(env, work):
++    agent_f, hand_f = work / "agent.txt", work / "hand.txt"
++    agent_f.write_text("one\n")
++    hand_f.write_text("orig\n")
++    c(env, "take", {"path": str(agent_f), "reason": "r", "is_dir": False})
++    agent_f.write_text("agent edit\n")
++    assert c(env, "record", {"paths": [str(agent_f)]}) == {}
++    hand_f.write_text("mine\n")
++    h = c(env, "list", {"cwd": str(work)})[0]["hash"]
++
++    r = c(env, "restore", {"cwd": str(work), "hash": h, "file_path": None, "safe": True})
++    assert r["success"], r
++    assert agent_f.read_text() == "one\n"
++    assert hand_f.read_text() == "mine\n"
++
++
++# ── 3: call() never raises ───────────────────────────────────────────────────
++
++@pytest.mark.parametrize("env_", [
++    StubEnv({"output": "boom", "returncode": 1}),
++    StubEnv({"output": "\n" + cr.MARKER + '{"ok": true}', "returncode": 1}),
++    StubEnv(exc=TimeoutError("timed out")),
++    StubEnv({"output": "plain output, no marker\n", "returncode": 0}),
++    StubEnv({"output": "\n" + cr.MARKER + "{not json", "returncode": 0}),
++], ids=["rc!=0","rc!=0-with-marker", "execute-raises", "no-marker", "bad-json"])
++def test_call_returns_none_on_every_failure(env_):
++    assert cr.call(env_, "list", {"cwd": "/x"}, CFG, 5) is None
++
++
++def test_call_reads_last_marker_line():
++    out = "noise\n" + cr.MARKER + '{"a": 1}\n' + cr.MARKER + '{"a": 2}\n'
++    assert cr.call(StubEnv({"output": out, "returncode": 0}), "list", {}, CFG) == {"a": 2}
++
++
++# ── 4: no live env ───────────────────────────────────────────────────────────
++
++@pytest.fixture
++def ssh_no_env(monkeypatch):
++    """ssh backend configured, no live env; any env creation or remote call fails the test."""
++    seen = {"get_active_env": 0}
++    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    monkeypatch.setattr("tools.terminal_tool._active_environments", {})
++
++    def spy(task_id):
++        seen["get_active_env"] += 1
++
++    def forbidden(*a, **k):
++        raise AssertionError("env created or remote call made without a live env")
++
++    monkeypatch.setattr("tools.terminal_tool_lifecycle.get_active_env", spy)
++    monkeypatch.setattr("tools.terminal_tool_lifecycle.ensure_task_env", forbidden)
++    monkeypatch.setattr("tools.environments.ssh.SSHEnvironment.__init__", forbidden)
++    monkeypatch.setattr(cr, "call", forbidden)
++    return seen
++
++
++@pytest.fixture
++def mgr(tmp_path, monkeypatch):
++    monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", tmp_path / "checkpoints")
++    return CheckpointManager(enabled=True)
++
++
++def test_manager_ops_without_live_env_report_not_connected(ssh_no_env, mgr):
++    assert mgr.restore("/w", "abc") == cr.NOT_CONNECTED
++    assert mgr.diff("/w", "abc") == cr.NOT_CONNECTED
++    assert mgr.session_diff("/w") == cr.NOT_CONNECTED
++    assert mgr.list_checkpoints("/w") == []
++    assert mgr.list_all_checkpoints() == []
++    # callers mutate the result: it must be a copy of the shared constant
++    mgr.restore("/w", "abc")["error"] = "changed"
++    assert cr.NOT_CONNECTED["error"].startswith("The ssh terminal is not connected")
++
++
++def test_file_hook_and_destructive_terminal_never_create_env(ssh_no_env, mgr, tmp_path):
++    agent = SimpleNamespace(
++        _checkpoint_mgr=mgr, quiet_mode=True, tool_progress_callback=None,
++        tool_start_callback=None, _touch_activity=lambda *_: None,
++    )
++    _ensure_file_checkpoint(agent, "write_file", {"path": str(tmp_path / "w" / "a.txt")}, "t1")
++    ref = _ToolCallRef("terminal", {"command": "rm -rf build", "workdir": str(tmp_path)}, "t1", "c1", [])
++    _begin_tool_execution(agent, ref, None)
++    TurnExplainersMixin._record_file_mutation_result(
++        SimpleNamespace(_checkpoint_mgr=mgr, _turn_failed_file_mutations={}, _turn_file_mutation_paths=set()),
++        "write_file", {"path": str(tmp_path / "a.txt"), "content": "x"},
++        json.dumps({"bytes_written": 1, "resolved_path": str(tmp_path / "a.txt")}), False, task_id="t1")
++    assert ssh_no_env["get_active_env"] == 3
++    assert not (tmp_path / "checkpoints").exists()
++
++
++def test_live_env_routes_file_hook_terminal_and_ledger_through_remote(monkeypatch, mgr, tmp_path):
++    env = SimpleNamespace(cwd="/srv/app")
++    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    monkeypatch.setattr(cr, "remote_env", lambda task_id=None: env)
++    calls = []
++    monkeypatch.setattr(cr, "call", lambda e, op, args, cfg, timeout=60: calls.append((e, op, args)) or {"workdir": "/srv/app", "taken": True})
++    agent = SimpleNamespace(
++        _checkpoint_mgr=mgr, quiet_mode=True, tool_progress_callback=None, tool_start_callback=None,
++        _touch_activity=lambda *_: None, _turn_failed_file_mutations={}, _turn_file_mutation_paths=set(),
++    )
++    _ensure_file_checkpoint(agent, "write_file", {"path": "/srv/app/a.txt"}, "t1")
++    assert calls[0][:2] == (env, "take") and calls[0][2]["path"] == "/srv/app/a.txt" and calls[0][2]["is_dir"] is False
++
++    mgr.new_turn()
++    calls.clear()
++    _begin_tool_execution(agent, _ToolCallRef("terminal", {"command": "rm -rf build"}, "t1", "c1", []), None)
++    assert calls[0][1] == "take" and calls[0][2]["path"] == "/srv/app" and calls[0][2]["is_dir"] is True
++
++    calls.clear()
++    TurnExplainersMixin._record_file_mutation_result(
++        agent, "write_file", {"path": "/srv/app/a.txt", "content": "x"},
++        json.dumps({"bytes_written": 1, "resolved_path": "/srv/app/a.txt"}), False, task_id="t1")
++    assert [(op, a) for _, op, a in calls] == [("record", {"paths": ["/srv/app/a.txt"]})]
++
++
++# ── 5: ensure_remote dedupe ──────────────────────────────────────────────────
++
++@pytest.fixture
++def remote_calls(monkeypatch):
++    calls = []
++    monkeypatch.setattr(cr, "call", lambda env, op, args, cfg, timeout=60: calls.append((op, args)) or {"workdir": "/w", "taken": True})
++    return calls
++
++
++def test_ensure_remote_dedupes_per_turn_and_new_turn_releases(remote_calls):
++    m = CheckpointManager(enabled=True)
++    assert m.ensure_remote(object(), "/w/a.txt", "r") is True
++    assert m.ensure_remote(object(), "/w/sub/b.txt", "r") is False
++    assert m.ensure_remote(object(), "/w", "r", is_dir=True) is False
++    assert len(remote_calls) == 1
++    m.new_turn()
++    assert m.ensure_remote(object(), "/w/a.txt", "r") is True
++    assert len(remote_calls) == 2
++    assert m.ensure_remote(object(), "/wx/a.txt", "r") is True  # prefix of a sibling dir is not "inside /w"
++    assert len(remote_calls) == 3
++
++
++def test_ensure_remote_disabled_does_not_call(remote_calls):
++    assert CheckpointManager(enabled=False).ensure_remote(object(), "/w/a.txt", "r") is False
++    assert remote_calls == []
++
++
++def test_ensure_remote_failed_take_blocks_same_dir_only_until_new_turn(monkeypatch):
++    calls = []
++    monkeypatch.setattr(cr, "call", lambda e, op, args, *a, **k: calls.append(args["path"]))
++    m = CheckpointManager(enabled=True)
++    assert m.ensure_remote(object(), "/w/a.txt", "r") is False
++    assert m.ensure_remote(object(), "/w/b.txt", "r") is False  # same folder: no retry
++    assert m.ensure_remote(object(), "/w", "r", is_dir=True) is False
++    assert len(calls) == 1
++    assert m.ensure_remote(object(), "/w/sub/c.txt", "r") is False  # subfolder is NOT hidden
++    assert len(calls) == 2
++    m.new_turn()
++    m.ensure_remote(object(), "/w/a.txt", "r")
++    assert len(calls) == 3
++
++
++def test_record_remote_sends_all_paths_once_and_skips_empty(monkeypatch):
++    calls = []
++    monkeypatch.setattr(cr, "call", lambda env, op, args, cfg, timeout=60: calls.append((op, args)))
++    m = CheckpointManager(enabled=True)
++    m.record_remote(object(), [])
++    assert calls == []
++    m.record_remote(object(), ["/w/a", Path("/w/b")])
++    assert calls == [("record", {"paths": ["/w/a", "/w/b"]})]
++    CheckpointManager(enabled=False).record_remote(object(), ["/w/a"])
++    assert len(calls) == 1
++
++
++# ── hosts: remote_env / run ──────────────────────────────────────────────────
++
++def _ssh(user="u", host="h", port=22):
++    from tools.environments.ssh import SSHEnvironment
++    e = object.__new__(SSHEnvironment)
++    e.user, e.host, e.port = user, host, port
++    return e
++
++
++@pytest.fixture
++def live(monkeypatch):
++    envs = {}
++    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    monkeypatch.setattr("tools.terminal_tool._active_environments", envs)
++    return envs
++
++
++def test_remote_env_two_distinct_hosts_is_none_one_host_is_used(live):
++    a, a2, b = _ssh(host="a"), _ssh(host="a"), _ssh(host="b")
++    live.update({"t1": a, "t2": a2})
++    assert cr.remote_env() in (a, a2)  # same user@host:port counts once
++    assert len(cr.remote_envs()) == 1
++    live["t3"] = b
++    assert cr.remote_env() is None
++    assert {cr.target(e) for e in cr.remote_envs()} == {"u@a:22", "u@b:22"}
++    assert cr.remote_env("t3") is b  # a task's own env wins
++
++
++def test_remote_env_for_task_ignores_non_ssh_env(live, monkeypatch):
++    only = _ssh(host="a")
++    live["t1"] = only
++
++    class LocalEnvironment:
++        pass
++
++    monkeypatch.setattr("tools.terminal_tool_lifecycle.get_active_env", lambda t: LocalEnvironment())
++    assert cr.remote_env("t-local") is only  # falls back to the single live ssh host
++    live["t2"] = _ssh(host="b")
++    assert cr.remote_env("t-local") is None  # and never hands back the local env
++
++
++def test_two_live_hosts_restore_is_not_connected_and_makes_no_call(live, mgr, monkeypatch):
++    live.update({"t1": _ssh(host="a"), "t2": _ssh(host="b")})
++
++    def forbidden(*a, **k):
++        raise AssertionError("remote call with an ambiguous host")
++
++    monkeypatch.setattr(cr, "call", forbidden)
++    assert mgr.restore("/w", "abc") == cr.NOT_CONNECTED
++    assert mgr.list_checkpoints("/w") == []
++
++
++def test_run_with_env_and_failed_call_returns_failed_not_fallback(live, mgr, monkeypatch):
++    live["t1"] = _ssh()
++    monkeypatch.setattr(cr, "call", lambda *a, **k: None)
++    r = mgr.restore("/w", "abc")
++    assert r == cr.FAILED and r != cr.NOT_CONNECTED
++    assert mgr.list_checkpoints("/w") == []
++    assert mgr.diff("/w", "abc") == cr.FAILED
++    r["error"] = "changed"
++    assert cr.FAILED["error"] != "changed"
++
++
++# ── 6: Pruner.expire ─────────────────────────────────────────────────────────
++
++DAY = 86400
++
++
++def _git(store, *args, env=None, inp=None):
++    p = subprocess.run(["git", "--git-dir", str(store), *args], capture_output=True, text=True, check=False,
++                       input=inp, cwd=store, env={**os.environ, **(env or {})})
++    assert p.returncode == 0, p.stderr
++    return p.stdout.strip()
++
++
++@pytest.fixture
++def pruner_store(tmp_path):
++    store = tmp_path / "store.git"
++    subprocess.run(["git", "init", "--bare", "-q", str(store)], check=True)
++    for key in ("user.name", "user.email"):
++        subprocess.run(["git", "--git-dir", str(store), "config", key, "t"], check=True, cwd=store)
++    tree = _git(store, "mktree", inp="")
++
++    def run_git(args, st, cwd, timeout=None, extra_env=None, **_):
++        p = subprocess.run(["git", "--git-dir", str(st), *args], capture_output=True, text=True, check=False,
++                           cwd=st, env={**os.environ, **(extra_env or {})})
++        return p.returncode == 0, p.stdout.strip(), p.stderr.strip()
++
++    def make_history(ages_days, ref="refs/heads/p"):
++        parent = None
++        for i, age in enumerate(ages_days):
++            stamp = f"{int(time.time()) - int(age * DAY)} +0000"
++            args = ["commit-tree", tree, "-m", f"snap{i}"] + (["-p", parent] if parent else [])
++            parent = _git(store, *args, env={
++                "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
++                "GIT_COMMITTER_EMAIL": "t@t", "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp})
++        _git(store, "update-ref", ref, parent)
++        return ref
++
++    pruner = Pruner(run_git, store, str(tmp_path), 30, lambda p: 0, "refs/heads/")
++    return store, pruner, make_history
++
++
++def _subjects(store, ref):
++    return _git(store, "log", "--reverse", "--format=%s", ref).split()
++
++
++def test_expire_drops_old_commits_and_keeps_young_ones(pruner_store):
++    store, pruner, make = pruner_store
++    ref = make([30, 20, 2, 1])  # oldest first
++    assert pruner.expire(ref, time.time() - 10 * DAY) is True
++    assert _subjects(store, ref) == ["snap2", "snap3"]
++    # rewritten commits keep their original committer date
++    ages = [time.time() - int(t) for t in _git(store, "log", "--format=%ct", ref).split()]
++    assert sorted(round(a / DAY) for a in ages) == [1, 2]
++
++
++def test_expire_always_keeps_the_newest_even_when_old(pruner_store):
++    store, pruner, make = pruner_store
++    ref = make([40, 30, 20])
++    assert pruner.expire(ref, time.time() - 10 * DAY) is True
++    assert _subjects(store, ref) == ["snap2"]
++
++
++def test_expire_nothing_to_remove_leaves_ref_intact(pruner_store):
++    store, pruner, make = pruner_store
++    ref = make([3, 2, 1])
++    before = _git(store, "rev-parse", ref)
++    assert pruner.expire(ref, time.time() - 10 * DAY) is False
++    assert _git(store, "rev-parse", ref) == before
++    single = make([50], ref="refs/heads/solo")  # a lone old snapshot is also untouched
++    before = _git(store, "rev-parse", single)
++    assert pruner.expire(single, time.time() - 10 * DAY) is False
++    assert _git(store, "rev-parse", single) == before
++
++
++def test_take_path_applies_retention_days(tmp_path, monkeypatch):
++    monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", tmp_path / "checkpoints")
++    proj = tmp_path / "proj"
++    proj.mkdir()
++    (proj / "pyproject.toml").write_text("x\n")
++    f = proj / "a.txt"
++
++    def run(retention_days):
++        m = CheckpointManager(enabled=True, retention_days=retention_days)
++        f.write_text("v1\n")
++        assert m.ensure_checkpoint(str(proj), "first")
++        from tools.checkpoint_manager import _store_path
++        store = _store_path()
++        ref = _git(store, "for-each-ref", "--format=%(refname)").split()[0]
++        old = f"{int(time.time()) - 30 * DAY} +0000"
++        tree = _git(store, "rev-parse", ref + "^{tree}")
++        new = _git(store, "commit-tree", tree, "-m", "first", env={
++            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
++            "GIT_COMMITTER_EMAIL": "t@t", "GIT_AUTHOR_DATE": old, "GIT_COMMITTER_DATE": old})
++        _git(store, "update-ref", ref, new)
++        f.write_text("v2\n")
++        m2 = CheckpointManager(enabled=True, retention_days=retention_days)
++        assert m2.ensure_checkpoint(str(proj), "second")
++        return len(m2.list_checkpoints(str(proj)))
++
++    assert run(retention_days=7) == 1  # 30-day-old snapshot expired on take, newest stays
++
++
++def test_take_path_retention_zero_keeps_old_snapshots(tmp_path, monkeypatch):
++    monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", tmp_path / "checkpoints")
++    proj = tmp_path / "proj"
++    proj.mkdir()
++    (proj / "pyproject.toml").write_text("x\n")
++    f = proj / "a.txt"
++    f.write_text("v1\n")
++    assert CheckpointManager(enabled=True, retention_days=0).ensure_checkpoint(str(proj), "first")
++    from tools.checkpoint_manager import _store_path
++    store = _store_path()
++    ref = _git(store, "for-each-ref", "--format=%(refname)").split()[0]
++    old = f"{int(time.time()) - 30 * DAY} +0000"
++    tree = _git(store, "rev-parse", ref + "^{tree}")
++    new = _git(store, "commit-tree", tree, "-m", "first", env={
++        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
++        "GIT_COMMITTER_EMAIL": "t@t", "GIT_AUTHOR_DATE": old, "GIT_COMMITTER_DATE": old})
++    _git(store, "update-ref", ref, new)
++    f.write_text("v2\n")
++    m = CheckpointManager(enabled=True, retention_days=0)
++    assert m.ensure_checkpoint(str(proj), "second")
++    assert len(m.list_checkpoints(str(proj))) == 2
++
++
++# ── 7: non-ssh backend is unchanged ──────────────────────────────────────────
++
++def test_non_ssh_backend_uses_local_checkpoints_never_remote(monkeypatch, tmp_path):
++    monkeypatch.setattr(cr, "is_remote_backend", lambda: False)
++
++    def forbidden(*a, **k):
++        raise AssertionError("remote call on a non-ssh backend")
++
++    monkeypatch.setattr(cr, "call", forbidden)
++    m = CheckpointManager(enabled=True)
++    local = []
++    monkeypatch.setattr(m, "ensure_checkpoint", lambda wd, reason: local.append((wd, reason)) or True)
++    agent = SimpleNamespace(
++        _checkpoint_mgr=m, quiet_mode=True, tool_progress_callback=None, tool_start_callback=None,
++        _touch_activity=lambda *_: None,
++    )
++    proj = tmp_path / "p"
++    proj.mkdir()
++    _ensure_file_checkpoint(agent, "write_file", {"path": str(proj / "a.txt")}, "local-task")
++    assert local and local[0][1] == "before write_file"
++    local.clear()
++    _begin_tool_execution(
++        agent, _ToolCallRef("terminal", {"command": "rm -rf x", "workdir": str(proj)}, "local-task", "c", []), None)
++    assert local == [(str(proj), "before terminal: rm -rf x")]
++
++
++# ── 8: gateway remote prune ──────────────────────────────────────────────────
++
++@pytest.fixture
++def prune_env(monkeypatch):
++    from gateway import run as gw
++
++    ea, eb = _ssh(host="a"), _ssh(host="b")
++    state = SimpleNamespace(cfg={"enabled": True, "auto_prune": True, "min_interval_hours": 24,
++                                 "max_total_size_mb": 123, "retention_days": 3},
++                            envs=[ea], ea=ea, eb=eb, calls=[])
++    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"checkpoints": state.cfg})
++    monkeypatch.setattr(cr, "remote_envs", lambda: list(state.envs))
++    monkeypatch.setattr(cr, "call", lambda env, op, args, cfg, timeout=60: state.calls.append((env, op, args, cfg, timeout)))
++    monkeypatch.setattr(gw, "_REMOTE_PRUNE_LAST", {})
++    return gw, state
++
++
++def test_remote_prune_calls_once_with_config_then_respects_interval(prune_env):
++    gw, st = prune_env
++    gw._remote_checkpoint_prune()
++    env, op, args, cfg, timeout = st.calls[0]
++    assert (env, op, timeout) == (st.ea, "prune", 180)
++    assert args == {"min_interval_hours": 24, "max_total_size_mb": 123}
++    assert cfg["retention_days"] == 3 and cfg["max_total_size_mb"] == 123
++    gw._remote_checkpoint_prune()  # inside min_interval_hours
++    assert len(st.calls) == 1
++    gw._REMOTE_PRUNE_LAST[cr.target(st.ea)] = time.time() - 24 * 3600 - 5
++    gw._remote_checkpoint_prune()
++    assert len(st.calls) == 2
++
++
++def test_remote_prune_interval_follows_config(prune_env):
++    gw, st = prune_env
++    st.cfg["min_interval_hours"] = 1
++    gw._REMOTE_PRUNE_LAST[cr.target(st.ea)] = time.time() - 2 * 3600
++    gw._remote_checkpoint_prune()
++    assert len(st.calls) == 1
++
++
++def test_remote_prune_two_hosts_both_called_and_interval_is_per_host(prune_env):
++    gw, st = prune_env
++    st.envs = [st.ea]
++    gw._remote_checkpoint_prune()
++    st.envs = [st.ea, st.eb]  # b shows up later: only b is due
++    gw._remote_checkpoint_prune()
++    assert [c[0] for c in st.calls] == [st.ea, st.eb]
++    st.calls.clear()
++    gw._REMOTE_PRUNE_LAST.clear()
++    gw._remote_checkpoint_prune()
++    assert [c[0] for c in st.calls] == [st.ea, st.eb]
++
++
++def test_remote_prune_without_env_does_not_call_or_burn_interval(prune_env):
++    gw, st = prune_env
++    st.envs = []
++    gw._remote_checkpoint_prune()
++    assert st.calls == [] and gw._REMOTE_PRUNE_LAST == {}
++
++
++@pytest.mark.parametrize("key", ["enabled", "auto_prune"])
++def test_remote_prune_disabled_does_not_call(prune_env, key):
++    gw, st = prune_env
++    st.cfg[key] = False
++    gw._remote_checkpoint_prune()
++    assert st.calls == []
+diff --git a/tools/checkpoint_maintenance.py b/tools/checkpoint_maintenance.py
+index 575c1dc1..c2cea2d6 100644
+--- a/tools/checkpoint_maintenance.py
++++ b/tools/checkpoint_maintenance.py
+@@ -346,6 +346,10 @@ def _prune_checkpoints(
+ 
+         pruner = Pruner(_run_git, store, str(base), _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
+         try:
++            if retention_days > 0:
++                for meta in _list_projects(store):
++                    if meta.get("_hash") and pruner.expire(_ref_name(meta["_hash"]), cutoff):
++                        result["deleted_stale"] += 1
+             if result["deleted_orphan"] + result["deleted_stale"] or pruner.gc_pending():
+                 pruner.reclaim()
+             if not pruner.enforce_size(max_total_size_mb * 1024 * 1024):
+diff --git a/tools/checkpoint_manager.py b/tools/checkpoint_manager.py
+index 3f711194..fbc413f2 100644
+--- a/tools/checkpoint_manager.py
++++ b/tools/checkpoint_manager.py
+@@ -911,6 +911,8 @@ class CheckpointManager:
+     max_total_size_mb : int
+         Hard ceiling on total store size.  Oldest checkpoints per project
+         are dropped when the store exceeds this after a commit.
++    retention_days : int
++        A snapshot older than this is dropped (the newest per project stays); 0 = no age limit.
+     max_file_size_mb : int
+         Skip adding any single file larger than this to a checkpoint.
+         (Implemented via pre-stage pathspec excludes + a post-stage size check.)
+@@ -922,12 +924,15 @@ class CheckpointManager:
+         max_snapshots: int = 20,
+         max_total_size_mb: int = 500,
+         max_file_size_mb: int = 10,
++        retention_days: int = 7,
+     ):
+         self.enabled = enabled
++        self.retention_days = max(0, int(retention_days))
+         self.max_snapshots = max(1, int(max_snapshots))
+         self.max_total_size_mb = max(0, int(max_total_size_mb))
+         self.max_file_size_mb = max(0, int(max_file_size_mb))
+         self._checkpointed_dirs: set[str] = set()
++        self._failed_remote_dirs: set[str] = set()
+ 
+     # ------------------------------------------------------------------
+     # Turn lifecycle
+@@ -936,6 +941,7 @@ class CheckpointManager:
+     def new_turn(self) -> None:
+         """Reset per-turn dedup.  Call at the start of each agent iteration."""
+         self._checkpointed_dirs.clear()
++        self._failed_remote_dirs.clear()
+ 
+     def unsupported_backend_reason(self, task_id: str = "default") -> Optional[str]:
+         """Explain why host checkpoints are off limits for a container-backed session.
+@@ -955,6 +961,33 @@ class CheckpointManager:
+     # Public API
+     # ------------------------------------------------------------------
+ 
++    def ensure_remote(self, env, path: str, reason: str, is_dir: bool = False) -> bool:
++        """ssh backend: checkpoint the workdir owning ``path`` on the terminal host, once per turn."""
++        if not self.enabled:
++            return False
++        parent = path if is_dir else os.path.dirname(path)
++        if parent in self._failed_remote_dirs or any(
++                parent == d or parent.startswith(d.rstrip("/") + "/") for d in self._checkpointed_dirs):
++            return False
++        from tools import checkpoint_remote
++        out = checkpoint_remote.call(env, "take", {"path": path, "reason": reason, "is_dir": is_dir}, self._remote_config(), 120)
++        if not out:
++            # exact-match only: a failure under $HOME must not hide every project below it this turn
++            self._failed_remote_dirs.add(parent)
++            return False
++        self._checkpointed_dirs.add(out["workdir"])
++        return bool(out.get("taken"))
++
++    def record_remote(self, env, paths) -> None:
++        """ssh backend: feed the agent-write ledger on the terminal host, one round-trip per turn."""
++        if self.enabled and paths:
++            from tools import checkpoint_remote
++            checkpoint_remote.call(env, "record", {"paths": [str(p) for p in paths]}, self._remote_config(), 30)
++
++    def _remote_config(self) -> dict:
++        return {"max_snapshots": self.max_snapshots, "max_total_size_mb": self.max_total_size_mb,
++                "max_file_size_mb": self.max_file_size_mb, "retention_days": self.retention_days}
++
+     def record_agent_write(self, file_path: str) -> None:
+         """Record the content hash of a file Hermes just successfully wrote.
+ 
+@@ -1081,6 +1114,9 @@ class CheckpointManager:
+ 
+     def list_checkpoints(self, working_dir: str) -> list[dict]:
+         """List available checkpoints for a directory (most recent first)."""
++        from tools import checkpoint_remote
++        if checkpoint_remote.is_remote_backend():
++            return checkpoint_remote.run(self, "list", {"cwd": working_dir}, [])
+         abs_dir = str(_normalize_path(working_dir))
+         store = _store_path()
+ 
+@@ -1129,6 +1165,9 @@ class CheckpointManager:
+         entry carries the extra ``workdir`` key so callers can label which
+         project a checkpoint belongs to.
+         """
++        from tools import checkpoint_remote
++        if checkpoint_remote.is_remote_backend():
++            return checkpoint_remote.run(self, "list_all", {}, [])
+         store = _store_path()
+         if not (store / "HEAD").exists():
+             return []
+@@ -1158,6 +1197,9 @@ class CheckpointManager:
+ 
+     def diff(self, working_dir: str, commit_hash: str) -> dict:
+         """Show diff between a checkpoint and the current working tree."""
++        from tools import checkpoint_remote
++        if checkpoint_remote.is_remote_backend():
++            return checkpoint_remote.run(self, "diff", {"cwd": working_dir, "hash": commit_hash}, checkpoint_remote.NOT_CONNECTED)
+         from tools.checkpoint_pruning import PruneError, store_lock
+ 
+         try:
+@@ -1238,6 +1280,9 @@ class CheckpointManager:
+         the call still *succeeds* with empty output and ``"empty": True`` so
+         callers can show a friendly "no changes" message rather than an error.
+         """
++        from tools import checkpoint_remote
++        if checkpoint_remote.is_remote_backend():
++            return checkpoint_remote.run(self, "session_diff", {"cwd": working_dir}, checkpoint_remote.NOT_CONNECTED)
+         checkpoints = self.list_checkpoints(working_dir)
+         if not checkpoints:
+             return {"success": True, "stat": "", "diff": "", "empty": True}
+@@ -1267,6 +1312,11 @@ class CheckpointManager:
+         them from every checkpoint, and — only when a delete failed —
+         ``failed_deletes`` listing paths that could not be removed.
+         """
++        from tools import checkpoint_remote
++        if checkpoint_remote.is_remote_backend():
++            return checkpoint_remote.run(
++                self, "restore", {"cwd": working_dir, "hash": commit_hash, "file_path": file_path, "safe": safe},
++                checkpoint_remote.NOT_CONNECTED)
+         from tools.checkpoint_pruning import PruneError, store_lock
+ 
+         try:
+@@ -1834,6 +1884,8 @@ class CheckpointManager:
+ 
+         pruner = Pruner(_run_git, store, working_dir, _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
+         try:
++            if self.retention_days:
++                pruner.expire(ref, time.time() - self.retention_days * 86400)
+             pruner.trim(ref, self.max_snapshots)
+             if pruner.drop_one_round(self.max_total_size_mb * 1024 * 1024):
+                 logger.info("Checkpoint store exceeded %d MB — dropped the oldest snapshot per project; "
+diff --git a/tools/checkpoint_pruning.py b/tools/checkpoint_pruning.py
+index c011eb89..32b0d7c6 100644
+--- a/tools/checkpoint_pruning.py
++++ b/tools/checkpoint_pruning.py
+@@ -109,6 +109,20 @@ class Pruner:
+         if len(commits) > keep_count:
+             self._rewrite(ref, commits, commits[-keep_count:], gc=False)
+ 
++    def expire(self, ref: str, cutoff_epoch: float, *, gc: bool = False) -> bool:
++        """Per-snapshot age limit: drop snapshots committed before ``cutoff_epoch``, always keeping
++        the newest. Returns whether the ref moved."""
++        commits = self._commits(ref)
++        stamps = {}
++        for line in self._git(["log", "--format=%H %ct", ref]).splitlines():
++            sha, _, stamp = line.partition(" ")
++            stamps[sha] = int(stamp)
++        keep = [c for c in commits if stamps.get(c, 0) >= cutoff_epoch or c == commits[-1]]
++        if len(keep) == len(commits):
++            return False
++        self._rewrite(ref, commits, keep, gc=gc)
++        return True
++
+     def drop_one_round(self, cap_bytes: int) -> bool:
+         """Over the cap on the take path: drop the oldest snapshot of every project once and
+         defer the gc. One round per checkpoint converges over turns; the full loop measured
+diff --git a/tools/checkpoint_remote.py b/tools/checkpoint_remote.py
+new file mode 100644
+index 00000000..5f810adf
+--- /dev/null
++++ b/tools/checkpoint_remote.py
+@@ -0,0 +1,191 @@
++"""Filesystem checkpoints for the ssh terminal backend.
++
++Work dirs live on the ssh host, so the checkpoint engine runs there: one ``python3 -`` program
++(stdlib only) carrying this package's own checkpoint modules is sent through the already-open
++SSH environment per operation. Nothing is installed on the host and it always runs the pod's
++version. Every failure degrades to ``None``; nothing here raises.
++"""
++
++import json
++import logging
++from pathlib import Path
++from typing import Any, Optional
++
++logger = logging.getLogger(__name__)
++
++MARKER = "\x1eHERMES_CHECKPOINT\x1e"
++NOT_CONNECTED = {
++    "success": False,
++    "error": "The ssh terminal is not connected (or several ssh hosts are live); run any terminal "
++    "command in this session and retry.",
++}
++FAILED = {
++    "success": False,
++    "error": "The checkpoint operation on the ssh host failed or timed out; its result is unknown. "
++    "Check the files (or /rollback diff) before retrying.",
++}
++_MODULES = ("checkpoint_pruning", "checkpoint_manager", "checkpoint_maintenance")
++
++_PRELUDE = r"""
++import os, shutil, sys, types
++from pathlib import Path
++
++def _mod(name, **attrs):
++    m = types.ModuleType(name); m.__dict__.update(attrs); sys.modules[name] = m; return m
++
++def _lock(fd, wait=True):
++    import fcntl
++    try:
++        fcntl.flock(fd, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB)); return True
++    except BlockingIOError:
++        return False
++
++_home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
++_mod("hermes_constants", get_hermes_home=lambda: _home)
++_mod("hermes_cli")
++_mod("hermes_cli._subprocess_compat", selected_git_env=lambda env=None: dict(env if env is not None else os.environ),
++     windows_hide_flags=lambda: 0)
++_mod("hermes_cli.gitlock", clear_stale_tmp_packs=lambda *a, **k: [])
++_mod("hermes_cli.runtime_state", _lock=_lock)
++_mod("utils", env_int=lambda k, d=0: int(os.environ.get(k) or d),
++     rmtree_readonly=lambda p, ignore_errors=False: shutil.rmtree(p, ignore_errors=ignore_errors))
++_mod("tools"); _mod("tools.environments")
++_mod("tools.checkpoint_remote", is_remote_backend=lambda: False)
++sys.modules["tools"].checkpoint_remote = sys.modules["tools.checkpoint_remote"]
++_mod("tools.environments.local", build_subprocess_env=lambda **k: dict(os.environ))
++_mod("tools.file_tools_paths", container_backend_for_task=lambda task_id="default": None)
++
++def _load(name, source):
++    m = types.ModuleType("tools." + name); m.__file__ = name + ".py"; sys.modules[m.__name__] = m
++    exec(compile(source, m.__file__, "exec"), m.__dict__)
++    return m
++"""
++
++_DISPATCH = r"""
++import json
++def _run(req):
++    op, a, cfg = req["op"], req["args"], req["config"]
++    cm, cmaint = sys.modules["tools.checkpoint_manager"], sys.modules["tools.checkpoint_maintenance"]
++    mgr = cm.CheckpointManager(enabled=True, **cfg)
++    if op == "take":
++        workdir = a["path"] if a["is_dir"] else mgr.get_working_dir_for_path(a["path"])
++        return {"workdir": workdir, "taken": bool(mgr.ensure_checkpoint(workdir, a["reason"]))}
++    if op == "record":
++        for p in a["paths"]:
++            mgr.record_agent_write(p)
++        return {}
++    if op == "list": return mgr.list_checkpoints(a["cwd"])
++    if op == "list_all": return mgr.list_all_checkpoints()
++    if op == "diff": return mgr.diff(a["cwd"], a["hash"])
++    if op == "session_diff": return mgr.session_diff(a["cwd"])
++    if op == "restore": return mgr.restore(a["cwd"], a["hash"], a.get("file_path"), a.get("safe", False))
++    if op == "prune":
++        return cmaint.maybe_auto_prune_checkpoints(
++            retention_days=cfg["retention_days"], min_interval_hours=a["min_interval_hours"],
++            delete_orphans=False, max_total_size_mb=a["max_total_size_mb"])
++    raise ValueError("unknown op " + op)
++
++try:
++    _out = _run(_REQUEST)
++except Exception as _exc:
++    _out = {"success": False, "error": "%s: %s" % (type(_exc).__name__, _exc)}
++print()
++print(__MARKER__ + json.dumps(_out, default=str))
++"""
++
++
++def is_remote_backend() -> bool:
++    """True when the configured terminal backend is ssh."""
++    try:
++        from tools.terminal_tool import _get_env_config
++
++        return _get_env_config().get("env_type") == "ssh"
++    except Exception as exc:
++        logger.debug("checkpoint backend probe failed: %s", exc)
++        return False
++
++
++def remote_envs() -> list:
++    """One live SSH environment per distinct ``user@host:port``. Never creates one."""
++    try:
++        if not is_remote_backend():
++            return []
++        from tools.environments.ssh import SSHEnvironment
++        from tools.terminal_tool import _active_environments, _env_lock
++
++        with _env_lock:
++            live = [e for e in _active_environments.values() if isinstance(e, SSHEnvironment)]
++        return list({target(e): e for e in live}.values())
++    except Exception as exc:
++        logger.debug("no live ssh environment: %s", exc)
++        return []
++
++
++def target(env) -> str:
++    return f"{getattr(env, 'user', '')}@{getattr(env, 'host', '')}:{getattr(env, 'port', '')}"
++
++
++def remote_env(task_id: Optional[str] = None):
++    """The task's live SSH environment; without a task, the only live host. None when there is
++    none or when several hosts are live (a /rollback must never land on another profile's host)."""
++    try:
++        if task_id and is_remote_backend():
++            from tools.environments.ssh import SSHEnvironment
++            from tools.terminal_tool_lifecycle import get_active_env
++
++            env = get_active_env(task_id)
++            if isinstance(env, SSHEnvironment):
++                return env
++    except Exception as exc:
++        logger.debug("no live ssh environment for %s: %s", task_id, exc)
++    envs = remote_envs()
++    return envs[0] if len(envs) == 1 else None
++
++
++def _program(op: str, args: dict, config: dict) -> str:
++    pkg = Path(__file__).parent
++    sources = "".join(
++        f"_load({name!r}, {(pkg / (name + '.py')).read_text(encoding='utf-8')!r})\n"
++        for name in _MODULES
++    )
++    request = repr(json.dumps({"op": op, "args": args, "config": config}))
++    return f"{_PRELUDE}\n{sources}\n_REQUEST = json.loads({request})\n" + (
++        _DISPATCH.replace("__MARKER__", repr(MARKER))
++    )
++
++
++def call(env, op: str, args: dict, config: dict, timeout: int = 60) -> Optional[Any]:
++    """Run one checkpoint operation on the ssh host. None on any failure."""
++    try:
++        res = env.execute(
++            "python3 -",
++            stdin_data="import json\n" + _program(op, args, config),
++            timeout=timeout,
++        )
++        if res.get("returncode") != 0:
++            logger.debug(
++                "remote checkpoint %s rc=%s: %s",
++                op,
++                res.get("returncode"),
++                str(res.get("output"))[-300:],
++            )
++            return None
++        lines = [
++            ln for ln in str(res.get("output", "")).split("\n") if ln.startswith(MARKER)
++        ]
++        return json.loads(lines[-1][len(MARKER) :]) if lines else None
++    except Exception as exc:
++        logger.debug("remote checkpoint %s failed: %s", op, exc)
++        return None
++
++
++def run(mgr, op: str, args: dict, fallback):
++    """Result of ``op`` through the live ssh env. No env -> a copy of ``fallback``; a call that
++    failed after reaching the host -> FAILED (a restore may have been partly applied)."""
++    env = remote_env()
++    if env is None:
++        return dict(fallback) if isinstance(fallback, dict) else list(fallback)
++    out = call(env, op, args, mgr._remote_config(), 120)
++    if out is not None:
++        return out
++    return dict(FAILED) if isinstance(fallback, dict) else []
