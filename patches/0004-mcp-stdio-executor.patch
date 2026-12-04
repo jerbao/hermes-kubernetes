@@ -1,8 +1,18 @@
 diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
-index 59a9cc85..1522f851 100644
+index 59a9cc85..ef091baa 100644
 --- a/hermes_cli/config_defaults.py
 +++ b/hermes_cli/config_defaults.py
-@@ -524,6 +524,9 @@ DEFAULT_CONFIG = {
+@@ -59,6 +59,9 @@ DEFAULT_CONFIG = {
+     # a remote (ssh) workspace keeps the profile home dir either way.
+     "attachments": {
+         "storage": "hermes-home",
++        # Gateway housekeeping deletes an attachment unused (file mtime, newest message that
++        # references it) for this many days. 0 disables.
++        "retention_days": 30,
+     },
+     "agent": {
+         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
+@@ -524,6 +527,9 @@ DEFAULT_CONFIG = {
      # still only wait their real handshake time.
      "mcp_single_query_discovery_timeout": 15.0,
      "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
@@ -12,7 +22,7 @@ index 59a9cc85..1522f851 100644
          # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
          # reload rebuilds the tool surface and INVALIDATES the provider prompt cache (next message
          # re-sends the full prefix) — costly on long-context models. When false the watcher still
-@@ -2002,6 +2005,9 @@ DEFAULT_CONFIG = {
+@@ -2002,6 +2008,9 @@ DEFAULT_CONFIG = {
                  "show_tip", "desktop_project", "close_terminal",
                  "set_theme", "read_terminal", "read_window_below", "focus_pane",
              ],

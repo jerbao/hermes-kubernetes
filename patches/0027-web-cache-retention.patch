@@ -1,8 +1,8 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index 2de09616..727a0d65 100644
+index 2de09616..4f207d06 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -4313,6 +4313,13 @@ def _housekeeping_paste_sweep() -> None:
+@@ -4313,6 +4313,27 @@ def _housekeeping_paste_sweep() -> None:
          logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
  
  
@@ -13,23 +13,269 @@ index 2de09616..727a0d65 100644
 +        logger.info("Web full-text cleanup: removed %d stale file(s)", removed)
 +
 +
++def _housekeeping_attachment_cleanup() -> None:
++    from gateway.run_attachment_cleanup import DEFAULT_RETENTION_DAYS, cleanup_attachments
++    from hermes_cli.config import load_config_readonly
++    from hermes_constants import get_hermes_home
++    days = ((load_config_readonly().get("attachments") or {}).get("retention_days", DEFAULT_RETENTION_DAYS))
++    try:
++        removed = cleanup_attachments(get_hermes_home(), float(days))
++    except (TypeError, ValueError):
++        logger.warning("Attachment cleanup skipped: attachments.retention_days must be a number, got %r", days)
++        return
++    if removed:
++        logger.info("Attachment cleanup: removed %d unused attachment(s)", removed)
++
++
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4475,6 +4482,8 @@ def _start_gateway_housekeeping(
+@@ -4475,6 +4496,10 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),
 +        # Each profile keeps its own cache/web, so the full-text TTL runs under every served profile.
 +        (60, "Web full-text cleanup", profile_scoped_chore(runner, _housekeeping_web_full_text)),
++        # Attachments live in each profile's home, so the unused-file TTL also runs per served profile.
++        (60, "Attachment cleanup", profile_scoped_chore(runner, _housekeeping_attachment_cleanup)),
          (60, "Paste sweep", _housekeeping_paste_sweep)]
      # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
      chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
+diff --git a/gateway/run_attachment_cleanup.py b/gateway/run_attachment_cleanup.py
+new file mode 100644
+index 00000000..7c986761
+--- /dev/null
++++ b/gateway/run_attachment_cleanup.py
+@@ -0,0 +1,81 @@
++"""Delete chat attachments that no message has used for ``attachments.retention_days``.
++
++"Used" = the newest of the file's mtime and the latest message that references it: a user message
++mentioning ``attachments/<name>`` or an assistant tool call doing so. Only rows past a stored
++high-water mark (message id) are scanned each run; the first run scans the whole table once.
++"""
++
++from __future__ import annotations
++
++import json
++import logging
++import os
++import re
++import sqlite3
++import time
++from contextlib import closing, suppress
++from pathlib import Path
++
++logger = logging.getLogger(__name__)
++
++DEFAULT_RETENTION_DAYS = 30
++_NAME = re.compile(r"attachments/([^`'\"\n\\]+?)(?=[`'\"\n\\]|$)")
++_USAGE_FILE = "cache/attachment-usage.json"  # outside attachments/, which file sync copies
++
++
++def _scan_messages(db_path: Path, since: int, names: set[str], used: dict[str, float]) -> int:
++    """Fold messages with ``id > since`` into *used*; returns the new high-water mark. The mark is
++    the AUTOINCREMENT id, not the unindexed timestamp, so each run seeks instead of scanning."""
++    mark = since
++    uri = f"file:{db_path}?mode=ro"
++    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
++        for row_id, role, content, tool_calls, timestamp in db.execute(
++                "SELECT id, role, content, tool_calls, timestamp FROM messages WHERE id > ? "
++                "AND role IN ('user', 'assistant') ORDER BY id", (since,)):
++            mark = row_id
++            text = content if role == "user" else tool_calls
++            if not isinstance(text, str) or "attachments/" not in text:
++                continue
++            for name in _NAME.findall(text):
++                if name in names and timestamp > used.get(name, 0.0):
++                    used[name] = timestamp
++    return mark
++
++
++def cleanup_attachments(home: Path, retention_days: float = DEFAULT_RETENTION_DAYS, now: float | None = None) -> int:
++    """Remove unused attachments of the profile at *home*; returns how many files were removed."""
++    if not retention_days or retention_days <= 0:
++        return 0
++    root = home / "attachments"
++    now = time.time() if now is None else now
++    cutoff = now - retention_days * 86400
++    try:
++        entries = [e for e in os.scandir(root) if e.is_file(follow_symlinks=False)]
++    except OSError:
++        return 0
++    names = {e.name for e in entries}
++    usage_path = home / _USAGE_FILE
++    since, used = 0, {}
++    with suppress(OSError, ValueError, TypeError, AttributeError):
++        saved = json.loads(usage_path.read_text(encoding="utf-8"))
++        since, used = int(saved["scanned"]), {k: float(v) for k, v in saved["used"].items()}
++    db_path = home / "state.db"
++    if db_path.exists():
++        try:
++            since = _scan_messages(db_path, since, names, used)
++        except sqlite3.Error as exc:
++            # Unknown usage must never delete: keep everything until the DB is readable.
++            logger.warning("Attachment cleanup skipped for %s: %s", home, exc)
++            return 0
++    removed = 0
++    for entry in entries:
++        with suppress(OSError):
++            if max(entry.stat(follow_symlinks=False).st_mtime, used.get(entry.name, 0.0)) < cutoff:
++                os.unlink(entry.path)
++                removed += 1
++                used.pop(entry.name, None)
++    used = {k: v for k, v in used.items() if k in names}
++    with suppress(OSError):
++        usage_path.parent.mkdir(parents=True, exist_ok=True)
++        usage_path.write_text(json.dumps({"scanned": since, "used": used}), encoding="utf-8")
++    return removed
+diff --git a/tests/gateway/test_attachment_cleanup.py b/tests/gateway/test_attachment_cleanup.py
+new file mode 100644
+index 00000000..46c723ee
+--- /dev/null
++++ b/tests/gateway/test_attachment_cleanup.py
+@@ -0,0 +1,137 @@
++import json
++import os
++import sqlite3
++import time
++
++import pytest
++
++from gateway.run_attachment_cleanup import cleanup_attachments
++
++DAY = 86400
++
++
++@pytest.fixture
++def home(tmp_path):
++    (tmp_path / "attachments").mkdir()
++    db = sqlite3.connect(tmp_path / "state.db")
++    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, content TEXT,"
++               " tool_calls TEXT, timestamp REAL NOT NULL)")
++    db.commit()
++    db.close()
++    return tmp_path
++
++
++def attach(home, name, age_days):
++    path = home / "attachments" / name
++    path.write_text("x")
++    old = time.time() - age_days * DAY
++    os.utime(path, (old, old))
++    return path
++
++
++def message(home, role, age_days, content=None, tool_calls=None):
++    db = sqlite3.connect(home / "state.db")
++    db.execute("INSERT INTO messages (role, content, tool_calls, timestamp) VALUES (?, ?, ?, ?)",
++               (role, content, tool_calls, time.time() - age_days * DAY))
++    db.commit()
++    db.close()
++
++
++def test_old_unused_file_is_deleted_and_young_file_is_kept(home):
++    old, young = attach(home, "old.zip", 60), attach(home, "young.zip", 5)
++    assert cleanup_attachments(home, 30) == 1
++    assert not old.exists() and young.exists()
++
++
++def test_recent_user_message_reference_keeps_file(home):
++    kept = attach(home, "report.pdf", 60)
++    message(home, "user", 3, content="see @file:`attachments/report.pdf` please")
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_recent_assistant_tool_call_reference_keeps_file(home):
++    kept = attach(home, "data.csv", 60)
++    message(home, "assistant", 2, tool_calls=json.dumps([{"function": {"arguments": '{"path": "attachments/data.csv"}'}}]))
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_old_reference_does_not_keep_file(home):
++    gone = attach(home, "a.zip", 90)
++    message(home, "user", 45, content="attachments/a.zip")
++    assert cleanup_attachments(home, 30) == 1 and not gone.exists()
++
++
++def test_assistant_text_and_tool_role_references_are_not_usage(home):
++    gone = attach(home, "a.zip", 90)
++    message(home, "assistant", 1, content="attachments/a.zip")
++    message(home, "tool", 1, content="attachments/a.zip")
++    assert cleanup_attachments(home, 30) == 1 and not gone.exists()
++
++
++def test_symlink_and_subdirectory_are_untouched(home, tmp_path):
++    target = tmp_path / "outside.txt"
++    target.write_text("keep")
++    os.utime(target, (0, 0))
++    link = home / "attachments" / "link.txt"
++    link.symlink_to(target)
++    sub = home / "attachments" / "sub"
++    sub.mkdir()
++    (sub / "nested.txt").write_text("x")
++    os.utime(sub / "nested.txt", (0, 0))
++    assert cleanup_attachments(home, 30) == 0
++    assert link.is_symlink() and target.exists() and (sub / "nested.txt").exists()
++
++
++@pytest.mark.parametrize("days", [0, -1, None])
++def test_retention_zero_disables(home, days):
++    kept = attach(home, "old.zip", 400)
++    assert cleanup_attachments(home, days) == 0 and kept.exists()
++
++
++def test_only_new_rows_are_scanned_after_the_first_run(home, monkeypatch):
++    attach(home, "a.zip", 60)
++    message(home, "user", 1, content="attachments/a.zip")
++    cleanup_attachments(home, 30)
++    seen = []
++    real = sqlite3.connect
++
++    class Spy:
++        def __init__(self, db):
++            self.db = db
++
++        def execute(self, sql, params=()):
++            seen.append(params)
++            return self.db.execute(sql, params)
++
++        def close(self):
++            self.db.close()
++
++    attach(home, "b.zip", 60)
++    message(home, "user", 0, content="attachments/b.zip")
++    monkeypatch.setattr("gateway.run_attachment_cleanup.sqlite3.connect", lambda *a, **k: Spy(real(*a, **k)))
++    assert cleanup_attachments(home, 30) == 0
++    assert seen == [(1,)]  # resumed after row 1, not from the start
++    assert (home / "attachments" / "b.zip").exists()
++
++
++def test_recorded_use_survives_when_the_message_row_is_gone(home):
++    kept = attach(home, "a.zip", 60)
++    message(home, "user", 1, content="attachments/a.zip")
++    cleanup_attachments(home, 30)
++    db = sqlite3.connect(home / "state.db")
++    db.execute("DELETE FROM messages")
++    db.commit()
++    db.close()
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_unreadable_state_db_deletes_nothing(home):
++    kept = attach(home, "old.zip", 400)
++    (home / "state.db").write_bytes(b"not a database" * 100)
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_usage_file_is_kept_outside_the_synced_attachments_dir(home):
++    attach(home, "a.zip", 1)
++    cleanup_attachments(home, 30)
++    assert not list((home / "attachments").glob(".*")) and (home / "cache" / "attachment-usage.json").exists()
 diff --git a/tests/gateway/test_cron_delivery_housekeeping.py b/tests/gateway/test_cron_delivery_housekeeping.py
-index ae45f894..5c65c54a 100644
+index ae45f894..592b56eb 100644
 --- a/tests/gateway/test_cron_delivery_housekeeping.py
 +++ b/tests/gateway/test_cron_delivery_housekeeping.py
-@@ -296,3 +296,88 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
+@@ -296,3 +296,140 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
      # Hosts whose SQLite runs the queue in WAL mode write to the -wal file first.
      (tmp_path / "deliveries.db-wal").write_bytes(b"frame")
      assert watch.changed() is True
@@ -50,14 +296,14 @@ index ae45f894..5c65c54a 100644
 +        return self.is_set()
 +
 +
-+def _run_ticks(monkeypatch, runner=None, ticks=60):
++def _run_ticks(monkeypatch, runner=None, ticks=60, chore=WEB_CHORE):
 +    """Run the housekeeping loop for *ticks* ticks, executing ONLY the web chore; returns the
 +    ticks on which it came due."""
 +    due = []
 +    stop = _TicksStopEvent(ticks)
 +
 +    def only_web_chore(label, fn, *args, **kwargs):
-+        if label == WEB_CHORE:
++        if label == chore:
 +            due.append(stop.waits + 1)
 +            fn(*args, **kwargs)
 +
@@ -117,6 +363,58 @@ index ae45f894..5c65c54a 100644
 +    monkeypatch.setattr(gateway_run, "_profile_runtime_scope", fake_scope)
 +    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True))
 +    assert _run_ticks(monkeypatch, runner=runner) == [60]
++    assert seen == [homes["alpha"], homes["beta"]]
++
++
++def test_housekeeping_attachment_cleanup_uses_profile_home_and_configured_days(tmp_path, monkeypatch, caplog):
++    import logging
++    from gateway import run_attachment_cleanup
++    from hermes_cli import config as config_module
++
++    calls = []
++    monkeypatch.setattr(run_attachment_cleanup, "cleanup_attachments", lambda home, days: calls.append((home, days)) or 2)
++    monkeypatch.setattr(config_module, "load_config_readonly", lambda: {"attachments": {"retention_days": 7}})
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    with caplog.at_level(logging.INFO, logger="gateway.run"):
++        gateway_run._housekeeping_attachment_cleanup()
++    assert calls == [(tmp_path, 7.0)]
++    assert "Attachment cleanup: removed 2 unused attachment(s)" in caplog.text
++
++
++def test_housekeeping_attachment_cleanup_defaults_to_30_days_and_ignores_bad_value(tmp_path, monkeypatch):
++    from gateway import run_attachment_cleanup
++    from hermes_cli import config as config_module
++
++    calls = []
++    monkeypatch.setattr(run_attachment_cleanup, "cleanup_attachments", lambda home, days: calls.append(days) or 0)
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
++    monkeypatch.setattr(config_module, "load_config_readonly", lambda: {})
++    gateway_run._housekeeping_attachment_cleanup()
++    monkeypatch.setattr(config_module, "load_config_readonly", lambda: {"attachments": {"retention_days": "soon"}})
++    gateway_run._housekeeping_attachment_cleanup()
++    assert calls == [30.0]
++
++
++def test_attachment_chore_runs_once_per_served_profile_every_60_ticks(tmp_path, monkeypatch):
++    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
++
++    homes = {"alpha": tmp_path / "alpha", "beta": tmp_path / "beta"}
++    seen = []
++    monkeypatch.setattr(gateway_run, "_housekeeping_attachment_cleanup", lambda: seen.append(get_hermes_home()))
++    monkeypatch.setattr(gateway_run, "_multiplex_profile_homes", lambda _config: list(homes.items()))
++
++    @contextmanager
++    def fake_scope(home):
++        token = set_hermes_home_override(str(home))
++        try:
++            yield
++        finally:
++            reset_hermes_home_override(token)
++
++    monkeypatch.setattr(gateway_run, "_profile_runtime_scope", fake_scope)
++    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True))
++    assert _run_ticks(monkeypatch, runner=runner, ticks=59, chore="Attachment cleanup") == []
++    assert _run_ticks(monkeypatch, runner=runner, chore="Attachment cleanup") == [60]
 +    assert seen == [homes["alpha"], homes["beta"]]
 diff --git a/tests/tools/test_web_result_cache.py b/tests/tools/test_web_result_cache.py
 index 255d7cd9..28f6e928 100644

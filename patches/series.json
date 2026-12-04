@@ -371,7 +371,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "description": "Delete web_extract cache bodies evicted from the index and expire full-text copies after 30 days",
+      "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "files": [
         "tools/web_result_cache.py",
         "tools/web_tools_truncate.py",
@@ -379,13 +379,16 @@
         "gateway/run_housekeeping_disk.py",
         "tests/tools/test_web_result_cache.py",
         "tests/tools/test_web_tools_truncate.py",
-        "tests/gateway/test_cron_delivery_housekeeping.py"
+        "tests/gateway/test_cron_delivery_housekeeping.py",
+        "gateway/run_attachment_cleanup.py",
+        "tests/gateway/test_attachment_cleanup.py"
       ],
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
         "tests/tools/test_web_tools_truncate.py",
         "tests/tools/test_tool_result_storage.py",
-        "tests/gateway/test_cron_delivery_housekeeping.py"
+        "tests/gateway/test_cron_delivery_housekeeping.py",
+        "tests/gateway/test_attachment_cleanup.py"
       ]
     },
     {
