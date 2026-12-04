@@ -774,7 +774,7 @@ index ae45f894..8945f604 100644
 +    assert _run_ticks(monkeypatch, runner=runner, ticks=3, chore="Attachment cleanup") == [1, 2, 3]
 +    assert seen == [homes[n] for _ in range(3) for n in ("alpha", "beta")]
 diff --git a/tests/tools/test_web_result_cache.py b/tests/tools/test_web_result_cache.py
-index 255d7cd9..9a25bc51 100644
+index 255d7cd9..1146247d 100644
 --- a/tests/tools/test_web_result_cache.py
 +++ b/tests/tools/test_web_result_cache.py
 @@ -8,6 +8,7 @@ extract index integrity (tamper = miss, oversized = not indexed).
@@ -785,7 +785,7 @@ index 255d7cd9..9a25bc51 100644
  import threading
  import time
  
-@@ -336,3 +337,150 @@ def test_ttl_clamping(monkeypatch):
+@@ -336,3 +337,201 @@ def test_ttl_clamping(monkeypatch):
      assert wrc.ttl_seconds() == 1440 * 60.0   # ceiling 24h
      monkeypatch.setattr(wrc, "_web_config", lambda: {"cache_ttl_minutes": "bogus"})
      assert wrc.ttl_seconds() == 20 * 60.0     # default on garbage
@@ -936,6 +936,57 @@ index 255d7cd9..9a25bc51 100644
 +    (_isolated_cache / "extract-index.json").write_text("[]")
 +    assert wrc.cleanup_orphan_cache_bodies() == 0
 +    assert body.exists()
++
++
++# ── unreadable index: writers must not replace it ────────────────────────
++
++_UNREADABLE = [b"{not json", b"", b"[]"]
++
++
++def _unreadable_index(cache_dir, raw):
++    path = cache_dir / "extract-index.json"
++    path.write_bytes(raw)
++    return path
++
++
++def test_load_index_missing_is_empty_dict(_isolated_cache):
++    assert wrc._load_index() == {}
++
++
++@pytest.mark.parametrize("raw", _UNREADABLE)
++def test_load_index_unreadable_is_none(_isolated_cache, raw):
++    _unreadable_index(_isolated_cache, raw)
++    assert wrc._load_index() is None
++
++
++@pytest.mark.parametrize("raw", _UNREADABLE)
++def test_extract_cache_put_unreadable_index_returns_false_and_keeps_bytes(_isolated_cache, raw, caplog):
++    path = _unreadable_index(_isolated_cache, raw)
++    caplog.set_level("DEBUG", logger=wrc.logger.name)
++    assert extract_cache_put("https://example.com/a", "body text") is False
++    assert "Failed to cache" not in caplog.text  # a clean refusal, not a TypeError swallowed by the blanket except
++    assert path.read_bytes() == raw
++    assert len(list(_isolated_cache.glob("*.cache.md"))) == 1  # body already written stays on disk
++
++
++@pytest.mark.parametrize("raw", _UNREADABLE)
++def test_extract_cache_record_final_url_unreadable_index_writes_nothing(_isolated_cache, raw):
++    path = _unreadable_index(_isolated_cache, raw)
++    wrc.extract_cache_record_final_url("https://example.com/a", "https://example.com/b", "body text")
++    assert path.read_bytes() == raw
++
++
++@pytest.mark.parametrize("raw", _UNREADABLE)
++def test_extract_cache_get_unreadable_index_is_miss(_isolated_cache, raw):
++    _unreadable_index(_isolated_cache, raw)
++    assert extract_cache_get("https://example.com/a") is None
++
++
++def test_extract_cache_put_then_record_final_url_roundtrip(_isolated_cache):
++    assert extract_cache_put("https://example.com/a", "body text") is True
++    wrc.extract_cache_record_final_url("https://example.com/a", "https://example.com/b", "body text")
++    entry = next(iter(json.loads((_isolated_cache / "extract-index.json").read_text()).values()))
++    assert entry["final_url"] == "https://example.com/b"
 diff --git a/tests/tools/test_web_tools_truncate.py b/tests/tools/test_web_tools_truncate.py
 index fd4cf5c0..0ceab253 100644
 --- a/tests/tools/test_web_tools_truncate.py
@@ -998,10 +1049,37 @@ index fd4cf5c0..0ceab253 100644
 +    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=24) == 1
 +    assert not old.exists() and fresh.exists()
 diff --git a/tools/web_result_cache.py b/tools/web_result_cache.py
-index a16bd2a9..834b0e2d 100644
+index a16bd2a9..2f16319a 100644
 --- a/tools/web_result_cache.py
 +++ b/tools/web_result_cache.py
-@@ -180,16 +180,63 @@ def _save_index(index: dict) -> None:
+@@ -167,12 +167,22 @@ def _cache_dir() -> Optional[Path]:
+         return None
+ 
+ 
+-def _load_index() -> dict:
++def _load_index() -> Optional[dict]:
++    """The index, ``{}`` when it does not exist yet, or None when it exists but cannot be read:
++    writers must not replace an unreadable index with one entry, which orphans every body it named."""
++    if (d := _cache_dir()) is None:
++        return {}
+     try:
+-        data = json.loads((_cache_dir() / _INDEX_FILENAME).read_text(encoding="utf-8-sig"))
+-        return data if isinstance(data, dict) else {}
+-    except Exception:
++        data = json.loads((d / _INDEX_FILENAME).read_text(encoding="utf-8-sig"))
++    except FileNotFoundError:
+         return {}
++    except (OSError, ValueError) as exc:
++        logger.warning("web extract cache index unreadable, caching paused until it is fixed: %s", exc)
++        return None
++    if not isinstance(data, dict):
++        logger.warning("web extract cache index is not an object, caching paused until it is fixed")
++        return None
++    return data
+ 
+ 
+ def _save_index(index: dict) -> None:
+@@ -180,16 +190,59 @@ def _save_index(index: dict) -> None:
          return
      path = d / _INDEX_FILENAME
      try:
@@ -1045,13 +1123,9 @@ index a16bd2a9..834b0e2d 100644
 +    cutoff = time.time() - min_age_hours * 3600
 +    removed = 0
 +    with _index_lock:
-+        path = d / _INDEX_FILENAME
-+        try:
-+            index = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-+        except (OSError, ValueError):
++        index = _load_index()
++        if index is None:
 +            return 0                # unreadable index: never treat every body as an orphan
-+        if not isinstance(index, dict):
-+            return 0
 +        named = {Path(str(entry.get("file", ""))).name for entry in index.values() if isinstance(entry, dict)}
 +        for body in d.glob("*.cache.md"):
 +            with suppress(OSError):
@@ -1065,6 +1139,33 @@ index a16bd2a9..834b0e2d 100644
  def _url_digest(url: str, format: Optional[str], provider: str = "") -> str:
      # format AND provider are part of the key: html != markdown, and one backend's rendering is not another's.
      raw = f"{url}\n{format or 'markdown'}\n{provider or ''}"
+@@ -263,7 +316,7 @@ def extract_cache_get(url: str, format: Optional[str] = None, provider: str = ""
+     if not _cacheable(url):
+         return None
+     with _index_lock:
+-        entry = _load_index().get(_url_digest(url, format, provider))
++        entry = (_load_index() or {}).get(_url_digest(url, format, provider))
+     if not entry or (time.time() - float(entry.get("fetched_at", 0))) >= ttl_seconds():
+         return None
+     try:
+@@ -299,7 +352,7 @@ def extract_cache_record_final_url(
+     write was skipped), the entry is left alone rather than pairing that body with this final URL."""
+     with _index_lock:
+         index = _load_index()
+-        entry = index.get(_url_digest(url, format, provider))
++        entry = index.get(_url_digest(url, format, provider)) if index is not None else None
+         if entry is None or entry.get("content_sha256") != _content_sha(content):
+             return
+         entry["final_url"] = final_url
+@@ -323,6 +376,8 @@ def extract_cache_put(
+         write_text_exclusive(file_path, content, private=False, overwrite=True)
+         with _index_lock:
+             index = _load_index()
++            if index is None:
++                return False
+             index[_url_digest(url, format, provider)] = {
+                 "url": url, "file": str(file_path), "title": title or "", "fetched_at": time.time(),
+                 "content_sha256": _content_sha(content),
 diff --git a/tools/web_tools_truncate.py b/tools/web_tools_truncate.py
 index d6a965c3..9363f02c 100644
 --- a/tools/web_tools_truncate.py
