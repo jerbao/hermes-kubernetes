@@ -882,6 +882,141 @@ index 00000000..0ebd0566
 +    st.cfg[key] = False
 +    gw._remote_checkpoint_prune()
 +    assert st.calls == []
+diff --git a/tests/tools/test_checkpoint_strict_restore.py b/tests/tools/test_checkpoint_strict_restore.py
+new file mode 100644
+index 00000000..c5203c07
+--- /dev/null
++++ b/tests/tools/test_checkpoint_strict_restore.py
+@@ -0,0 +1,129 @@
++"""restore(safe=True, strict=True): with an empty agent-write ledger nothing is restored."""
++
++from pathlib import Path
++
++import pytest
++
++from tests.tools.test_checkpoint_remote import CFG, LocalPythonEnv, c
++from tools import checkpoint_remote as cr
++from tools.checkpoint_manager import CheckpointManager
++
++NOTHING = "nothing to restore (no record"
++
++
++@pytest.fixture
++def work(tmp_path, monkeypatch):
++    home = tmp_path / "home"
++    home.mkdir()
++    monkeypatch.setenv("HOME", str(home))
++    monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
++    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
++    monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", tmp_path / "checkpoints")
++    d = tmp_path / "proj"
++    d.mkdir()
++    (d / ".git").mkdir()  # project-root marker
++    (d / "a.txt").write_text("orig\n")
++    (d / "b.txt").write_text("orig\n")
++    return d
++
++
++@pytest.fixture
++def mgr(work):
++    m = CheckpointManager(enabled=True, max_snapshots=50)
++    assert m.ensure_checkpoint(str(work), "base")
++    m.new_turn()
++    return m
++
++
++def _base(mgr, work):
++    return mgr.list_checkpoints(str(work))[0]["hash"]
++
++
++def test_strict_with_empty_ledger_touches_nothing(mgr, work):
++    (work / "a.txt").write_text("user edit\n")
++    r = mgr.restore(str(work), _base(mgr, work), safe=True, strict=True)
++    assert r["success"] is True and r["restored_files"] == []
++    assert r["reason"].startswith(NOTHING)
++    assert (work / "a.txt").read_text() == "user edit\n"
++
++
++def test_non_strict_with_empty_ledger_still_does_full_restore(mgr, work):
++    (work / "a.txt").write_text("user edit\n")
++    r = mgr.restore(str(work), _base(mgr, work), safe=True)
++    assert r["success"] is True
++    assert (work / "a.txt").read_text() == "orig\n"
++
++
++def test_strict_with_ledger_restores_agent_file_and_lists_user_edit(mgr, work):
++    base = _base(mgr, work)
++    (work / "a.txt").write_text("agent edit\n")
++    mgr.record_agent_write(str(work / "a.txt"))
++    (work / "b.txt").write_text("user edit\n")
++    r = mgr.restore(str(work), base, safe=True, strict=True)
++    assert r["success"] is True
++    assert r["restored_files"] == ["a.txt"]
++    assert r["skipped_user_edits"] == ["b.txt"]
++    assert (work / "a.txt").read_text() == "orig\n"
++    assert (work / "b.txt").read_text() == "user edit\n"
++
++
++# ── remote: op "restore" forwards strict ─────────────────────────────────────
++
++def _dispatch_restore(monkeypatch, args):
++    """Run the remote dispatch source in-process with CheckpointManager.restore spied."""
++    import sys
++
++    import tools.checkpoint_maintenance  # dispatch reads it from sys.modules
++
++    seen = {}
++
++    def spy(self, *a):
++        seen["args"] = a
++        return {"success": True}
++
++    monkeypatch.setattr(CheckpointManager, "restore", spy)
++    ns = {"sys": sys, "_REQUEST": {"op": "restore", "args": args, "config": CFG}}
++    exec(compile(cr._DISPATCH.replace("__MARKER__", repr(cr.MARKER)), "dispatch", "exec"), ns)
++    return seen["args"]
++
++
++@pytest.mark.parametrize("strict", [True, False])
++def test_remote_op_restore_forwards_strict_to_manager(monkeypatch, strict):
++    got = _dispatch_restore(monkeypatch, {"cwd": "/w", "hash": "abc", "file_path": None, "safe": True, "strict": strict})
++    assert got == ("/w", "abc", None, True, strict)
++
++
++def test_remote_op_restore_without_strict_defaults_false(monkeypatch):
++    got = _dispatch_restore(monkeypatch, {"cwd": "/w", "hash": "abc", "file_path": None, "safe": True})
++    assert got == ("/w", "abc", None, True, False)
++
++
++def test_remote_restore_strict_end_to_end_empty_ledger(tmp_path):
++    home = tmp_path / "home"
++    home.mkdir()
++    env = LocalPythonEnv(home)
++    d = tmp_path / "rproj"
++    d.mkdir()
++    (d / ".git").mkdir()
++    f = d / "a.txt"
++    f.write_text("orig\n")
++    c(env, "take", {"path": str(d), "reason": "r", "is_dir": True})
++    f.write_text("user edit\n")
++    h = c(env, "list", {"cwd": str(d)})[0]["hash"]
++
++    r = c(env, "restore", {"cwd": str(d), "hash": h, "file_path": None, "safe": True, "strict": True})
++    assert r["success"] is True and r["restored_files"] == [] and r["reason"].startswith(NOTHING), r
++    assert f.read_text() == "user edit\n"
++
++    r = c(env, "restore", {"cwd": str(d), "hash": h, "file_path": None, "safe": True})
++    assert r["success"] is True
++    assert f.read_text() == "orig\n"
++
++
++def test_manager_remote_sends_strict_in_restore_args(monkeypatch, tmp_path):
++    monkeypatch.setattr("tools.checkpoint_manager.CHECKPOINT_BASE", tmp_path / "cp")
++    calls = []
++    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    monkeypatch.setattr(cr, "run", lambda mgr, op, args, nc: calls.append((op, args)) or {"success": True})
++    CheckpointManager(enabled=True).restore("/w", "abc123", safe=True, strict=True)
++    assert calls == [("restore", {"cwd": "/w", "hash": "abc123", "file_path": None, "safe": True, "strict": True})]
 diff --git a/tools/checkpoint_maintenance.py b/tools/checkpoint_maintenance.py
 index 575c1dc1..c2cea2d6 100644
 --- a/tools/checkpoint_maintenance.py
@@ -898,7 +1033,7 @@ index 575c1dc1..c2cea2d6 100644
                  pruner.reclaim()
              if not pruner.enforce_size(max_total_size_mb * 1024 * 1024):
 diff --git a/tools/checkpoint_manager.py b/tools/checkpoint_manager.py
-index 3f711194..ad63408f 100644
+index 3f711194..eee30adc 100644
 --- a/tools/checkpoint_manager.py
 +++ b/tools/checkpoint_manager.py
 @@ -911,6 +911,8 @@ class CheckpointManager:
@@ -1020,19 +1155,51 @@ index 3f711194..ad63408f 100644
          checkpoints = self.list_checkpoints(working_dir)
          if not checkpoints:
              return {"success": True, "stat": "", "diff": "", "empty": True}
-@@ -1267,6 +1324,11 @@ class CheckpointManager:
+@@ -1256,6 +1313,7 @@ class CheckpointManager:
+         commit_hash: str,
+         file_path: str | None = None,
+         safe: bool = False,
++        strict: bool = False,
+     ) -> dict:
+         """Restore files to a checkpoint state.
+ 
+@@ -1267,15 +1325,22 @@ class CheckpointManager:
          them from every checkpoint, and — only when a delete failed —
          ``failed_deletes`` listing paths that could not be removed.
          """
 +        from tools import checkpoint_remote
 +        if checkpoint_remote.is_remote_backend():
 +            return checkpoint_remote.run(
-+                self, "restore", {"cwd": working_dir, "hash": commit_hash, "file_path": file_path, "safe": safe},
++                self, "restore", {"cwd": working_dir, "hash": commit_hash, "file_path": file_path, "safe": safe,
++                       "strict": strict},
 +                checkpoint_remote.NOT_CONNECTED)
          from tools.checkpoint_pruning import PruneError, store_lock
  
          try:
-@@ -1834,6 +1896,8 @@ class CheckpointManager:
+             with store_lock(_resolve_checkpoint_base()):
+-                return self._restore(working_dir, commit_hash, file_path, safe)
++                return self._restore(working_dir, commit_hash, file_path, safe, strict)
+         except (PruneError, OSError) as exc:
+             return {"success": False, "error": str(exc)}
+ 
+-    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool) -> dict:
++    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool,
++                 strict: bool = False) -> dict:
+         hash_err = _validate_commit_hash(commit_hash)
+         if hash_err:
+             return {"success": False, "error": hash_err}
+@@ -1392,6 +1457,10 @@ class CheckpointManager:
+             plan = self._safe_restore_plan(abs_dir, commit_hash)
+             if not plan.get("success"):
+                 return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
++            if plan.get("ledger_empty") and strict:
++                # strict (the agent's own restore): with no agent-write history every file counts as the user's
++                return {"success": True, "restored_to": commit_hash[:8], "directory": abs_dir, "restored_files": [],
++                        "reason": "nothing to restore (no record of files Hermes wrote here)"}
+             if plan.get("ledger_empty"):
+                 # No agent-write history to compare against — fall back to
+                 # the classic full restore rather than restoring nothing.
+@@ -1834,6 +1903,8 @@ class CheckpointManager:
  
          pruner = Pruner(_run_git, store, working_dir, _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
          try:
@@ -1068,10 +1235,10 @@ index c011eb89..32b0d7c6 100644
          defer the gc. One round per checkpoint converges over turns; the full loop measured
 diff --git a/tools/checkpoint_remote.py b/tools/checkpoint_remote.py
 new file mode 100644
-index 00000000..5f810adf
+index 00000000..d509e285
 --- /dev/null
 +++ b/tools/checkpoint_remote.py
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,192 @@
 +"""Filesystem checkpoints for the ssh terminal backend.
 +
 +Work dirs live on the ssh host, so the checkpoint engine runs there: one ``python3 -`` program
@@ -1152,7 +1319,8 @@ index 00000000..5f810adf
 +    if op == "list_all": return mgr.list_all_checkpoints()
 +    if op == "diff": return mgr.diff(a["cwd"], a["hash"])
 +    if op == "session_diff": return mgr.session_diff(a["cwd"])
-+    if op == "restore": return mgr.restore(a["cwd"], a["hash"], a.get("file_path"), a.get("safe", False))
++    if op == "restore":
++        return mgr.restore(a["cwd"], a["hash"], a.get("file_path"), a.get("safe", False), a.get("strict", False))
 +    if op == "prune":
 +        return cmaint.maybe_auto_prune_checkpoints(
 +            retention_days=cfg["retention_days"], min_interval_hours=a["min_interval_hours"],
