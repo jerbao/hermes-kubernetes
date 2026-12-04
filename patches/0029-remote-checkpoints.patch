@@ -150,10 +150,10 @@ index 45acd081..19821c0f 100644
          side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
 diff --git a/tests/tools/test_checkpoint_remote.py b/tests/tools/test_checkpoint_remote.py
 new file mode 100644
-index 00000000..ebe3fb22
+index 00000000..0ebd0566
 --- /dev/null
 +++ b/tests/tools/test_checkpoint_remote.py
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,537 @@
 +"""Remote (ssh backend) checkpoints: tools/checkpoint_remote.py and the hooks that feed it."""
 +
 +import json
@@ -492,6 +492,8 @@ index 00000000..ebe3fb22
 +def pruner_store(tmp_path):
 +    store = tmp_path / "store.git"
 +    subprocess.run(["git", "init", "--bare", "-q", str(store)], check=True)
++    for key in ("user.name", "user.email"):
++        subprocess.run(["git", "--git-dir", str(store), "config", key, "t"], check=True, cwd=store)
 +    tree = _git(store, "mktree", inp="")
 +
 +    def run_git(args, st, cwd, timeout=None, extra_env=None, **_):
