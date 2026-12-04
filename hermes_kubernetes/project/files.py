@@ -122,7 +122,11 @@ def allowed(name, value):
         return False
     if len(parts) == 1:
         return name in ROOT_FILES
-    if parts[0] in CODE_DIRECTORIES or parts[0] in AGENT_DIRECTORIES or parts[0] in value.get("directories", []):
+    if (
+        parts[0] in CODE_DIRECTORIES
+        or parts[0] in AGENT_DIRECTORIES
+        or parts[0] in value.get("directories", [])
+    ):
         return True
     if parts[0] == "runtime":
         return len(parts) == 2 and parts[1].endswith(".py")
@@ -136,7 +140,9 @@ def ignore_text(value):
     ]
     lines += ["!/" + name for name in sorted(ROOT_FILES)]
     lines += ["!/" + name + "/" for name in sorted(CODE_DIRECTORIES)]
-    lines += ["!/" + name + "/" for name in sorted(set(value.get("directories", [])) | AGENT_DIRECTORIES)]
+    lines += [
+        "!/" + name + "/" for name in sorted(set(value.get("directories", [])) | AGENT_DIRECTORIES)
+    ]
     lines += ["!/runtime/", "/runtime/*"]
     lines += ["!/runtime/*.py"]
     lines += ["!/skills/", "/skills/*"]
