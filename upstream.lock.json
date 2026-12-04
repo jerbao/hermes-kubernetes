@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "31776166c5e806751c4e5b36f3713cc7e2ed206c40090e91b87924aa80547a22",
+      "sha256": "62ae132631ba031c4779d62220c5377dd1d9544a2bc7a6dd3652af81ff5a3050",
       "description": "SSH transport, file synchronization, sync coalescing and profile isolation",
       "native_tests": [
         "tests/tools/test_ssh_command_batches.py",
@@ -253,7 +253,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "75d039f4746e094246a4b242fbae59a570dea2496211f0cd7ac6b49807847389",
+      "sha256": "519a8444b9b5c645ec7038eaf52521acd1c2f429410a2734e248e707c6c72f53",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
