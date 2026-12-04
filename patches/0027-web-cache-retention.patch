@@ -45,10 +45,10 @@ index 2de09616..0f8d95bf 100644
      chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
 diff --git a/gateway/run_attachment_cleanup.py b/gateway/run_attachment_cleanup.py
 new file mode 100644
-index 00000000..1ef03db8
+index 00000000..5c3f6824
 --- /dev/null
 +++ b/gateway/run_attachment_cleanup.py
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,111 @@
 +"""Delete chat attachments that no message has used for ``attachments.retention_days``.
 +
 +"Used" = the newest of the file's mtime and the latest message that references it: a user message
@@ -75,27 +75,17 @@ index 00000000..1ef03db8
 +_BATCH_ROWS = 5000
 +_BUDGET_S = 2.0  # wall time per run; a full scan of a 2.4 GB state.db takes ~44 s
 +_USAGE_FILE = "cache/attachment-usage.json"  # outside attachments/, which file sync copies
-+_NAME_END = set("`'\")],}>\\")
 +
 +
 +def _references(text: str, name: str) -> bool:
-+    """True when ``attachments/<name>`` occurs in *text* ending at a name boundary, so ``a.png``
-+    does not match inside ``attachments/a.png.bak`` but does in ``attachments/a.png and more``."""
-+    needle = "attachments/" + name
-+    at = text.find(needle)
-+    while at >= 0:
-+        end = at + len(needle)
-+        if end == len(text) or text[end].isspace() or text[end] in _NAME_END:
-+            return True
-+        at = text.find(needle, at + 1)
-+    return False
++    # no boundary check: prose ends names with '.', ':', '?', typographic quotes...; a false keep is the safe side
++    return "attachments/" + name in text
 +
 +
 +def _scan_messages(db_path: Path, since: int, names: set[str], used: dict[str, float]) -> tuple[int, bool]:
 +    """Fold up to one batch of messages with ``id > since`` into *used*. Returns the new high-water
 +    mark and whether the scan has caught up with the table. The mark is the AUTOINCREMENT id, not the
-+    unindexed timestamp, so each run seeks. A mark beyond the table (state.db recreated or restored,
-+    ids restarted) would hide new messages forever, so it restarts from 0."""
++    unindexed timestamp, so each run seeks."""
 +    deadline = time.monotonic() + _BUDGET_S
 +    uri = f"file:{db_path}?mode=ro"
 +    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
@@ -131,21 +121,27 @@ index 00000000..1ef03db8
 +        return 0
 +    names = {e.name for e in entries}
 +    usage_path = home / _USAGE_FILE
-+    since, used, complete, last_cleanup = 0, {}, False, 0.0
++    since, used, complete, last_cleanup, db_ino = 0, {}, False, 0.0, None
++    saved = {}
 +    with suppress(OSError, ValueError, TypeError, AttributeError, KeyError):
 +        saved = json.loads(usage_path.read_text(encoding="utf-8"))
 +        since, used = int(saved["scanned"]), {k: float(v) for k, v in saved["used"].items()}
 +        complete, last_cleanup = bool(saved.get("complete")), float(saved.get("last_cleanup", 0.0))
++        db_ino = saved.get("db_ino")
 +    db_path = home / "state.db"
-+    if db_path.exists():
-+        try:
-+            since, complete = _scan_messages(db_path, since, names, used)
-+        except sqlite3.Error as exc:
-+            # Unknown usage must never delete: keep everything until the DB is readable.
-+            logger.warning("Attachment cleanup skipped for %s: %s", home, exc)
-+            return 0
-+    else:
-+        complete = True
++    try:
++        ino = db_path.stat().st_ino
++    except OSError:
++        return 0  # no state.db: usage is unknown, and unknown usage must never delete
++    if ino != db_ino:
++        # state.db recreated or restored: its ids restarted, so the old mark could hide new rows
++        since, complete = 0, False
++    try:
++        since, complete = _scan_messages(db_path, since, names, used)
++    except sqlite3.Error as exc:
++        # Unknown usage must never delete: keep everything until the DB is readable.
++        logger.warning("Attachment cleanup skipped for %s: %s", home, exc)
++        return 0
 +    removed = 0
 +    if complete and now - last_cleanup >= CLEANUP_INTERVAL_S:
 +        last_cleanup = now
@@ -156,17 +152,20 @@ index 00000000..1ef03db8
 +                    removed += 1
 +                    used.pop(entry.name, None)
 +    used = {k: v for k, v in used.items() if k in names}
-+    with suppress(OSError):
-+        usage_path.parent.mkdir(parents=True, exist_ok=True)
-+        usage_path.write_text(json.dumps(
-+            {"scanned": since, "used": used, "complete": complete, "last_cleanup": last_cleanup}), encoding="utf-8")
++    state = {"scanned": since, "used": used, "complete": complete, "last_cleanup": last_cleanup, "db_ino": ino}
++    if state != saved:
++        with suppress(OSError):
++            usage_path.parent.mkdir(parents=True, exist_ok=True)
++            tmp = usage_path.with_name(f"{usage_path.name}.{os.getpid()}.tmp")
++            tmp.write_text(json.dumps(state), encoding="utf-8")
++            os.replace(tmp, usage_path)
 +    return removed
 diff --git a/tests/gateway/test_attachment_cleanup.py b/tests/gateway/test_attachment_cleanup.py
 new file mode 100644
-index 00000000..d810a2d1
+index 00000000..e634a69c
 --- /dev/null
 +++ b/tests/gateway/test_attachment_cleanup.py
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,261 @@
 +import json
 +import os
 +import sqlite3
@@ -322,11 +321,72 @@ index 00000000..d810a2d1
 +    assert cleanup_attachments(home, 30) == 0 and kept.exists()
 +
 +
-+def test_reference_to_a_longer_name_does_not_keep_the_prefix_name(home):
++def test_reference_to_a_longer_name_also_keeps_the_prefix_name(home):
 +    short, long = attach(home, "a.png", 60), attach(home, "a.png.bak", 60)
 +    message(home, "user", 1, content="restore attachments/a.png.bak now")
-+    assert cleanup_attachments(home, 30) == 1
-+    assert not short.exists() and long.exists()
++    assert cleanup_attachments(home, 30) == 0
++    assert short.exists() and long.exists()
++
++
++@pytest.mark.parametrize("text", [
++    "abra attachments/report.pdf.",
++    "arquivo: attachments/report.pdf:",
++    "qual e attachments/report.pdf?",
++    "abra “attachments/report.pdf”",
++])
++def test_prose_punctuation_after_the_name_keeps_file(home, text):
++    kept = attach(home, "report.pdf", 60)
++    message(home, "user", 2, content=text)
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_missing_state_db_deletes_nothing(home):
++    kept = attach(home, "old.zip", 400)
++    (home / "state.db").unlink()
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_recreated_db_with_higher_ids_rescans_and_deletes_nothing_until_caught_up(home, monkeypatch):
++    monkeypatch.setattr("gateway.run_attachment_cleanup._BATCH_ROWS", 4)
++    for _ in range(3):
++        message(home, "user", 1, content="hello")
++    assert cleanup_attachments(home, 30) == 0  # mark 3, caught up
++    usage = home / "cache" / "attachment-usage.json"
++    assert json.loads(usage.read_text())["scanned"] == 3
++    kept, old = attach(home, "a.zip", 60), attach(home, "old.zip", 90)
++    # built beside the old db and swapped in, so the new file has a different inode
++    fresh = home / "fresh.db"
++    db = sqlite3.connect(fresh)
++    db.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, role TEXT, content TEXT,"
++               " tool_calls TEXT, timestamp REAL NOT NULL)")
++    for i in range(10):
++        db.execute("INSERT INTO messages (role, content, timestamp) VALUES ('user', ?, ?)",
++                   ("attachments/a.zip" if i == 1 else "hello", time.time() - DAY))
++    db.commit()
++    db.close()
++    os.replace(fresh, home / "state.db")
++    assert cleanup_attachments(home, 30) == 0  # rows 1-4 only: not caught up
++    state = json.loads(usage.read_text())
++    assert state["scanned"] == 4 and not state["complete"]
++    assert kept.exists() and old.exists()
++    assert cleanup_attachments(home, 30) == 0 and old.exists()  # rows 5-8
++    later = time.time() + 3601  # the first run already used this hour's deletion slot
++    assert cleanup_attachments(home, 30, now=later) == 1  # rows 9-10: dry
++    assert kept.exists() and not old.exists()
++
++
++def test_unchanged_state_does_not_rewrite_the_usage_file(home, monkeypatch):
++    attach(home, "a.zip", 1)
++    message(home, "user", 0, content="attachments/a.zip")
++    usage = home / "cache" / "attachment-usage.json"
++    calls = []
++    real = os.replace
++    monkeypatch.setattr("gateway.run_attachment_cleanup.os.replace", lambda *a: (calls.append(a), real(*a))[1])
++    cleanup_attachments(home, 30)
++    assert len(calls) == 1
++    before = (usage.read_text(), usage.stat().st_mtime_ns)
++    cleanup_attachments(home, 30)
++    assert len(calls) == 1 and (usage.read_text(), usage.stat().st_mtime_ns) == before
 +
 +
 +def test_mark_beyond_a_recreated_db_restarts_the_scan(home):
