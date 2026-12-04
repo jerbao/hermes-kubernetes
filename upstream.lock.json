@@ -253,7 +253,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "bc6b5a796f83412cf54148caf0af2757a24c54d1440ee7f6894915e6b8574825",
+      "sha256": "6446f62b34f3ef879317bf99b9adc1c9f457840b93e66c98ef3142417c4ec0b9",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
