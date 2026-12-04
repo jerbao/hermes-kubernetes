@@ -420,11 +420,13 @@
         "tools/checkpoint_remote.py",
         "tools/delegate_tool.py",
         "tests/tools/test_checkpoint_inheritance.py",
-        "tests/tools/test_checkpoint_remote.py"
+        "tests/tools/test_checkpoint_remote.py",
+        "tests/tools/test_checkpoint_strict_restore.py"
       ],
       "native_tests": [
         "tests/tools/test_checkpoint_inheritance.py",
-        "tests/tools/test_checkpoint_remote.py"
+        "tests/tools/test_checkpoint_remote.py",
+        "tests/tools/test_checkpoint_strict_restore.py"
       ]
     }
   ]

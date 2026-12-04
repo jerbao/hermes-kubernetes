@@ -273,11 +273,12 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "1ad6505fe0470f269b06451db69b35421a3a868348753054312879030686b495",
+      "sha256": "7e732084c2df8e5ce9f3982f686d2dab975d82013395ce2f444e6634627c1a9b",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
       "native_tests": [
         "tests/tools/test_checkpoint_inheritance.py",
-        "tests/tools/test_checkpoint_remote.py"
+        "tests/tools/test_checkpoint_remote.py",
+        "tests/tools/test_checkpoint_strict_restore.py"
       ]
     }
   ],
@@ -347,6 +348,7 @@
     "tests/gateway/test_attachment_cleanup.py",
     "tests/agent/test_runtime_cwd.py",
     "tests/tools/test_checkpoint_inheritance.py",
-    "tests/tools/test_checkpoint_remote.py"
+    "tests/tools/test_checkpoint_remote.py",
+    "tests/tools/test_checkpoint_strict_restore.py"
   ]
 }
