@@ -3,5 +3,8 @@
   "runtime_files": [],
   "skills": [
     "hermes-self-management"
+  ],
+  "directories": [
+    ".nyra"
   ]
 }

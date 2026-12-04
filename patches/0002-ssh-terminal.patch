@@ -256,10 +256,10 @@ index 007d9266..c6a42c48 100644
 +    mgr.sync(force=True)
 +    delete.assert_called_once_with(["/remote/b.txt"])
 diff --git a/tests/tools/test_file_sync_back.py b/tests/tools/test_file_sync_back.py
-index 8a50e365..ecf7fc4a 100644
+index 8a50e365..0f285d65 100644
 --- a/tests/tools/test_file_sync_back.py
 +++ b/tests/tools/test_file_sync_back.py
-@@ -444,3 +444,45 @@ class TestSyncBackWindowsHost:
+@@ -444,3 +444,56 @@ class TestSyncBackWindowsHost:
          mgr.sync_back(hermes_home=tmp_path / ".hermes")
          assert host_file.read_bytes() == b"v2"  # relpath key was 'root\\.hermes\\...' → skipped
          assert (tmp_path / "host" / "new.md").read_bytes() == b"new"  # _infer_host_path parent match
@@ -305,6 +305,17 @@ index 8a50e365..ecf7fc4a 100644
 +            {"web_cache/old.txt": ("/root/.hermes/web_cache/old.txt", b"old")})
 +        assert not (home / "web_cache" / "new.txt").exists()
 +        assert (home / "web_cache" / "old.txt").read_bytes() == b"old"
++
++    def test_guard_uses_home_of_manager_creator_not_sync_time_home(self, tmp_path, monkeypatch):
++        home_a, home_b = tmp_path / "home_a", tmp_path / "home_b"
++        monkeypatch.setenv("HERMES_HOME", str(home_a))
++        mapping = [(_write_file(home_a / "cache/web/old.txt", b"old"), "/root/.hermes/cache/web/old.txt")]
++        mgr = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=_make_download_fn(
++            {"root/.hermes/cache/web/new.txt": b"revived", "root/.hermes/cache/web/old.txt": b"remote edit"}))
++        monkeypatch.setenv("HERMES_HOME", str(home_b))
++        mgr.sync_back(hermes_home=tmp_path / ".hermes")
++        assert not (home_a / "cache" / "web" / "new.txt").exists()
++        assert (home_a / "cache" / "web" / "old.txt").read_bytes() == b"old"
 diff --git a/tests/tools/test_ssh_command_batches.py b/tests/tools/test_ssh_command_batches.py
 new file mode 100644
 index 00000000..a1e89119
@@ -840,7 +851,7 @@ index 00000000..a4b7c779
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
 diff --git a/tools/environments/file_sync.py b/tools/environments/file_sync.py
-index e3b0774e..4d3f9c62 100644
+index e3b0774e..8c940929 100644
 --- a/tools/environments/file_sync.py
 +++ b/tools/environments/file_sync.py
 @@ -5,7 +5,10 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
@@ -975,7 +986,7 @@ index e3b0774e..4d3f9c62 100644
  
      def __init__(
          self,
-@@ -200,25 +284,42 @@ class FileSyncManager:
+@@ -200,25 +284,43 @@ class FileSyncManager:
          delete_fn: DeleteFn,
          sync_interval: float = _SYNC_INTERVAL_SECONDS,
          bulk_upload_fn: BulkUploadFn | None = None,
@@ -1003,6 +1014,7 @@ index e3b0774e..4d3f9c62 100644
          self._last_sync_time: float = 0.0  # monotonic; 0 ensures first sync runs
 +        self._last_success_started: float = -1.0  # monotonic start of the newest complete cycle
          self._sync_interval = sync_interval
++        self._home = get_hermes_home()  # the creating profile; cleanup may run under another one
  
      def sync(self, *, force: bool = False) -> None:
          """Run a sync cycle: upload changed files, delete removed files. Rate-limited to once
@@ -1022,7 +1034,7 @@ index e3b0774e..4d3f9c62 100644
              self._sync_transaction(force=force)
  
      def _sync_transaction(self, *, force: bool = False) -> None:
-@@ -229,45 +330,124 @@ class FileSyncManager:
+@@ -229,45 +331,124 @@ class FileSyncManager:
              and _monotonic() - self._last_sync_time < self._sync_interval):
              return
  
@@ -1169,7 +1181,7 @@ index e3b0774e..4d3f9c62 100644
  
      def _plan_sync(
          self, current_files: list[tuple[str, str]]
-@@ -389,6 +569,28 @@ class FileSyncManager:
+@@ -389,11 +570,36 @@ class FileSyncManager:
                  pass
              lock_fd.close()
  
@@ -1198,7 +1210,15 @@ index e3b0774e..4d3f9c62 100644
      def _sync_back_impl(self) -> None:
          """Download, diff, and apply remote changes to host."""
          if self._bulk_download_fn is None:
-@@ -409,7 +611,11 @@ class FileSyncManager:
+             raise RuntimeError("_sync_back_impl called without bulk_download_fn")
+ 
++        # The gateway owns cache/web (web_extract runs there and expires it); a remote copy must not revive pruned files.
++        gateway_owned = get_hermes_dir("cache/web", "web_cache", home=self._home).resolve()
++
+         # Cache file mapping once to avoid O(n*m) from repeated iteration
+         try:
+             file_mapping = list(self._get_files_fn())
+@@ -409,7 +615,11 @@ class FileSyncManager:
          fd, tar_path = tempfile.mkstemp(prefix=_sync_back_temp_prefix(), suffix=".tar")
          os.close(fd)
          try:
@@ -1211,13 +1231,28 @@ index e3b0774e..4d3f9c62 100644
  
              # A misbehaving sandbox could produce an arbitrarily large tar.
              try:
-@@ -467,6 +673,11 @@ class FileSyncManager:
+@@ -434,7 +644,7 @@ class FileSyncManager:
+                         staged_file = os.path.join(dirpath, fname)
+                         # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
+                         remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
+-                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only)
++                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only, gateway_owned)
+ 
+                 if applied:
+                     logger.info("sync_back: applied %d changed file(s)", applied)
+@@ -448,6 +658,7 @@ class FileSyncManager:
+ 
+     def _apply_staged_file(
+         self, staged_file: str, remote_path: str, file_mapping: list[tuple[str, str]], upload_only_host_paths: set[str],
++        gateway_owned: Path | None = None,
+     ) -> int:
+         """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
+         applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
+@@ -467,6 +678,9 @@ class FileSyncManager:
              logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
              return 0
  
-+        # The gateway owns cache/web (web_extract runs there and expires it); a remote copy must not revive pruned files.
-+        # shortcut: resolves the context's home, not sync_back(hermes_home); only SSH pins it, others fail open (file returns).
-+        if Path(host_path).resolve().is_relative_to(get_hermes_dir("cache/web", "web_cache").resolve()):
++        if gateway_owned is not None and Path(host_path).resolve().is_relative_to(gateway_owned):
 +            return 0
 +
          if pushed_hash is not None and os.path.exists(host_path) and _sha256_file(host_path) != pushed_hash:

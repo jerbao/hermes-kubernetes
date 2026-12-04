@@ -30,6 +30,7 @@
 !/scripts/
 !/systemd/
 !/tests/
+!/.nyra/
 !/runtime/
 /runtime/*
 !/runtime/*.py
