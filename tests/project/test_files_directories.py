@@ -8,6 +8,7 @@ from hermes_kubernetes.project.files import allowed, ignore_text, layout
 
 BASE = {"schema": 1, "runtime_files": ["start.py"], "skills": ["hermes-self-management"]}
 WITH = {**BASE, "directories": [".nyra"]}
+AGENT = (".claude", ".agents", ".gemini", ".codex", ".cursor", ".nyra")
 
 
 def write_layout(root, value):
@@ -29,12 +30,40 @@ class ProjectDirectoriesTests(unittest.TestCase):
         self.assertTrue(allowed(".nyra/PENDENCIAS.md", WITH))
         self.assertIn("!/.nyra/", ignore_text(WITH).splitlines())
 
-    def test_old_contract_without_directories_is_unchanged(self):
-        self.assertFalse(allowed(".nyra/PENDENCIAS.md", BASE))
-        self.assertNotIn("!/.nyra/", ignore_text(BASE).splitlines())
+    def test_contract_without_directories_already_frees_agent_directories(self):
+        lines = ignore_text(BASE).splitlines()
+        for name in AGENT:
+            self.assertIn("!/" + name + "/", lines)
         self.assertEqual(ignore_text(BASE), ignore_text({**BASE, "directories": []}))
-        extra = set(ignore_text(WITH).splitlines()) - set(ignore_text(BASE).splitlines())
-        self.assertEqual(extra, {"!/.nyra/"})
+
+    def test_extra_directory_already_in_agent_list_is_not_duplicated(self):
+        self.assertEqual(ignore_text(WITH), ignore_text(BASE))
+        self.assertEqual(ignore_text(WITH).splitlines().count("!/.nyra/"), 1)
+
+    def test_extra_directory_outside_agent_list_is_added(self):
+        extra = set(ignore_text({**BASE, "directories": [".foo"]}).splitlines()) - set(
+            ignore_text(BASE).splitlines()
+        )
+        self.assertEqual(extra, {"!/.foo/"})
+
+    def test_agent_directories_allowed_without_the_key(self):
+        self.assertTrue(allowed(".nyra/PENDENCIAS.md", BASE))
+        self.assertTrue(allowed(".claude/settings.json", BASE))
+        for name in AGENT:
+            self.assertTrue(allowed(name + "/x.md", BASE), name)
+        self.assertFalse(allowed(".foo/x", BASE))
+
+    def test_local_files_are_private_everywhere(self):
+        self.assertFalse(allowed(".nyra/NYRA.local.md", BASE))
+        self.assertFalse(allowed(".claude/settings.local.json", BASE))
+        self.assertFalse(allowed("docs/x.local.md", BASE))
+        lines = ignore_text(BASE).splitlines()
+        self.assertIn("*.local.md", lines)
+        self.assertIn("*.local.json", lines)
+
+    def test_env_inside_agent_directory_is_blocked_without_the_key(self):
+        self.assertFalse(allowed(".nyra/.env", BASE))
+        self.assertFalse(allowed(".claude/.env.prod", BASE))
 
     def test_private_files_stay_blocked_inside_extra_directory(self):
         self.assertFalse(allowed(".nyra/.env", WITH))
@@ -62,14 +91,23 @@ class ProjectDirectoriesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(write_layout(root, WITH)["directories"], [".nyra"])
 
-    def test_git_keeps_extra_directory_files_only_with_the_key(self):
-        for value, expected in ((WITH, False), (BASE, True)):
+    def test_git_keeps_agent_directory_files_with_or_without_the_key(self):
+        for value in (WITH, BASE):
             with (
                 self.subTest(directories="directories" in value),
                 tempfile.TemporaryDirectory() as root,
             ):
                 git_repo(root, value)
-                self.assertEqual(ignored(root, ".nyra/PENDENCIAS.md"), expected)
+                self.assertFalse(ignored(root, ".nyra/PENDENCIAS.md"))
+                self.assertFalse(ignored(root, ".claude/settings.json"))
+
+    def test_git_ignores_local_files_and_unlisted_directories(self):
+        with tempfile.TemporaryDirectory() as root:
+            git_repo(root, BASE)
+            self.assertTrue(ignored(root, ".nyra/NYRA.local.md"))
+            self.assertTrue(ignored(root, ".claude/settings.local.json"))
+            self.assertTrue(ignored(root, ".foo/x"))
+            self.assertTrue(ignored(root, ".nyra/.env"))
 
     def test_git_still_ignores_private_files_inside_extra_directory(self):
         with tempfile.TemporaryDirectory() as root:

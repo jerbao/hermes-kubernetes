@@ -30,6 +30,12 @@
 !/scripts/
 !/systemd/
 !/tests/
+!/.agents/
+!/.claude/
+!/.codex/
+!/.cursor/
+!/.gemini/
+!/.nyra/
 !/runtime/
 /runtime/*
 !/runtime/*.py
@@ -62,6 +68,8 @@ id_ed25519*
 *-wal
 *-shm
 *.pem
+*.local.md
+*.local.json
 *.tar
 *.tar.gz
 auth.json
