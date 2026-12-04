@@ -253,7 +253,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "6ca5109e7cdd97a00f99281028ac30b28ec109a9c1f0404bfb593b96cfe83752",
+      "sha256": "75d039f4746e094246a4b242fbae59a570dea2496211f0cd7ac6b49807847389",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
@@ -273,9 +273,11 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "8a370a6d66793e0917b1ed6e36c3e6c492cd04c59e2341f0e60fcee416bf3003",
+      "sha256": "022966aa5fdf4e42bc567ba7cd6af91e623d880ea7b63db4a6b3b47ebb487877",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
-      "native_tests": []
+      "native_tests": [
+        "tests/tools/test_checkpoint_remote.py"
+      ]
     }
   ],
   "native_tests": [
@@ -342,6 +344,7 @@
     "tests/tools/test_tool_result_storage.py",
     "tests/gateway/test_cron_delivery_housekeeping.py",
     "tests/gateway/test_attachment_cleanup.py",
-    "tests/agent/test_runtime_cwd.py"
+    "tests/agent/test_runtime_cwd.py",
+    "tests/tools/test_checkpoint_remote.py"
   ]
 }

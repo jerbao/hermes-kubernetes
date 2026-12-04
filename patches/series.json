@@ -416,9 +416,12 @@
         "tools/checkpoint_maintenance.py",
         "tools/checkpoint_manager.py",
         "tools/checkpoint_pruning.py",
-        "tools/checkpoint_remote.py"
+        "tools/checkpoint_remote.py",
+        "tests/tools/test_checkpoint_remote.py"
       ],
-      "native_tests": []
+      "native_tests": [
+        "tests/tools/test_checkpoint_remote.py"
+      ]
     }
   ]
 }
