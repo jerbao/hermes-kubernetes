@@ -261,6 +261,14 @@
         "tests/tools/test_tool_result_storage.py",
         "tests/gateway/test_cron_delivery_housekeeping.py"
       ]
+    },
+    {
+      "path": "patches/0028-remote-cwd-warning.patch",
+      "sha256": "1bdf6d5f6e39e9b31187a1a90d9d5d2faeffa9b33e4a4702ba1881fe11a59531",
+      "description": "Do not warn that a remote terminal backend's cwd is missing on the Hermes host",
+      "native_tests": [
+        "tests/agent/test_runtime_cwd.py"
+      ]
     }
   ],
   "native_tests": [
@@ -325,6 +333,7 @@
     "tests/tools/test_web_result_cache.py",
     "tests/tools/test_web_tools_truncate.py",
     "tests/tools/test_tool_result_storage.py",
-    "tests/gateway/test_cron_delivery_housekeeping.py"
+    "tests/gateway/test_cron_delivery_housekeeping.py",
+    "tests/agent/test_runtime_cwd.py"
   ]
 }

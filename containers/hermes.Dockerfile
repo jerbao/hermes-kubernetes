@@ -13,6 +13,14 @@ RUN test "$(uname -m)" = x86_64 && \
 # Native PM uses this baseline when its first writable environment replaces
 # the image environment. Keep exactly the extras installed by the upstream build.
 RUN /opt/hermes/.venv/bin/python -c "from pathlib import Path; from pm.features import write_features, declared_extras; extras=['all','messaging','otlp','anthropic','bedrock','azure-identity','matrix','google-chat']; assert set(extras) <= set(declared_extras(Path('/opt/hermes'))); write_features(extras, Path('/opt/hermes'))"
+# The startup install check requires every locked package; upstream ships pnpm only in its
+# build stages. PM refuses to install into a sealed payload, so the manifest steps aside.
+# PM writes facts.json root-only and the gateway reads it as 10000.
+RUN mv /opt/hermes/manifest.json /tmp/manifest.json && \
+    /opt/hermes/.venv/bin/python -c "from pm import ensure; ensure('pnpm', explicit=True)" && \
+    mv /tmp/manifest.json /opt/hermes/manifest.json && \
+    chmod 0644 /opt/hermes/tools/facts.json && \
+    /opt/hermes/.venv/bin/python -c "from pm.install import drift; d = drift(); assert not d, d"
 COPY source-provenance.json install-stamp.json /opt/hermes/
 COPY hermes_kubernetes/ /opt/hermes-personal/hermes_kubernetes/
 # Native launchers deliberately ignore PYTHONPATH (-I). Make the distribution
