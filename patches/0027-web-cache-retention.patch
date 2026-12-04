@@ -1,8 +1,18 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index 2de09616..0f8d95bf 100644
+index 2de09616..ba6c4fbb 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -4313,6 +4313,27 @@ def _housekeeping_paste_sweep() -> None:
+@@ -4091,7 +4091,8 @@ class GatewayRunner(
+         ("compression", "proactive_prune_min_reclaim_tokens"),
+         ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"),
+         ("memory", "provider"), ("checkpoints", "enabled"), ("checkpoints", "max_snapshots"),
+-        ("checkpoints", "max_total_size_mb"), ("checkpoints", "max_file_size_mb"))
++        ("checkpoints", "max_total_size_mb"), ("checkpoints", "max_file_size_mb"),
++        ("checkpoints", "retention_days"))
+ 
+     @staticmethod
+     def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:
+@@ -4313,6 +4314,27 @@ def _housekeeping_paste_sweep() -> None:
          logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
  
  
@@ -30,7 +40,41 @@ index 2de09616..0f8d95bf 100644
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4475,6 +4496,12 @@ def _start_gateway_housekeeping(
+@@ -4425,6 +4447,33 @@ def _housekeeping_checkpoint_prune() -> None:
+     ``git gc`` can block for tens of seconds on a large store."""
+     from tools.checkpoint_maintenance import auto_prune_from_config
+     auto_prune_from_config()
++    _remote_checkpoint_prune()
++
++
++_REMOTE_PRUNE_LAST = 0.0
++
++
++def _remote_checkpoint_prune() -> None:
++    """Same retention on the ssh host's store; only through an already-live env (never opens one)."""
++    global _REMOTE_PRUNE_LAST
++    import time
++    from hermes_cli.config import load_config
++    from tools import checkpoint_remote
++    cfg = load_config().get("checkpoints") or {}
++    if not (cfg.get("enabled") and cfg.get("auto_prune")):
++        return
++    hours = int(cfg.get("min_interval_hours", 24))
++    if time.time() - _REMOTE_PRUNE_LAST < hours * 3600:
++        return
++    env = checkpoint_remote.remote_env()
++    if env is None:
++        return
++    _REMOTE_PRUNE_LAST = time.time()
++    checkpoint_remote.call(
++        env, "prune", {"min_interval_hours": hours, "max_total_size_mb": int(cfg.get("max_total_size_mb", 500))},
++        {"max_snapshots": int(cfg.get("max_snapshots", 20)), "max_total_size_mb": int(cfg.get("max_total_size_mb", 500)),
++         "max_file_size_mb": int(cfg.get("max_file_size_mb", 10)), "retention_days": int(cfg.get("retention_days", 7))},
++        180)
+ 
+ 
+ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
+@@ -4475,6 +4524,12 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),

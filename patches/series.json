@@ -401,6 +401,24 @@
       "native_tests": [
         "tests/agent/test_runtime_cwd.py"
       ]
+    },
+    {
+      "path": "patches/0029-remote-checkpoints.patch",
+      "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
+      "files": [
+        "agent/agent_init.py",
+        "agent/tool_executor.py",
+        "agent/turn_explainers.py",
+        "gateway/session_worker_construct.py",
+        "hermes_cli/cli_agent_setup_mixin.py",
+        "hermes_cli/cli_init_mixin.py",
+        "run_agent.py",
+        "tools/checkpoint_maintenance.py",
+        "tools/checkpoint_manager.py",
+        "tools/checkpoint_pruning.py",
+        "tools/checkpoint_remote.py"
+      ],
+      "native_tests": []
     }
   ]
 }
