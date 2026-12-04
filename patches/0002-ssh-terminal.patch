@@ -255,6 +255,56 @@ index 007d9266..c6a42c48 100644
 +    current[:] = files[:1]
 +    mgr.sync(force=True)
 +    delete.assert_called_once_with(["/remote/b.txt"])
+diff --git a/tests/tools/test_file_sync_back.py b/tests/tools/test_file_sync_back.py
+index 8a50e365..ecf7fc4a 100644
+--- a/tests/tools/test_file_sync_back.py
++++ b/tests/tools/test_file_sync_back.py
+@@ -444,3 +444,45 @@ class TestSyncBackWindowsHost:
+         mgr.sync_back(hermes_home=tmp_path / ".hermes")
+         assert host_file.read_bytes() == b"v2"  # relpath key was 'root\\.hermes\\...' → skipped
+         assert (tmp_path / "host" / "new.md").read_bytes() == b"new"  # _infer_host_path parent match
++
++
++class TestSyncBackSkipsWebCache:
++    """The gateway owns cache/web; sync_back must never write there, but still applies other dirs."""
++
++    @staticmethod
++    def _run(tmp_path, monkeypatch, remote_files, mapped):
++        """*mapped*: {path relative to HERMES_HOME: (remote_path, pushed_bytes)}. Returns the home."""
++        home = tmp_path / "home"
++        monkeypatch.setenv("HERMES_HOME", str(home))
++        mapping = [(_write_file(home / rel, pushed), remote) for rel, (remote, pushed) in mapped.items()]
++        mgr = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=_make_download_fn(remote_files))
++        mgr.sync_back(hermes_home=tmp_path / ".hermes")
++        return home
++
++    def test_new_remote_file_in_cache_web_not_created(self, tmp_path, monkeypatch):
++        home = self._run(tmp_path, monkeypatch,
++            {"root/.hermes/cache/web/new.txt": b"revived"},
++            {"cache/web/old.txt": ("/root/.hermes/cache/web/old.txt", b"old")})
++        assert not (home / "cache" / "web" / "new.txt").exists()
++
++    def test_changed_mapped_file_in_cache_web_not_overwritten(self, tmp_path, monkeypatch):
++        home = self._run(tmp_path, monkeypatch,
++            {"root/.hermes/cache/web/old.txt": b"remote edit"},
++            {"cache/web/old.txt": ("/root/.hermes/cache/web/old.txt", b"old")})
++        assert (home / "cache" / "web" / "old.txt").read_bytes() == b"old"
++
++    def test_skills_file_in_same_tar_still_applied(self, tmp_path, monkeypatch):
++        home = self._run(tmp_path, monkeypatch,
++            {"root/.hermes/cache/web/old.txt": b"remote edit", "root/.hermes/skills/s.md": b"v2"},
++            {"cache/web/old.txt": ("/root/.hermes/cache/web/old.txt", b"old"),
++             "skills/s.md": ("/root/.hermes/skills/s.md", b"v1")})
++        assert (home / "skills" / "s.md").read_bytes() == b"v2"
++        assert (home / "cache" / "web" / "old.txt").read_bytes() == b"old"
++
++    def test_legacy_web_cache_layout_also_protected(self, tmp_path, monkeypatch):
++        # get_hermes_dir picks legacy web_cache/ only when it already has content (the mapped old.txt).
++        home = self._run(tmp_path, monkeypatch,
++            {"root/.hermes/web_cache/new.txt": b"revived", "root/.hermes/web_cache/old.txt": b"remote edit"},
++            {"web_cache/old.txt": ("/root/.hermes/web_cache/old.txt", b"old")})
++        assert not (home / "web_cache" / "new.txt").exists()
++        assert (home / "web_cache" / "old.txt").read_bytes() == b"old"
 diff --git a/tests/tools/test_ssh_command_batches.py b/tests/tools/test_ssh_command_batches.py
 new file mode 100644
 index 00000000..a1e89119
@@ -790,7 +840,7 @@ index 00000000..a4b7c779
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
 diff --git a/tools/environments/file_sync.py b/tools/environments/file_sync.py
-index e3b0774e..0ffd6104 100644
+index e3b0774e..4d3f9c62 100644
 --- a/tools/environments/file_sync.py
 +++ b/tools/environments/file_sync.py
 @@ -5,7 +5,10 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
@@ -804,7 +854,7 @@ index e3b0774e..0ffd6104 100644
  import logging
  import os
  import posixpath
-@@ -22,7 +25,7 @@ try:
+@@ -22,11 +25,11 @@ try:
  except ImportError:
      fcntl = None  # Windows — file locking skipped
  from pathlib import Path
@@ -812,6 +862,11 @@ index e3b0774e..0ffd6104 100644
 +from typing import Callable, Iterator
  
  import psutil
+ 
+-from hermes_constants import get_hermes_home
++from hermes_constants import get_hermes_dir, get_hermes_home
+ from tools.environments.base import _file_mtime_key
+ from utils import mtime_is_racy
  
 @@ -41,6 +44,20 @@ _monotonic = time.monotonic
  
@@ -1156,6 +1211,18 @@ index e3b0774e..0ffd6104 100644
  
              # A misbehaving sandbox could produce an arbitrarily large tar.
              try:
+@@ -467,6 +673,11 @@ class FileSyncManager:
+             logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
+             return 0
+ 
++        # The gateway owns cache/web (web_extract runs there and expires it); a remote copy must not revive pruned files.
++        # shortcut: resolves the context's home, not sync_back(hermes_home); only SSH pins it, others fail open (file returns).
++        if Path(host_path).resolve().is_relative_to(get_hermes_dir("cache/web", "web_cache").resolve()):
++            return 0
++
+         if pushed_hash is not None and os.path.exists(host_path) and _sha256_file(host_path) != pushed_hash:
+             logger.warning(
+                 "sync_back: conflict on %s — host modified "
 diff --git a/tools/environments/ssh.py b/tools/environments/ssh.py
 index ce9ee757..3d35ea65 100644
 --- a/tools/environments/ssh.py

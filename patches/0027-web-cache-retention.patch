@@ -1,5 +1,5 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index 2de09616..8b0b6d88 100644
+index 2de09616..045e12f3 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
 @@ -4091,7 +4091,8 @@ class GatewayRunner(
@@ -12,15 +12,19 @@ index 2de09616..8b0b6d88 100644
  
      @staticmethod
      def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:
-@@ -4313,6 +4314,27 @@ def _housekeeping_paste_sweep() -> None:
+@@ -4313,6 +4314,31 @@ def _housekeeping_paste_sweep() -> None:
          logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
  
  
 +def _housekeeping_web_full_text() -> None:
 +    from tools.web_tools_truncate import cleanup_full_text_cache
++    from tools.web_result_cache import cleanup_orphan_cache_bodies
 +    removed = cleanup_full_text_cache()
 +    if removed:
 +        logger.info("Web full-text cleanup: removed %d stale file(s)", removed)
++    orphans = cleanup_orphan_cache_bodies()
++    if orphans:
++        logger.info("Web cache cleanup: removed %d orphaned extract file(s)", orphans)
 +
 +
 +def _housekeeping_attachment_cleanup() -> None:
@@ -40,7 +44,7 @@ index 2de09616..8b0b6d88 100644
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4425,6 +4447,31 @@ def _housekeeping_checkpoint_prune() -> None:
+@@ -4425,6 +4451,31 @@ def _housekeeping_checkpoint_prune() -> None:
      ``git gc`` can block for tens of seconds on a large store."""
      from tools.checkpoint_maintenance import auto_prune_from_config
      auto_prune_from_config()
@@ -72,7 +76,7 @@ index 2de09616..8b0b6d88 100644
  
  
  def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-@@ -4475,6 +4522,12 @@ def _start_gateway_housekeeping(
+@@ -4475,6 +4526,12 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),
@@ -598,10 +602,10 @@ index 00000000..8bea11e1
 +                        lambda *a, **k: (opened.append(a), real(*a, **k))[1])
 +    assert cleanup_attachments(profile(root), 30) == 0 and opened == []
 diff --git a/tests/gateway/test_cron_delivery_housekeeping.py b/tests/gateway/test_cron_delivery_housekeeping.py
-index ae45f894..537d859b 100644
+index ae45f894..8945f604 100644
 --- a/tests/gateway/test_cron_delivery_housekeeping.py
 +++ b/tests/gateway/test_cron_delivery_housekeeping.py
-@@ -296,3 +296,139 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
+@@ -296,3 +296,167 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
      # Hosts whose SQLite runs the queue in WAL mode write to the -wal file first.
      (tmp_path / "deliveries.db-wal").write_bytes(b"frame")
      assert watch.changed() is True
@@ -640,10 +644,11 @@ index ae45f894..537d859b 100644
 +
 +def test_housekeeping_web_full_text_calls_cleanup_and_logs_count(monkeypatch, caplog):
 +    import logging
-+    from tools import web_tools_truncate
++    from tools import web_result_cache, web_tools_truncate
 +
 +    calls = []
 +    monkeypatch.setattr(web_tools_truncate, "cleanup_full_text_cache", lambda: calls.append(1) or 3)
++    monkeypatch.setattr(web_result_cache, "cleanup_orphan_cache_bodies", lambda: 0)
 +    with caplog.at_level(logging.INFO, logger="gateway.run"):
 +        gateway_run._housekeeping_web_full_text()
 +    assert calls == [1]
@@ -652,12 +657,39 @@ index ae45f894..537d859b 100644
 +
 +def test_housekeeping_web_full_text_is_silent_when_nothing_removed(monkeypatch, caplog):
 +    import logging
-+    from tools import web_tools_truncate
++    from tools import web_result_cache, web_tools_truncate
 +
 +    monkeypatch.setattr(web_tools_truncate, "cleanup_full_text_cache", lambda: 0)
++    monkeypatch.setattr(web_result_cache, "cleanup_orphan_cache_bodies", lambda: 0)
 +    with caplog.at_level(logging.INFO, logger="gateway.run"):
 +        gateway_run._housekeeping_web_full_text()
 +    assert "Web full-text cleanup" not in caplog.text
++
++
++def test_housekeeping_web_full_text_calls_orphan_cleanup_and_logs_count(monkeypatch, caplog):
++    import logging
++    from tools import web_result_cache, web_tools_truncate
++
++    calls = []
++    monkeypatch.setattr(web_tools_truncate, "cleanup_full_text_cache", lambda: 0)
++    monkeypatch.setattr(web_result_cache, "cleanup_orphan_cache_bodies", lambda: calls.append(1) or 4)
++    with caplog.at_level(logging.INFO, logger="gateway.run"):
++        gateway_run._housekeeping_web_full_text()
++    assert calls == [1]
++    assert "Web cache cleanup: removed 4 orphaned extract file(s)" in caplog.text
++
++
++def test_housekeeping_web_full_text_orphan_cleanup_is_silent_at_zero(monkeypatch, caplog):
++    import logging
++    from tools import web_result_cache, web_tools_truncate
++
++    calls = []
++    monkeypatch.setattr(web_tools_truncate, "cleanup_full_text_cache", lambda: 0)
++    monkeypatch.setattr(web_result_cache, "cleanup_orphan_cache_bodies", lambda: calls.append(1) or 0)
++    with caplog.at_level(logging.INFO, logger="gateway.run"):
++        gateway_run._housekeeping_web_full_text()
++    assert calls == [1]
++    assert "Web cache cleanup" not in caplog.text
 +
 +
 +def test_web_full_text_chore_is_registered_every_60_ticks(monkeypatch):
@@ -742,10 +774,18 @@ index ae45f894..537d859b 100644
 +    assert _run_ticks(monkeypatch, runner=runner, ticks=3, chore="Attachment cleanup") == [1, 2, 3]
 +    assert seen == [homes[n] for _ in range(3) for n in ("alpha", "beta")]
 diff --git a/tests/tools/test_web_result_cache.py b/tests/tools/test_web_result_cache.py
-index 255d7cd9..28f6e928 100644
+index 255d7cd9..9a25bc51 100644
 --- a/tests/tools/test_web_result_cache.py
 +++ b/tests/tools/test_web_result_cache.py
-@@ -336,3 +336,47 @@ def test_ttl_clamping(monkeypatch):
+@@ -8,6 +8,7 @@ extract index integrity (tamper = miss, oversized = not indexed).
+ """
+ 
+ import json
++import os
+ import threading
+ import time
+ 
+@@ -336,3 +337,150 @@ def test_ttl_clamping(monkeypatch):
      assert wrc.ttl_seconds() == 1440 * 60.0   # ceiling 24h
      monkeypatch.setattr(wrc, "_web_config", lambda: {"cache_ttl_minutes": "bogus"})
      assert wrc.ttl_seconds() == 20 * 60.0     # default on garbage
@@ -793,6 +833,109 @@ index 255d7cd9..28f6e928 100644
 +    assert outside.exists()
 +    assert plain.exists()
 +    assert (_isolated_cache / "keep.cache.md").exists()
++
++
++# ── cleanup_orphan_cache_bodies ──────────────────────────────────────────
++
++_OLD = 3 * 3600  # well past the default 1h cutoff
++
++
++def _body(cache_dir, name, age_s=_OLD):
++    f = cache_dir / name
++    f.write_text("body")
++    ts = time.time() - age_s
++    os.utime(f, (ts, ts), follow_symlinks=False)
++    return f
++
++
++def _write_index(cache_dir, *entries):
++    (cache_dir / "extract-index.json").write_text(json.dumps(
++        {f"k{i}": {"file": e, "fetched_at": 1, "title": "t"} for i, e in enumerate(entries)}))
++
++
++def test_orphan_cleanup_removes_unreferenced_old_body_keeps_referenced(_isolated_cache):
++    orphan = _body(_isolated_cache, "a-1.cache.md")
++    kept = _body(_isolated_cache, "b-2.cache.md")
++    _write_index(_isolated_cache, str(kept))
++    assert wrc.cleanup_orphan_cache_bodies() == 1
++    assert not orphan.exists()
++    assert kept.exists()
++
++
++def test_orphan_cleanup_matches_by_name_not_full_path(_isolated_cache):
++    body = _body(_isolated_cache, "b-2.cache.md")
++    _write_index(_isolated_cache, "/other/home/cache/web/b-2.cache.md")
++    assert wrc.cleanup_orphan_cache_bodies() == 0
++    assert body.exists()
++
++
++def test_orphan_cleanup_keeps_young_body(_isolated_cache):
++    young = _body(_isolated_cache, "y-1.cache.md", age_s=60)
++    _write_index(_isolated_cache)
++    assert wrc.cleanup_orphan_cache_bodies() == 0
++    assert young.exists()
++    assert wrc.cleanup_orphan_cache_bodies(min_age_hours=0.0) == 1
++    assert not young.exists()
++
++
++def test_orphan_cleanup_keeps_symlink_and_its_target(_isolated_cache, tmp_path):
++    target = tmp_path / "elsewhere.txt"
++    target.write_text("x")
++    os.utime(target, (time.time() - _OLD,) * 2)  # stat() follows the link: an old target keeps the age cut from hiding the symlink guard
++    link = _isolated_cache / "link.cache.md"
++    link.symlink_to(target)
++    _write_index(_isolated_cache)
++    assert wrc.cleanup_orphan_cache_bodies() == 0
++    assert link.is_symlink()
++    assert target.exists()
++
++
++def test_orphan_cleanup_ignores_non_cache_md_files_and_index(_isolated_cache):
++    full_text = _body(_isolated_cache, "page-full.md")
++    other = _body(_isolated_cache, "notes.txt")
++    _write_index(_isolated_cache)
++    index = _isolated_cache / "extract-index.json"
++    os.utime(index, (time.time() - _OLD,) * 2)
++    assert wrc.cleanup_orphan_cache_bodies() == 0
++    assert full_text.exists() and other.exists() and index.exists()
++
++
++def test_orphan_cleanup_unreadable_index_deletes_nothing(_isolated_cache):
++    body = _body(_isolated_cache, "a-1.cache.md")
++    (_isolated_cache / "extract-index.json").write_text("{not json")
++    assert wrc.cleanup_orphan_cache_bodies() == 0
++    assert body.exists()
++
++
++def test_orphan_cleanup_without_index_treats_old_bodies_as_orphans(_isolated_cache):
++    old = _body(_isolated_cache, "a-1.cache.md")
++    young = _body(_isolated_cache, "b-2.cache.md", age_s=60)
++    assert not (_isolated_cache / "extract-index.json").exists()
++    assert wrc.cleanup_orphan_cache_bodies() == 1
++    assert not old.exists()
++    assert young.exists()
++
++
++def test_orphan_cleanup_counts_every_removed_body(_isolated_cache):
++    for i in range(3):
++        _body(_isolated_cache, f"o{i}-1.cache.md")
++    _write_index(_isolated_cache)
++    assert wrc.cleanup_orphan_cache_bodies() == 3
++    assert list(_isolated_cache.glob("*.cache.md")) == []
++
++
++def test_orphan_cleanup_valid_empty_index_makes_old_bodies_orphans(_isolated_cache):
++    body = _body(_isolated_cache, "a-1.cache.md")
++    (_isolated_cache / "extract-index.json").write_text("{}")
++    assert wrc.cleanup_orphan_cache_bodies() == 1
++    assert not body.exists()
++
++
++def test_orphan_cleanup_non_dict_index_deletes_nothing(_isolated_cache):
++    body = _body(_isolated_cache, "a-1.cache.md")
++    (_isolated_cache / "extract-index.json").write_text("[]")
++    assert wrc.cleanup_orphan_cache_bodies() == 0
++    assert body.exists()
 diff --git a/tests/tools/test_web_tools_truncate.py b/tests/tools/test_web_tools_truncate.py
 index fd4cf5c0..0ceab253 100644
 --- a/tests/tools/test_web_tools_truncate.py
@@ -855,10 +998,10 @@ index fd4cf5c0..0ceab253 100644
 +    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=24) == 1
 +    assert not old.exists() and fresh.exists()
 diff --git a/tools/web_result_cache.py b/tools/web_result_cache.py
-index a16bd2a9..fa1788d2 100644
+index a16bd2a9..834b0e2d 100644
 --- a/tools/web_result_cache.py
 +++ b/tools/web_result_cache.py
-@@ -180,16 +180,35 @@ def _save_index(index: dict) -> None:
+@@ -180,16 +180,63 @@ def _save_index(index: dict) -> None:
          return
      path = d / _INDEX_FILENAME
      try:
@@ -889,6 +1032,34 @@ index a16bd2a9..fa1788d2 100644
 +            # The index is plain JSON on disk; never let a tampered entry delete outside cache/web.
 +            if body.resolve().parent == root and body.name.endswith(".cache.md"):
 +                body.unlink()
++
++
++def cleanup_orphan_cache_bodies(min_age_hours: float = 1.0) -> int:
++    """Delete ``*.cache.md`` bodies no index entry names: left by evictions before
++    ``_unlink_evicted_bodies`` existed, or by a writer whose index insert lost a race. Entries are
++    matched by file name because an index copied from another home keeps that home's paths. Bodies
++    younger than *min_age_hours* stay, so a fetch still between writing its body and saving the
++    index never loses it. Returns how many files were removed."""
++    if (d := _cache_dir()) is None:
++        return 0
++    cutoff = time.time() - min_age_hours * 3600
++    removed = 0
++    with _index_lock:
++        path = d / _INDEX_FILENAME
++        try:
++            index = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
++        except (OSError, ValueError):
++            return 0                # unreadable index: never treat every body as an orphan
++        if not isinstance(index, dict):
++            return 0
++        named = {Path(str(entry.get("file", ""))).name for entry in index.values() if isinstance(entry, dict)}
++        for body in d.glob("*.cache.md"):
++            with suppress(OSError):
++                if (body.name not in named and body.is_file() and not body.is_symlink()
++                        and body.stat().st_mtime < cutoff):
++                    body.unlink()
++                    removed += 1
++    return removed
 +
 +
  def _url_digest(url: str, format: Optional[str], provider: str = "") -> str:
