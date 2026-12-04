@@ -1,5 +1,5 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index 2de09616..4f207d06 100644
+index 2de09616..0f8d95bf 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
 @@ -4313,6 +4313,27 @@ def _housekeeping_paste_sweep() -> None:
@@ -30,28 +30,32 @@ index 2de09616..4f207d06 100644
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4475,6 +4496,10 @@ def _start_gateway_housekeeping(
+@@ -4475,6 +4496,12 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),
 +        # Each profile keeps its own cache/web, so the full-text TTL runs under every served profile.
 +        (60, "Web full-text cleanup", profile_scoped_chore(runner, _housekeeping_web_full_text)),
 +        # Attachments live in each profile's home, so the unused-file TTL also runs per served profile.
-+        (60, "Attachment cleanup", profile_scoped_chore(runner, _housekeeping_attachment_cleanup)),
++        # Every tick: the first scan is batched across ticks; once caught up it is a cheap max(id)
++        # check and deletion is gated hourly inside.
++        (1, "Attachment cleanup", profile_scoped_chore(runner, _housekeeping_attachment_cleanup)),
          (60, "Paste sweep", _housekeeping_paste_sweep)]
      # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
      chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
 diff --git a/gateway/run_attachment_cleanup.py b/gateway/run_attachment_cleanup.py
 new file mode 100644
-index 00000000..7c986761
+index 00000000..1ef03db8
 --- /dev/null
 +++ b/gateway/run_attachment_cleanup.py
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,112 @@
 +"""Delete chat attachments that no message has used for ``attachments.retention_days``.
 +
 +"Used" = the newest of the file's mtime and the latest message that references it: a user message
 +mentioning ``attachments/<name>`` or an assistant tool call doing so. Only rows past a stored
-+high-water mark (message id) are scanned each run; the first run scans the whole table once.
++high-water mark (message id) are scanned each run, in a bounded batch so the housekeeping thread is
++never held for long. Nothing is deleted until the scan has caught up with the table once; after that
++deletion runs at most hourly.
 +"""
 +
 +from __future__ import annotations
@@ -59,7 +63,6 @@ index 00000000..7c986761
 +import json
 +import logging
 +import os
-+import re
 +import sqlite3
 +import time
 +from contextlib import closing, suppress
@@ -68,27 +71,51 @@ index 00000000..7c986761
 +logger = logging.getLogger(__name__)
 +
 +DEFAULT_RETENTION_DAYS = 30
-+_NAME = re.compile(r"attachments/([^`'\"\n\\]+?)(?=[`'\"\n\\]|$)")
++CLEANUP_INTERVAL_S = 3600
++_BATCH_ROWS = 5000
++_BUDGET_S = 2.0  # wall time per run; a full scan of a 2.4 GB state.db takes ~44 s
 +_USAGE_FILE = "cache/attachment-usage.json"  # outside attachments/, which file sync copies
++_NAME_END = set("`'\")],}>\\")
 +
 +
-+def _scan_messages(db_path: Path, since: int, names: set[str], used: dict[str, float]) -> int:
-+    """Fold messages with ``id > since`` into *used*; returns the new high-water mark. The mark is
-+    the AUTOINCREMENT id, not the unindexed timestamp, so each run seeks instead of scanning."""
-+    mark = since
++def _references(text: str, name: str) -> bool:
++    """True when ``attachments/<name>`` occurs in *text* ending at a name boundary, so ``a.png``
++    does not match inside ``attachments/a.png.bak`` but does in ``attachments/a.png and more``."""
++    needle = "attachments/" + name
++    at = text.find(needle)
++    while at >= 0:
++        end = at + len(needle)
++        if end == len(text) or text[end].isspace() or text[end] in _NAME_END:
++            return True
++        at = text.find(needle, at + 1)
++    return False
++
++
++def _scan_messages(db_path: Path, since: int, names: set[str], used: dict[str, float]) -> tuple[int, bool]:
++    """Fold up to one batch of messages with ``id > since`` into *used*. Returns the new high-water
++    mark and whether the scan has caught up with the table. The mark is the AUTOINCREMENT id, not the
++    unindexed timestamp, so each run seeks. A mark beyond the table (state.db recreated or restored,
++    ids restarted) would hide new messages forever, so it restarts from 0."""
++    deadline = time.monotonic() + _BUDGET_S
 +    uri = f"file:{db_path}?mode=ro"
 +    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
++        top = db.execute("SELECT max(id) FROM messages").fetchone()[0] or 0
++        mark = 0 if since > top else since
++        fetched = 0
 +        for row_id, role, content, tool_calls, timestamp in db.execute(
-+                "SELECT id, role, content, tool_calls, timestamp FROM messages WHERE id > ? "
-+                "AND role IN ('user', 'assistant') ORDER BY id", (since,)):
++                "SELECT id, role, content, tool_calls, timestamp FROM messages WHERE id > ? AND id <= ? "
++                "AND role IN ('user', 'assistant') ORDER BY id LIMIT ?", (mark, top, _BATCH_ROWS)):
 +            mark = row_id
++            fetched += 1
 +            text = content if role == "user" else tool_calls
-+            if not isinstance(text, str) or "attachments/" not in text:
-+                continue
-+            for name in _NAME.findall(text):
-+                if name in names and timestamp > used.get(name, 0.0):
-+                    used[name] = timestamp
-+    return mark
++            if isinstance(text, str) and "attachments/" in text:
++                for name in names:
++                    if timestamp > used.get(name, 0.0) and _references(text, name):
++                        used[name] = timestamp
++            if time.monotonic() > deadline:
++                return mark, False
++    # A short batch means the query ran dry; the mark jumps to top over trailing rows of other roles.
++    return (top, True) if fetched < _BATCH_ROWS else (mark, False)
 +
 +
 +def cleanup_attachments(home: Path, retention_days: float = DEFAULT_RETENTION_DAYS, now: float | None = None) -> int:
@@ -104,36 +131,42 @@ index 00000000..7c986761
 +        return 0
 +    names = {e.name for e in entries}
 +    usage_path = home / _USAGE_FILE
-+    since, used = 0, {}
-+    with suppress(OSError, ValueError, TypeError, AttributeError):
++    since, used, complete, last_cleanup = 0, {}, False, 0.0
++    with suppress(OSError, ValueError, TypeError, AttributeError, KeyError):
 +        saved = json.loads(usage_path.read_text(encoding="utf-8"))
 +        since, used = int(saved["scanned"]), {k: float(v) for k, v in saved["used"].items()}
++        complete, last_cleanup = bool(saved.get("complete")), float(saved.get("last_cleanup", 0.0))
 +    db_path = home / "state.db"
 +    if db_path.exists():
 +        try:
-+            since = _scan_messages(db_path, since, names, used)
++            since, complete = _scan_messages(db_path, since, names, used)
 +        except sqlite3.Error as exc:
 +            # Unknown usage must never delete: keep everything until the DB is readable.
 +            logger.warning("Attachment cleanup skipped for %s: %s", home, exc)
 +            return 0
++    else:
++        complete = True
 +    removed = 0
-+    for entry in entries:
-+        with suppress(OSError):
-+            if max(entry.stat(follow_symlinks=False).st_mtime, used.get(entry.name, 0.0)) < cutoff:
-+                os.unlink(entry.path)
-+                removed += 1
-+                used.pop(entry.name, None)
++    if complete and now - last_cleanup >= CLEANUP_INTERVAL_S:
++        last_cleanup = now
++        for entry in entries:
++            with suppress(OSError):
++                if max(entry.stat(follow_symlinks=False).st_mtime, used.get(entry.name, 0.0)) < cutoff:
++                    os.unlink(entry.path)
++                    removed += 1
++                    used.pop(entry.name, None)
 +    used = {k: v for k, v in used.items() if k in names}
 +    with suppress(OSError):
 +        usage_path.parent.mkdir(parents=True, exist_ok=True)
-+        usage_path.write_text(json.dumps({"scanned": since, "used": used}), encoding="utf-8")
++        usage_path.write_text(json.dumps(
++            {"scanned": since, "used": used, "complete": complete, "last_cleanup": last_cleanup}), encoding="utf-8")
 +    return removed
 diff --git a/tests/gateway/test_attachment_cleanup.py b/tests/gateway/test_attachment_cleanup.py
 new file mode 100644
-index 00000000..46c723ee
+index 00000000..d810a2d1
 --- /dev/null
 +++ b/tests/gateway/test_attachment_cleanup.py
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,200 @@
 +import json
 +import os
 +import sqlite3
@@ -246,7 +279,7 @@ index 00000000..46c723ee
 +    message(home, "user", 0, content="attachments/b.zip")
 +    monkeypatch.setattr("gateway.run_attachment_cleanup.sqlite3.connect", lambda *a, **k: Spy(real(*a, **k)))
 +    assert cleanup_attachments(home, 30) == 0
-+    assert seen == [(1,)]  # resumed after row 1, not from the start
++    assert [p[0] for p in seen if p] == [1]  # resumed after row 1, not from the start
 +    assert (home / "attachments" / "b.zip").exists()
 +
 +
@@ -271,11 +304,74 @@ index 00000000..46c723ee
 +    attach(home, "a.zip", 1)
 +    cleanup_attachments(home, 30)
 +    assert not list((home / "attachments").glob(".*")) and (home / "cache" / "attachment-usage.json").exists()
++
++
++@pytest.mark.parametrize("text", [
++    "veja /opt/data/attachments/report.pdf e me diga",
++    "@file:attachments/report.pdf por favor",
++    "see `attachments/report.pdf`",
++    'open "attachments/report.pdf"',
++    "open 'attachments/report.pdf'",
++    "(attachments/report.pdf)",
++    "/opt/data/attachments/report.pdf",
++    "attachments/report.pdf\nnext line",
++])
++def test_reference_forms_keep_file(home, text):
++    kept = attach(home, "report.pdf", 60)
++    message(home, "user", 2, content=text)
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_reference_to_a_longer_name_does_not_keep_the_prefix_name(home):
++    short, long = attach(home, "a.png", 60), attach(home, "a.png.bak", 60)
++    message(home, "user", 1, content="restore attachments/a.png.bak now")
++    assert cleanup_attachments(home, 30) == 1
++    assert not short.exists() and long.exists()
++
++
++def test_mark_beyond_a_recreated_db_restarts_the_scan(home):
++    kept = attach(home, "a.zip", 60)
++    usage = home / "cache" / "attachment-usage.json"
++    usage.parent.mkdir()
++    usage.write_text(json.dumps({"scanned": 999999, "used": {}, "complete": True, "last_cleanup": 0}))
++    message(home, "user", 1, content="attachments/a.zip")
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_scan_is_batched_and_nothing_is_deleted_until_caught_up(home, monkeypatch):
++    monkeypatch.setattr("gateway.run_attachment_cleanup._BATCH_ROWS", 2)
++    old, kept = attach(home, "old.zip", 90), attach(home, "used.zip", 90)
++    for _ in range(3):
++        message(home, "user", 1, content="hello")
++    message(home, "user", 1, content="attachments/used.zip")  # row 4, past the first two batches
++    usage = home / "cache" / "attachment-usage.json"
++    assert cleanup_attachments(home, 30) == 0 and json.loads(usage.read_text())["scanned"] == 2
++    assert cleanup_attachments(home, 30) == 0 and json.loads(usage.read_text())["scanned"] == 4
++    assert old.exists() and kept.exists()
++    assert cleanup_attachments(home, 30) == 1  # third run finds the table dry: caught up
++    assert not old.exists() and kept.exists()
++
++
++def test_time_budget_stops_the_scan(home, monkeypatch):
++    monkeypatch.setattr("gateway.run_attachment_cleanup._BUDGET_S", -1)
++    old = attach(home, "old.zip", 90)
++    for _ in range(3):
++        message(home, "user", 1, content="hello")
++    assert cleanup_attachments(home, 30) == 0 and old.exists()
++    assert json.loads((home / "cache" / "attachment-usage.json").read_text())["scanned"] == 1
++
++
++def test_deletion_runs_at_most_hourly(home):
++    first = attach(home, "a.zip", 90)
++    assert cleanup_attachments(home, 30) == 1 and not first.exists()
++    second = attach(home, "b.zip", 90)
++    assert cleanup_attachments(home, 30) == 0 and second.exists()
++    assert cleanup_attachments(home, 30, now=time.time() + 3601) == 1 and not second.exists()
 diff --git a/tests/gateway/test_cron_delivery_housekeeping.py b/tests/gateway/test_cron_delivery_housekeeping.py
-index ae45f894..592b56eb 100644
+index ae45f894..537d859b 100644
 --- a/tests/gateway/test_cron_delivery_housekeeping.py
 +++ b/tests/gateway/test_cron_delivery_housekeeping.py
-@@ -296,3 +296,140 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
+@@ -296,3 +296,139 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
      # Hosts whose SQLite runs the queue in WAL mode write to the -wal file first.
      (tmp_path / "deliveries.db-wal").write_bytes(b"frame")
      assert watch.changed() is True
@@ -395,7 +491,7 @@ index ae45f894..592b56eb 100644
 +    assert calls == [30.0]
 +
 +
-+def test_attachment_chore_runs_once_per_served_profile_every_60_ticks(tmp_path, monkeypatch):
++def test_attachment_chore_runs_once_per_served_profile_every_tick(tmp_path, monkeypatch):
 +    from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 +
 +    homes = {"alpha": tmp_path / "alpha", "beta": tmp_path / "beta"}
@@ -413,9 +509,8 @@ index ae45f894..592b56eb 100644
 +
 +    monkeypatch.setattr(gateway_run, "_profile_runtime_scope", fake_scope)
 +    runner = SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True))
-+    assert _run_ticks(monkeypatch, runner=runner, ticks=59, chore="Attachment cleanup") == []
-+    assert _run_ticks(monkeypatch, runner=runner, chore="Attachment cleanup") == [60]
-+    assert seen == [homes["alpha"], homes["beta"]]
++    assert _run_ticks(monkeypatch, runner=runner, ticks=3, chore="Attachment cleanup") == [1, 2, 3]
++    assert seen == [homes[n] for _ in range(3) for n in ("alpha", "beta")]
 diff --git a/tests/tools/test_web_result_cache.py b/tests/tools/test_web_result_cache.py
 index 255d7cd9..28f6e928 100644
 --- a/tests/tools/test_web_result_cache.py

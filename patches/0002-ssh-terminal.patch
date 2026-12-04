@@ -790,7 +790,7 @@ index 00000000..a4b7c779
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
 diff --git a/tools/environments/file_sync.py b/tools/environments/file_sync.py
-index e3b0774e..e0bec9a7 100644
+index e3b0774e..0ffd6104 100644
 --- a/tools/environments/file_sync.py
 +++ b/tools/environments/file_sync.py
 @@ -5,7 +5,10 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
@@ -1098,7 +1098,7 @@ index e3b0774e..e0bec9a7 100644
 +        if self._digest_manifest is None or not self._manifest_dirty:
 +            return
 +        live = {r: (d, *s) for r, (d, s) in self._digests.items() if r in self._pushed_hashes}
-+        tmp = self._digest_manifest.with_name(f"{self._digest_manifest.name}.{os.getpid()}.tmp")
++        tmp = self._digest_manifest.with_name(f"{self._digest_manifest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
 +        try:
 +            self._digest_manifest.parent.mkdir(parents=True, exist_ok=True)
 +            tmp.write_text(json.dumps({"scope": self._manifest_scope, "files": live}), encoding="utf-8")
