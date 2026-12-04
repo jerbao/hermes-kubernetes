@@ -1,0 +1,115 @@
+diff --git a/agent/runtime_cwd.py b/agent/runtime_cwd.py
+index 2764a4f..aaad739 100644
+--- a/agent/runtime_cwd.py
++++ b/agent/runtime_cwd.py
+@@ -21,6 +21,10 @@ _UNSET: Any = object()
+ 
+ _SESSION_CWD: ContextVar = ContextVar("HERMES_SESSION_CWD", default=_UNSET)
+ 
++# Backends whose cwd lives on another filesystem; mirrors agent/prompt_builder.py
++# _REMOTE_TERMINAL_BACKENDS (importing it here would be circular).
++_REMOTE_TERMINAL_BACKENDS = frozenset({"docker", "modal", "daytona", "ssh", "vercel_sandbox", "managed_modal"})
++
+ # The package/source root (<root>/agent/runtime_cwd.py). A backend launched from or
+ # self-spawned into this tree (desktop default) must never let an os.getcwd() fallback
+ # inject this repo's contributor AGENTS.md as project context.
+@@ -75,11 +79,23 @@ def scope_terminal_cwd() -> str:
+     return terminal_env("TERMINAL_CWD", "")
+ 
+ 
++def _backend_is_remote() -> bool:
++    try:
++        from tools.terminal_scope import terminal_env
++    except ImportError:
++        backend = os.environ.get("TERMINAL_ENV") or ""
++    else:
++        backend = terminal_env("TERMINAL_ENV") or ""
++    return backend.strip().lower() in _REMOTE_TERMINAL_BACKENDS
++
++
+ def _existing_dir(raw: str, label: str) -> Path | None:
+     p = Path(raw).expanduser()
+     if p.is_dir():
+         return p
+-    logger.warning("%s does not exist: %s", label, raw)
++    if not _backend_is_remote():
++        # a remote backend's cwd lives on its own host, so missing here is the normal case
++        logger.warning("%s does not exist: %s", label, raw)
+     return None
+ 
+ 
+diff --git a/tests/agent/test_runtime_cwd.py b/tests/agent/test_runtime_cwd.py
+index c463c2d..a9e821f 100644
+--- a/tests/agent/test_runtime_cwd.py
++++ b/tests/agent/test_runtime_cwd.py
+@@ -1,11 +1,13 @@
+ """Tests for agent/runtime_cwd.py — the single source of truth for the agent working directory."""
+ 
++import logging
+ import os
+ from pathlib import Path
+ 
+ import pytest
+ 
+ import agent.runtime_cwd as rt
++from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+ from agent.runtime_cwd import (
+     clear_session_cwd,
+     resolve_agent_cwd,
+@@ -80,3 +82,56 @@ class TestSessionCwdOverride:
+         finally:
+             rt._SESSION_CWD.reset(token)
+ 
++
++class TestMissingCwdWarning:
++    """A remote backend's cwd lives on its own host: missing locally is normal, not a warning."""
++
++    @staticmethod
++    def _warnings(caplog):
++        return [r for r in caplog.records if r.name == "agent.runtime_cwd" and r.levelno == logging.WARNING]
++
++    def test_remote_backend_missing_terminal_cwd_is_silent(self, monkeypatch, tmp_path, caplog):
++        monkeypatch.setenv("TERMINAL_ENV", "ssh")
++        monkeypatch.setenv("TERMINAL_CWD", str(tmp_path / "remote-only"))
++        with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
++            assert resolve_context_cwd() is None
++            assert resolve_agent_cwd() == Path(os.getcwd())
++        assert self._warnings(caplog) == []
++
++    def test_remote_backend_missing_session_cwd_is_silent(self, monkeypatch, tmp_path, caplog):
++        monkeypatch.setenv("TERMINAL_ENV", "ssh")
++        monkeypatch.delenv("TERMINAL_CWD", raising=False)
++        token = set_session_cwd(str(tmp_path / "remote-only"))
++        try:
++            with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
++                assert resolve_context_cwd() is None
++                assert resolve_agent_cwd() == Path(os.getcwd())
++        finally:
++            rt._SESSION_CWD.reset(token)
++        assert self._warnings(caplog) == []
++
++    def test_local_backend_missing_terminal_cwd_still_warns(self, monkeypatch, tmp_path, caplog):
++        missing = str(tmp_path / "nope")
++        monkeypatch.setenv("TERMINAL_ENV", "local")
++        monkeypatch.setenv("TERMINAL_CWD", missing)
++        with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
++            assert resolve_context_cwd() is None
++        msgs = [r.getMessage() for r in self._warnings(caplog)]
++        assert msgs == [f"TERMINAL_CWD does not exist: {missing}"]
++
++    def test_backend_read_from_terminal_scope_not_os_environ(self, monkeypatch, tmp_path, caplog):
++        missing = str(tmp_path / "remote-only")
++        monkeypatch.setenv("TERMINAL_ENV", "local")
++        monkeypatch.setenv("TERMINAL_CWD", missing)
++        token = set_terminal_scope({"TERMINAL_ENV": "ssh", "TERMINAL_CWD": missing})
++        try:
++            with caplog.at_level(logging.WARNING, logger="agent.runtime_cwd"):
++                assert resolve_context_cwd() is None
++        finally:
++            reset_terminal_scope(token)
++        assert self._warnings(caplog) == []
++
++    def test_remote_backend_set_matches_prompt_builder(self):
++        from agent import prompt_builder
++
++        assert rt._REMOTE_TERMINAL_BACKENDS == prompt_builder._REMOTE_TERMINAL_BACKENDS
