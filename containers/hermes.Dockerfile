@@ -20,7 +20,7 @@ RUN mv /opt/hermes/manifest.json /tmp/manifest.json && \
     /opt/hermes/.venv/bin/python -c "from pm import ensure; ensure('pnpm', explicit=True)" && \
     mv /tmp/manifest.json /opt/hermes/manifest.json && \
     chmod 0644 /opt/hermes/tools/facts.json && \
-    test -z "$(/opt/hermes/.venv/bin/python -c "from pm.install import drift; print(*drift())")"
+    /opt/hermes/.venv/bin/python -c "from pm.install import drift; d = drift(); assert not d, d"
 COPY source-provenance.json install-stamp.json /opt/hermes/
 COPY hermes_kubernetes/ /opt/hermes-personal/hermes_kubernetes/
 # Native launchers deliberately ignore PYTHONPATH (-I). Make the distribution
