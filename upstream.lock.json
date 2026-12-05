@@ -219,6 +219,14 @@
         "tests/tools/test_checkpoint_remote.py",
         "tests/tools/test_checkpoint_strict_restore.py"
       ]
+    },
+    {
+      "path": "patches/0030-container-no-unmanaged-gateway.patch",
+      "sha256": "70969166a6e0871c60c08e83b6e33492c8ba73fb3b06994c95df5d311726ab1a",
+      "description": "Refuse client-started unmanaged gateways when HERMES_UNMANAGED_GATEWAY_DISABLED=1, so a supervised container never runs a second gateway",
+      "native_tests": [
+        "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py"
+      ]
     }
   ],
   "native_tests": [
@@ -259,6 +267,7 @@
     "tests/agent/test_runtime_cwd.py",
     "tests/tools/test_checkpoint_inheritance.py",
     "tests/tools/test_checkpoint_remote.py",
-    "tests/tools/test_checkpoint_strict_restore.py"
+    "tests/tools/test_checkpoint_strict_restore.py",
+    "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py"
   ]
 }

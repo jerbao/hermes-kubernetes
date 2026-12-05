@@ -34,6 +34,7 @@ COPY skills/ /opt/hermes-personal/skills/
 COPY config/ /opt/hermes-personal/config/
 ENV HERMES_HOME=/opt/data
 ENV HERMES_MANAGED_DIR=/etc/hermes-policy
+ENV HERMES_UNMANAGED_GATEWAY_DISABLED=1
 ENV HOME=/opt/data
 WORKDIR /opt/hermes
 USER 10000:10000
