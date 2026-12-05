@@ -1,5 +1,5 @@
 diff --git a/terminal_backends/credential_files.py b/terminal_backends/credential_files.py
-index d4c284b9..7c4f95d7 100644
+index d4c284b9..b53695be 100644
 --- a/terminal_backends/credential_files.py
 +++ b/terminal_backends/credential_files.py
 @@ -18,6 +18,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -38,7 +38,7 @@ index d4c284b9..7c4f95d7 100644
          dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_SKILL_DIRS)
          base = Path(dirpath)
          yield base, [f for f in (base / n for n in filenames) if not f.is_symlink() and f.is_file()]
-@@ -276,11 +280,51 @@ def _safe_skills_path(skills_dir: Path) -> str:
+@@ -276,11 +280,52 @@ def _safe_skills_path(skills_dir: Path) -> str:
      return str(safe_dir)
  
  
@@ -52,8 +52,9 @@ index d4c284b9..7c4f95d7 100644
 +    reused while every listed directory keeps its (mtime, ctime): adding, removing or renaming an entry
 +    changes both, and content edits leave the listing as is (the sync compares file stats). ctime also
 +    catches an mtime restored by tar/rsync/copystat and a chmod that makes a skipped directory readable.
-+    A directory modified less than the racy window before the walk began is not trusted, so a change made
-+    during the walk can never be frozen into the cache."""
++    A directory whose mtime or ctime is less than the racy window before the walk began is not trusted,
++    so a change made during the walk — even one whose mtime is restored afterwards — can never be frozen
++    into the cache."""
 +    key = (str(host_dir), container_root)
 +    cached = _tree_listings.get(key)
 +    if cached is not None:
@@ -68,7 +69,7 @@ index d4c284b9..7c4f95d7 100644
 +        signature = None if dirs is None else tuple((d, _dir_stamp(d)) for d in dirs)
 +    except OSError:
 +        signature = None
-+    if signature is not None and all(started - stamp[0] > RACY_MTIME_WINDOW_NS for _, stamp in signature):
++    if signature is not None and all(started - max(stamp) > RACY_MTIME_WINDOW_NS for _, stamp in signature):
 +        _tree_listings[key] = (signature, tuple(pairs))
 +    else:
 +        _tree_listings.pop(key, None)
@@ -93,7 +94,7 @@ index d4c284b9..7c4f95d7 100644
  
  
  # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---
-@@ -429,20 +473,38 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+@@ -429,20 +474,38 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
      return mapped if mapped is not None else host_path
  
  
@@ -915,10 +916,10 @@ index ffabdd0d..f9abf090 100644
                  continue
 diff --git a/tests/terminal_backends/test_credential_files_listing_cache.py b/tests/terminal_backends/test_credential_files_listing_cache.py
 new file mode 100644
-index 00000000..f29cbc7f
+index 00000000..4f90a2b3
 --- /dev/null
 +++ b/tests/terminal_backends/test_credential_files_listing_cache.py
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,272 @@
 +"""Tests for the directory-mtime listing cache behind iter_skills_files / iter_cache_files."""
 +
 +import itertools
@@ -947,6 +948,12 @@ index 00000000..f29cbc7f
 +    hermes_home.mkdir()
 +    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
 +    return hermes_home
++
++
++@pytest.fixture
++def no_racy_window(monkeypatch):
++    """os.utime ages mtime but leaves ctime at now, so only a zero window lets aged test dirs be cached."""
++    monkeypatch.setattr(cred, "RACY_MTIME_WINDOW_NS", 0)
 +
 +
 +@pytest.fixture
@@ -994,7 +1001,7 @@ index 00000000..f29cbc7f
 +
 +
 +class TestSkillsListingCache:
-+    def test_second_call_reuses_listing_without_walking(self, skills, skill_walks):
++    def test_second_call_reuses_listing_without_walking(self, skills, skill_walks, no_racy_window):
 +        first = iter_skills_files()
 +        assert len(skill_walks) == 1
 +        second = iter_skills_files()
@@ -1028,14 +1035,14 @@ index 00000000..f29cbc7f
 +        assert "/root/.hermes/skills/alpha/references/renamed.md" in paths
 +        assert "/root/.hermes/skills/alpha/references/ref.md" not in paths
 +
-+    def test_content_edit_keeps_listing_and_does_not_rewalk(self, skills, skill_walks):
++    def test_content_edit_keeps_listing_and_does_not_rewalk(self, skills, skill_walks, no_racy_window):
 +        first = iter_skills_files()
 +        (skills / "alpha" / "SKILL.md").write_text("edited, now much longer than before")
 +
 +        assert iter_skills_files() == first
 +        assert len(skill_walks) == 1
 +
-+    def test_recent_dir_mtime_is_not_cached(self, home, skill_walks):
++    def test_recent_dir_mtime_is_not_cached(self, home, skill_walks, monkeypatch):
 +        _put(home / "skills" / "fresh" / "SKILL.md")  # dirs just created: inside the racy window
 +
 +        iter_skills_files()
@@ -1044,6 +1051,7 @@ index 00000000..f29cbc7f
 +        assert cred._tree_listings == {}
 +
 +        _age_dirs(home / "skills")
++        monkeypatch.setattr(cred, "RACY_MTIME_WINDOW_NS", 0)  # utime leaves ctime at now
 +        iter_skills_files()
 +        iter_skills_files()
 +        assert len(skill_walks) == 3
@@ -1074,6 +1082,25 @@ index 00000000..f29cbc7f
 +        assert not any("node_modules" in e["container_path"] for e in cached)
 +
 +
++    def test_change_during_walk_with_restored_mtime_is_not_frozen(self, skills, monkeypatch):
++        real = cred._walk_skill_tree
++        sub = skills / "alpha" / "references"
++        late = "/root/.hermes/skills/alpha/references/late.md"
++
++        def walk_then_change(root, **kw):
++            seen = list(real(root, **kw))  # sub is already walked
++            st = sub.stat()
++            _put(sub / "late.md")
++            os.utime(sub, ns=(st.st_atime_ns, st.st_mtime_ns))
++            return iter(seen)
++
++        with monkeypatch.context() as m:
++            m.setattr(cred, "_walk_skill_tree", walk_then_change)
++            assert late not in _container_paths(iter_skills_files())
++
++        assert late in _container_paths(iter_skills_files())
++
++
 +class TestCacheListingCache:
 +    @pytest.fixture
 +    def web(self, home):
@@ -1083,7 +1110,7 @@ index 00000000..f29cbc7f
 +        _age_dirs(home / "cache")
 +        return web
 +
-+    def test_second_call_reuses_listing_without_walking(self, web, cache_walks):
++    def test_second_call_reuses_listing_without_walking(self, web, cache_walks, no_racy_window):
 +        first = iter_cache_files()
 +        walks = len(cache_walks)
 +        assert walks == 1
