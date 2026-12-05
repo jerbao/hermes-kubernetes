@@ -1,5 +1,5 @@
 diff --git a/terminal_backends/credential_files.py b/terminal_backends/credential_files.py
-index d4c284b9..3c1d347c 100644
+index d4c284b9..7c4f95d7 100644
 --- a/terminal_backends/credential_files.py
 +++ b/terminal_backends/credential_files.py
 @@ -18,6 +18,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -16,47 +16,71 @@ index d4c284b9..3c1d347c 100644
  _safe_skills_tempdir: Path | None = None
 +# (host dir, container root) -> (directory signature, entries): a sync cycle reuses a listing while
 +# no directory it walked changed, instead of re-walking every skill and cache file.
-+_tree_listings: dict[tuple[str, str], tuple[tuple[tuple[str, int], ...], list[dict[str, str]]]] = {}
++_tree_listings: dict[tuple[str, str], tuple[tuple[tuple[str, tuple[int, int]], ...], tuple[tuple[str, str], ...]]] = {}
  
  
  def _get_registered() -> dict[str, str]:
-@@ -276,11 +280,45 @@ def _safe_skills_path(skills_dir: Path) -> str:
+@@ -224,7 +228,7 @@ def _skill_dir_roots(container_base: str) -> Iterator[tuple[Path, str]]:
+         yield from ((d, f"{base}/{label}/{idx}") for idx, d in enumerate(dirs) if d.is_dir())
+ 
+ 
+-def _walk_skill_tree(root: Path) -> Iterator[tuple[Path, list[Path]]]:
++def _walk_skill_tree(root: Path, onerror: Callable | None = None) -> Iterator[tuple[Path, list[Path]]]:
+     """Yield ``(dir, regular_non_symlink_files)`` for every directory a sandbox should receive.
+ 
+     Prunes ``EXCLUDED_SKILL_DIRS`` *before* descending so bookkeeping/dependency trees (``.hub``,
+@@ -233,7 +237,7 @@ def _walk_skill_tree(root: Path) -> Iterator[tuple[Path, list[Path]]]:
+     not ``is_excluded_skill_path()``: that also prunes ``references/``, ``templates/``, ``assets/``,
+     ``scripts/`` — progressive-disclosure files and bundled scripts the sandbox does execute.
+     """
+-    for dirpath, dirnames, filenames in os.walk(root):
++    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
+         dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_SKILL_DIRS)
+         base = Path(dirpath)
+         yield base, [f for f in (base / n for n in filenames) if not f.is_symlink() and f.is_file()]
+@@ -276,11 +280,51 @@ def _safe_skills_path(skills_dir: Path) -> str:
      return str(safe_dir)
  
  
++def _dir_stamp(path: str) -> tuple[int, int]:
++    st = os.stat(path)
++    return st.st_mtime_ns, st.st_ctime_ns
++
++
 +def _cached_tree(host_dir: Path, container_root: str, walk: Callable) -> list[dict[str, str]]:
-+    """Entries of ``walk(host_dir, container_root) -> (dirs listed, (host, container) pairs)``,
-+    reused while every listed directory keeps its mtime: adding, removing or renaming an entry changes
-+    its directory's mtime, and content edits leave the listing as is (the sync compares file stats). A
-+    directory changed less than the racy window before the walk began is not trusted, so a change made
++    """Entries of ``walk(host_dir, container_root) -> (dirs listed or None, (host, container) pairs)``,
++    reused while every listed directory keeps its (mtime, ctime): adding, removing or renaming an entry
++    changes both, and content edits leave the listing as is (the sync compares file stats). ctime also
++    catches an mtime restored by tar/rsync/copystat and a chmod that makes a skipped directory readable.
++    A directory modified less than the racy window before the walk began is not trusted, so a change made
 +    during the walk can never be frozen into the cache."""
 +    key = (str(host_dir), container_root)
 +    cached = _tree_listings.get(key)
 +    if cached is not None:
 +        try:
-+            if all(os.stat(d).st_mtime_ns == mtime for d, mtime in cached[0]):
++            if all(_dir_stamp(d) == stamp for d, stamp in cached[0]):
 +                return [_mount(h, c) for h, c in cached[1]]
 +        except OSError:
 +            pass
 +    started = time.time_ns()
 +    dirs, pairs = walk(host_dir, container_root)
 +    try:
-+        signature = tuple((d, os.stat(d).st_mtime_ns) for d in dirs)
++        signature = None if dirs is None else tuple((d, _dir_stamp(d)) for d in dirs)
 +    except OSError:
 +        signature = None
-+    if signature is not None and all(started - mtime > RACY_MTIME_WINDOW_NS for _, mtime in signature):
++    if signature is not None and all(started - stamp[0] > RACY_MTIME_WINDOW_NS for _, stamp in signature):
 +        _tree_listings[key] = (signature, tuple(pairs))
 +    else:
 +        _tree_listings.pop(key, None)
 +    return [_mount(h, c) for h, c in pairs]
 +
 +
-+def _skill_listing(host_dir: Path, container_root: str) -> tuple[list[str], list[tuple[str, str]]]:
-+    dirs, pairs = [], []
-+    for base, files in _walk_skill_tree(host_dir):
++def _skill_listing(host_dir: Path, container_root: str) -> tuple[list[str] | None, list[tuple[str, str]]]:
++    dirs, pairs, unreadable = [], [], []
++    for base, files in _walk_skill_tree(host_dir, onerror=unreadable.append):
 +        dirs.append(str(base))
 +        pairs += [(str(f), f"{container_root}/{f.relative_to(host_dir).as_posix()}") for f in files]
-+    return dirs, pairs
++    return (None if unreadable else dirs), pairs
 +
 +
  def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
@@ -69,7 +93,7 @@ index d4c284b9..3c1d347c 100644
  
  
  # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---
-@@ -429,20 +467,38 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+@@ -429,20 +473,38 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
      return mapped if mapped is not None else host_path
  
  
@@ -891,10 +915,10 @@ index ffabdd0d..f9abf090 100644
                  continue
 diff --git a/tests/terminal_backends/test_credential_files_listing_cache.py b/tests/terminal_backends/test_credential_files_listing_cache.py
 new file mode 100644
-index 00000000..b0df8ba7
+index 00000000..f29cbc7f
 --- /dev/null
 +++ b/tests/terminal_backends/test_credential_files_listing_cache.py
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,246 @@
 +"""Tests for the directory-mtime listing cache behind iter_skills_files / iter_cache_files."""
 +
 +import itertools
@@ -930,7 +954,7 @@ index 00000000..b0df8ba7
 +    """Counter of full skill-tree walks (a cache hit must not add to it)."""
 +    calls = []
 +    real = cred._walk_skill_tree
-+    monkeypatch.setattr(cred, "_walk_skill_tree", lambda root: calls.append(root) or real(root))
++    monkeypatch.setattr(cred, "_walk_skill_tree", lambda root, **kw: calls.append(root) or real(root, **kw))
 +    return calls
 +
 +
@@ -1100,6 +1124,47 @@ index 00000000..b0df8ba7
 +        assert gen.stat().st_mtime_ns == dir_mtime
 +        assert iter_cache_files() == []
 +        assert not any(host.endswith(cred._GENERATED_CACHE) for host, _ in cred._tree_listings)
++
++    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads mode-0 dirs")
++    def test_chmod_of_unreadable_cache_dir_reveals_its_files(self, web):
++        locked = web / "locked"
++        _put(locked / "hidden.bin")
++        _age_dirs(web.parent)
++        locked.chmod(0)
++        try:
++            hidden = "/root/.hermes/cache/web/locked/hidden.bin"
++            assert hidden not in _container_paths(iter_cache_files())
++            locked.chmod(0o755)  # no mtime change on any dir
++
++            assert hidden in _container_paths(iter_cache_files())
++        finally:
++            locked.chmod(0o755)
++
++
++class TestCtimeInSignature:
++    def test_restored_dir_mtime_does_not_hide_new_file(self, skills):
++        iter_skills_files()
++        folder = skills / "alpha" / "references"
++        st = folder.stat()
++        _put(folder / "sneaky.md")
++        os.utime(folder, ns=(st.st_atime_ns, st.st_mtime_ns))  # mtime back, ctime moved
++
++        assert "/root/.hermes/skills/alpha/references/sneaky.md" in _container_paths(iter_skills_files())
++
++    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads mode-0 dirs")
++    def test_chmod_of_unreadable_skill_dir_reveals_its_files(self, skills):
++        locked = skills / "alpha" / "locked"
++        _put(locked / "hidden.md")
++        _age_dirs(skills)
++        locked.chmod(0)
++        try:
++            before = _container_paths(iter_skills_files())
++            assert "/root/.hermes/skills/alpha/locked/hidden.md" not in before
++            locked.chmod(0o755)  # no mtime change on any dir
++
++            assert "/root/.hermes/skills/alpha/locked/hidden.md" in _container_paths(iter_skills_files())
++        finally:
++            locked.chmod(0o755)
 diff --git a/tests/terminal_backends/test_file_sync.py b/tests/terminal_backends/test_file_sync.py
 index 2bae997e..7f80e883 100644
 --- a/tests/terminal_backends/test_file_sync.py
