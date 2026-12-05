@@ -3,7 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "dependencies": {
-    "@colbymchenry/codegraph": "1.6.0",
+    "@colbymchenry/codegraph": "1.6.7",
     "@modelcontextprotocol/server-sequential-thinking": "2026.8.31",
     "@upstash/context7-mcp": "4.2.0",
     "@zereight/mcp-gitlab": "2.1.69",
