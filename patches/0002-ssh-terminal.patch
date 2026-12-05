@@ -916,10 +916,10 @@ index ffabdd0d..f9abf090 100644
                  continue
 diff --git a/tests/terminal_backends/test_credential_files_listing_cache.py b/tests/terminal_backends/test_credential_files_listing_cache.py
 new file mode 100644
-index 00000000..4f90a2b3
+index 00000000..db45da25
 --- /dev/null
 +++ b/tests/terminal_backends/test_credential_files_listing_cache.py
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,282 @@
 +"""Tests for the directory-mtime listing cache behind iter_skills_files / iter_cache_files."""
 +
 +import itertools
@@ -1010,23 +1010,26 @@ index 00000000..4f90a2b3
 +        assert len(skill_walks) == 1
 +        assert "/root/.hermes/skills/alpha/references/ref.md" in _container_paths(second)
 +
-+    def test_new_file_in_skill_subfolder_appears(self, skills):
++    def test_new_file_in_skill_subfolder_appears(self, skills, no_racy_window):
 +        before = _container_paths(iter_skills_files())
++        assert cred._tree_listings
 +        _put(skills / "alpha" / "references" / "new.md")
 +        _age_dirs(skills)
 +
 +        after = _container_paths(iter_skills_files())
 +        assert after == sorted(before + ["/root/.hermes/skills/alpha/references/new.md"])
 +
-+    def test_removed_file_disappears(self, skills):
++    def test_removed_file_disappears(self, skills, no_racy_window):
 +        iter_skills_files()
++        assert cred._tree_listings
 +        (skills / "alpha" / "references" / "ref.md").unlink()
 +        _age_dirs(skills)
 +
 +        assert "/root/.hermes/skills/alpha/references/ref.md" not in _container_paths(iter_skills_files())
 +
-+    def test_renamed_file_appears_under_new_name(self, skills):
++    def test_renamed_file_appears_under_new_name(self, skills, no_racy_window):
 +        iter_skills_files()
++        assert cred._tree_listings
 +        old = skills / "alpha" / "references" / "ref.md"
 +        old.rename(old.with_name("renamed.md"))
 +        _age_dirs(skills)
@@ -1057,22 +1060,25 @@ index 00000000..4f90a2b3
 +        assert len(skill_walks) == 3
 +        assert len(cred._tree_listings) == 1
 +
-+    def test_new_dir_in_subfolder_then_file_inside_it_appears(self, skills):
++    def test_new_dir_in_subfolder_then_file_inside_it_appears(self, skills, no_racy_window):
 +        iter_skills_files()
++        assert cred._tree_listings
 +        new_dir = skills / "alpha" / "references" / "deep"
 +        new_dir.mkdir()
 +        _age_dirs(skills)
 +        iter_skills_files()  # lists the (empty) new dir, so its own mtime is now tracked
++        assert cred._tree_listings
 +
 +        _put(new_dir / "inner.md")
 +        _age_dirs(skills)
 +
 +        assert "/root/.hermes/skills/alpha/references/deep/inner.md" in _container_paths(iter_skills_files())
 +
-+    def test_result_matches_listing_made_with_empty_cache(self, skills):
++    def test_result_matches_listing_made_with_empty_cache(self, skills, no_racy_window):
 +        _put(skills / "node_modules" / "pkg" / "index.js")  # excluded dir stays out either way
 +        _age_dirs(skills)
 +        iter_skills_files()
++        assert cred._tree_listings
 +        cached = iter_skills_files()
 +
 +        cred._tree_listings.clear()
@@ -1118,22 +1124,24 @@ index 00000000..4f90a2b3
 +        assert iter_cache_files() == first
 +        assert len(cache_walks) == walks
 +
-+    def test_new_file_in_cache_dir_appears(self, web):
++    def test_new_file_in_cache_dir_appears(self, web, no_racy_window):
 +        before = _container_paths(iter_cache_files())
++        assert cred._tree_listings
 +        _put(web / "sub" / "b.bin")
 +        _age_dirs(web)
 +
 +        assert _container_paths(iter_cache_files()) == sorted(before + ["/root/.hermes/cache/web/sub/b.bin"])
 +
-+    def test_result_matches_listing_made_with_empty_cache(self, web):
++    def test_result_matches_listing_made_with_empty_cache(self, web, no_racy_window):
 +        iter_cache_files()
++        assert cred._tree_listings
 +        cached = iter_cache_files()
 +        cred._tree_listings.clear()
 +
 +        assert _container_paths(cached) == _container_paths(iter_cache_files())
 +        assert len(cached) == 2
 +
-+    def test_generated_file_ages_out_without_any_dir_change(self, home, monkeypatch):
++    def test_generated_file_ages_out_without_any_dir_change(self, home, monkeypatch, no_racy_window):
 +        monkeypatch.setattr(cred, "MEDIA_CACHE_MAX_AGE_HOURS", 1)
 +        gen = home / "cache" / cred.GENERATED_SUBDIR
 +        item = gen / "img.png"
@@ -1153,7 +1161,7 @@ index 00000000..4f90a2b3
 +        assert not any(host.endswith(cred._GENERATED_CACHE) for host, _ in cred._tree_listings)
 +
 +    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads mode-0 dirs")
-+    def test_chmod_of_unreadable_cache_dir_reveals_its_files(self, web):
++    def test_chmod_of_unreadable_cache_dir_reveals_its_files(self, web, no_racy_window):
 +        locked = web / "locked"
 +        _put(locked / "hidden.bin")
 +        _age_dirs(web.parent)
@@ -1169,8 +1177,9 @@ index 00000000..4f90a2b3
 +
 +
 +class TestCtimeInSignature:
-+    def test_restored_dir_mtime_does_not_hide_new_file(self, skills):
++    def test_restored_dir_mtime_does_not_hide_new_file(self, skills, no_racy_window):
 +        iter_skills_files()
++        assert cred._tree_listings
 +        folder = skills / "alpha" / "references"
 +        st = folder.stat()
 +        _put(folder / "sneaky.md")
@@ -1179,7 +1188,7 @@ index 00000000..4f90a2b3
 +        assert "/root/.hermes/skills/alpha/references/sneaky.md" in _container_paths(iter_skills_files())
 +
 +    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads mode-0 dirs")
-+    def test_chmod_of_unreadable_skill_dir_reveals_its_files(self, skills):
++    def test_chmod_of_unreadable_skill_dir_reveals_its_files(self, skills, no_racy_window):
 +        locked = skills / "alpha" / "locked"
 +        _put(locked / "hidden.md")
 +        _age_dirs(skills)
@@ -1187,6 +1196,7 @@ index 00000000..4f90a2b3
 +        try:
 +            before = _container_paths(iter_skills_files())
 +            assert "/root/.hermes/skills/alpha/locked/hidden.md" not in before
++            assert not cred._tree_listings  # an unreadable dir keeps the root out of the cache
 +            locked.chmod(0o755)  # no mtime change on any dir
 +
 +            assert "/root/.hermes/skills/alpha/locked/hidden.md" in _container_paths(iter_skills_files())
