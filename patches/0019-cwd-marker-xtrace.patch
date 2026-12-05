@@ -1,26 +1,39 @@
-diff --git a/tests/tools/test_base_environment.py b/tests/tools/test_base_environment.py
-index 7915dff0..77ee6076 100644
---- a/tests/tools/test_base_environment.py
-+++ b/tests/tools/test_base_environment.py
-@@ -4,6 +4,9 @@ Tests _wrap_command(), _extract_cwd_from_output(), _embed_stdin_heredoc(),
- init_session() failure handling, and the CWD marker contract.
+diff --git a/terminal_backends/environment_session_env.py b/terminal_backends/environment_session_env.py
+index b7b771ff..c06ffec5 100644
+--- a/terminal_backends/environment_session_env.py
++++ b/terminal_backends/environment_session_env.py
+@@ -136,7 +136,8 @@ def _can_capture_pipestatus(command: str) -> bool:
+ def _cwd_marker_printf(marker: str) -> str:
+     """Emit the CWD marker on its own line (leading ``\\n`` guards against a
+     command whose output lacks a trailing newline; ``_split_cwd_marker`` strips it)."""
+-    return f"printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
++    # Keep xtrace's format string out of the merged marker stream.
++    return f"{{ set +x; }} 2>/dev/null; printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
+ 
+ 
+ def _any_case(glob: str) -> str:
+diff --git a/tests/terminal_backends/test_base_environment.py b/tests/terminal_backends/test_base_environment.py
+index 1ac7a42c..a37c7c31 100644
+--- a/tests/terminal_backends/test_base_environment.py
++++ b/tests/terminal_backends/test_base_environment.py
+@@ -5,13 +5,16 @@ init_session() failure handling, and the CWD marker contract.
  """
  
+ import os
 +import shlex
-+import shutil
+ import shutil
 +import subprocess
  from unittest.mock import MagicMock
  
  import pytest
-@@ -11,6 +14,7 @@ import pytest
- from tools import terminal_tool_sudo
- from tools.environments.base import BaseEnvironment, _load_json_store
- from tools.environments.base_output import _BoundedOutputCollector
-+from tools.environments.base_session_env import _snapshot_bootstrap_script
+ 
+ from terminal_backends import sudo as terminal_tool_sudo
+ from terminal_backends.environment import BaseEnvironment
++from terminal_backends.environment_session_env import _snapshot_bootstrap_script
+ from terminal_backends.environment_output import _BoundedOutputCollector
  
  
- def test_snapshot_store_reads_dict_and_tolerates_missing_or_damaged_file(tmp_path):
-@@ -335,6 +339,61 @@ class TestCwdMarker:
+@@ -396,6 +399,61 @@ class TestCwdMarker:
          assert env1._cwd_marker != env2._cwd_marker
  
  
@@ -41,13 +54,13 @@ index 7915dff0..77ee6076 100644
 +            capture_output=True, text=True, timeout=10, check=False,
 +        )
 +        result = {"output": proc.stdout + proc.stderr}
-+        env._extract_cwd_from_output(result)
++        env._parse_cwd_marker(result)
 +
 +        assert proc.returncode == 7
 +        assert env._cwd_marker not in proc.stderr
 +        assert env._cwd_marker not in result["output"]
 +        assert result["cwd_observed"] is True
-+        assert result["cwd"] == env.cwd == str(cwd.resolve())
++        assert result["cwd"] == str(cwd.resolve())
 +        assert result["output"].startswith("user-output\n")
 +        if traced:
 +            assert "+ echo user-output" in proc.stderr
@@ -70,7 +83,7 @@ index 7915dff0..77ee6076 100644
 +            [bash, "-x", "-c", script], capture_output=True, text=True, timeout=10, check=False,
 +        )
 +        result = {"output": proc.stdout + proc.stderr}
-+        env._extract_cwd_from_output(result)
++        env._parse_cwd_marker(result)
 +
 +        assert proc.returncode == 0, proc.stderr
 +        assert env._cwd_marker not in proc.stderr
@@ -82,17 +95,3 @@ index 7915dff0..77ee6076 100644
  class TestSanitizeTaskIdForPath:
      """sanitize_task_id_for_path must yield mountable, collision-free segments.
  
-diff --git a/tools/environments/base_session_env.py b/tools/environments/base_session_env.py
-index f399d4ed..7d22a062 100644
---- a/tools/environments/base_session_env.py
-+++ b/tools/environments/base_session_env.py
-@@ -76,7 +76,8 @@ def _can_capture_pipestatus(command: str) -> bool:
- def _cwd_marker_printf(marker: str) -> str:
-     """Emit the CWD marker on its own line (leading ``\\n`` guards against a
-     command whose output lacks a trailing newline; ``_split_cwd_marker`` strips it)."""
--    return f"printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
-+    # Keep xtrace's format string out of the merged marker stream.
-+    return f"{{ set +x; }} 2>/dev/null; printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
- 
- 
- def _export_dump_excluding_session_vars(tmp_path: str, excluded_names: Iterable[str] = ()) -> str:

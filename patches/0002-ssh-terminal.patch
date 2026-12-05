@@ -1,7 +1,786 @@
-diff --git a/tests/tools/test_file_sync.py b/tests/tools/test_file_sync.py
-index 007d9266..c6a42c48 100644
---- a/tests/tools/test_file_sync.py
-+++ b/tests/tools/test_file_sync.py
+diff --git a/terminal_backends/file_sync.py b/terminal_backends/file_sync.py
+index 3daaf212..0fd052d6 100644
+--- a/terminal_backends/file_sync.py
++++ b/terminal_backends/file_sync.py
+@@ -5,7 +5,10 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
+ Docker uses bind mounts (live host FS view) and doesn't need this.
+ """
+ 
++import contextlib
++import contextvars
+ import hashlib
++import json
+ import logging
+ import os
+ import posixpath
+@@ -22,11 +25,11 @@ try:
+ except ImportError:
+     fcntl = None  # Windows — file locking skipped
+ from pathlib import Path
+-from typing import Callable
++from typing import Callable, Iterator
+ 
+ import psutil
+ 
+-from hermes_constants import get_hermes_home
++from hermes_constants import get_hermes_dir, get_hermes_home
+ from terminal_backends.environment import _file_mtime_key
+ from terminal_backends.teardown_scope import profile_home_scope, teardown_in_progress
+ from utils import mtime_is_racy
+@@ -42,6 +45,20 @@ _monotonic = time.monotonic
+ 
+ _SYNC_INTERVAL_SECONDS = 5.0
+ _FORCE_SYNC_ENV = "HERMES_FORCE_FILE_SYNC"
++_SKIP_SYNC: contextvars.ContextVar[bool] = contextvars.ContextVar("hermes_skip_file_sync", default=False)
++
++
++@contextlib.contextmanager
++def without_file_sync() -> Iterator[None]:
++    """Commands run inside this block skip the pre-command file sync. For read-only probes that
++    never read the synced tree (skills, credentials, caches); everything else must keep syncing."""
++    token = _SKIP_SYNC.set(True)
++    try:
++        yield
++    finally:
++        _SKIP_SYNC.reset(token)
++
++
+ # Synced-state key no stat result equals (see _plan_sync): forces a content check next sync.
+ _RACY_SYNC_KEY = (-1, -1, -1, -1)
+ 
+@@ -51,6 +68,14 @@ BulkUploadFn = Callable[[list[tuple[str, str]]], None]  # [(host_path, remote_pa
+ BulkDownloadFn = Callable[[Path], None]  # (dest_tar_path) -> writes tar archive, raises on failure
+ DeleteFn = Callable[[list[str]], None]  # (remote_paths) -> raises on failure
+ GetFilesFn = Callable[[], list[tuple[str, str]]]  # () -> [(host_path, remote_path), ...]
++# (remote_paths) -> {remote_path: (size, mtime, ctime)} for those that exist as regular files
++RemoteStateFn = Callable[[list[str]], dict[str, tuple[int, int, float]]]
++
++_UPLOAD_BATCH_FILES = 500
++_UPLOAD_BATCH_BYTES = 64 * 1024 * 1024
++# A copy can keep size and mtime but always sets ctime, so a host file replaced after the remote
++# copy was written is still uploaded. The margin absorbs clock skew between the two hosts.
++_ADOPT_CLOCK_MARGIN_S = 2.0
+ 
+ _SYNC_BACK_MAX_RETRIES = 3
+ _SYNC_BACK_BACKOFF = (2, 4, 8)  # seconds between retries
+@@ -189,10 +214,69 @@ def _sha256_file(path: str) -> str:
+     return h.hexdigest()
+ 
+ 
++def _load_digest_manifest(path: Path | None, scope: str) -> dict[str, tuple[str, tuple[int, ...]]]:
++    """``remote_path -> (digest, host file_signature)`` recorded by earlier environments; an
++    unreadable or malformed manifest counts as empty (the files are then hashed)."""
++    if path is None:
++        return {}
++    try:
++        data = json.loads(path.read_text(encoding="utf-8"))
++        if data.get("scope") != scope:
++            return {}
++        return {remote: (entry[0], tuple(int(n) for n in entry[1:]))
++                for remote, entry in data["files"].items()
++                if isinstance(entry[0], str) and len(entry) == 5}
++    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
++        return {}
++
++
++def _remote_copy_current(
++    path: str, key: tuple[int, int, int, int], remote: tuple[int, int, float] | None,
++    known: tuple[str, tuple[int, ...]] | None = None,
++) -> str | None:
++    """Digest of host *path* when the remote copy described by *remote* holds the same bytes:
++    same size and mtime, and the host file unchanged since that copy was written. A *known*
++    ``(digest, signature)`` recorded for this exact host signature is reused without reading."""
++    # key is the file_signature (mtime_ns, size, ino, ctime_ns); the remote stat is (size,
++    # mtime seconds, ctime seconds). Floor both mtimes to whole seconds: a sub-second
++    # difference is treated as a mismatch and re-uploaded, which is the safe side.
++    if remote is None or remote[:2] != (key[1], key[0] // 1_000_000_000):
++        return None
++    try:
++        if os.stat(path).st_ctime + _ADOPT_CLOCK_MARGIN_S >= remote[2]:
++            return None
++        if known is not None and known[1] == key:
++            return known[0]
++        digest = _sha256_file(path)
++    except OSError:
++        return None
++    return digest if _file_mtime_key(path) == key else None
++
++
++def _upload_batches(files: list[tuple[str, str]]) -> Iterator[list[tuple[str, str]]]:
++    """Split an upload so each transfer stays well inside the backend timeout (120 s over SSH):
++    a remote filesystem that takes ~20 ms per created file, such as CephFS through FUSE, still
++    writes a full batch in about ten seconds."""
++    batch: list[tuple[str, str]] = []
++    size = 0
++    for host_path, remote_path in files:
++        try:
++            length = os.path.getsize(host_path)
++        except OSError:
++            length = 0
++        if batch and (len(batch) >= _UPLOAD_BATCH_FILES or size + length > _UPLOAD_BATCH_BYTES):
++            yield batch
++            batch, size = [], 0
++        batch.append((host_path, remote_path))
++        size += length
++    if batch:
++        yield batch
++
++
+ class FileSyncManager:
+     """Tracks local file changes and syncs to a remote environment. Backends supply transport
+     callbacks (upload, delete) and a file-source callable; the manager handles mtime-based
+-    change detection, deletion tracking, rate limiting, and transactional state."""
++    change detection, deletion tracking, rate limiting, and per-batch committed state."""
+ 
+     def __init__(
+         self,
+@@ -201,11 +285,16 @@ class FileSyncManager:
+         delete_fn: DeleteFn,
+         sync_interval: float = _SYNC_INTERVAL_SECONDS,
+         bulk_upload_fn: BulkUploadFn | None = None,
+-        bulk_download_fn: BulkDownloadFn | None = None):
++        bulk_download_fn: BulkDownloadFn | None = None,
++        remote_state_fn: RemoteStateFn | None = None,
++        digest_manifest: Path | None = None,
++        manifest_scope: str = ""):
+         self._get_files_fn = get_files_fn
++        self._return_file_mapping = None
+         self._upload_fn = upload_fn
+         self._bulk_upload_fn = bulk_upload_fn
+         self._bulk_download_fn = bulk_download_fn
++        self._remote_state_fn = remote_state_fn
+         self._delete_fn = delete_fn
+         # The owning profile's home, recorded now because sync_back usually runs from the
+         # inactive-env reaper thread, which has no profile scope: unbound, get_hermes_home()
+@@ -215,24 +304,39 @@ class FileSyncManager:
+         self._skip_warned = False  # one WARNING per outage, not one per rate-limited call
+         self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
+         self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
++        self._remote_stats: dict[str, tuple[int, int]] = {}  # remote_path -> (size, mtime) as synced
++        self._digest_manifest = digest_manifest
++        self._manifest_scope = manifest_scope  # remote host identity: another host never reuses a record
++        self._digests: dict[str, tuple[str, tuple[int, ...]]] = {}  # remote_path -> (digest, host signature)
++        self._manifest_dirty = False
+         self._upload_only_host_paths: set[str] = set()
+         self._last_sync_time: float = 0.0  # monotonic; 0 ensures first sync runs
++        self._last_success_started: float = -1.0  # monotonic start of the newest complete cycle
+         self._sync_interval = sync_interval
++        self._home = get_hermes_home()  # the creating profile; cleanup may run under another one
+ 
+     def sync(self, *, force: bool = False) -> None:
+         """Run a sync cycle: upload changed files, delete removed files. Rate-limited to once
+-        per ``sync_interval`` unless *force* or ``HERMES_FORCE_FILE_SYNC=1``. Transactional:
+-        state is committed only if ALL operations succeed; on failure it rolls back so the
+-        next cycle retries everything. Skipped (returning normally) while the owning profile's
+-        config is unavailable: another profile's files are never uploaded in its place."""
++        per ``sync_interval`` unless *force* or ``HERMES_FORCE_FILE_SYNC=1``. Uploads commit
++        per batch, deletions after every upload; on failure the uncommitted part is retried
++        by the next cycle. A caller that waited on the lock while another cycle ran returns
++        without scanning when that cycle started after it asked and completed. Skipped
++        (returning normally) while the owning profile's config is unavailable: another
++        profile's files are never uploaded in its place."""
++        requested = _monotonic()
++        if not force and _SKIP_SYNC.get() and not os.environ.get(_FORCE_SYNC_ENV):
++            return
+         with self._transaction_lock, self._owner_scope() as in_owner:
+-            if in_owner:
+-                self._skip_warned = False
+-                self._sync_transaction(force=force)
+-            elif not self._skip_warned:
+-                self._skip_warned = True
+-                logger.warning("file_sync: skipping sync for profile %s while its config is unavailable; "
+-                               "it retries before the next command", self._hermes_home)
++            if not in_owner:
++                if not self._skip_warned:
++                    self._skip_warned = True
++                    logger.warning("file_sync: skipping sync for profile %s while its config is unavailable; "
++                                   "it retries before the next command", self._hermes_home)
++                return
++            self._skip_warned = False
++            if not force and not os.environ.get(_FORCE_SYNC_ENV) and self._last_success_started >= requested:
++                return
++            self._sync_transaction(force=force)
+ 
+     def _owner_scope(self, *, teardown: bool = False):
+         """Resolve get_files_fn, config and lock paths against the owning profile."""
+@@ -246,45 +350,124 @@ class FileSyncManager:
+             and _monotonic() - self._last_sync_time < self._sync_interval):
+             return
+ 
++        started = _monotonic()
+         current_files = self._get_files_fn()
+         self._upload_only_host_paths.update(_credential_host_paths())
+-        prev_files = dict(self._synced_files)
+-        prev_hashes = dict(self._pushed_hashes)
++        to_upload: list[tuple[str, str]] = []
++        done = 0
+         try:
+             # Planning reads files too (content check against the pushed hash): a file removed
+             # or unreadable after its stat fails the cycle here like a staging read, so the
+             # caller's command still runs and the next cycle retries.
+             to_upload, new_files, to_delete = self._plan_sync(current_files)
++            if to_upload and not self._synced_files and self._remote_state_fn is not None:
++                to_upload = self._adopt_remote_copies(to_upload, new_files)
+ 
+             if not to_upload and not to_delete:
+                 self._synced_files = new_files  # content-confirmed keys, nothing to push
++                self._save_manifest()
+                 self._last_sync_time = _monotonic()
++                self._last_success_started = started
+                 return
+ 
+-            # Hash and upload the same bytes: the original may be saved while
+-            # the transport is reading it or waiting for remote acknowledgement.
+-            with tempfile.TemporaryDirectory(prefix="hermes-sync-push-") as staging:
+-                staged_files = []
+-                pushed_hashes = {}
+-                for index, (host_path, remote_path) in enumerate(to_upload):
+-                    staged_path = os.path.join(staging, str(index))
+-                    shutil.copy2(host_path, staged_path)
+-                    pushed_hashes[remote_path] = _sha256_file(staged_path)
+-                    staged_files.append((staged_path, remote_path))
+-                self._push(staged_files, to_delete)
+-            # Commit (all succeeded).
+-            self._pushed_hashes.update(pushed_hashes)
+-            for p in to_delete:
+-                new_files.pop(p, None)
+-                self._pushed_hashes.pop(p, None)
+-            self._synced_files = new_files
++            for batch in _upload_batches(to_upload):
++                self._push_batch(batch, new_files)
++                done += len(batch)
++            if to_delete:
++                self._push([], to_delete)
++                for p in to_delete:
++                    self._synced_files.pop(p, None)
++                    self._pushed_hashes.pop(p, None)
++                    self._remote_stats.pop(p, None)
++                    self._digests.pop(p, None)
++                    self._manifest_dirty = True
++            self._save_manifest()
+             self._last_sync_time = _monotonic()
++            self._last_success_started = started
+         except Exception as exc:
+-            self._synced_files = prev_files
+-            self._pushed_hashes = prev_hashes
+             # Do NOT advance _last_sync_time: bumping the rate-limit clock on failure would
+             # suppress the retry for up to _sync_interval, contradicting the retry contract.
+-            logger.warning("file_sync: sync failed, rolled back state: %s", exc)
++            # Batches committed before the failure stay committed; only the rest is retried.
++            logger.warning("file_sync: sync failed after %d of %d file(s): %s",
++                           done, len(to_upload), exc)
++
++    def _push_batch(self, batch: list[tuple[str, str]], new_files: dict[str, tuple[int, int, int, int]]) -> None:
++        """Upload one batch and commit it."""
++        # Hash and upload the same bytes: the original may be saved while
++        # the transport is reading it or waiting for remote acknowledgement.
++        with tempfile.TemporaryDirectory(prefix="hermes-sync-push-") as staging:
++            staged_files = []
++            pushed_hashes = {}
++            staged_stats = {}
++            signatures = {}
++            for index, (host_path, remote_path) in enumerate(batch):
++                staged_path = os.path.join(staging, str(index))
++                before = _file_mtime_key(host_path)
++                shutil.copy2(host_path, staged_path)
++                if before is not None and not mtime_is_racy(before[0]) and _file_mtime_key(host_path) == before:
++                    signatures[remote_path] = before
++                pushed_hashes[remote_path] = _sha256_file(staged_path)
++                info = os.stat(staged_path)
++                staged_stats[remote_path] = (info.st_size, int(info.st_mtime))
++                staged_files.append((staged_path, remote_path))
++            self._push(staged_files, [])
++        self._pushed_hashes.update(pushed_hashes)
++        self._remote_stats.update(staged_stats)
++        for remote_path, signature in signatures.items():
++            self._digests[remote_path] = (pushed_hashes[remote_path], signature)
++            self._manifest_dirty = True
++        for remote_path in pushed_hashes:
++            self._synced_files[remote_path] = new_files[remote_path]
++
++    def _adopt_remote_copies(
++        self, to_upload: list[tuple[str, str]], new_files: dict[str, tuple[int, int, int, int]],
++    ) -> list[tuple[str, str]]:
++        """Count files the remote already holds as synced, so a new environment on a persistent
++        host uploads only what differs. Returns the rest."""
++        try:
++            remote = self._remote_state_fn([remote_path for _, remote_path in to_upload])
++        except Exception as exc:
++            logger.warning("file_sync: remote state unavailable, uploading every file: %s", exc)
++            return to_upload
++        self._digests = _load_digest_manifest(self._digest_manifest, self._manifest_scope)
++        pending = []
++        for host_path, remote_path in to_upload:
++            # The recorded key may be the racy sentinel (-1): compare the real stat instead.
++            key = _file_mtime_key(host_path)
++            seen = remote.get(remote_path)
++            digest = _remote_copy_current(host_path, key, seen, self._digests.get(remote_path))
++            if digest is None:
++                pending.append((host_path, remote_path))
++                continue
++            self._synced_files[remote_path] = new_files[remote_path]
++            self._pushed_hashes[remote_path] = digest
++            self._remote_stats[remote_path] = seen[:2]
++            if not mtime_is_racy(key[0]):
++                self._digests[remote_path] = (digest, key)
++                self._manifest_dirty = True
++        if len(pending) < len(to_upload):
++            logger.info("file_sync: %d file(s) already on the remote, %d to upload",
++                        len(to_upload) - len(pending), len(pending))
++        return pending
++
++    def _save_manifest(self) -> None:
++        """Persist the digests of files the remote holds, only after a successful cycle."""
++        if self._digest_manifest is None or not self._manifest_dirty:
++            return
++        live = {r: (d, *s) for r, (d, s) in self._digests.items() if r in self._pushed_hashes}
++        tmp = self._digest_manifest.with_name(f"{self._digest_manifest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
++        try:
++            self._digest_manifest.parent.mkdir(parents=True, exist_ok=True)
++            tmp.write_text(json.dumps({"scope": self._manifest_scope, "files": live}), encoding="utf-8")
++            os.replace(tmp, self._digest_manifest)
++            self._manifest_dirty = False
++        except OSError as exc:
++            logger.debug("file_sync: digest manifest not saved: %s", exc)
++
++    def remote_file_state(self) -> dict[str, list[int]]:
++        """``remote_path -> [size, mtime]`` as last synced, so a return transfer can leave out
++        files that have not changed on the remote."""
++        return {path: list(state) for path, state in self._remote_stats.items()}
+ 
+     def _plan_sync(
+         self, current_files: list[tuple[str, str]]
+@@ -409,11 +592,36 @@ class FileSyncManager:
+                 pass
+             lock_fd.close()
+ 
++    def return_remote_paths(self) -> list[str]:
++        """Native mapped files eligible for return, excluding upload-only credentials."""
++        mapping = self._return_file_mapping
++        if mapping is None:
++            mapping = list(self._get_files_fn())
++        upload_only = self._upload_only_host_paths | _credential_host_paths()
++        return [remote for host, remote in mapping
++                if not self._is_upload_only_host_path(host, upload_only)]
++
++    def return_directory_prefixes(self) -> list[str]:
++        """Directories eligible for return under the same mapping used when applying it.
++
++        Descendants include new files, not just files enumerated before the download.
++        Credential-only mappings must not broaden the selection to the whole home.
++        """
++        directories = sorted({posixpath.dirname(remote) for remote in self.return_remote_paths()}, key=len)
++        prefixes = []
++        for directory in directories:
++            if not any(directory == parent or directory.startswith(parent + "/") for parent in prefixes):
++                prefixes.append(directory)
++        return prefixes
++
+     def _sync_back_impl(self) -> None:
+         """Download, diff, and apply remote changes to host."""
+         if self._bulk_download_fn is None:
+             raise RuntimeError("_sync_back_impl called without bulk_download_fn")
+ 
++        # The gateway owns cache/web (web_extract runs there and expires it); a remote copy must not revive pruned files.
++        gateway_owned = get_hermes_dir("cache/web", "web_cache", home=self._home).resolve()
++
+         # Cache file mapping once to avoid O(n*m) from repeated iteration
+         try:
+             file_mapping = list(self._get_files_fn())
+@@ -429,7 +637,11 @@ class FileSyncManager:
+         fd, tar_path = tempfile.mkstemp(prefix=_sync_back_temp_prefix(), suffix=".tar")
+         os.close(fd)
+         try:
+-            self._bulk_download_fn(Path(tar_path))
++            self._return_file_mapping = file_mapping
++            try:
++                self._bulk_download_fn(Path(tar_path))
++            finally:
++                self._return_file_mapping = None
+ 
+             # A misbehaving sandbox could produce an arbitrarily large tar.
+             try:
+@@ -454,7 +666,7 @@ class FileSyncManager:
+                         staged_file = os.path.join(dirpath, fname)
+                         # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
+                         remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
+-                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only)
++                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only, gateway_owned)
+ 
+                 if applied:
+                     logger.info("sync_back: applied %d changed file(s)", applied)
+@@ -468,6 +680,7 @@ class FileSyncManager:
+ 
+     def _apply_staged_file(
+         self, staged_file: str, remote_path: str, file_mapping: list[tuple[str, str]], upload_only_host_paths: set[str],
++        gateway_owned: Path | None = None,
+     ) -> int:
+         """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
+         applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
+@@ -487,6 +700,9 @@ class FileSyncManager:
+             logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
+             return 0
+ 
++        if gateway_owned is not None and Path(host_path).resolve().is_relative_to(gateway_owned):
++            return 0
++
+         if pushed_hash is not None and os.path.exists(host_path) and _sha256_file(host_path) != pushed_hash:
+             logger.warning(
+                 "sync_back: conflict on %s — host modified "
+diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
+index ffabdd0d..f9abf090 100644
+--- a/terminal_backends/ssh.py
++++ b/terminal_backends/ssh.py
+@@ -2,6 +2,7 @@
+ 
+ import contextlib
+ import hashlib
++import json
+ import logging
+ import os
+ import shlex
+@@ -10,7 +11,7 @@ import stat
+ import subprocess
+ import tempfile
+ from pathlib import Path
+-from typing import Iterable
++from typing import Callable, Iterable
+ 
+ from hermes_constants import socket_safe_tmpdir
+ from terminal_backends.environment import BaseEnvironment, EnvironmentConnectionError
+@@ -27,6 +28,164 @@ logger = logging.getLogger(__name__)
+ # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
+ # Skip multiplexing there; each command pays a fresh connection but the backend works. See #73927.
+ _SSH_MULTIPLEX = os.name != "nt"
++# Leave room for SSH flags and quoting within Windows' 32 KiB command line.
++_SSH_PATH_COMMAND_MAX_BYTES = 16 * 1024
++
++
++# A mapped return preserves the native file view, including relative directory
++# aliases already represented as files in a host snapshot. Names remain under
++# the remote home; file links are checked by the unchanged extraction filter.
++_MAPPED_RETURN_SCRIPT = r"""
++import json, os, stat, sys, tarfile
++from concurrent.futures import ThreadPoolExecutor
++
++request = json.load(sys.stdin)
++root = os.path.abspath(request["root"])
++pending = [(path, path, False, (), False) for path in request["prefixes"]]
++mapped = set(request["mapped_files"])
++known = request.get("known") or {}
++excluded = set(request.get("excluded_directories") or ())
++skill_roots = request.get("skill_roots") or []
++members = {}
++infos = {}  # path -> lstat result, None when missing
++listings = {}  # directory -> child paths in scandir order
++
++def pruned(name, info):
++    # Bookkeeping and dependency trees inside skills are never uploaded, so never returned.
++    return (stat.S_ISDIR(info.st_mode) and os.path.basename(name) in excluded
++            and any(name.startswith(r + "/") for r in skill_roots))
++
++def lstat(path):
++    if path not in infos:
++        try:
++            infos[path] = os.lstat(path)
++        except FileNotFoundError:
++            infos[path] = None
++    return infos[path]
++
++def is_link(path):
++    try:
++        info = lstat(path)
++    except OSError:
++        return False
++    return info is not None and stat.S_ISLNK(info.st_mode)
++
++def listing(path):
++    if path not in listings:
++        with os.scandir(path) as entries:
++            listings[path] = [entry.path for entry in entries]
++    return listings[path]
++
++def read_directory(path):
++    # Errors are left uncached so the walk below meets them exactly where it used to.
++    try:
++        with os.scandir(path) as entries:
++            children = [entry.path for entry in entries]
++    except OSError:
++        return path, None, {}
++    found = {}
++    for child in children:
++        try:
++            found[child] = os.lstat(child)
++        except FileNotFoundError:
++            found[child] = None
++        except OSError:
++            pass
++    return path, children, found
++
++# On a network filesystem every stat and directory read waits for a round trip, so the plain
++# directory tree is read in parallel first; the walk below consults these answers.
++with ThreadPoolExecutor(16) as pool:
++    wave = [os.path.abspath(p) for p in request["prefixes"]]
++    wave = [p for p in wave if not is_link(p) and os.path.isdir(p)]
++    while wave:
++        following = []
++        for directory, children, found in pool.map(read_directory, wave):
++            if children is None:
++                continue
++            listings[directory] = children
++            infos.update(found)
++            following.extend(c for c, i in found.items()
++                             if i is not None and stat.S_ISDIR(i.st_mode) and not pruned(c, i))
++        wave = following
++
++def contained(path):
++    return path == root or path.startswith(root + "/")
++
++def first_link(path):
++    parent = root
++    for component in ["", *os.path.relpath(path, root).split(os.sep)]:
++        if component and component != ".":
++            parent = os.path.join(parent, component)
++        if is_link(parent):
++            return parent
++    return path
++
++while pending:
++    path, name, dependency, ancestry, materialized = pending.pop()
++    path, name = os.path.abspath(path), os.path.abspath(name)
++    if not contained(name):
++        continue
++    if not materialized:
++        path = name = first_link(path)
++    if name in members or os.path.basename(name).endswith(".sock"):
++        continue
++    info = lstat(path)
++    if info is None or pruned(name, info):
++        continue
++    if stat.S_ISLNK(info.st_mode) and os.path.isdir(path):
++        # Native uploads ignore directory links. Return only branches explicitly
++        # mapped as files, or required by a relative file-link dependency.
++        anchored = dependency or any(remote == name or remote.startswith(name + "/") for remote in mapped)
++        if not anchored:
++            continue
++        if not os.path.isabs(os.readlink(path)):
++            # A snapshot materializes a relative directory alias. Recreate that
++            # same file view in the archive without changing the alias on the VM.
++            path = os.path.realpath(path)
++            info = os.stat(path)
++            materialized = True
++    if not dependency and stat.S_ISREG(info.st_mode) and known.get(name) == [info.st_size, int(info.st_mtime)]:
++        continue  # unchanged since the host synced it
++    members[name] = path
++    if stat.S_ISLNK(info.st_mode):
++        target = os.readlink(path)
++        if not os.path.isabs(target):
++            target_path = os.path.abspath(os.path.join(os.path.dirname(path), target))
++            target_name = os.path.abspath(os.path.join(os.path.dirname(name), target))
++            if contained(target_name):
++                pending.append((target_path, target_name, True, ancestry, materialized))
++    elif stat.S_ISDIR(info.st_mode):
++        identity = (info.st_dev, info.st_ino)
++        if identity in ancestry:
++            raise RuntimeError("Mapped return contains a directory-link cycle")
++        pending.extend((child, os.path.join(name, os.path.basename(child)), dependency,
++                        (*ancestry, identity), materialized) for child in listing(path))
++
++# Virtual member names stay in .hermes even when a mapped relative alias resolves
++# elsewhere on the VM. File symlinks retain their type for the native data filter.
++with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as archive:
++    for name, path in sorted(members.items()):
++        archive.add(path, arcname=name.lstrip("/"), recursive=False)
++"""
++
++# Answers which mapped files the remote already holds. Each stat on a network filesystem waits
++# for a metadata round trip, so they run in parallel.
++_REMOTE_STATE_SCRIPT = r"""
++import json, os, stat, sys
++from concurrent.futures import ThreadPoolExecutor
++
++def state(path):
++    try:
++        info = os.lstat(path)
++    except OSError:
++        return None
++    return (path, [info.st_size, int(info.st_mtime), info.st_ctime]) if stat.S_ISREG(info.st_mode) else None
++
++with ThreadPoolExecutor(16) as pool:
++    found = [item for item in pool.map(state, json.load(sys.stdin), chunksize=64) if item]
++json.dump(dict(found), sys.stdout)
++"""
+ 
+ 
+ def _ensure_ssh_available() -> None:
+@@ -136,12 +295,22 @@ class SSHEnvironment(BaseEnvironment):
+             return
+         self._remote_home_detected = False
+         self._remote_home = self._detect_remote_home()
++        from hermes_constants import get_hermes_home
++        from hermes_cli.profiles import get_active_profile_name
++
++        self._sync_home = get_hermes_home()
++        profile = get_active_profile_name()
++        self._sync_profile = profile if profile not in ("default", "custom") else None
++        self._sync_manager = None
+         if sync_files:
+             self._ensure_remote_dirs()
+             self._sync_manager = FileSyncManager(
+-                get_files_fn=lambda: iter_sync_files(f"{self._remote_home}/.hermes"),
++                get_files_fn=self._sync_file_mapping,
+                 upload_fn=self._scp_upload, delete_fn=self._ssh_delete,
+-                bulk_upload_fn=self._ssh_bulk_upload, bulk_download_fn=self._ssh_bulk_download)
++                bulk_upload_fn=self._ssh_bulk_upload, bulk_download_fn=self._ssh_bulk_download,
++                remote_state_fn=self._ssh_remote_state,
++                digest_manifest=self._sync_home / ".sync-digests.json",
++                manifest_scope=f"{self.user}@{self.host}:{self.port}")
+             self._sync_manager.sync(force=True)
+         self.init_session()
+ 
+@@ -191,6 +360,20 @@ class SSHEnvironment(BaseEnvironment):
+         if result.returncode != 0:
+             raise _sync_error(f"{reason}: {result.stderr.strip()}", subject)
+ 
++    def _run_path_batches(self, paths: list[str], build_command: Callable[[list[str]], str],
++                          timeout: float, reason: str, subject: str) -> None:
++        """Keep each SSH exec argument below OS limits, including UTF-8 paths."""
++        batch = []
++        for path in paths:
++            candidate = [*batch, path]
++            if batch and len(build_command(candidate).encode("utf-8")) > _SSH_PATH_COMMAND_MAX_BYTES:
++                self._run_ssh_checked(build_command(batch), timeout, reason, subject)
++                batch = [path]
++            else:
++                batch = candidate
++        if batch:
++            self._run_ssh_checked(build_command(batch), timeout, reason, subject)
++
+     def _establish_connection(self):
+         try:
+             result = self._run_ssh("echo 'SSH connection established'", timeout=15)
+@@ -217,9 +400,28 @@ class SSHEnvironment(BaseEnvironment):
+                 return result.stdout.strip()
+         return "/root" if self.user == "root" else f"/home/{self.user}"
+ 
++    def _sync_base(self) -> str:
++        base = f"{self._remote_home}/.hermes"
++        profile = getattr(self, "_sync_profile", None)
++        return f"{base}/profiles/{profile}" if profile else base
++
++    @contextlib.contextmanager
++    def _own_sync_home(self):
++        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
++
++        token = set_hermes_home_override(getattr(self, "_sync_home", get_hermes_home()))
++        try:
++            yield
++        finally:
++            reset_hermes_home_override(token)
++
++    def _sync_file_mapping(self):
++        with self._own_sync_home():
++            return iter_sync_files(self._sync_base())
++
+     def _ensure_remote_dirs(self) -> None:
+         """Create base ~/.hermes directory tree on remote in one SSH call."""
+-        base = f"{self._remote_home}/.hermes"
++        base = self._sync_base()
+         self._run_ssh(quoted_mkdir_command([base, f"{base}/skills", f"{base}/credentials", f"{base}/cache"]),
+                       timeout=10)
+ 
+@@ -237,11 +439,11 @@ class SSHEnvironment(BaseEnvironment):
+         connection to remote ``tar x``, after a single batched ``mkdir -p``."""
+         if not files:
+             return
+-        base = f"{self._remote_home}/.hermes"
++        base = self._sync_base()
+         parents = unique_parent_dirs(files)
+         if parents:
+-            self._run_ssh_checked(quoted_mkdir_command(parents), 30, "remote mkdir failed",
+-                                  f"Remote directory setup on {self.host}")
++            self._run_path_batches(parents, quoted_mkdir_command, 30, "remote mkdir failed",
++                                   f"Remote directory setup on {self.host}")
+ 
+         # Symlink staging avoids fragile GNU tar --transform rules. On Windows
+         # without Developer Mode symlink creation raises OSError winerror 1314;
+@@ -304,14 +506,35 @@ class SSHEnvironment(BaseEnvironment):
+         """Download remote .hermes/ as a tar archive."""
+         # Tar from / with the full path so archive entries keep absolute paths
+         # (home/user/.hermes/skills/f.py), matching _pushed_hashes keys.
+-        rel_base = f"{self._remote_home}/.hermes".lstrip("/")
++        rel_base = self._sync_base().lstrip("/")
+         # Live sockets inside .hermes (gateway.sock and friends) cannot be archived: tar prints
+         # "socket ignored" and some builds exit 2, which failed every sync-back and left a
+         # multi-GB temp tar behind on each retry. Exclude them up front.
+-        ssh_cmd = self._build_ssh_command() + [
+-            f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}"]
++        from hermes_cli.config import load_config_readonly
++
++        with self._own_sync_home():
++            scope = ((load_config_readonly() or {}).get("terminal") or {}).get("sync_back_scope", "full")
++        if scope not in ("full", "mapped"):
++            raise ValueError("terminal.sync_back_scope must be full or mapped")
++        command = f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}"
++        transfer = {"stdin": subprocess.DEVNULL}
++        if scope == "mapped":
++            if self._sync_manager is None:
++                raise RuntimeError("Mapped return requires the native file sync manager")
++            from agent.skill_utils import EXCLUDED_SKILL_DIRS
++
++            command = "python3 -c " + shlex.quote(_MAPPED_RETURN_SCRIPT)
++            base = self._sync_base()
++            transfer = {"input": json.dumps({"root": "/" + rel_base,
++                         "prefixes": self._sync_manager.return_directory_prefixes(),
++                         "mapped_files": self._sync_manager.return_remote_paths(),
++                         "known": self._sync_manager.remote_file_state(),
++                         # the roots credential_files.iter_skills_files uploads to
++                         "skill_roots": [f"{base}/{label}" for label in ("skills", "external_skills", "project_skills")],
++                         "excluded_directories": sorted(EXCLUDED_SKILL_DIRS)}).encode()}
++        ssh_cmd = self._build_ssh_command() + [command]
+         with open(dest, "wb") as f:
+-            result = subprocess.run(ssh_cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.PIPE, timeout=120, check=False)
++            result = subprocess.run(ssh_cmd, **transfer, stdout=f, stderr=subprocess.PIPE, timeout=120, check=False)
+         if result.returncode != 0:
+             stderr = result.stderr.decode(errors="replace").strip()
+             # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
+@@ -324,9 +547,20 @@ class SSHEnvironment(BaseEnvironment):
+                 raise _sync_error(f"SSH bulk download failed: {stderr}",
+                                   f"File sync from {self.host}")
+ 
++    def _ssh_remote_state(self, remote_paths: list[str]) -> dict[str, tuple[int, int, float]]:
++        """``remote_path -> (size, mtime, ctime)`` for the given paths that exist as regular files."""
++        command = self._build_ssh_command() + ["python3 -c " + shlex.quote(_REMOTE_STATE_SCRIPT)]
++        result = subprocess.run(command, input=json.dumps(remote_paths).encode(), capture_output=True,
++                                timeout=60, check=False)
++        if result.returncode != 0:
++            raise _sync_error(f"remote file state failed: {result.stderr.decode(errors='replace').strip()}",
++                              f"File state on {self.host}")
++        return {path: (int(size), int(mtime), float(ctime))
++                for path, (size, mtime, ctime) in json.loads(result.stdout).items()}
++
+     def _ssh_delete(self, remote_paths: list[str]) -> None:
+-        self._run_ssh_checked(quoted_rm_command(remote_paths), 10, "remote rm failed",
+-                              f"Remote file cleanup on {self.host}")
++        self._run_path_batches(remote_paths, quoted_rm_command, 10, "remote rm failed",
++                               f"Remote file cleanup on {self.host}")
+ 
+     def _before_execute(self) -> None:
+         if self._sync_manager is not None:
+@@ -357,7 +591,8 @@ class SSHEnvironment(BaseEnvironment):
+         self.stop_all_processes()
+         if self._sync_manager:
+             logger.info("SSH: syncing files from sandbox...")
+-            self._sync_manager.sync_back()
++            with self._own_sync_home():
++                self._sync_manager.sync_back()
+         for socket in self._control_sockets():
+             if not socket.exists():
+                 continue
+diff --git a/tests/terminal_backends/test_file_sync.py b/tests/terminal_backends/test_file_sync.py
+index 2bae997e..7f80e883 100644
+--- a/tests/terminal_backends/test_file_sync.py
++++ b/tests/terminal_backends/test_file_sync.py
 @@ -5,12 +5,14 @@ import io
  import os
  import tarfile
@@ -12,9 +791,9 @@ index 007d9266..c6a42c48 100644
  
  import pytest
  
--from tools.environments.file_sync import FileSyncManager, _FORCE_SYNC_ENV, iter_sync_files
-+from tools.environments import file_sync
-+from tools.environments.file_sync import FileSyncManager, _FORCE_SYNC_ENV, iter_sync_files, without_file_sync
+-from terminal_backends.file_sync import FileSyncManager, _FORCE_SYNC_ENV, iter_sync_files
++from terminal_backends import file_sync
++from terminal_backends.file_sync import FileSyncManager, _FORCE_SYNC_ENV, iter_sync_files, without_file_sync
  
  
  @pytest.fixture
@@ -28,7 +807,7 @@ index 007d9266..c6a42c48 100644
 +    def test_waiters_behind_a_running_cycle_do_not_rescan_each_time(self, tmp_files, monkeypatch):
 +        """4 callers, the 1st inside get_files_fn: the others asked after it started, so one more
 +        cycle covers all three (2 scans), not one scan per caller (4)."""
-+        from tools.environments import file_sync
++        from terminal_backends import file_sync
 +
 +        lock = threading.Lock()
 +        ticks = {"n": 0}
@@ -72,7 +851,7 @@ index 007d9266..c6a42c48 100644
 +        assert 1 <= len(calls) <= 2, f"get_files_fn called {len(calls)} times for 4 sync() calls"
 +
 +    def test_caller_that_asked_before_a_successful_cycle_started_skips(self, tmp_files, monkeypatch):
-+        from tools.environments import file_sync
++        from terminal_backends import file_sync
 +
 +        monkeypatch.setattr(file_sync, "_monotonic", lambda: 50.0)
 +        get_files = MagicMock(side_effect=_make_get_files(tmp_files))
@@ -84,7 +863,7 @@ index 007d9266..c6a42c48 100644
 +        assert get_files.call_count == 1
 +
 +    def test_force_and_env_var_still_scan(self, tmp_files, monkeypatch):
-+        from tools.environments import file_sync
++        from terminal_backends import file_sync
 +
 +        monkeypatch.setattr(file_sync, "_monotonic", lambda: 50.0)
 +        get_files = MagicMock(side_effect=_make_get_files(tmp_files))
@@ -98,7 +877,7 @@ index 007d9266..c6a42c48 100644
 +        assert get_files.call_count == 3
 +
 +    def test_failed_cycle_does_not_count_as_covering_later_callers(self, tmp_files, monkeypatch):
-+        from tools.environments import file_sync
++        from terminal_backends import file_sync
 +
 +        monkeypatch.setattr(file_sync, "_monotonic", lambda: 50.0)
 +        get_files = MagicMock(side_effect=_make_get_files(tmp_files))
@@ -255,10 +1034,10 @@ index 007d9266..c6a42c48 100644
 +    current[:] = files[:1]
 +    mgr.sync(force=True)
 +    delete.assert_called_once_with(["/remote/b.txt"])
-diff --git a/tests/tools/test_file_sync_back.py b/tests/tools/test_file_sync_back.py
-index 8a50e365..0f285d65 100644
---- a/tests/tools/test_file_sync_back.py
-+++ b/tests/tools/test_file_sync_back.py
+diff --git a/tests/terminal_backends/test_file_sync_back.py b/tests/terminal_backends/test_file_sync_back.py
+index 93df3ebb..b4033333 100644
+--- a/tests/terminal_backends/test_file_sync_back.py
++++ b/tests/terminal_backends/test_file_sync_back.py
 @@ -444,3 +444,56 @@ class TestSyncBackWindowsHost:
          mgr.sync_back(hermes_home=tmp_path / ".hermes")
          assert host_file.read_bytes() == b"v2"  # relpath key was 'root\\.hermes\\...' → skipped
@@ -316,11 +1095,11 @@ index 8a50e365..0f285d65 100644
 +        mgr.sync_back(hermes_home=tmp_path / ".hermes")
 +        assert not (home_a / "cache" / "web" / "new.txt").exists()
 +        assert (home_a / "cache" / "web" / "old.txt").read_bytes() == b"old"
-diff --git a/tests/tools/test_ssh_command_batches.py b/tests/tools/test_ssh_command_batches.py
+diff --git a/tests/terminal_backends/test_ssh_command_batches.py b/tests/terminal_backends/test_ssh_command_batches.py
 new file mode 100644
-index 00000000..a1e89119
+index 00000000..ccec69c6
 --- /dev/null
-+++ b/tests/tools/test_ssh_command_batches.py
++++ b/tests/terminal_backends/test_ssh_command_batches.py
 @@ -0,0 +1,57 @@
 +"""Large skill collections must fit SSH exec limits without losing files."""
 +import subprocess
@@ -328,7 +1107,7 @@ index 00000000..a1e89119
 +
 +import pytest
 +
-+from tools.environments.ssh import SSHEnvironment
++from terminal_backends.ssh import SSHEnvironment
 +
 +
 +@pytest.fixture
@@ -379,11 +1158,11 @@ index 00000000..a1e89119
 +    shell_environment._ssh_delete(destinations)
 +    assert all(not Path(p).exists() for p in destinations)
 +    assert retained.read_bytes() == b'keep'
-diff --git a/tests/tools/test_ssh_incremental_sync.py b/tests/tools/test_ssh_incremental_sync.py
+diff --git a/tests/terminal_backends/test_ssh_incremental_sync.py b/tests/terminal_backends/test_ssh_incremental_sync.py
 new file mode 100644
-index 00000000..3aee078a
+index 00000000..f891bba4
 --- /dev/null
-+++ b/tests/tools/test_ssh_incremental_sync.py
++++ b/tests/terminal_backends/test_ssh_incremental_sync.py
 @@ -0,0 +1,201 @@
 +"""A new environment on a persistent host uploads only what the host lacks, and keeps progress."""
 +import hashlib
@@ -394,9 +1173,9 @@ index 00000000..3aee078a
 +
 +import pytest
 +
-+from tools.environments import file_sync
-+from tools.environments.file_sync import FileSyncManager
-+from tools.environments.ssh import SSHEnvironment
++from terminal_backends import file_sync
++from terminal_backends.file_sync import FileSyncManager
++from terminal_backends.ssh import SSHEnvironment
 +
 +
 +def host_files(tmp_path, count):
@@ -586,11 +1365,11 @@ index 00000000..3aee078a
 +    with tarfile.open(archive) as tar:
 +        names = {member.name.split(".hermes/", 1)[1] for member in tar if member.isfile()}
 +    assert names == {"skills/tool/scripts/new.py", "cache/web/.git/page"}
-diff --git a/tests/tools/test_ssh_profile_sync.py b/tests/tools/test_ssh_profile_sync.py
+diff --git a/tests/terminal_backends/test_ssh_profile_sync.py b/tests/terminal_backends/test_ssh_profile_sync.py
 new file mode 100644
-index 00000000..c7034ba4
+index 00000000..04789434
 --- /dev/null
-+++ b/tests/tools/test_ssh_profile_sync.py
++++ b/tests/terminal_backends/test_ssh_profile_sync.py
 @@ -0,0 +1,90 @@
 +"""A shared SSH account must keep named profiles' file sync independent."""
 +import subprocess
@@ -599,7 +1378,7 @@ index 00000000..c7034ba4
 +import pytest
 +
 +from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-+from tools.environments.ssh import SSHEnvironment
++from terminal_backends.ssh import SSHEnvironment
 +
 +
 +class ShellSSH(SSHEnvironment):
@@ -682,19 +1461,19 @@ index 00000000..c7034ba4
 +    target.write_text('returned-root')
 +    environment.cleanup()
 +    assert (root / 'skills/owned/SKILL.md').read_text() == 'returned-root'
-diff --git a/tests/tools/test_ssh_return_scope.py b/tests/tools/test_ssh_return_scope.py
+diff --git a/tests/terminal_backends/test_ssh_return_scope.py b/tests/terminal_backends/test_ssh_return_scope.py
 new file mode 100644
-index 00000000..a4b7c779
+index 00000000..cc455a3b
 --- /dev/null
-+++ b/tests/tools/test_ssh_return_scope.py
++++ b/tests/terminal_backends/test_ssh_return_scope.py
 @@ -0,0 +1,162 @@
 +"""SSH return archives preserve the native mapping without copying installations."""
 +import tarfile
 +
 +import pytest
 +
-+from tools.environments import file_sync, ssh
-+from tools.environments.file_sync import FileSyncManager
++from terminal_backends import file_sync, ssh
++from terminal_backends.file_sync import FileSyncManager
 +
 +
 +def environment(root, manager):
@@ -850,766 +1629,3 @@ index 00000000..a4b7c779
 +    assert (home / "skills/directory/index.md").read_text() == "mapped external skill"
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
-diff --git a/tools/environments/file_sync.py b/tools/environments/file_sync.py
-index e3b0774e..8c940929 100644
---- a/tools/environments/file_sync.py
-+++ b/tools/environments/file_sync.py
-@@ -5,7 +5,10 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
- Docker uses bind mounts (live host FS view) and doesn't need this.
- """
- 
-+import contextlib
-+import contextvars
- import hashlib
-+import json
- import logging
- import os
- import posixpath
-@@ -22,11 +25,11 @@ try:
- except ImportError:
-     fcntl = None  # Windows — file locking skipped
- from pathlib import Path
--from typing import Callable
-+from typing import Callable, Iterator
- 
- import psutil
- 
--from hermes_constants import get_hermes_home
-+from hermes_constants import get_hermes_dir, get_hermes_home
- from tools.environments.base import _file_mtime_key
- from utils import mtime_is_racy
- 
-@@ -41,6 +44,20 @@ _monotonic = time.monotonic
- 
- _SYNC_INTERVAL_SECONDS = 5.0
- _FORCE_SYNC_ENV = "HERMES_FORCE_FILE_SYNC"
-+_SKIP_SYNC: contextvars.ContextVar[bool] = contextvars.ContextVar("hermes_skip_file_sync", default=False)
-+
-+
-+@contextlib.contextmanager
-+def without_file_sync() -> Iterator[None]:
-+    """Commands run inside this block skip the pre-command file sync. For read-only probes that
-+    never read the synced tree (skills, credentials, caches); everything else must keep syncing."""
-+    token = _SKIP_SYNC.set(True)
-+    try:
-+        yield
-+    finally:
-+        _SKIP_SYNC.reset(token)
-+
-+
- # Synced-state key no stat result equals (see _plan_sync): forces a content check next sync.
- _RACY_SYNC_KEY = (-1, -1, -1, -1)
- 
-@@ -50,6 +67,14 @@ BulkUploadFn = Callable[[list[tuple[str, str]]], None]  # [(host_path, remote_pa
- BulkDownloadFn = Callable[[Path], None]  # (dest_tar_path) -> writes tar archive, raises on failure
- DeleteFn = Callable[[list[str]], None]  # (remote_paths) -> raises on failure
- GetFilesFn = Callable[[], list[tuple[str, str]]]  # () -> [(host_path, remote_path), ...]
-+# (remote_paths) -> {remote_path: (size, mtime, ctime)} for those that exist as regular files
-+RemoteStateFn = Callable[[list[str]], dict[str, tuple[int, int, float]]]
-+
-+_UPLOAD_BATCH_FILES = 500
-+_UPLOAD_BATCH_BYTES = 64 * 1024 * 1024
-+# A copy can keep size and mtime but always sets ctime, so a host file replaced after the remote
-+# copy was written is still uploaded. The margin absorbs clock skew between the two hosts.
-+_ADOPT_CLOCK_MARGIN_S = 2.0
- 
- _SYNC_BACK_MAX_RETRIES = 3
- _SYNC_BACK_BACKOFF = (2, 4, 8)  # seconds between retries
-@@ -188,10 +213,69 @@ def _sha256_file(path: str) -> str:
-     return h.hexdigest()
- 
- 
-+def _load_digest_manifest(path: Path | None, scope: str) -> dict[str, tuple[str, tuple[int, ...]]]:
-+    """``remote_path -> (digest, host file_signature)`` recorded by earlier environments; an
-+    unreadable or malformed manifest counts as empty (the files are then hashed)."""
-+    if path is None:
-+        return {}
-+    try:
-+        data = json.loads(path.read_text(encoding="utf-8"))
-+        if data.get("scope") != scope:
-+            return {}
-+        return {remote: (entry[0], tuple(int(n) for n in entry[1:]))
-+                for remote, entry in data["files"].items()
-+                if isinstance(entry[0], str) and len(entry) == 5}
-+    except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
-+        return {}
-+
-+
-+def _remote_copy_current(
-+    path: str, key: tuple[int, int, int, int], remote: tuple[int, int, float] | None,
-+    known: tuple[str, tuple[int, ...]] | None = None,
-+) -> str | None:
-+    """Digest of host *path* when the remote copy described by *remote* holds the same bytes:
-+    same size and mtime, and the host file unchanged since that copy was written. A *known*
-+    ``(digest, signature)`` recorded for this exact host signature is reused without reading."""
-+    # key is the file_signature (mtime_ns, size, ino, ctime_ns); the remote stat is (size,
-+    # mtime seconds, ctime seconds). Floor both mtimes to whole seconds: a sub-second
-+    # difference is treated as a mismatch and re-uploaded, which is the safe side.
-+    if remote is None or remote[:2] != (key[1], key[0] // 1_000_000_000):
-+        return None
-+    try:
-+        if os.stat(path).st_ctime + _ADOPT_CLOCK_MARGIN_S >= remote[2]:
-+            return None
-+        if known is not None and known[1] == key:
-+            return known[0]
-+        digest = _sha256_file(path)
-+    except OSError:
-+        return None
-+    return digest if _file_mtime_key(path) == key else None
-+
-+
-+def _upload_batches(files: list[tuple[str, str]]) -> Iterator[list[tuple[str, str]]]:
-+    """Split an upload so each transfer stays well inside the backend timeout (120 s over SSH):
-+    a remote filesystem that takes ~20 ms per created file, such as CephFS through FUSE, still
-+    writes a full batch in about ten seconds."""
-+    batch: list[tuple[str, str]] = []
-+    size = 0
-+    for host_path, remote_path in files:
-+        try:
-+            length = os.path.getsize(host_path)
-+        except OSError:
-+            length = 0
-+        if batch and (len(batch) >= _UPLOAD_BATCH_FILES or size + length > _UPLOAD_BATCH_BYTES):
-+            yield batch
-+            batch, size = [], 0
-+        batch.append((host_path, remote_path))
-+        size += length
-+    if batch:
-+        yield batch
-+
-+
- class FileSyncManager:
-     """Tracks local file changes and syncs to a remote environment. Backends supply transport
-     callbacks (upload, delete) and a file-source callable; the manager handles mtime-based
--    change detection, deletion tracking, rate limiting, and transactional state."""
-+    change detection, deletion tracking, rate limiting, and per-batch committed state."""
- 
-     def __init__(
-         self,
-@@ -200,25 +284,43 @@ class FileSyncManager:
-         delete_fn: DeleteFn,
-         sync_interval: float = _SYNC_INTERVAL_SECONDS,
-         bulk_upload_fn: BulkUploadFn | None = None,
--        bulk_download_fn: BulkDownloadFn | None = None):
-+        bulk_download_fn: BulkDownloadFn | None = None,
-+        remote_state_fn: RemoteStateFn | None = None,
-+        digest_manifest: Path | None = None,
-+        manifest_scope: str = ""):
-         self._get_files_fn = get_files_fn
-+        self._return_file_mapping = None
-         self._upload_fn = upload_fn
-         self._bulk_upload_fn = bulk_upload_fn
-         self._bulk_download_fn = bulk_download_fn
-+        self._remote_state_fn = remote_state_fn
-         self._delete_fn = delete_fn
-         self._transaction_lock = threading.Lock()
-         self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
-         self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
-+        self._remote_stats: dict[str, tuple[int, int]] = {}  # remote_path -> (size, mtime) as synced
-+        self._digest_manifest = digest_manifest
-+        self._manifest_scope = manifest_scope  # remote host identity: another host never reuses a record
-+        self._digests: dict[str, tuple[str, tuple[int, ...]]] = {}  # remote_path -> (digest, host signature)
-+        self._manifest_dirty = False
-         self._upload_only_host_paths: set[str] = set()
-         self._last_sync_time: float = 0.0  # monotonic; 0 ensures first sync runs
-+        self._last_success_started: float = -1.0  # monotonic start of the newest complete cycle
-         self._sync_interval = sync_interval
-+        self._home = get_hermes_home()  # the creating profile; cleanup may run under another one
- 
-     def sync(self, *, force: bool = False) -> None:
-         """Run a sync cycle: upload changed files, delete removed files. Rate-limited to once
--        per ``sync_interval`` unless *force* or ``HERMES_FORCE_FILE_SYNC=1``. Transactional:
--        state is committed only if ALL operations succeed; on failure it rolls back so the
--        next cycle retries everything."""
-+        per ``sync_interval`` unless *force* or ``HERMES_FORCE_FILE_SYNC=1``. Uploads commit
-+        per batch, deletions after every upload; on failure the uncommitted part is retried
-+        by the next cycle. A caller that waited on the lock while another cycle ran returns
-+        without scanning when that cycle started after it asked and completed."""
-+        requested = _monotonic()
-+        if not force and _SKIP_SYNC.get() and not os.environ.get(_FORCE_SYNC_ENV):
-+            return
-         with self._transaction_lock:
-+            if not force and not os.environ.get(_FORCE_SYNC_ENV) and self._last_success_started >= requested:
-+                return
-             self._sync_transaction(force=force)
- 
-     def _sync_transaction(self, *, force: bool = False) -> None:
-@@ -229,45 +331,124 @@ class FileSyncManager:
-             and _monotonic() - self._last_sync_time < self._sync_interval):
-             return
- 
-+        started = _monotonic()
-         current_files = self._get_files_fn()
-         self._upload_only_host_paths.update(_credential_host_paths())
--        prev_files = dict(self._synced_files)
--        prev_hashes = dict(self._pushed_hashes)
-+        to_upload: list[tuple[str, str]] = []
-+        done = 0
-         try:
-             # Planning reads files too (content check against the pushed hash): a file removed
-             # or unreadable after its stat fails the cycle here like a staging read, so the
-             # caller's command still runs and the next cycle retries.
-             to_upload, new_files, to_delete = self._plan_sync(current_files)
-+            if to_upload and not self._synced_files and self._remote_state_fn is not None:
-+                to_upload = self._adopt_remote_copies(to_upload, new_files)
- 
-             if not to_upload and not to_delete:
-                 self._synced_files = new_files  # content-confirmed keys, nothing to push
-+                self._save_manifest()
-                 self._last_sync_time = _monotonic()
-+                self._last_success_started = started
-                 return
- 
--            # Hash and upload the same bytes: the original may be saved while
--            # the transport is reading it or waiting for remote acknowledgement.
--            with tempfile.TemporaryDirectory(prefix="hermes-sync-push-") as staging:
--                staged_files = []
--                pushed_hashes = {}
--                for index, (host_path, remote_path) in enumerate(to_upload):
--                    staged_path = os.path.join(staging, str(index))
--                    shutil.copy2(host_path, staged_path)
--                    pushed_hashes[remote_path] = _sha256_file(staged_path)
--                    staged_files.append((staged_path, remote_path))
--                self._push(staged_files, to_delete)
--            # Commit (all succeeded).
--            self._pushed_hashes.update(pushed_hashes)
--            for p in to_delete:
--                new_files.pop(p, None)
--                self._pushed_hashes.pop(p, None)
--            self._synced_files = new_files
-+            for batch in _upload_batches(to_upload):
-+                self._push_batch(batch, new_files)
-+                done += len(batch)
-+            if to_delete:
-+                self._push([], to_delete)
-+                for p in to_delete:
-+                    self._synced_files.pop(p, None)
-+                    self._pushed_hashes.pop(p, None)
-+                    self._remote_stats.pop(p, None)
-+                    self._digests.pop(p, None)
-+                    self._manifest_dirty = True
-+            self._save_manifest()
-             self._last_sync_time = _monotonic()
-+            self._last_success_started = started
-         except Exception as exc:
--            self._synced_files = prev_files
--            self._pushed_hashes = prev_hashes
-             # Do NOT advance _last_sync_time: bumping the rate-limit clock on failure would
-             # suppress the retry for up to _sync_interval, contradicting the retry contract.
--            logger.warning("file_sync: sync failed, rolled back state: %s", exc)
-+            # Batches committed before the failure stay committed; only the rest is retried.
-+            logger.warning("file_sync: sync failed after %d of %d file(s): %s",
-+                           done, len(to_upload), exc)
-+
-+    def _push_batch(self, batch: list[tuple[str, str]], new_files: dict[str, tuple[int, int, int, int]]) -> None:
-+        """Upload one batch and commit it."""
-+        # Hash and upload the same bytes: the original may be saved while
-+        # the transport is reading it or waiting for remote acknowledgement.
-+        with tempfile.TemporaryDirectory(prefix="hermes-sync-push-") as staging:
-+            staged_files = []
-+            pushed_hashes = {}
-+            staged_stats = {}
-+            signatures = {}
-+            for index, (host_path, remote_path) in enumerate(batch):
-+                staged_path = os.path.join(staging, str(index))
-+                before = _file_mtime_key(host_path)
-+                shutil.copy2(host_path, staged_path)
-+                if before is not None and not mtime_is_racy(before[0]) and _file_mtime_key(host_path) == before:
-+                    signatures[remote_path] = before
-+                pushed_hashes[remote_path] = _sha256_file(staged_path)
-+                info = os.stat(staged_path)
-+                staged_stats[remote_path] = (info.st_size, int(info.st_mtime))
-+                staged_files.append((staged_path, remote_path))
-+            self._push(staged_files, [])
-+        self._pushed_hashes.update(pushed_hashes)
-+        self._remote_stats.update(staged_stats)
-+        for remote_path, signature in signatures.items():
-+            self._digests[remote_path] = (pushed_hashes[remote_path], signature)
-+            self._manifest_dirty = True
-+        for remote_path in pushed_hashes:
-+            self._synced_files[remote_path] = new_files[remote_path]
-+
-+    def _adopt_remote_copies(
-+        self, to_upload: list[tuple[str, str]], new_files: dict[str, tuple[int, int, int, int]],
-+    ) -> list[tuple[str, str]]:
-+        """Count files the remote already holds as synced, so a new environment on a persistent
-+        host uploads only what differs. Returns the rest."""
-+        try:
-+            remote = self._remote_state_fn([remote_path for _, remote_path in to_upload])
-+        except Exception as exc:
-+            logger.warning("file_sync: remote state unavailable, uploading every file: %s", exc)
-+            return to_upload
-+        self._digests = _load_digest_manifest(self._digest_manifest, self._manifest_scope)
-+        pending = []
-+        for host_path, remote_path in to_upload:
-+            # The recorded key may be the racy sentinel (-1): compare the real stat instead.
-+            key = _file_mtime_key(host_path)
-+            seen = remote.get(remote_path)
-+            digest = _remote_copy_current(host_path, key, seen, self._digests.get(remote_path))
-+            if digest is None:
-+                pending.append((host_path, remote_path))
-+                continue
-+            self._synced_files[remote_path] = new_files[remote_path]
-+            self._pushed_hashes[remote_path] = digest
-+            self._remote_stats[remote_path] = seen[:2]
-+            if not mtime_is_racy(key[0]):
-+                self._digests[remote_path] = (digest, key)
-+                self._manifest_dirty = True
-+        if len(pending) < len(to_upload):
-+            logger.info("file_sync: %d file(s) already on the remote, %d to upload",
-+                        len(to_upload) - len(pending), len(pending))
-+        return pending
-+
-+    def _save_manifest(self) -> None:
-+        """Persist the digests of files the remote holds, only after a successful cycle."""
-+        if self._digest_manifest is None or not self._manifest_dirty:
-+            return
-+        live = {r: (d, *s) for r, (d, s) in self._digests.items() if r in self._pushed_hashes}
-+        tmp = self._digest_manifest.with_name(f"{self._digest_manifest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-+        try:
-+            self._digest_manifest.parent.mkdir(parents=True, exist_ok=True)
-+            tmp.write_text(json.dumps({"scope": self._manifest_scope, "files": live}), encoding="utf-8")
-+            os.replace(tmp, self._digest_manifest)
-+            self._manifest_dirty = False
-+        except OSError as exc:
-+            logger.debug("file_sync: digest manifest not saved: %s", exc)
-+
-+    def remote_file_state(self) -> dict[str, list[int]]:
-+        """``remote_path -> [size, mtime]`` as last synced, so a return transfer can leave out
-+        files that have not changed on the remote."""
-+        return {path: list(state) for path, state in self._remote_stats.items()}
- 
-     def _plan_sync(
-         self, current_files: list[tuple[str, str]]
-@@ -389,11 +570,36 @@ class FileSyncManager:
-                 pass
-             lock_fd.close()
- 
-+    def return_remote_paths(self) -> list[str]:
-+        """Native mapped files eligible for return, excluding upload-only credentials."""
-+        mapping = self._return_file_mapping
-+        if mapping is None:
-+            mapping = list(self._get_files_fn())
-+        upload_only = self._upload_only_host_paths | _credential_host_paths()
-+        return [remote for host, remote in mapping
-+                if not self._is_upload_only_host_path(host, upload_only)]
-+
-+    def return_directory_prefixes(self) -> list[str]:
-+        """Directories eligible for return under the same mapping used when applying it.
-+
-+        Descendants include new files, not just files enumerated before the download.
-+        Credential-only mappings must not broaden the selection to the whole home.
-+        """
-+        directories = sorted({posixpath.dirname(remote) for remote in self.return_remote_paths()}, key=len)
-+        prefixes = []
-+        for directory in directories:
-+            if not any(directory == parent or directory.startswith(parent + "/") for parent in prefixes):
-+                prefixes.append(directory)
-+        return prefixes
-+
-     def _sync_back_impl(self) -> None:
-         """Download, diff, and apply remote changes to host."""
-         if self._bulk_download_fn is None:
-             raise RuntimeError("_sync_back_impl called without bulk_download_fn")
- 
-+        # The gateway owns cache/web (web_extract runs there and expires it); a remote copy must not revive pruned files.
-+        gateway_owned = get_hermes_dir("cache/web", "web_cache", home=self._home).resolve()
-+
-         # Cache file mapping once to avoid O(n*m) from repeated iteration
-         try:
-             file_mapping = list(self._get_files_fn())
-@@ -409,7 +615,11 @@ class FileSyncManager:
-         fd, tar_path = tempfile.mkstemp(prefix=_sync_back_temp_prefix(), suffix=".tar")
-         os.close(fd)
-         try:
--            self._bulk_download_fn(Path(tar_path))
-+            self._return_file_mapping = file_mapping
-+            try:
-+                self._bulk_download_fn(Path(tar_path))
-+            finally:
-+                self._return_file_mapping = None
- 
-             # A misbehaving sandbox could produce an arbitrarily large tar.
-             try:
-@@ -434,7 +644,7 @@ class FileSyncManager:
-                         staged_file = os.path.join(dirpath, fname)
-                         # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
-                         remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
--                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only)
-+                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only, gateway_owned)
- 
-                 if applied:
-                     logger.info("sync_back: applied %d changed file(s)", applied)
-@@ -448,6 +658,7 @@ class FileSyncManager:
- 
-     def _apply_staged_file(
-         self, staged_file: str, remote_path: str, file_mapping: list[tuple[str, str]], upload_only_host_paths: set[str],
-+        gateway_owned: Path | None = None,
-     ) -> int:
-         """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
-         applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
-@@ -467,6 +678,9 @@ class FileSyncManager:
-             logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
-             return 0
- 
-+        if gateway_owned is not None and Path(host_path).resolve().is_relative_to(gateway_owned):
-+            return 0
-+
-         if pushed_hash is not None and os.path.exists(host_path) and _sha256_file(host_path) != pushed_hash:
-             logger.warning(
-                 "sync_back: conflict on %s — host modified "
-diff --git a/tools/environments/ssh.py b/tools/environments/ssh.py
-index ce9ee757..3d35ea65 100644
---- a/tools/environments/ssh.py
-+++ b/tools/environments/ssh.py
-@@ -2,6 +2,7 @@
- 
- import contextlib
- import hashlib
-+import json
- import logging
- import os
- import shlex
-@@ -9,7 +10,7 @@ import shutil
- import subprocess
- import tempfile
- from pathlib import Path
--from typing import Iterable
-+from typing import Callable, Iterable
- 
- from tools.environments.base import BaseEnvironment, EnvironmentConnectionError
- from tools.environments.base_output import _popen_bash
-@@ -24,11 +25,169 @@ logger = logging.getLogger(__name__)
- # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
- # Skip multiplexing there; each command pays a fresh connection but the backend works. See #73927.
- _SSH_MULTIPLEX = os.name != "nt"
-+# Leave room for SSH flags and quoting within Windows' 32 KiB command line.
-+_SSH_PATH_COMMAND_MAX_BYTES = 16 * 1024
- 
- # Module-level binding: tests patch ``ssh._load_hermes_env_vars`` to fake the .env file.
- _load_hermes_env_vars = load_hermes_env_vars
- 
- 
-+# A mapped return preserves the native file view, including relative directory
-+# aliases already represented as files in a host snapshot. Names remain under
-+# the remote home; file links are checked by the unchanged extraction filter.
-+_MAPPED_RETURN_SCRIPT = r"""
-+import json, os, stat, sys, tarfile
-+from concurrent.futures import ThreadPoolExecutor
-+
-+request = json.load(sys.stdin)
-+root = os.path.abspath(request["root"])
-+pending = [(path, path, False, (), False) for path in request["prefixes"]]
-+mapped = set(request["mapped_files"])
-+known = request.get("known") or {}
-+excluded = set(request.get("excluded_directories") or ())
-+skill_roots = request.get("skill_roots") or []
-+members = {}
-+infos = {}  # path -> lstat result, None when missing
-+listings = {}  # directory -> child paths in scandir order
-+
-+def pruned(name, info):
-+    # Bookkeeping and dependency trees inside skills are never uploaded, so never returned.
-+    return (stat.S_ISDIR(info.st_mode) and os.path.basename(name) in excluded
-+            and any(name.startswith(r + "/") for r in skill_roots))
-+
-+def lstat(path):
-+    if path not in infos:
-+        try:
-+            infos[path] = os.lstat(path)
-+        except FileNotFoundError:
-+            infos[path] = None
-+    return infos[path]
-+
-+def is_link(path):
-+    try:
-+        info = lstat(path)
-+    except OSError:
-+        return False
-+    return info is not None and stat.S_ISLNK(info.st_mode)
-+
-+def listing(path):
-+    if path not in listings:
-+        with os.scandir(path) as entries:
-+            listings[path] = [entry.path for entry in entries]
-+    return listings[path]
-+
-+def read_directory(path):
-+    # Errors are left uncached so the walk below meets them exactly where it used to.
-+    try:
-+        with os.scandir(path) as entries:
-+            children = [entry.path for entry in entries]
-+    except OSError:
-+        return path, None, {}
-+    found = {}
-+    for child in children:
-+        try:
-+            found[child] = os.lstat(child)
-+        except FileNotFoundError:
-+            found[child] = None
-+        except OSError:
-+            pass
-+    return path, children, found
-+
-+# On a network filesystem every stat and directory read waits for a round trip, so the plain
-+# directory tree is read in parallel first; the walk below consults these answers.
-+with ThreadPoolExecutor(16) as pool:
-+    wave = [os.path.abspath(p) for p in request["prefixes"]]
-+    wave = [p for p in wave if not is_link(p) and os.path.isdir(p)]
-+    while wave:
-+        following = []
-+        for directory, children, found in pool.map(read_directory, wave):
-+            if children is None:
-+                continue
-+            listings[directory] = children
-+            infos.update(found)
-+            following.extend(c for c, i in found.items()
-+                             if i is not None and stat.S_ISDIR(i.st_mode) and not pruned(c, i))
-+        wave = following
-+
-+def contained(path):
-+    return path == root or path.startswith(root + "/")
-+
-+def first_link(path):
-+    parent = root
-+    for component in ["", *os.path.relpath(path, root).split(os.sep)]:
-+        if component and component != ".":
-+            parent = os.path.join(parent, component)
-+        if is_link(parent):
-+            return parent
-+    return path
-+
-+while pending:
-+    path, name, dependency, ancestry, materialized = pending.pop()
-+    path, name = os.path.abspath(path), os.path.abspath(name)
-+    if not contained(name):
-+        continue
-+    if not materialized:
-+        path = name = first_link(path)
-+    if name in members or os.path.basename(name).endswith(".sock"):
-+        continue
-+    info = lstat(path)
-+    if info is None or pruned(name, info):
-+        continue
-+    if stat.S_ISLNK(info.st_mode) and os.path.isdir(path):
-+        # Native uploads ignore directory links. Return only branches explicitly
-+        # mapped as files, or required by a relative file-link dependency.
-+        anchored = dependency or any(remote == name or remote.startswith(name + "/") for remote in mapped)
-+        if not anchored:
-+            continue
-+        if not os.path.isabs(os.readlink(path)):
-+            # A snapshot materializes a relative directory alias. Recreate that
-+            # same file view in the archive without changing the alias on the VM.
-+            path = os.path.realpath(path)
-+            info = os.stat(path)
-+            materialized = True
-+    if not dependency and stat.S_ISREG(info.st_mode) and known.get(name) == [info.st_size, int(info.st_mtime)]:
-+        continue  # unchanged since the host synced it
-+    members[name] = path
-+    if stat.S_ISLNK(info.st_mode):
-+        target = os.readlink(path)
-+        if not os.path.isabs(target):
-+            target_path = os.path.abspath(os.path.join(os.path.dirname(path), target))
-+            target_name = os.path.abspath(os.path.join(os.path.dirname(name), target))
-+            if contained(target_name):
-+                pending.append((target_path, target_name, True, ancestry, materialized))
-+    elif stat.S_ISDIR(info.st_mode):
-+        identity = (info.st_dev, info.st_ino)
-+        if identity in ancestry:
-+            raise RuntimeError("Mapped return contains a directory-link cycle")
-+        pending.extend((child, os.path.join(name, os.path.basename(child)), dependency,
-+                        (*ancestry, identity), materialized) for child in listing(path))
-+
-+# Virtual member names stay in .hermes even when a mapped relative alias resolves
-+# elsewhere on the VM. File symlinks retain their type for the native data filter.
-+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as archive:
-+    for name, path in sorted(members.items()):
-+        archive.add(path, arcname=name.lstrip("/"), recursive=False)
-+"""
-+
-+# Answers which mapped files the remote already holds. Each stat on a network filesystem waits
-+# for a metadata round trip, so they run in parallel.
-+_REMOTE_STATE_SCRIPT = r"""
-+import json, os, stat, sys
-+from concurrent.futures import ThreadPoolExecutor
-+
-+def state(path):
-+    try:
-+        info = os.lstat(path)
-+    except OSError:
-+        return None
-+    return (path, [info.st_size, int(info.st_mtime), info.st_ctime]) if stat.S_ISREG(info.st_mode) else None
-+
-+with ThreadPoolExecutor(16) as pool:
-+    found = [item for item in pool.map(state, json.load(sys.stdin), chunksize=64) if item]
-+json.dump(dict(found), sys.stdout)
-+"""
-+
-+
- def _ensure_ssh_available() -> None:
-     """Fail fast with a clear error when the SSH client is unavailable."""
-     for tool in ("ssh", "scp"):
-@@ -79,13 +238,22 @@ class SSHEnvironment(BaseEnvironment):
-             return
-         self._remote_home_detected = False
-         self._remote_home = self._detect_remote_home()
-+        from hermes_constants import get_hermes_home
-+        from hermes_cli.profiles import get_active_profile_name
-+
-+        self._sync_home = get_hermes_home()
-+        profile = get_active_profile_name()
-+        self._sync_profile = profile if profile not in ("default", "custom") else None
-         self._sync_manager = None
-         if sync_files:
-             self._ensure_remote_dirs()
-             self._sync_manager = FileSyncManager(
--                get_files_fn=lambda: iter_sync_files(f"{self._remote_home}/.hermes"),
-+                get_files_fn=self._sync_file_mapping,
-                 upload_fn=self._scp_upload, delete_fn=self._ssh_delete,
--                bulk_upload_fn=self._ssh_bulk_upload, bulk_download_fn=self._ssh_bulk_download)
-+                bulk_upload_fn=self._ssh_bulk_upload, bulk_download_fn=self._ssh_bulk_download,
-+                remote_state_fn=self._ssh_remote_state,
-+                digest_manifest=self._sync_home / ".sync-digests.json",
-+                manifest_scope=f"{self.user}@{self.host}:{self.port}")
-             self._sync_manager.sync(force=True)
-         self.init_session()
- 
-@@ -135,6 +303,20 @@ class SSHEnvironment(BaseEnvironment):
-         if result.returncode != 0:
-             raise _sync_error(f"{reason}: {result.stderr.strip()}", subject)
- 
-+    def _run_path_batches(self, paths: list[str], build_command: Callable[[list[str]], str],
-+                          timeout: float, reason: str, subject: str) -> None:
-+        """Keep each SSH exec argument below OS limits, including UTF-8 paths."""
-+        batch = []
-+        for path in paths:
-+            candidate = [*batch, path]
-+            if batch and len(build_command(candidate).encode("utf-8")) > _SSH_PATH_COMMAND_MAX_BYTES:
-+                self._run_ssh_checked(build_command(batch), timeout, reason, subject)
-+                batch = [path]
-+            else:
-+                batch = candidate
-+        if batch:
-+            self._run_ssh_checked(build_command(batch), timeout, reason, subject)
-+
-     def _establish_connection(self):
-         try:
-             result = self._run_ssh("echo 'SSH connection established'", timeout=15)
-@@ -161,9 +343,28 @@ class SSHEnvironment(BaseEnvironment):
-                 return result.stdout.strip()
-         return "/root" if self.user == "root" else f"/home/{self.user}"
- 
-+    def _sync_base(self) -> str:
-+        base = f"{self._remote_home}/.hermes"
-+        profile = getattr(self, "_sync_profile", None)
-+        return f"{base}/profiles/{profile}" if profile else base
-+
-+    @contextlib.contextmanager
-+    def _own_sync_home(self):
-+        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
-+
-+        token = set_hermes_home_override(getattr(self, "_sync_home", get_hermes_home()))
-+        try:
-+            yield
-+        finally:
-+            reset_hermes_home_override(token)
-+
-+    def _sync_file_mapping(self):
-+        with self._own_sync_home():
-+            return iter_sync_files(self._sync_base())
-+
-     def _ensure_remote_dirs(self) -> None:
-         """Create base ~/.hermes directory tree on remote in one SSH call."""
--        base = f"{self._remote_home}/.hermes"
-+        base = self._sync_base()
-         self._run_ssh(quoted_mkdir_command([base, f"{base}/skills", f"{base}/credentials", f"{base}/cache"]),
-                       timeout=10)
- 
-@@ -181,11 +382,11 @@ class SSHEnvironment(BaseEnvironment):
-         connection to remote ``tar x``, after a single batched ``mkdir -p``."""
-         if not files:
-             return
--        base = f"{self._remote_home}/.hermes"
-+        base = self._sync_base()
-         parents = unique_parent_dirs(files)
-         if parents:
--            self._run_ssh_checked(quoted_mkdir_command(parents), 30, "remote mkdir failed",
--                                  f"Remote directory setup on {self.host}")
-+            self._run_path_batches(parents, quoted_mkdir_command, 30, "remote mkdir failed",
-+                                   f"Remote directory setup on {self.host}")
- 
-         # Symlink staging avoids fragile GNU tar --transform rules. On Windows
-         # without Developer Mode symlink creation raises OSError winerror 1314;
-@@ -248,14 +449,35 @@ class SSHEnvironment(BaseEnvironment):
-         """Download remote .hermes/ as a tar archive."""
-         # Tar from / with the full path so archive entries keep absolute paths
-         # (home/user/.hermes/skills/f.py), matching _pushed_hashes keys.
--        rel_base = f"{self._remote_home}/.hermes".lstrip("/")
-+        rel_base = self._sync_base().lstrip("/")
-         # Live sockets inside .hermes (gateway.sock and friends) cannot be archived: tar prints
-         # "socket ignored" and some builds exit 2, which failed every sync-back and left a
-         # multi-GB temp tar behind on each retry. Exclude them up front.
--        ssh_cmd = self._build_ssh_command() + [
--            f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}"]
-+        from hermes_cli.config import load_config_readonly
-+
-+        with self._own_sync_home():
-+            scope = ((load_config_readonly() or {}).get("terminal") or {}).get("sync_back_scope", "full")
-+        if scope not in ("full", "mapped"):
-+            raise ValueError("terminal.sync_back_scope must be full or mapped")
-+        command = f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}"
-+        transfer = {"stdin": subprocess.DEVNULL}
-+        if scope == "mapped":
-+            if self._sync_manager is None:
-+                raise RuntimeError("Mapped return requires the native file sync manager")
-+            from agent.skill_utils import EXCLUDED_SKILL_DIRS
-+
-+            command = "python3 -c " + shlex.quote(_MAPPED_RETURN_SCRIPT)
-+            base = self._sync_base()
-+            transfer = {"input": json.dumps({"root": "/" + rel_base,
-+                         "prefixes": self._sync_manager.return_directory_prefixes(),
-+                         "mapped_files": self._sync_manager.return_remote_paths(),
-+                         "known": self._sync_manager.remote_file_state(),
-+                         # the roots credential_files.iter_skills_files uploads to
-+                         "skill_roots": [f"{base}/{label}" for label in ("skills", "external_skills", "project_skills")],
-+                         "excluded_directories": sorted(EXCLUDED_SKILL_DIRS)}).encode()}
-+        ssh_cmd = self._build_ssh_command() + [command]
-         with open(dest, "wb") as f:
--            result = subprocess.run(ssh_cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.PIPE, timeout=120, check=False)
-+            result = subprocess.run(ssh_cmd, **transfer, stdout=f, stderr=subprocess.PIPE, timeout=120, check=False)
-         if result.returncode != 0:
-             stderr = result.stderr.decode(errors="replace").strip()
-             # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
-@@ -268,9 +490,20 @@ class SSHEnvironment(BaseEnvironment):
-                 raise _sync_error(f"SSH bulk download failed: {stderr}",
-                                   f"File sync from {self.host}")
- 
-+    def _ssh_remote_state(self, remote_paths: list[str]) -> dict[str, tuple[int, int, float]]:
-+        """``remote_path -> (size, mtime, ctime)`` for the given paths that exist as regular files."""
-+        command = self._build_ssh_command() + ["python3 -c " + shlex.quote(_REMOTE_STATE_SCRIPT)]
-+        result = subprocess.run(command, input=json.dumps(remote_paths).encode(), capture_output=True,
-+                                timeout=60, check=False)
-+        if result.returncode != 0:
-+            raise _sync_error(f"remote file state failed: {result.stderr.decode(errors='replace').strip()}",
-+                              f"File state on {self.host}")
-+        return {path: (int(size), int(mtime), float(ctime))
-+                for path, (size, mtime, ctime) in json.loads(result.stdout).items()}
-+
-     def _ssh_delete(self, remote_paths: list[str]) -> None:
--        self._run_ssh_checked(quoted_rm_command(remote_paths), 10, "remote rm failed",
--                              f"Remote file cleanup on {self.host}")
-+        self._run_path_batches(remote_paths, quoted_rm_command, 10, "remote rm failed",
-+                               f"Remote file cleanup on {self.host}")
- 
-     def _before_execute(self) -> None:
-         if self._sync_manager is not None:
-@@ -291,7 +524,8 @@ class SSHEnvironment(BaseEnvironment):
-     def cleanup(self):
-         if self._sync_manager:
-             logger.info("SSH: syncing files from sandbox...")
--            self._sync_manager.sync_back()
-+            with self._own_sync_home():
-+                self._sync_manager.sync_back()
-         for socket in self._control_sockets():
-             if not socket.exists():
-                 continue

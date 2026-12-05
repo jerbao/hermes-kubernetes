@@ -37,7 +37,7 @@ index b58f1180..a539ae8d 100644
  
  There are two places a SKILL.md can live:
 diff --git a/skills/autonomous-ai-agents/hermes-agent/SKILL.md b/skills/autonomous-ai-agents/hermes-agent/SKILL.md
-index 9b9bb8dd..53159d38 100644
+index 0e2d4cbb..78f07889 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/SKILL.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/SKILL.md
 @@ -14,6 +14,35 @@ metadata:
@@ -105,7 +105,7 @@ index f336c9c6..2efa9894 100644
  https://hermes-agent.nousresearch.com/docs/reference/cli-commands
  
 diff --git a/skills/autonomous-ai-agents/hermes-agent/references/configuration.md b/skills/autonomous-ai-agents/hermes-agent/references/configuration.md
-index 302259fe..ba057f83 100644
+index 09a8a5d9..613de9a1 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/references/configuration.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/references/configuration.md
 @@ -1,5 +1,23 @@
@@ -133,7 +133,7 @@ index 302259fe..ba057f83 100644
  Full reference: https://hermes-agent.nousresearch.com/docs/user-guide/configuration
  
 diff --git a/skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md b/skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md
-index 02bdf928..0d8671f2 100644
+index 017296d8..00756c6a 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md
 @@ -1,5 +1,27 @@
@@ -193,7 +193,7 @@ index 5625f11d..5a16907a 100644
  command-palette commands, keybinds, routes, and themes. A plugin is a single
  plain-JavaScript ESM file the app loads at runtime — no build step, no repo
 diff --git a/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md b/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md
-index 0fed2652..b7168061 100644
+index 384c218b..48f87efa 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/references/native-mcp.md
 @@ -1,5 +1,32 @@
@@ -230,7 +230,7 @@ index 0fed2652..b7168061 100644
  
  ## When to Use
 diff --git a/skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md b/skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md
-index 1a70d3c1..f8b37e78 100644
+index 21aa0d0e..6acbca94 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/references/troubleshooting.md
 @@ -1,5 +1,23 @@

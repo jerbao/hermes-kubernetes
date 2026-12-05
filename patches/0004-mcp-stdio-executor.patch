@@ -1,8 +1,8 @@
 diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
-index 59a9cc85..ef091baa 100644
+index a1c3b40d..8967ceac 100644
 --- a/hermes_cli/config_defaults.py
 +++ b/hermes_cli/config_defaults.py
-@@ -59,6 +59,9 @@ DEFAULT_CONFIG = {
+@@ -60,6 +60,9 @@ DEFAULT_CONFIG = {
      # a remote (ssh) workspace keeps the profile home dir either way.
      "attachments": {
          "storage": "hermes-home",
@@ -12,7 +12,7 @@ index 59a9cc85..ef091baa 100644
      },
      "agent": {
          # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
-@@ -524,6 +527,9 @@ DEFAULT_CONFIG = {
+@@ -525,6 +528,9 @@ DEFAULT_CONFIG = {
      # still only wait their real handshake time.
      "mcp_single_query_discovery_timeout": 15.0,
      "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
@@ -22,7 +22,7 @@ index 59a9cc85..ef091baa 100644
          # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
          # reload rebuilds the tool surface and INVALIDATES the provider prompt cache (next message
          # re-sends the full prefix) — costly on long-context models. When false the watcher still
-@@ -2002,6 +2008,9 @@ DEFAULT_CONFIG = {
+@@ -1965,6 +1971,9 @@ DEFAULT_CONFIG = {
                  "show_tip", "desktop_project", "close_terminal",
                  "set_theme", "read_terminal", "read_window_below", "focus_pane",
              ],
@@ -34,7 +34,7 @@ index 59a9cc85..ef091baa 100644
          # The flag is the user's off switch; availability additionally requires
 diff --git a/tests/tools/test_mcp_stdio_executor.py b/tests/tools/test_mcp_stdio_executor.py
 new file mode 100644
-index 00000000..4f97046c
+index 00000000..b5699618
 --- /dev/null
 +++ b/tests/tools/test_mcp_stdio_executor.py
 @@ -0,0 +1,65 @@
@@ -50,7 +50,7 @@ index 00000000..4f97046c
 +def test_desktop_add_edit_credentials_and_remove_keep_the_original_definition(tmp_path, monkeypatch):
 +    from tui_gateway import server
 +    from hermes_constants import set_hermes_home_override, reset_hermes_home_override
-+    from tools.mcp_tool_transport import _stdio_launch
++    from tools.mcp.transport import _stdio_launch
 +    from tools.mcp_tool_executor import stdio_executor, execution_parameters
 +
 +    root = tmp_path / 'home'
@@ -79,7 +79,7 @@ index 00000000..4f97046c
 +    assert written['args'] == definition['args']
 +    with hermes_home_override(profile):
 +        resolved = {**written, 'env': {'MCP_FIXTURE_API_KEY': 'scoped-secret'}}
-+        with patch('tools.mcp_tool_config._resolve_stdio_command', side_effect=AssertionError('must not install tools in Hermes')):
++        with patch('tools.mcp.config._resolve_stdio_command', side_effect=AssertionError('must not install tools in Hermes')):
 +            command, env, cwd = _stdio_launch(resolved)
 +        wrapped, args, child_env, cwd = execution_parameters(stdio_executor(), 'fixture', resolved,
 +                                                            command, resolved['args'], env, cwd)
@@ -97,10 +97,10 @@ index 00000000..4f97046c
 +
 +@pytest.mark.asyncio
 +async def test_remote_execution_checks_the_original_package_without_using_local_cache(monkeypatch):
-+    from tools.mcp_tool import _preflight_stdio_command
++    from tools.mcp.client import _preflight_stdio_command
 +    checked = []
-+    monkeypatch.setattr('tools.osv_check.check_package_for_malware', lambda c, a: checked.append((c, a)))
-+    with patch('tools.mcp_tool._npx_cached_bin', side_effect=AssertionError('host cache is not remote code')):
++    monkeypatch.setattr('tools.mcp.osv_check.check_package_for_malware', lambda c, a: checked.append((c, a)))
++    with patch('tools.mcp.config._npx_cached_bin', side_effect=AssertionError('host cache is not remote code')):
 +        assert await _preflight_stdio_command('fixture', 'npx', ['fixture@1.0'], remote=True) == ('npx', ['fixture@1.0'])
 +    assert checked == [('npx', ['fixture@1.0'])]
 diff --git a/tests/tui_gateway/test_mcp_catalog_rpc_transport.py b/tests/tui_gateway/test_mcp_catalog_rpc_transport.py
@@ -161,11 +161,11 @@ index 00000000..4d93168d
 +        "fixture-stdio": "stdio",
 +    }
 +    assert all("TransportSpec" not in row["transport"] for row in rows)
-diff --git a/tools/mcp_tool.py b/tools/mcp_tool.py
-index 8992500c..5357707a 100644
---- a/tools/mcp_tool.py
-+++ b/tools/mcp_tool.py
-@@ -35,7 +35,7 @@ from tools.mcp_tool_health import MCPServerHealthMixin
+diff --git a/tools/mcp/client.py b/tools/mcp/client.py
+index 85b32871..778786d2 100644
+--- a/tools/mcp/client.py
++++ b/tools/mcp/client.py
+@@ -35,7 +35,7 @@ from tools.mcp.health import MCPServerHealthMixin
  _OSV_MALWARE_CHECK_TIMEOUT_S = 12.0
  
  
@@ -183,6 +183,40 @@ index 8992500c..5357707a 100644
      # npx resolves the package and then FORKS, staying resident as the real server's parent for
      # nothing (~48 MB per server, measured). Hermes already supervises the child (shared death
      # supervisor), so a cached package is spawned directly; a cache miss leaves npx untouched.
+diff --git a/tools/mcp/transport.py b/tools/mcp/transport.py
+index 9f59a91c..23fdf4a8 100644
+--- a/tools/mcp/transport.py
++++ b/tools/mcp/transport.py
+@@ -126,7 +126,11 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
+ 
+ def _stdio_launch(config: dict) -> tuple:
+     """(command, env, cwd) a stdio child is spawned with, resolved in the current profile's scope."""
+-    command, env = _config._resolve_stdio_command(config["command"], _config._build_safe_env(config.get("env")))
++    from tools.mcp_tool_executor import stdio_executor
++    env = _config._build_safe_env(config.get("env"))
++    if stdio_executor() is not None:
++        return config["command"], env, config.get("cwd")
++    command, env = _config._resolve_stdio_command(config["command"], env)
+     # A stdio child inherits this process's cwd when none is configured. Hosted sessions (ACP,
+     # gateway) pin a logical cwd via agent.runtime_cwd; without it the child resolves relative
+     # paths against the daemon's launch dir, not the session workspace. Explicit config always
+@@ -391,7 +395,15 @@ class MCPServerTransportMixin:
+         self._resolved_identity = _registration._identity_digest(inputs)
+         command, safe_env, stdio_cwd = inputs
+         # OSV malware preflight, then the cached-npx swap (ordering enforced there).
+-        command, args = await _core._preflight_stdio_command(self.name, command, config.get("args", []))
++        from tools.mcp_tool_executor import stdio_executor, execution_parameters
++        executor = stdio_executor()
++        if executor is None:
++            command, args = await _core._preflight_stdio_command(self.name, command, config.get("args", []))
++        else:
++            command, args = await _core._preflight_stdio_command(
++                self.name, command, config.get("args", []), remote=True)
++            command, args, safe_env, stdio_cwd = execution_parameters(
++                executor, self.name, config, command, args, safe_env, stdio_cwd)
+         server_params = _core.StdioServerParameters(
+             command=command, args=args, env=safe_env or None, cwd=stdio_cwd,
+             # Windows pipes can split non-UTF-8 bytes at chunk boundaries; substitute, don't raise.
 diff --git a/tools/mcp_tool_executor.py b/tools/mcp_tool_executor.py
 new file mode 100644
 index 00000000..067c2f19
@@ -223,45 +257,11 @@ index 00000000..067c2f19
 +    child_env["HERMES_MCP_EXECUTION"] = json.dumps({"server": name, "definition": definition,
 +                                                  "state_home": str(home), "ssh_home": str(root)})
 +    return executor["command"], executor.get("args", []), child_env, None
-diff --git a/tools/mcp_tool_transport.py b/tools/mcp_tool_transport.py
-index 8aa7249f..72b852a7 100644
---- a/tools/mcp_tool_transport.py
-+++ b/tools/mcp_tool_transport.py
-@@ -126,7 +126,11 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
- 
- def _stdio_launch(config: dict) -> tuple:
-     """(command, env, cwd) a stdio child is spawned with, resolved in the current profile's scope."""
--    command, env = _config._resolve_stdio_command(config["command"], _config._build_safe_env(config.get("env")))
-+    from tools.mcp_tool_executor import stdio_executor
-+    env = _config._build_safe_env(config.get("env"))
-+    if stdio_executor() is not None:
-+        return config["command"], env, config.get("cwd")
-+    command, env = _config._resolve_stdio_command(config["command"], env)
-     # A stdio child inherits this process's cwd when none is configured. Hosted sessions (ACP,
-     # gateway) pin a logical cwd via agent.runtime_cwd; without it the child resolves relative
-     # paths against the daemon's launch dir, not the session workspace. Explicit config always
-@@ -378,7 +382,15 @@ class MCPServerTransportMixin:
-         self._resolved_identity = _registration._identity_digest(inputs)
-         command, safe_env, stdio_cwd = inputs
-         # OSV malware preflight, then the cached-npx swap (ordering enforced there).
--        command, args = await _core._preflight_stdio_command(self.name, command, config.get("args", []))
-+        from tools.mcp_tool_executor import stdio_executor, execution_parameters
-+        executor = stdio_executor()
-+        if executor is None:
-+            command, args = await _core._preflight_stdio_command(self.name, command, config.get("args", []))
-+        else:
-+            command, args = await _core._preflight_stdio_command(
-+                self.name, command, config.get("args", []), remote=True)
-+            command, args, safe_env, stdio_cwd = execution_parameters(
-+                executor, self.name, config, command, args, safe_env, stdio_cwd)
-         server_params = _core.StdioServerParameters(
-             command=command, args=args, env=safe_env or None, cwd=stdio_cwd,
-             # Windows pipes can split non-UTF-8 bytes at chunk boundaries; substitute, don't raise.
 diff --git a/tui_gateway/methods_tools.py b/tui_gateway/methods_tools.py
-index 1fe36999..98c1d1dd 100644
+index 82b9fb2d..7b2e66d6 100644
 --- a/tui_gateway/methods_tools.py
 +++ b/tui_gateway/methods_tools.py
-@@ -1457,13 +1457,15 @@ def _(rid, params: dict) -> dict:
+@@ -1469,13 +1469,15 @@ def _(rid, params: dict) -> dict:
              requires = [str(k) for k in (getattr(entry, "env_keys", None) or [])]
          except Exception:
              requires = []

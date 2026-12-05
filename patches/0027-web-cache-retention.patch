@@ -1,8 +1,8 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index 2de09616..045e12f3 100644
+index b6d9d5ea..31ccaddf 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -4091,7 +4091,8 @@ class GatewayRunner(
+@@ -3895,7 +3895,8 @@ class GatewayRunner(
          ("compression", "proactive_prune_min_reclaim_tokens"),
          ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"),
          ("memory", "provider"), ("checkpoints", "enabled"), ("checkpoints", "max_snapshots"),
@@ -12,7 +12,7 @@ index 2de09616..045e12f3 100644
  
      @staticmethod
      def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:
-@@ -4313,6 +4314,31 @@ def _housekeeping_paste_sweep() -> None:
+@@ -4086,6 +4087,31 @@ def _housekeeping_paste_sweep() -> None:
          logger.info("Paste sweep: deleted %d expired paste(s), %d pending", deleted, remaining)
  
  
@@ -44,9 +44,9 @@ index 2de09616..045e12f3 100644
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4425,6 +4451,31 @@ def _housekeeping_checkpoint_prune() -> None:
+@@ -4202,6 +4228,31 @@ def _housekeeping_checkpoint_prune() -> None:
      ``git gc`` can block for tens of seconds on a large store."""
-     from tools.checkpoint_maintenance import auto_prune_from_config
+     from agent.checkpoints.maintenance import auto_prune_from_config
      auto_prune_from_config()
 +    _remote_checkpoint_prune()
 +
@@ -76,7 +76,7 @@ index 2de09616..045e12f3 100644
  
  
  def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-@@ -4475,6 +4526,12 @@ def _start_gateway_housekeeping(
+@@ -4253,6 +4304,12 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),
@@ -602,10 +602,10 @@ index 00000000..8bea11e1
 +                        lambda *a, **k: (opened.append(a), real(*a, **k))[1])
 +    assert cleanup_attachments(profile(root), 30) == 0 and opened == []
 diff --git a/tests/gateway/test_cron_delivery_housekeeping.py b/tests/gateway/test_cron_delivery_housekeeping.py
-index ae45f894..8945f604 100644
+index 407d31ce..670a5c06 100644
 --- a/tests/gateway/test_cron_delivery_housekeeping.py
 +++ b/tests/gateway/test_cron_delivery_housekeeping.py
-@@ -296,3 +296,167 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
+@@ -292,3 +292,167 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
      # Hosts whose SQLite runs the queue in WAL mode write to the -wal file first.
      (tmp_path / "deliveries.db-wal").write_bytes(b"frame")
      assert watch.changed() is True
@@ -774,7 +774,7 @@ index ae45f894..8945f604 100644
 +    assert _run_ticks(monkeypatch, runner=runner, ticks=3, chore="Attachment cleanup") == [1, 2, 3]
 +    assert seen == [homes[n] for _ in range(3) for n in ("alpha", "beta")]
 diff --git a/tests/tools/test_web_result_cache.py b/tests/tools/test_web_result_cache.py
-index 255d7cd9..1146247d 100644
+index 188e0c5f..b4c24597 100644
 --- a/tests/tools/test_web_result_cache.py
 +++ b/tests/tools/test_web_result_cache.py
 @@ -8,6 +8,7 @@ extract index integrity (tamper = miss, oversized = not indexed).
@@ -1049,10 +1049,10 @@ index fd4cf5c0..0ceab253 100644
 +    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=24) == 1
 +    assert not old.exists() and fresh.exists()
 diff --git a/tools/web_result_cache.py b/tools/web_result_cache.py
-index a16bd2a9..2f16319a 100644
+index ca90c2c2..deacb51f 100644
 --- a/tools/web_result_cache.py
 +++ b/tools/web_result_cache.py
-@@ -167,12 +167,22 @@ def _cache_dir() -> Optional[Path]:
+@@ -168,12 +168,22 @@ def _cache_dir() -> Optional[Path]:
          return None
  
  
@@ -1079,7 +1079,7 @@ index a16bd2a9..2f16319a 100644
  
  
  def _save_index(index: dict) -> None:
-@@ -180,16 +190,59 @@ def _save_index(index: dict) -> None:
+@@ -181,16 +191,59 @@ def _save_index(index: dict) -> None:
          return
      path = d / _INDEX_FILENAME
      try:
@@ -1139,7 +1139,7 @@ index a16bd2a9..2f16319a 100644
  def _url_digest(url: str, format: Optional[str], provider: str = "") -> str:
      # format AND provider are part of the key: html != markdown, and one backend's rendering is not another's.
      raw = f"{url}\n{format or 'markdown'}\n{provider or ''}"
-@@ -263,7 +316,7 @@ def extract_cache_get(url: str, format: Optional[str] = None, provider: str = ""
+@@ -264,7 +317,7 @@ def extract_cache_get(url: str, format: Optional[str] = None, provider: str = ""
      if not _cacheable(url):
          return None
      with _index_lock:
@@ -1148,7 +1148,7 @@ index a16bd2a9..2f16319a 100644
      if not entry or (time.time() - float(entry.get("fetched_at", 0))) >= ttl_seconds():
          return None
      try:
-@@ -299,7 +352,7 @@ def extract_cache_record_final_url(
+@@ -300,7 +353,7 @@ def extract_cache_record_final_url(
      write was skipped), the entry is left alone rather than pairing that body with this final URL."""
      with _index_lock:
          index = _load_index()
@@ -1157,7 +1157,7 @@ index a16bd2a9..2f16319a 100644
          if entry is None or entry.get("content_sha256") != _content_sha(content):
              return
          entry["final_url"] = final_url
-@@ -323,6 +376,8 @@ def extract_cache_put(
+@@ -324,6 +377,8 @@ def extract_cache_put(
          write_text_exclusive(file_path, content, private=False, overwrite=True)
          with _index_lock:
              index = _load_index()
@@ -1167,7 +1167,7 @@ index a16bd2a9..2f16319a 100644
                  "url": url, "file": str(file_path), "title": title or "", "fetched_at": time.time(),
                  "content_sha256": _content_sha(content),
 diff --git a/tools/web_tools_truncate.py b/tools/web_tools_truncate.py
-index d6a965c3..9363f02c 100644
+index 3ed722a9..5c15ee2c 100644
 --- a/tools/web_tools_truncate.py
 +++ b/tools/web_tools_truncate.py
 @@ -20,6 +20,8 @@ DEFAULT_EXTRACT_CHAR_LIMIT = 15000

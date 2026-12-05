@@ -1,6 +1,6 @@
 diff --git a/tests/tools/test_file_read_continue_hint.py b/tests/tools/test_file_read_continue_hint.py
 new file mode 100644
-index 00000000..c2eaee9c
+index 00000000..f9de3ca7
 --- /dev/null
 +++ b/tests/tools/test_file_read_continue_hint.py
 @@ -0,0 +1,201 @@
@@ -85,7 +85,7 @@ index 00000000..c2eaee9c
 +        return path
 +
 +    @patch("tools.file_tools._get_file_ops")
-+    @patch("tools.tool_output_limits.get_max_lines", return_value=2000)
++    @patch("tools.results.get_max_lines", return_value=2000)
 +    @patch("tools.file_tools._get_max_read_chars", return_value=100_000)
 +    def test_line_truncated_read_names_continuation_offset(self, _max_chars, _max_lines, mock_ops):
 +        """9000 short lines read with limit=2000 truncates BY LINES: the stub
@@ -106,7 +106,7 @@ index 00000000..c2eaee9c
 +        self.assertIn("offset=2001", blocked["error"])
 +
 +    @patch("tools.file_tools._get_file_ops")
-+    @patch("tools.tool_output_limits.get_max_lines", return_value=2000)
++    @patch("tools.results.get_max_lines", return_value=2000)
 +    @patch("tools.file_tools._get_max_read_chars", return_value=1000)
 +    def test_byte_truncated_read_names_continuation_offset(self, _max_chars, _max_lines, mock_ops):
 +        """3000 fat lines blow the char budget: the read truncates BY BYTES
@@ -130,7 +130,7 @@ index 00000000..c2eaee9c
 +        self.assertIn(f"offset={next_offset}", blocked["error"])
 +
 +    @patch("tools.file_tools._get_file_ops")
-+    @patch("tools.tool_output_limits.get_max_lines", return_value=2000)
++    @patch("tools.results.get_max_lines", return_value=2000)
 +    @patch("tools.file_tools._get_max_read_chars", return_value=100_000)
 +    def test_complete_read_never_names_a_continuation_offset(self, _max_chars, _max_lines, mock_ops):
 +        """A short file fits in one page: there is nothing to continue, so the
@@ -151,7 +151,7 @@ index 00000000..c2eaee9c
 +        self.assertNotIn("offset=", blocked["error"])
 +
 +    @patch("tools.file_tools._get_file_ops")
-+    @patch("tools.tool_output_limits.get_max_lines", return_value=2000)
++    @patch("tools.results.get_max_lines", return_value=2000)
 +    @patch("tools.file_tools._get_max_read_chars", return_value=100_000)
 +    def test_offset_dropped_when_region_stops_truncating(self, _max_chars, _max_lines, mock_ops):
 +        """The recorded offset is dropped once the same region is re-read
@@ -183,7 +183,7 @@ index 00000000..c2eaee9c
 +        self.assertNotIn("offset=", blocked["error"])
 +
 +    @patch("tools.file_tools._get_file_ops")
-+    @patch("tools.tool_output_limits.get_max_lines", return_value=2000)
++    @patch("tools.results.get_max_lines", return_value=2000)
 +    @patch("tools.file_tools._get_max_read_chars", return_value=100_000)
 +    def test_consecutive_read_block_names_continuation_offset(self, _max_chars, _max_lines, mock_ops):
 +        """The "read this exact region N times in a row" BLOCKED also has to
@@ -206,10 +206,10 @@ index 00000000..c2eaee9c
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/tools/file_tools.py b/tools/file_tools.py
-index ae718bb2..9a9f0caa 100644
+index feac6183..0338d0fe 100644
 --- a/tools/file_tools.py
 +++ b/tools/file_tools.py
-@@ -498,6 +498,12 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
+@@ -526,6 +526,12 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
      return json.dumps(result_dict, ensure_ascii=False)
  
  
@@ -222,7 +222,7 @@ index ae718bb2..9a9f0caa 100644
  def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
      """Return the "unchanged" stub for a repeated identical read, escalating to a
      hard BLOCK after 2 stubs so weak tool-followers don't loop forever."""
-@@ -505,6 +511,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
+@@ -533,6 +539,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
          hits = task_data["dedup_hits"].get(dedup_key, 0) + 1
          task_data["dedup_hits"][dedup_key] = hits
          _cap_read_tracker_data(task_data)
@@ -230,7 +230,7 @@ index ae718bb2..9a9f0caa 100644
  
      if hits >= 2:
          return tool_error(
-@@ -514,7 +521,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
+@@ -542,7 +549,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
              "this path — the content from your earlier "
              "read_file result in this conversation is "
              "still current. Proceed with your task using "
@@ -239,7 +239,7 @@ index ae718bb2..9a9f0caa 100644
              path=path,
              already_read=hits + 1,
              # A REFUSAL the harness chose, not a failure the tool hit: without the
-@@ -524,7 +531,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
+@@ -552,7 +559,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
  
      return json.dumps({
          "status": "unchanged",
@@ -248,7 +248,7 @@ index ae718bb2..9a9f0caa 100644
          "path": path,
          "dedup": True,
          "content_returned": False,
-@@ -739,11 +746,16 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT,
+@@ -795,11 +802,16 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT,
                                          end_line=end_line, total_lines=total_lines,
                                          version_before=version_before,
                                          snapshot=getattr(result, "_snapshot", None))
@@ -267,10 +267,10 @@ index ae718bb2..9a9f0caa 100644
                  already_read=count,
                  **{GUARDRAIL_REFUSAL_KEY: True})
 diff --git a/tools/file_tools_read_tracking.py b/tools/file_tools_read_tracking.py
-index 1054a422..13032738 100644
+index f99aafe3..b9c0cf59 100644
 --- a/tools/file_tools_read_tracking.py
 +++ b/tools/file_tools_read_tracking.py
-@@ -54,7 +54,7 @@ def _task_data(task_id: str) -> dict:
+@@ -87,7 +87,7 @@ def _task_data(task_id: str) -> dict:
      (search_tool / tests create partial entries). Lock must be held."""
      task_data = _read_tracker.setdefault(task_id, {
          "last_key": None, "consecutive": 0, "read_history": set()})
@@ -279,7 +279,7 @@ index 1054a422..13032738 100644
                  "blind_patches"):
          task_data.setdefault(key, {})
      task_data.setdefault("dedup_generation_reads", set())
-@@ -89,6 +89,7 @@ def _cap_read_tracker_data(task_data: dict) -> None:
+@@ -122,6 +122,7 @@ def _cap_read_tracker_data(task_data: dict) -> None:
          ("read_history", _READ_HISTORY_CAP),
          ("dedup", _DEDUP_CAP),
          ("dedup_hits", _DEDUP_CAP),

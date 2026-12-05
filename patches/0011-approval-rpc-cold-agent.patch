@@ -1,6 +1,6 @@
 diff --git a/tests/tui_gateway/test_approval_cold_agent.py b/tests/tui_gateway/test_approval_cold_agent.py
 new file mode 100644
-index 00000000..9139d68c
+index 00000000..4f4af759
 --- /dev/null
 +++ b/tests/tui_gateway/test_approval_cold_agent.py
 @@ -0,0 +1,54 @@
@@ -12,7 +12,7 @@ index 00000000..9139d68c
 +import pytest
 +
 +from tui_gateway import server
-+from tools import approval
++from approval import gate as approval
 +
 +
 +@pytest.mark.parametrize("state", ["cold", "failed"])
@@ -59,10 +59,10 @@ index 00000000..9139d68c
 +                                      "params": {"session_id": "unknown-cold-session"}})
 +    assert response["error"]["code"] == 4001
 diff --git a/tui_gateway/methods_prompt.py b/tui_gateway/methods_prompt.py
-index 0b2baf07..4b26d07a 100644
+index b7646faa..4fb894ed 100644
 --- a/tui_gateway/methods_prompt.py
 +++ b/tui_gateway/methods_prompt.py
-@@ -1309,9 +1309,11 @@ def _(rid, params: dict) -> dict:
+@@ -1346,9 +1346,11 @@ def _(rid, params: dict) -> dict:
      return _ok(rid, {"status": "expired"})
  
  
@@ -75,7 +75,7 @@ index 0b2baf07..4b26d07a 100644
      if err:
          return err
      return _approval_reply(
-@@ -1320,7 +1322,7 @@ def _(rid, params: dict) -> dict:
+@@ -1357,7 +1359,7 @@ def _(rid, params: dict) -> dict:
  
  @method("approval.received")
  def _(rid, params: dict) -> dict:
@@ -84,7 +84,7 @@ index 0b2baf07..4b26d07a 100644
      if err:
          return err
      if not isinstance(request_id := params.get("request_id"), str) or not request_id:
-@@ -1331,7 +1333,7 @@ def _(rid, params: dict) -> dict:
+@@ -1368,7 +1370,7 @@ def _(rid, params: dict) -> dict:
  
  @method("approval.respond")
  def _(rid, params: dict) -> dict:
