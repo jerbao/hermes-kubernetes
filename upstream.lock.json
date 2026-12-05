@@ -18,15 +18,16 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "176bf942359de69cd7c8e7da18bf26ca89b656c350b6ff56d58b90078f870cf1",
-      "description": "SSH transport, file synchronization, sync coalescing and profile isolation",
+      "sha256": "d33784cf40dd91f172b7f87b14249999933310dd15dcfa551f9eef4a1baeab30",
+      "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
         "tests/terminal_backends/test_ssh_command_batches.py",
         "tests/terminal_backends/test_file_sync.py",
         "tests/terminal_backends/test_file_sync_back.py",
         "tests/terminal_backends/test_ssh_return_scope.py",
         "tests/terminal_backends/test_ssh_profile_sync.py",
-        "tests/terminal_backends/test_ssh_incremental_sync.py"
+        "tests/terminal_backends/test_ssh_incremental_sync.py",
+        "tests/terminal_backends/test_credential_files_listing_cache.py"
       ]
     },
     {
@@ -228,6 +229,7 @@
     "tests/terminal_backends/test_ssh_return_scope.py",
     "tests/terminal_backends/test_ssh_profile_sync.py",
     "tests/terminal_backends/test_ssh_incremental_sync.py",
+    "tests/terminal_backends/test_credential_files_listing_cache.py",
     "tests/agent/test_anthropic_auxiliary_usage.py",
     "tests/tools/test_mcp_stdio_executor.py",
     "tests/tui_gateway/test_mcp_catalog_rpc_transport.py",
