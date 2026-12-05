@@ -186,9 +186,6 @@ def evaluate_candidate(
         blocked = False
         for item in lock["patches"]:
             name = item["path"]
-            if blocked:
-                patches.append({"path": name, "status": "not-tested-after-prior-conflict"})
-                continue
             patch = str((root / name).resolve())
             result = subprocess.run(
                 ["git", "-C", str(checkout), "apply", "--check", "--index", patch],
@@ -197,14 +194,15 @@ def evaluate_candidate(
                 timeout=300,
             )
             if result.returncode:
-                blocked = True
                 patches.append(
                     {
                         "path": name,
                         "status": "conflict",
+                        "after_prior_conflict": blocked,
                         "detail": (result.stderr or result.stdout).strip()[-2000:],
                     }
                 )
+                blocked = True
             else:
                 subprocess.run(
                     ["git", "-C", str(checkout), "apply", "--index", patch],
@@ -213,7 +211,7 @@ def evaluate_candidate(
                     text=True,
                     timeout=300,
                 )
-                patches.append({"path": name, "status": "applies"})
+                patches.append({"path": name, "status": "applies", "after_prior_conflict": blocked})
     return {
         "id": release.get("id"),
         "tag": tag,

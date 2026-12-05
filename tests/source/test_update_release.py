@@ -188,6 +188,50 @@ class UpdateReleaseTests(unittest.TestCase):
             self.assertEqual(report["patches"][0]["status"], "conflict")
             self.assertEqual(report["upstream_patch_overlap"], ["agent.py"])
 
+    def test_conflict_does_not_stop_later_patches_from_being_checked(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            project, upstream, _, _ = fixture(root)
+            (upstream / "agent.py").write_text("print('upstream changed same line')\n")
+            git(upstream, "add", ".")
+            git(upstream, "commit", "-qm", "conflicting upstream change")
+            candidate = git(upstream, "rev-parse", "HEAD")
+            extra = {
+                "patches/docs.patch": (
+                    "diff --git a/docs.txt b/docs.txt\n"
+                    "--- a/docs.txt\n+++ b/docs.txt\n@@ -1 +1 @@\n"
+                    "-release change\n+local docs\n"
+                ),
+                "patches/agent2.patch": (
+                    "diff --git a/agent.py b/agent.py\n"
+                    "--- a/agent.py\n+++ b/agent.py\n@@ -1 +1 @@\n"
+                    "-print('base')\n+print('patched again')\n"
+                ),
+            }
+            lock_path = project / "upstream.lock.json"
+            lock = json.loads(lock_path.read_text())
+            for name, text in extra.items():
+                (project / name).write_text(text)
+                lock["patches"].append(
+                    {"path": name, "sha256": hashlib.sha256(text.encode()).hexdigest()}
+                )
+            lock_path.write_text(json.dumps(lock))
+            report = evaluate_candidate(
+                project,
+                {"tag_name": "v1.2.3", "published_at": "2026-01-01T00:00:00Z"},
+                candidate,
+            )
+            first, independent, later = report["patches"]
+            self.assertEqual(first["status"], "conflict")
+            self.assertIs(first["after_prior_conflict"], False)
+            self.assertEqual(
+                independent,
+                {"path": "patches/docs.patch", "status": "applies", "after_prior_conflict": True},
+            )
+            self.assertEqual(later["status"], "conflict")
+            self.assertIs(later["after_prior_conflict"], True)
+            self.assertFalse(report["ready"])
+
     def test_cli_update_lock_preserves_conflict_report_and_leaves_lock_unchanged(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -252,6 +296,7 @@ class UpdateReleaseTests(unittest.TestCase):
             report = evaluate_candidate(project, release, commit)
             self.assertTrue(report["ready"])
             self.assertEqual(report["patches"][0]["status"], "applies")
+            self.assertIs(report["patches"][0]["after_prior_conflict"], False)
             self.assertEqual(report["upstream_patch_overlap"], [])
             update_lock(project, report)
             lock = json.loads((project / "upstream.lock.json").read_text())
