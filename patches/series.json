@@ -358,8 +358,11 @@
     },
     {
       "path": "patches/0030-container-no-unmanaged-gateway.patch",
-      "description": "Refuse client-started unmanaged gateways when HERMES_UNMANAGED_GATEWAY_DISABLED=1, so a supervised container never runs a second gateway",
+      "description": "Refuse unmanaged gateways when HERMES_UNMANAGED_GATEWAY_DISABLED=1 and wait for the supervised owner during restart gaps",
       "files": [
+        "hermes_cli/gateway_launchd.py",
+        "hermes_cli/gateway_owner_restart.py",
+        "hermes_cli/gateway_runtime.py",
         "hermes_cli/gateway_runtime_start.py",
         "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py"
       ],

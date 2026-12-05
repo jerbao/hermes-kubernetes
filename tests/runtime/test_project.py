@@ -218,6 +218,14 @@ class BootstrapTests(unittest.TestCase):
                 Path("/state"),
             )
 
+    def test_hermes_dockerfile_disables_unmanaged_gateways_and_declares_supervised_home(self):
+        lines = {
+            line.strip()
+            for line in (ROOT / "containers/hermes.Dockerfile").read_text().splitlines()
+        }
+        self.assertIn("ENV HERMES_UNMANAGED_GATEWAY_DISABLED=1", lines)
+        self.assertIn("ENV HERMES_SUPERVISED_GATEWAY_HOME=/opt/data", lines)
+
 
 class WorkspaceTests(unittest.TestCase):
     def test_remote_updates_apply_but_local_edits_are_preserved(self):

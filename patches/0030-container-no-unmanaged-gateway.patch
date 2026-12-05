@@ -1,52 +1,185 @@
+diff --git a/hermes_cli/gateway_launchd.py b/hermes_cli/gateway_launchd.py
+index e18ce69f..8acf8721 100644
+--- a/hermes_cli/gateway_launchd.py
++++ b/hermes_cli/gateway_launchd.py
+@@ -295,6 +295,10 @@ def _spawn_detached_gateway() -> bool:
+     gateway.log, stderr is timestamped into gateway.error.log, and the PID is tracked via the gateway.pid
+     file that `run_gateway` writes, so stop/status/restart keep working.
+     """
++    from hermes_cli.gateway_runtime_start import UNMANAGED_GATEWAY_DISABLED_REMEDY, unmanaged_gateway_disabled
++    if unmanaged_gateway_disabled():
++        print(f"✗ {UNMANAGED_GATEWAY_DISABLED_REMEDY}", file=sys.stderr)
++        return False
+     from hermes_cli._subprocess_compat import popen_detached
+     from hermes_constants import get_hermes_home
+     from terminal_backends.local import gateway_child_env
+diff --git a/hermes_cli/gateway_owner_restart.py b/hermes_cli/gateway_owner_restart.py
+index 41d9304e..dc5bd449 100644
+--- a/hermes_cli/gateway_owner_restart.py
++++ b/hermes_cli/gateway_owner_restart.py
+@@ -25,10 +25,15 @@ _RESTART_CONTROL_REASONS = frozenset({'invalid_control_peer', 'incomplete_contro
+ 
+ def owner_restarting(exc) -> bool:
+     """*exc* is a draining or retired owner's own answer: an RPC refusal with a restart reason, or
+-    no attachable owner because the one there is draining. Nothing was admitted."""
++    no attachable owner because the one there is draining (or an externally supervised owner is
++    being restarted while unmanaged spawns are disabled). Nothing was admitted."""
+     if isinstance(exc, GatewayRPCError):
+         return str(exc) in OWNER_RESTART_REASONS
+-    return isinstance(exc, GatewayUnavailableError) and exc.state == 'draining'
++    if isinstance(exc, GatewayUnavailableError):
++        return exc.state == 'draining' or (
++            exc.state == 'starting' and exc.reason_code == 'unmanaged_start_disabled'
++        )
++    return False
+ 
+ 
+ def restartable(exc) -> bool:
+diff --git a/hermes_cli/gateway_runtime.py b/hermes_cli/gateway_runtime.py
+index c1ae6c86..2716d43a 100644
+--- a/hermes_cli/gateway_runtime.py
++++ b/hermes_cli/gateway_runtime.py
+@@ -457,6 +457,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+     deadline = runway.deadline
+     home = _overlay_owner_home(Path(_canonical_home(profile_home)))
+     requested = False
++    awaiting_supervisor = False
+     child = None
+     child_home, child_offset = home, 0
+     waiting: dict[Path, None] = {}  # the homes whose pending start this call awaits: their owners are sampled
+@@ -488,7 +489,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+             if observed.reason_code == "control_timeout":
+                 continue  # the probe used its whole budget; the next one raises unless extended
+             if observed.state == "draining" and observed.reason_code in _RETIRING:
+-                retiring, requested, child = True, False, None
++                retiring, requested, awaiting_supervisor, child = True, False, False, None
+                 waiting.clear()
+                 time.sleep(min(0.1, remaining(deadline)))
+                 continue
+@@ -505,6 +506,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+                                         detail=startup_failure_report(child_home, child_offset, status, child.pid))
+             if observed.state == "starting" and not retiring:
+                 requested = True
++                awaiting_supervisor = False
+                 waiting[home] = None
+             if observed.state == "absent":
+                 retiring = False
+@@ -538,9 +540,17 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+                 if service is not None:
+                     start_existing_gateway_service(service, deadline=deadline)
+                 else:
+-                    from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway, stdio_log_size
+-                    child_home, child_offset = target, stdio_log_size(target)
+-                    child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit)
++                    from hermes_cli.gateway_runtime_start import (
++                        is_supervised_gateway_home, spawn_unmanaged_gateway, stdio_log_size,
++                        unmanaged_gateway_disabled,
++                    )
++                    if unmanaged_gateway_disabled() and is_supervised_gateway_home(target):
++                        # External supervisor (e.g. Kubernetes) owns this home: never spawn a
++                        # competing gateway, and wait out the absent gap until the owner returns.
++                        awaiting_supervisor = True
++                    else:
++                        child_home, child_offset = target, stdio_log_size(target)
++                        child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit)
+                 requested = True
+                 waiting[target] = None
+             # Never raises: an exhausted budget gets one more sample (top of loop) before its verdict.
+@@ -549,6 +559,10 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+             # within ~50 ms instead of up to 250 ms later on every cold start.
+             delay = min(delay * 1.5, 0.05)
+     except TimeoutError:
++        if awaiting_supervisor:
++            from hermes_cli.gateway_runtime_start import UNMANAGED_GATEWAY_DISABLED_REMEDY
++            return GatewayDiscovery("starting", reason_code="unmanaged_start_disabled",
++                                    detail=UNMANAGED_GATEWAY_DISABLED_REMEDY)
+         return GatewayDiscovery("starting", reason_code="deadline")
+     except RuntimeStartError as exc:
+         return GatewayDiscovery(exc.state, reason_code=exc.reason, detail=exc.detail)
 diff --git a/hermes_cli/gateway_runtime_start.py b/hermes_cli/gateway_runtime_start.py
-index 76333b10..328e75f2 100644
+index 76333b10..cdf3acbb 100644
 --- a/hermes_cli/gateway_runtime_start.py
 +++ b/hermes_cli/gateway_runtime_start.py
-@@ -67,6 +67,12 @@ CLIENT_ELEVATED_REMEDY = (
+@@ -67,6 +67,38 @@ CLIENT_ELEVATED_REMEDY = (
      "Hermes is running as administrator, and a gateway it started would run as administrator too, "
      "which locks every normal Hermes window out of it. Start Hermes from a normal (non-administrator) window")
  
 +UNMANAGED_GATEWAY_DISABLED_ENV = "HERMES_UNMANAGED_GATEWAY_DISABLED"
++SUPERVISED_GATEWAY_HOME_ENV = "HERMES_SUPERVISED_GATEWAY_HOME"
 +UNMANAGED_GATEWAY_DISABLED_REMEDY = (
 +    "Starting a background gateway is disabled here (HERMES_UNMANAGED_GATEWAY_DISABLED=1): this "
 +    "environment's gateway is run by its supervisor. Wait for it to become ready, or run the client "
 +    "against a host that has one")
 +
++
++def unmanaged_gateway_disabled() -> bool:
++    """True when this environment forbids client-started unmanaged gateways."""
++    return os.environ.get(UNMANAGED_GATEWAY_DISABLED_ENV) == "1"
++
++
++def supervised_gateway_home() -> Path | None:
++    """The canonical home owned by this environment's external supervisor, when declared."""
++    raw = os.environ.get(SUPERVISED_GATEWAY_HOME_ENV, "").strip()
++    return Path(raw).resolve() if raw else None
++
++
++def is_supervised_gateway_home(profile_home: Path) -> bool:
++    """True when ``profile_home`` resolves to the declared supervised gateway root."""
++    root = supervised_gateway_home()
++    return root is not None and profile_home.resolve() == root
++
++
++def unmanaged_gateway_disabled_state(profile_home: Path) -> str:
++    """``starting`` when a supervisor may bring this home back; ``inaccessible`` for a foreign home."""
++    root = supervised_gateway_home()
++    if root is None or profile_home.resolve() == root:
++        return "starting"
++    return "inaccessible"
++
  
  def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
                              force: bool = False) -> subprocess.Popen | GatewayJob:
-@@ -79,6 +85,10 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
+@@ -79,6 +111,15 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
      ``force``: a ``gateway restart --force --detach`` replacement keeps the ``--force`` its old owner
      needed (a named profile under a multiplexer), or it exits on the run-side guard.
      """
 +    # A container whose gateway is its own supervised process must never grow a second, unsupervised one.
-+    # "starting": its supervisor brings the owner back, so restart-aware clients wait instead of failing.
-+    if os.environ.get(UNMANAGED_GATEWAY_DISABLED_ENV) == "1":
-+        raise RuntimeStartError("unmanaged_start_disabled", "starting", detail=UNMANAGED_GATEWAY_DISABLED_REMEDY)
++    # "starting" for a supervised (or undeclared) home so restart-aware clients wait for the owner;
++    # "inaccessible" for a foreign home (e.g. a temp probe HERMES_HOME) where no supervisor will boot one.
++    if unmanaged_gateway_disabled():
++        raise RuntimeStartError(
++            "unmanaged_start_disabled",
++            unmanaged_gateway_disabled_state(profile_home),
++            detail=UNMANAGED_GATEWAY_DISABLED_REMEDY,
++        )
      from hermes_dir_acl import TOKEN_ELEVATION_TYPE_DEFAULT, process_elevation_type, process_is_elevated
      # Only a split (UAC) token has a normal twin to lock out. With none (UAC off, the built-in
      # Administrator) every window of this user is elevated and attaches to this gateway.
 diff --git a/tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py b/tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py
 new file mode 100644
-index 00000000..ae5e84fa
+index 00000000..27bf56f6
 --- /dev/null
 +++ b/tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,244 @@
 +"""A supervised container never grows a second, unmanaged gateway (HERMES_UNMANAGED_GATEWAY_DISABLED=1)."""
 +import time
 +
 +import pytest
 +
 +ENV = "HERMES_UNMANAGED_GATEWAY_DISABLED"
++SUPERVISED_HOME_ENV = "HERMES_SUPERVISED_GATEWAY_HOME"
 +
 +
 +@pytest.fixture
 +def spawned(monkeypatch):
-+    from hermes_cli import gateway_runtime_start as start
++    import hermes_dir_acl
++    from hermes_cli import _subprocess_compat as compat, gateway_runtime_start as start
 +
 +    calls = []
++    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: False)
 +    monkeypatch.setattr(start, "start_gateway_job", lambda *a, **k: calls.append(("job", a)) or None)
 +    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: calls.append(("popen", a)) or object())
++    monkeypatch.setattr(compat, "popen_detached", lambda *a, **k: calls.append(("detached", a)) or object())
 +    return calls
 +
 +
@@ -55,6 +188,7 @@ index 00000000..ae5e84fa
 +    from hermes_cli.gateway_runtime_service import RuntimeStartError
 +
 +    monkeypatch.setenv(ENV, "1")
++    monkeypatch.delenv(SUPERVISED_HOME_ENV, raising=False)
 +    with pytest.raises(RuntimeStartError) as err:
 +        start.spawn_unmanaged_gateway(tmp_path / "profile", deadline=time.monotonic() + 5)
 +
@@ -64,23 +198,200 @@ index 00000000..ae5e84fa
 +
 +
 +def test_ensure_reports_unmanaged_start_disabled_without_spawning(tmp_path, monkeypatch, spawned):
-+    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
++    from hermes_cli import gateway_runtime as runtime, gateway_runtime_cli as cli, gateway_runtime_service as service
 +
 +    monkeypatch.setenv(ENV, "1")
++    monkeypatch.delenv(SUPERVISED_HOME_ENV, raising=False)
 +    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
 +    result = runtime.ensure_gateway_runtime(tmp_path / "profile", timeout=5.0)
 +
 +    assert (result.state, result.reason_code) == ("starting", "unmanaged_start_disabled")
 +    assert result.detail and "HERMES_UNMANAGED_GATEWAY_DISABLED" in result.detail
++    assert cli.ensure_exit_code(result) == 5
 +    assert spawned == []
 +
 +
-+def test_refusal_is_restartable_so_clients_wait_for_the_supervised_owner():
-+    from hermes_cli.gateway_client import GatewayUnavailableError
-+    from hermes_cli.gateway_owner_restart import restartable
++def test_ensure_waits_for_supervised_owner_during_absent_restart_window(tmp_path, monkeypatch, spawned):
++    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
 +
-+    assert restartable(GatewayUnavailableError("x", "starting", reason_code="unmanaged_start_disabled")) is True
-+    assert restartable(GatewayUnavailableError("x", "inaccessible", reason_code="unmanaged_start_disabled")) is False
++    root = tmp_path / "data"
++    root.mkdir()
++    monkeypatch.setenv(ENV, "1")
++    monkeypatch.setenv(SUPERVISED_HOME_ENV, str(root))
++    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
++
++    ready_endpoint = object()
++    states = iter([
++        runtime.GatewayDiscovery("absent"),
++        runtime.GatewayDiscovery("absent"),
++        runtime.GatewayDiscovery("starting"),
++        runtime.GatewayDiscovery("ready", endpoint=ready_endpoint),
++    ])
++    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: next(states))
++
++    result = runtime.ensure_gateway_runtime(root, timeout=2.0)
++
++    assert result.state == "ready"
++    assert result.endpoint is ready_endpoint
++    assert spawned == []
++
++
++def test_ensure_waits_for_multiplexed_profile_of_supervised_root(tmp_path, monkeypatch, spawned):
++    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
++
++    root = tmp_path / "data"
++    profile = root / "profiles" / "work"
++    profile.mkdir(parents=True)
++    (root / "config.yaml").write_text("{}\n", encoding="utf-8")
++    monkeypatch.setenv(ENV, "1")
++    monkeypatch.setenv(SUPERVISED_HOME_ENV, str(root))
++    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
++
++    ready_endpoint = object()
++    states = iter([
++        runtime.GatewayDiscovery("absent"),
++        runtime.GatewayDiscovery("absent"),
++        runtime.GatewayDiscovery("ready", endpoint=ready_endpoint),
++    ])
++    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: next(states))
++
++    result = runtime.ensure_gateway_runtime(profile, timeout=2.0)
++
++    assert result.state == "ready"
++    assert result.endpoint is ready_endpoint
++    assert spawned == []
++
++
++def test_ensure_supervised_home_deadline_reports_unmanaged_start_disabled(tmp_path, monkeypatch, spawned):
++    from hermes_cli import gateway_runtime as runtime, gateway_runtime_cli as cli, gateway_runtime_service as service
++
++    root = tmp_path / "data"
++    root.mkdir()
++    monkeypatch.setenv(ENV, "1")
++    monkeypatch.setenv(SUPERVISED_HOME_ENV, str(root))
++    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
++    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
++
++    result = runtime.ensure_gateway_runtime(root, timeout=0.05)
++
++    assert (result.state, result.reason_code) == ("starting", "unmanaged_start_disabled")
++    assert result.detail and "HERMES_UNMANAGED_GATEWAY_DISABLED" in result.detail
++    assert cli.ensure_exit_code(result) == 5
++    assert spawned == []
++
++
++def test_ensure_supervised_home_reports_deadline_once_owner_is_starting(tmp_path, monkeypatch, spawned):
++    from hermes_cli import gateway_runtime as runtime, gateway_runtime_service as service
++
++    root = tmp_path / "data"
++    root.mkdir()
++    monkeypatch.setenv(ENV, "1")
++    monkeypatch.setenv(SUPERVISED_HOME_ENV, str(root))
++    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
++
++    probes = 0
++
++    def absent_then_starting(*a, **k):
++        nonlocal probes
++        probes += 1
++        return runtime.GatewayDiscovery("absent" if probes <= 2 else "starting")
++
++    monkeypatch.setattr(runtime, "discover_gateway_endpoint", absent_then_starting)
++
++    result = runtime.ensure_gateway_runtime(root, timeout=0.08)
++
++    assert (result.state, result.reason_code) == ("starting", "deadline")
++    assert probes >= 3
++    assert spawned == []
++
++
++def test_ensure_foreign_home_fails_fast_as_inaccessible(tmp_path, monkeypatch, spawned):
++    from hermes_cli import gateway_runtime as runtime, gateway_runtime_cli as cli, gateway_runtime_service as service
++    from hermes_cli.gateway_client import GatewayUnavailableError
++    from hermes_cli.gateway_owner_restart import owner_restarting, restartable
++
++    root = tmp_path / "data"
++    probe = tmp_path / "probe"
++    root.mkdir()
++    probe.mkdir()
++    monkeypatch.setenv(ENV, "1")
++    monkeypatch.setenv(SUPERVISED_HOME_ENV, str(root))
++    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
++    monkeypatch.setattr(runtime, "discover_gateway_endpoint", lambda *a, **k: runtime.GatewayDiscovery("absent"))
++
++    started = time.monotonic()
++    result = runtime.ensure_gateway_runtime(probe, timeout=5.0)
++    elapsed = time.monotonic() - started
++
++    assert elapsed < 1.0
++    assert (result.state, result.reason_code) == ("inaccessible", "unmanaged_start_disabled")
++    assert result.detail and "HERMES_UNMANAGED_GATEWAY_DISABLED" in result.detail
++    assert cli.ensure_exit_code(result) == 7
++    err = GatewayUnavailableError("x", result.state, reason_code=result.reason_code)
++    assert restartable(err) is False
++    assert owner_restarting(err) is False
++    assert spawned == []
++
++
++def test_refusal_is_restartable_and_triggers_cold_owner_restart_wait(monkeypatch):
++    from hermes_cli.gateway_client import GatewayUnavailableError
++    from hermes_cli.gateway_owner_restart import owner_restarting, restartable, wait_for_successor
++
++    starting_refusal = GatewayUnavailableError("x", "starting", reason_code="unmanaged_start_disabled")
++    inaccessible_refusal = GatewayUnavailableError("x", "inaccessible", reason_code="unmanaged_start_disabled")
++    plain_deadline = GatewayUnavailableError("x", "starting", reason_code="deadline")
++
++    assert restartable(starting_refusal) is True
++    assert owner_restarting(starting_refusal) is True
++    assert restartable(inaccessible_refusal) is False
++    assert owner_restarting(inaccessible_refusal) is False
++    assert owner_restarting(plain_deadline) is False
++
++    monkeypatch.setattr("agent.retry_utils.jittered_backoff", lambda *a, **k: 0.0)
++    attempts = 0
++    announced = []
++
++    def cold_then_ready(_remaining):
++        nonlocal attempts
++        attempts += 1
++        if attempts < 3:
++            raise starting_refusal
++        return "attached"
++
++    assert wait_for_successor(cold_then_ready, announce=lambda: announced.append(True), budget=5.0) == "attached"
++    assert attempts == 3 and announced == [True]
++
++    foreign_attempts = 0
++
++    def foreign_fail(_remaining):
++        nonlocal foreign_attempts
++        foreign_attempts += 1
++        raise inaccessible_refusal
++
++    with pytest.raises(GatewayUnavailableError):
++        wait_for_successor(foreign_fail, announce=lambda: pytest.fail("announced"), budget=5.0)
++    assert foreign_attempts == 1
++
++
++def test_detached_replacement_exits_one_with_remedy_without_spawning(tmp_path, monkeypatch, capsys, spawned):
++    from hermes_cli import gateway_runtime_start as start
++
++    monkeypatch.setenv(ENV, "1")
++    assert start.start_detached_replacement(tmp_path / "profile") == 1
++    err = capsys.readouterr().err
++    assert "unmanaged_start_disabled" in err
++    assert "HERMES_UNMANAGED_GATEWAY_DISABLED=1" in err
++    assert spawned == []
++
++
++def test_spawn_detached_gateway_refuses_when_disabled(monkeypatch, capsys, spawned):
++    from hermes_cli import gateway_launchd as launchd
++
++    monkeypatch.setenv(ENV, "1")
++    assert launchd._spawn_detached_gateway() is False
++    err = capsys.readouterr().err
++    assert "HERMES_UNMANAGED_GATEWAY_DISABLED=1" in err
++    assert spawned == []
 +
 +
 +@pytest.mark.parametrize("value", [None, "0"], ids=["unset", "zero"])
