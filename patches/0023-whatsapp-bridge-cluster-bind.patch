@@ -1,21 +1,21 @@
 diff --git a/plugins/platforms/whatsapp/adapter.py b/plugins/platforms/whatsapp/adapter.py
-index 6d305f9f..bfea49a9 100644
+index 2b1fcbd8..9f2f9299 100644
 --- a/plugins/platforms/whatsapp/adapter.py
 +++ b/plugins/platforms/whatsapp/adapter.py
-@@ -391,6 +391,7 @@ _BRIDGE_PASSTHROUGH_ENV = (
+@@ -604,6 +604,7 @@ _BRIDGE_PASSTHROUGH_ENV = (
      "WHATSAPP_MENTION_PATTERNS", "WHATSAPP_FREE_RESPONSE_CHATS", "WHATSAPP_DEBUG",
      "WHATSAPP_FORWARD_OWNER_MESSAGES", "WHATSAPP_MAX_MESSAGE_LENGTH",
      "WHATSAPP_CHUNK_DELAY_MS", "WHATSAPP_SEND_TIMEOUT_MS",
 +    "WHATSAPP_BRIDGE_HOST", "WHATSAPP_BRIDGE_ALLOWED_HOSTS",
  )
- _TEXT_INJECT_EXTS = {".txt", ".md", ".csv", ".json", ".xml", ".yaml", ".yml", ".log", ".py", ".js", ".ts", ".html", ".css"}
- _MAX_TEXT_INJECT_BYTES = 100 * 1024  # matches Telegram/Discord/Slack
+ # Everything a bridge bakes in at startup and never re-reads: the passthrough env plus the keys
+ # _bridge_env() resolves itself (mode mirrors the --mode argv). Adoption must verify all of it,
 diff --git a/scripts/whatsapp-bridge/bridge.host.test.mjs b/scripts/whatsapp-bridge/bridge.host.test.mjs
 new file mode 100644
-index 00000000..ce52d6bf
+index 00000000..3eef3217
 --- /dev/null
 +++ b/scripts/whatsapp-bridge/bridge.host.test.mjs
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,109 @@
 +/**
 + * Integration test for the bridge listen address (WHATSAPP_BRIDGE_HOST) and the extra accepted
 + * Host names (WHATSAPP_BRIDGE_ALLOWED_HOSTS). Unlike the pure-helper tests, this spawns the real
@@ -44,9 +44,13 @@ index 00000000..ce52d6bf
 +  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
 +});
 +
++const TOKEN = 'host-test-token';
++
 +// Request (default POST /send) with an explicit Host header; returns the status or 0 when the connection fails.
-+const post = (addr, port, host, method = 'POST', urlPath = '/send') => new Promise(resolve => {
-+  const req = http.request({ host: addr, port, path: urlPath, method, agent: false, headers: { Host: host, 'Content-Type': 'application/json' }, timeout: 3000 },
++// auth=true sends the Bearer; pass false for the non-loopback peers and the 401 checks.
++const post = (addr, port, host, method = 'POST', urlPath = '/send', auth = true) => new Promise(resolve => {
++  const headers = { Host: host, 'Content-Type': 'application/json', ...(auth && { Authorization: `Bearer ${TOKEN}` }) };
++  const req = http.request({ host: addr, port, path: urlPath, method, agent: false, headers, timeout: 3000 },
 +    res => { res.resume(); resolve(res.statusCode); });
 +  req.on('error', () => resolve(0));
 +  req.on('timeout', () => { req.destroy(); resolve(0); });
@@ -56,7 +60,7 @@ index 00000000..ce52d6bf
 +async function withBridge(extraEnv, fn) {
 +  const home = mkdtempSync(path.join(os.tmpdir(), 'bridge-host-'));
 +  const port = await freePort();
-+  const env = { PATH: process.env.PATH, HOME: home, HERMES_HOME: home, TMPDIR: home, ...extraEnv };
++  const env = { PATH: process.env.PATH, HOME: home, HERMES_HOME: home, TMPDIR: home, HERMES_WHATSAPP_BRIDGE_TOKEN: TOKEN, ...extraEnv };
 +  const child = spawn(process.execPath, [BRIDGE, '--port', String(port), '--session', path.join(home, 'session')], { env, stdio: 'ignore' });
 +  try {
 +    let up = false;
@@ -80,6 +84,9 @@ index 00000000..ce52d6bf
 +  await withBridge({}, async port => {
 +    assert.equal(await post('127.0.0.1', port, `localhost:${port}`), 503, 'localhost Host must pass the check');
 +    assert.equal(await post('127.0.0.1', port, 'x.svc'), 400);
++    assert.equal(await post('127.0.0.1', port, 'localhost', 'POST', '/send', false), 401, 'loopback without Bearer');
++    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/health'), 200);
++    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/health', false), 401);
 +  });
 +});
 +
@@ -97,7 +104,7 @@ index 00000000..ce52d6bf
 +    assert.equal(await post('127.0.0.1', port, 'outro.svc'), 503, 'entry is trimmed and lower-cased');
 +    assert.equal(await post('127.0.0.1', port, 'maligno.com'), 400);
 +    assert.equal(await post('127.0.0.1', port, 'ponte.nyra.svc.evil.com'), 400, 'exact match, not suffix/prefix');
-+    if (externalIp) assert.equal(await post(externalIp, port, 'ponte.nyra.svc'), 503, 'reachable on the external IP');
++    if (externalIp) assert.equal(await post(externalIp, port, 'ponte.nyra.svc', 'POST', '/send', false), 503, 'reachable on the external IP, no Bearer');
 +  });
 +});
 +
@@ -105,7 +112,7 @@ index 00000000..ce52d6bf
 +test('non-loopback peer may only POST /send; loopback peer keeps all routes', { skip: externalIp ? false : 'no non-loopback IPv4 on this machine' }, async () => {
 +  const env = { WHATSAPP_BRIDGE_HOST: '0.0.0.0', WHATSAPP_BRIDGE_ALLOWED_HOSTS: 'ponte.nyra.svc' };
 +  await withBridge(env, async port => {
-+    const ext = (m, p) => post(externalIp, port, 'ponte.nyra.svc', m, p);
++    const ext = (m, p) => post(externalIp, port, 'ponte.nyra.svc', m, p, false);
 +    assert.equal(await ext('POST', '/send'), 503, '/send passes the peer gate');
 +    assert.equal(await ext('POST', '/send-media'), 403, 'exact path, not startsWith');
 +    assert.equal(await ext('GET', '/messages'), 403);
@@ -114,13 +121,15 @@ index 00000000..ce52d6bf
 +    assert.equal(await ext('GET', '/send'), 403, 'method matters too');
 +    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/health'), 200);
 +    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/messages'), 200);
++    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/health', false), 401, 'loopback without Bearer');
++    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/messages', false), 401, 'loopback without Bearer');
 +  });
 +});
 diff --git a/scripts/whatsapp-bridge/bridge.js b/scripts/whatsapp-bridge/bridge.js
-index db12f337..c34c7e61 100644
+index 3bff23ae..fd4f327e 100644
 --- a/scripts/whatsapp-bridge/bridge.js
 +++ b/scripts/whatsapp-bridge/bridge.js
-@@ -876,8 +876,18 @@ const _ACCEPTED_HOST_VALUES = new Set([
+@@ -928,8 +928,18 @@ const _ACCEPTED_HOST_VALUES = new Set([
    '127.0.0.1',
    '[::1]',
    '::1',
@@ -139,34 +148,46 @@ index db12f337..c34c7e61 100644
  app.use((req, res, next) => {
    const raw = (req.headers.host || '').trim();
    if (!raw) {
-@@ -896,6 +906,17 @@ app.use((req, res, next) => {
-   next();
+@@ -960,12 +970,24 @@ app.get('/auth-proof', (req, res) => {
+   res.json({ authProof: bridgeAuthProof(BRIDGE_TOKEN, challenge) });
  });
  
-+// With WHATSAPP_BRIDGE_HOST beyond loopback, other pods may only send text: the bridge has no auth,
-+// and the other routes read local files (/send-media), drain the gateway's inbox (/messages) or
-+// act on existing chats.
+-// Every other route (including /health and /messages — inbound text is as sensitive as outbound)
+-// requires `Authorization: Bearer <HERMES_WHATSAPP_BRIDGE_TOKEN>`. JSON bodies are parsed only
+-// after the gate so an unauthenticated caller cannot drive the body parser.
+-app.use(createBridgeAuthMiddleware(BRIDGE_TOKEN));
++// Loopback callers need `Authorization: Bearer <HERMES_WHATSAPP_BRIDGE_TOKEN>` on every other route
++// (including /health and /messages — inbound text is as sensitive as outbound). With
++// WHATSAPP_BRIDGE_HOST beyond loopback, cluster peers get text only (POST /send, no bearer: the token
++// rotates per bridge spawn and lives in the owner's session dir); the other routes read local files
++// (/send-media), drain the gateway's inbox (/messages) or act on existing chats. JSON bodies are
++// parsed only after the gate so an unauthenticated caller cannot drive the body parser.
 +const _LOOPBACK_PEERS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
++const _bridgeAuth = createBridgeAuthMiddleware(BRIDGE_TOKEN);
 +app.use((req, res, next) => {
-+  if (_LOOPBACK_PEERS.has(req.socket.remoteAddress) || (req.method === 'POST' && req.path === '/send')) {
++  if (_LOOPBACK_PEERS.has(req.socket.remoteAddress)) {
++    return _bridgeAuth(req, res, next);
++  }
++  if (req.method === 'POST' && req.path === '/send') {
 +    return next();
 +  }
 +  return res.status(403).json({ error: 'Only POST /send is served beyond loopback' });
 +});
-+
+ app.use(express.json());
+-
  // Poll for new messages (long-poll style)
  app.get('/messages', (req, res) => {
    const msgs = messageQueue.splice(0, messageQueue.length).concat(deliveryQueue.splice(0, deliveryQueue.length));
-@@ -1221,7 +1242,7 @@ if (PAIR_ONLY) {
+@@ -1299,7 +1321,7 @@ if (PAIR_ONLY) {
+     console.error('HERMES_WHATSAPP_BRIDGE_TOKEN is required; start the bridge through `hermes gateway`.');
      process.exit(1);
-   });
- } else {
+   }
 -  const server = app.listen(PORT, '127.0.0.1', () => {
 +  const server = app.listen(PORT, BRIDGE_HOST, () => {
      console.log(`🌉 WhatsApp bridge listening on port ${PORT} (mode: ${WHATSAPP_MODE})`);
      console.log(`📁 Session stored in: ${SESSION_DIR}`);
      if (ALLOWED_USERS.size > 0) {
-@@ -1245,7 +1266,7 @@ if (PAIR_ONLY) {
+@@ -1323,7 +1345,7 @@ if (PAIR_ONLY) {
    // with a bare stack trace; the adapter's reconnect loop retried blind. Fail loudly and fast.
    server.on('error', (err) => {
      if (err && err.code === 'EADDRINUSE') {

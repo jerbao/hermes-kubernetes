@@ -13,25 +13,22 @@
       "path": "patches/0002-ssh-terminal.patch",
       "description": "SSH transport, file synchronization, sync coalescing and profile isolation",
       "files": [
-        "tools/environments/file_sync.py",
-        "tools/environments/ssh.py",
-        "tests/tools/test_ssh_command_batches.py",
-        "tests/tools/test_ssh_profile_sync.py",
-        "tests/tools/test_ssh_return_scope.py",
-        "tests/tools/test_ssh_incremental_sync.py",
-        "tests/tools/test_file_sync.py",
-        "tests/tools/test_file_sync_back.py"
+        "terminal_backends/file_sync.py",
+        "terminal_backends/ssh.py",
+        "tests/terminal_backends/test_ssh_command_batches.py",
+        "tests/terminal_backends/test_ssh_profile_sync.py",
+        "tests/terminal_backends/test_ssh_return_scope.py",
+        "tests/terminal_backends/test_ssh_incremental_sync.py",
+        "tests/terminal_backends/test_file_sync.py",
+        "tests/terminal_backends/test_file_sync_back.py"
       ],
       "native_tests": [
-        "tests/tools/test_ssh_command_batches.py",
-        "tests/tools/test_ssh_bulk_upload.py",
-        "tests/tools/test_ssh_environment.py",
-        "tests/tools/test_file_sync.py",
-        "tests/tools/test_file_sync_upload_snapshot.py",
-        "tests/tools/test_file_sync_back.py",
-        "tests/tools/test_ssh_return_scope.py",
-        "tests/tools/test_ssh_profile_sync.py",
-        "tests/tools/test_ssh_incremental_sync.py"
+        "tests/terminal_backends/test_ssh_command_batches.py",
+        "tests/terminal_backends/test_file_sync.py",
+        "tests/terminal_backends/test_file_sync_back.py",
+        "tests/terminal_backends/test_ssh_return_scope.py",
+        "tests/terminal_backends/test_ssh_profile_sync.py",
+        "tests/terminal_backends/test_ssh_incremental_sync.py"
       ]
     },
     {
@@ -42,9 +39,7 @@
         "tests/agent/test_anthropic_auxiliary_usage.py"
       ],
       "native_tests": [
-        "tests/agent/test_anthropic_auxiliary_usage.py",
-        "tests/agent/test_auxiliary_client_anthropic_custom.py",
-        "tests/agent/test_moa_slot_api_mode.py"
+        "tests/agent/test_anthropic_auxiliary_usage.py"
       ]
     },
     {
@@ -52,9 +47,9 @@
       "description": "External stdio executor and MCP catalog transport in the interface API",
       "files": [
         "hermes_cli/config_defaults.py",
-        "tools/mcp_tool.py",
+        "tools/mcp/client.py",
         "tools/mcp_tool_executor.py",
-        "tools/mcp_tool_transport.py",
+        "tools/mcp/transport.py",
         "tui_gateway/methods_tools.py",
         "tests/tools/test_mcp_stdio_executor.py",
         "tests/tui_gateway/test_mcp_catalog_rpc_transport.py"
@@ -125,13 +120,14 @@
       "path": "patches/0009-session-control-read-rpc.patch",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "files": [
-        "hermes_state.py",
+        "persistence/sqlite/_holder.py",
         "hermes_cli/goals.py",
         "hermes_cli/loops.py",
         "tui_gateway/methods_session_control.py",
         "tui_gateway/server.py",
         "tests/tui_gateway/test_session_control.py",
-        "tests/hermes_cli/test_loops.py"
+        "tests/hermes_cli/test_loops.py",
+        "persistence/sqlite/housekeeping/state_meta.py"
       ],
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -158,23 +154,7 @@
         "tests/tui_gateway/test_approval_cold_agent.py"
       ],
       "native_tests": [
-        "tests/tui_gateway/test_approval_cold_agent.py",
-        "tests/tui_gateway/test_protocol.py"
-      ]
-    },
-    {
-      "path": "patches/0012-db-lock-and-inline-rpc-timing.patch",
-      "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader (requires 0009: shared files live in the first group)",
-      "files": [
-        "hermes_state_lock_timing.py",
-        "tui_gateway/rpc_dispatch.py",
-        "tests/hermes_state/test_lock_timing.py",
-        "tests/tui_gateway/test_inline_rpc_timing.py"
-      ],
-      "native_tests": [
-        "tests/hermes_state/test_lock_timing.py",
-        "tests/tui_gateway/test_inline_rpc_timing.py",
-        "tests/tui_gateway/test_session_control.py"
+        "tests/tui_gateway/test_approval_cold_agent.py"
       ]
     },
     {
@@ -188,29 +168,6 @@
       ]
     },
     {
-      "path": "patches/0014-read-lock-diagnostics.patch",
-      "description": "Distinguish read-only handles and report writable read-pool fallback causes (requires 0009, 0012: shared files live in the first group)",
-      "files": [
-        "tests/hermes_state/test_read_path_diagnostics.py"
-      ],
-      "native_tests": [
-        "tests/hermes_state/test_read_path_diagnostics.py",
-        "tests/hermes_state/test_lock_timing.py",
-        "tests/hermes_state/test_session_db_read_conn_pool.py"
-      ]
-    },
-    {
-      "path": "patches/0015-command-catalog-dispatch.patch",
-      "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages (requires 0009, 0013: shared files live in the first group)",
-      "files": [
-        "tui_gateway/command_discovery.py"
-      ],
-      "native_tests": [
-        "tests/tui_gateway/test_slow_poll_dispatch.py",
-        "tests/tui_gateway/test_command_description_fidelity.py"
-      ]
-    },
-    {
       "path": "patches/0016-skill-catalog-cache-scopes.patch",
       "description": "Reuse separate skill catalogs across profile switches and start TTL after discovery",
       "files": [
@@ -218,24 +175,18 @@
         "tests/tools/test_skill_catalog_cache_scopes.py"
       ],
       "native_tests": [
-        "tests/tools/test_skill_catalog_cache_scopes.py",
-        "tests/tools/test_skills_tool.py"
+        "tests/tools/test_skill_catalog_cache_scopes.py"
       ]
     },
     {
       "path": "patches/0017-display-order-after-prompt-rewrite.patch",
       "description": "Restore the display sort key after a prompt rewrite and keep NULL groups in display pages",
       "files": [
-        "hermes_state_messages.py",
+        "persistence/sqlite/conversation/_store/messages.py",
         "tests/hermes_state/test_display_order_after_user_content_rewrite.py"
       ],
       "native_tests": [
-        "tests/hermes_state/test_display_order_after_user_content_rewrite.py",
-        "tests/hermes_state/test_get_messages_include_compacted.py",
-        "tests/hermes_state/test_display_split_heal.py",
-        "tests/hermes_state/test_display_projection_parity.py",
-        "tests/hermes_state/test_display_dedupe_pruned_tool_payload.py",
-        "tests/tui_gateway/test_submit_row_session_target.py"
+        "tests/hermes_state/test_display_order_after_user_content_rewrite.py"
       ]
     },
     {
@@ -246,22 +197,18 @@
         "tests/agent/test_skill_frontmatter_cache.py"
       ],
       "native_tests": [
-        "tests/agent/test_skill_frontmatter_cache.py",
-        "tests/agent/test_skill_utils.py",
-        "tests/agent/test_skill_commands.py",
-        "tests/tools/test_skills_tool.py",
-        "tests/tools/test_skills_tool_discovery_cache.py"
+        "tests/agent/test_skill_frontmatter_cache.py"
       ]
     },
     {
       "path": "patches/0019-cwd-marker-xtrace.patch",
       "description": "Keep shell xtrace out of internal CWD markers",
       "files": [
-        "tools/environments/base_session_env.py",
-        "tests/tools/test_base_environment.py"
+        "terminal_backends/environment_session_env.py",
+        "tests/terminal_backends/test_base_environment.py"
       ],
       "native_tests": [
-        "tests/tools/test_base_environment.py"
+        "tests/terminal_backends/test_base_environment.py"
       ]
     },
     {
@@ -278,11 +225,7 @@
       ],
       "native_tests": [
         "tests/plugins/model_providers/test_minimax_m31_flash.py",
-        "tests/agent/test_minimax_effort_thinking.py",
-        "tests/plugins/model_providers/test_minimax_profile.py",
-        "tests/plugins/model_providers/test_custom_profile.py",
-        "tests/hermes_cli/test_models.py",
-        "tests/agent/test_model_metadata.py"
+        "tests/agent/test_minimax_effort_thinking.py"
       ]
     },
     {
@@ -297,7 +240,6 @@
       ],
       "native_tests": [
         "tests/agent/test_prompt_caching.py",
-        "tests/agent/test_prompt_cache_ttl_auto.py",
         "tests/agent/test_prompt_cache_ttl_propagation.py",
         "tests/agent/test_anthropic_adapter.py",
         "tests/agent/test_prompt_cache_boundary.py"
@@ -312,9 +254,7 @@
         "tests/tools/test_file_read_continue_hint.py"
       ],
       "native_tests": [
-        "tests/tools/test_file_read_continue_hint.py",
-        "tests/tools/test_file_read_guards.py",
-        "tests/tools/test_file_tools.py"
+        "tests/tools/test_file_read_continue_hint.py"
       ]
     },
     {
@@ -331,17 +271,6 @@
       ]
     },
     {
-      "path": "patches/0024-whatsapp-bridge-mirror-refresh.patch",
-      "description": "Refresh the WhatsApp bridge mirror in HERMES_HOME from the install tree (backport of upstream 9edf4b18)",
-      "files": [
-        "gateway/platforms/whatsapp_common.py",
-        "tests/gateway/test_whatsapp_bridge_dir_resolution.py"
-      ],
-      "native_tests": [
-        "tests/gateway/test_whatsapp_bridge_dir_resolution.py"
-      ]
-    },
-    {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
       "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note)",
       "files": [
@@ -350,7 +279,7 @@
         "gateway/session_completion_notes.py",
         "tests/gateway/test_unviewed_completion_notes.py",
         "tests/tools/test_process_registry.py",
-        "tools/process_registry.py",
+        "terminal_backends/process_registry.py",
         "tools/terminal_tool.py",
         "tools/terminal_tool_background.py"
       ],
@@ -364,7 +293,7 @@
       "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array (requires 0004: shared files live in the first group)",
       "files": [
         "tests/tools/test_tool_search.py",
-        "tools/tool_search.py"
+        "tools/deferral.py"
       ],
       "native_tests": [
         "tests/tools/test_tool_search.py"
@@ -377,7 +306,6 @@
         "tools/web_result_cache.py",
         "tools/web_tools_truncate.py",
         "gateway/run.py",
-        "gateway/run_housekeeping_disk.py",
         "tests/tools/test_web_result_cache.py",
         "tests/tools/test_web_tools_truncate.py",
         "tests/gateway/test_cron_delivery_housekeeping.py",
@@ -387,7 +315,6 @@
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
         "tests/tools/test_web_tools_truncate.py",
-        "tests/tools/test_tool_result_storage.py",
         "tests/gateway/test_cron_delivery_housekeeping.py",
         "tests/gateway/test_attachment_cleanup.py"
       ]
@@ -414,11 +341,11 @@
         "hermes_cli/cli_agent_setup_mixin.py",
         "hermes_cli/cli_init_mixin.py",
         "run_agent.py",
-        "tools/checkpoint_maintenance.py",
-        "tools/checkpoint_manager.py",
-        "tools/checkpoint_pruning.py",
+        "agent/checkpoints/maintenance.py",
+        "agent/checkpoints/manager.py",
+        "agent/checkpoints/pruning.py",
         "tools/checkpoint_remote.py",
-        "tools/delegate_tool.py",
+        "agent/subagents/spawn.py",
         "tests/tools/test_checkpoint_inheritance.py",
         "tests/tools/test_checkpoint_remote.py",
         "tests/tools/test_checkpoint_strict_restore.py"

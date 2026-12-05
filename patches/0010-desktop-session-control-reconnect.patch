@@ -44,10 +44,10 @@ index 4ca6a686..fb1dce51 100644
  
    it('a getConnection() that hangs on reconnect does not permanently latch the backoff loop (#93454)', async () => {
 diff --git a/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts b/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
-index 232dcbc2..2f3fd19f 100644
+index 34bffdf5..e9d3e0ec 100644
 --- a/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
 +++ b/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
-@@ -37,6 +37,7 @@ import {
+@@ -39,6 +39,7 @@ import {
  } from '@/store/boot'
  import { resetBackgroundPollingGuard } from '@/store/composer-status'
  import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire'
@@ -55,7 +55,7 @@ index 232dcbc2..2f3fd19f 100644
  import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
  import {
    $gateway,
-@@ -368,6 +369,7 @@ export function useGatewayBoot({
+@@ -459,6 +460,7 @@ export function useGatewayBoot({
      }
  
      let bootCompleted = false
@@ -63,7 +63,7 @@ index 232dcbc2..2f3fd19f 100644
      // The other way a cold boot concludes. Main keeps startHermes() available
      // after the renderer gave up, and every later getConnection() caller
      // re-enters it, replaying `backend.resolve` (running:true) then
-@@ -1186,9 +1188,12 @@ export function useGatewayBoot({
+@@ -1284,9 +1286,12 @@ export function useGatewayBoot({
          // so dismiss it here once we're open again — otherwise the overlay sticks
          // at ~94%. A no-op on a normal (non-rebuild) reconnect.
          if (bootCompleted) {
@@ -73,10 +73,10 @@ index 232dcbc2..2f3fd19f 100644
          }
        } else if (st === 'closed' || st === 'error') {
 +        refreshSessionControlOnReady = false
+         wakeRecovery.noteSocketClosed()
+ 
          if (isStableOpen(openedAt)) {
-           resetReconnectBackoff()
-         }
-@@ -1221,6 +1226,15 @@ export function useGatewayBoot({
+@@ -1321,6 +1326,15 @@ export function useGatewayBoot({
          recordConnectionWire(primaryWireSource($primaryGatewayRoute.get(), $connection.get()), gateway.sessionWire)
        }
  
@@ -139,10 +139,10 @@ index 3be6b3ef..53f20c3b 100644
      applySessionControlSnapshot('s1', FULL_SNAPSHOT)
      const slow = deferred<unknown>()
 diff --git a/apps/desktop/src/store/session-control.ts b/apps/desktop/src/store/session-control.ts
-index 0046d478..99fab6ee 100644
+index e0038239..b08ac46f 100644
 --- a/apps/desktop/src/store/session-control.ts
 +++ b/apps/desktop/src/store/session-control.ts
-@@ -142,6 +142,7 @@ const ERROR_LIMIT = 240
+@@ -143,6 +143,7 @@ const ERROR_LIMIT = 240
  
  const versions = new Map<string, number>()
  const eventVersions = new Map<string, number>()
@@ -150,7 +150,7 @@ index 0046d478..99fab6ee 100644
  
  export const $sessionControlBySession = atom<Record<string, SessionControlEntry>>({})
  
-@@ -607,6 +608,7 @@ export function clearSessionControl(sessionId: string): void {
+@@ -608,6 +609,7 @@ export function clearSessionControl(sessionId: string): void {
    }
  
    advanceVersion(sessionId)
@@ -158,7 +158,7 @@ index 0046d478..99fab6ee 100644
    const entries = $sessionControlBySession.get()
  
    if (!(sessionId in entries)) {
-@@ -631,6 +633,7 @@ export function clearAllSessionControl(): void {
+@@ -632,6 +634,7 @@ export function clearAllSessionControl(): void {
    $sessionControlBySession.set({})
    versions.clear()
    eventVersions.clear()
@@ -166,7 +166,7 @@ index 0046d478..99fab6ee 100644
  }
  
  function beginRead(sessionId: string, background: boolean): number {
-@@ -817,6 +820,31 @@ export async function refreshSessionControl(
+@@ -802,6 +805,31 @@ export async function refreshSessionControl(
    }
  }
  

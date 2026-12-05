@@ -1,8 +1,8 @@
 diff --git a/agent/prompt_caching.py b/agent/prompt_caching.py
-index 1612ef56..5ca63805 100644
+index 8095e2bd..5653f0be 100644
 --- a/agent/prompt_caching.py
 +++ b/agent/prompt_caching.py
-@@ -114,9 +114,16 @@ def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool
+@@ -116,9 +116,16 @@ def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool
      return isinstance(content[-1], dict) if isinstance(content, list) and content else isinstance(content, str) and content != ""
  
  
@@ -22,7 +22,7 @@ index 1612ef56..5ca63805 100644
  
  
  # Alibaba-family providers (Qwen routes): five-minute context cache, 1h tier rejected. Shared
-@@ -326,7 +333,7 @@ def build_prompt_cache_plan(
+@@ -484,7 +491,7 @@ def build_prompt_cache_plan(
          return PromptCachePlan(messages=planned_messages, tools=planned_tools)
  
      messages = _strip_prior_decoration(list(api_messages or []))
@@ -31,15 +31,15 @@ index 1612ef56..5ca63805 100644
      if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
          # Tool-cache layout: only the static prefix carries a system-side marker; the
          # volatile suffix's budget is spent on the tools array.
-@@ -359,7 +366,7 @@ def apply_anthropic_cache_control(
+@@ -518,7 +525,7 @@ def apply_anthropic_cache_control(
          return api_messages
  
      messages = _strip_prior_decoration(list(api_messages))
 -    marker = _build_marker(cache_ttl)
 +    marker = _build_marker(cache_ttl, native_anthropic=native_anthropic)
  
-     breakpoints_used = 0
-     if messages[0].get("role") == "system":
+     non_sys = [i for i, m in enumerate(messages) if m.get("role") != "system"
+                and _can_carry_marker(m, native_anthropic=native_anthropic, tool_part_markers=tool_part_markers)]
 diff --git a/tests/agent/test_anthropic_adapter.py b/tests/agent/test_anthropic_adapter.py
 index 132c8416..77070072 100644
 --- a/tests/agent/test_anthropic_adapter.py
@@ -124,10 +124,10 @@ index 668af181..716590ed 100644
  
  class TestAuxFallbackReplanThreadsTtl:
 diff --git a/tests/agent/test_prompt_caching.py b/tests/agent/test_prompt_caching.py
-index f4179ac5..c8def531 100644
+index d1904d41..c1bcc02a 100644
 --- a/tests/agent/test_prompt_caching.py
 +++ b/tests/agent/test_prompt_caching.py
-@@ -16,6 +16,7 @@ from agent.prompt_caching import (
+@@ -21,6 +21,7 @@ from agent.prompt_caching import (
  
  
  MARKER = {"type": "ephemeral"}
@@ -135,7 +135,7 @@ index f4179ac5..c8def531 100644
  
  
  def _native_marker_indexes(messages):
-@@ -113,7 +114,7 @@ class TestPromptCachePlan:
+@@ -118,7 +119,7 @@ class TestPromptCachePlan:
          assert plan.messages is not messages
          assert plan.tools is not tools
          assert "cache_control" not in tools[-1]
@@ -144,7 +144,7 @@ index f4179ac5..c8def531 100644
          assert _count_cache_markers(plan.messages, plan.tools) == 4
  
      def test_shares_only_unmodified_history_rows(self):
-@@ -211,7 +212,7 @@ class TestPromptCachePlan:
+@@ -216,7 +217,7 @@ class TestPromptCachePlan:
          for part in system_content:
              assert part.get("text"), "no empty text blocks on the wire"
          assert any("cache_control" in part for part in system_content)
@@ -153,7 +153,7 @@ index f4179ac5..c8def531 100644
  
      def test_tool_strip_is_request_local(self):
          tools = _tool_heavy_native_tools()
-@@ -359,7 +360,7 @@ class TestApplyAnthropicCacheControl:
+@@ -364,7 +365,7 @@ class TestApplyAnthropicCacheControl:
              messages = copy.deepcopy(api_messages)
              if not messages:
                  return messages
@@ -162,12 +162,10 @@ index f4179ac5..c8def531 100644
              used = 0
              if messages[0].get("role") == "system":
                  _apply_cache_marker(messages[0], marker, native_anthropic=native_anthropic)
-@@ -850,3 +851,17 @@ class TestOpenCodeGoOneHourPrecedence:
-         markers = _markers(planned_messages, planned_tools)
-         assert markers, "opencode/qwen stays cache-eligible"
+@@ -857,6 +858,18 @@ class TestOpenCodeGoOneHourPrecedence:
          assert all("ttl" not in m for m in markers), markers
-+
-+
+ 
+ 
 +class TestNativeExplicit5m:
 +    """Native Anthropic wire must carry ttl "5m" explicitly (proxies promote bare markers to 1h)."""
 +
@@ -180,3 +178,6 @@ index f4179ac5..c8def531 100644
 +            [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}],
 +            cache_ttl="5m", native_anthropic=True)
 +        assert out[-1]["content"][0]["cache_control"] == {"type": "ephemeral", "ttl": "5m"}
+ @pytest.mark.parametrize(("cache_write", "markers"), [
+     ("0.0000000000", False), ("0", False), (0.0, False), (None, False), ("free", False), ("nan", False),
+     ("-1", False), ("0.000001", True), (3.75, True)])

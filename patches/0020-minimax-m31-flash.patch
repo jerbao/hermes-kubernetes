@@ -1,8 +1,8 @@
 diff --git a/agent/anthropic_adapter.py b/agent/anthropic_adapter.py
-index 0477632e..5618cc78 100644
+index b538cf67..194b7745 100644
 --- a/agent/anthropic_adapter.py
 +++ b/agent/anthropic_adapter.py
-@@ -104,6 +104,8 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claud
+@@ -106,6 +106,8 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claud
  # Families whose documented "off" is ``thinking: {"type": "between_tools"}`` (no up-front thinking,
  # short notes between tool calls): ``disabled`` 400s there with a message pointing at it.
  _BETWEEN_TOOLS_OFF_CLAUDE_SUBSTRINGS = ("claude-sonnet-5-5", "claude-sonnet-5.5")
@@ -11,7 +11,7 @@ index 0477632e..5618cc78 100644
  
  
  def _is_claude_model(model: str | None) -> bool:
-@@ -616,8 +618,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
+@@ -684,8 +686,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
  
  def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int) -> dict[str, Any]:
      """Map ``reasoning_config`` to Anthropic thinking kwargs. Adaptive models (Claude 4.6+,
@@ -23,7 +23,7 @@ index 0477632e..5618cc78 100644
      4.7+ ``thinking.display`` defaults to "omitted", hiding the reasoning Hermes shows in its CLI,
      so "summarized" is requested to keep the activity feed populated."""
      if reasoning_config.get("enabled") is False:
-@@ -630,6 +633,9 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
+@@ -698,6 +701,9 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
      if _is_pre_thinking_haiku(model):
          return {}
      effort = str(reasoning_config.get("effort", "medium")).lower()
@@ -34,32 +34,31 @@ index 0477632e..5618cc78 100644
          adaptive_effort = ADAPTIVE_EFFORT_MAP.get(effort, "medium")
          if adaptive_effort == "xhigh" and not _supports_xhigh_effort(model):
 diff --git a/agent/model_metadata.py b/agent/model_metadata.py
-index 65e64eca..439a051f 100644
+index b885934b..e8714718 100644
 --- a/agent/model_metadata.py
 +++ b/agent/model_metadata.py
-@@ -327,7 +327,7 @@ DEFAULT_CONTEXT_LENGTHS = {
+@@ -332,6 +332,7 @@ DEFAULT_CONTEXT_LENGTHS = {
      "qwen3.8-max": 1_000_000, "qwen3.8-flash": 1_000_000, "qwen3.6-plus": 1048576, "qwen3.7-plus": 1048576,
      "qwen3-coder-plus": 1000000, "qwen3-coder": 262144, "qwen3-max": 262144, "qwen": 131072,
      # MiniMax — M3 is 1M; M2.x is 204,800. https://platform.minimax.io/docs/api-reference/text-chat-openai
--    "minimax-m3": 1000000, "minimax": 204800,
 +    "minimax-m4": 1000000, "minimax-m3": 1000000, "minimax": 204800,
-     # GLM — Nous + OpenRouter /v1/models (2026-09-09): 5.3 / 5.3-flash 1,310,720 (:batch/:US 1,048,576);
-     # 5.3-flashx 1,048,576 (2026-09-20; its own key, else the shorter 5.3-flash entry wins by substring);
-     # 5.2 1,048,576; 5 / 5.1 / 4.7 / 4.6 204,800; *-turbo / 4.7-flash 202,752 (the catch-all).
-@@ -1507,7 +1507,7 @@ def _model_name_suggests_minimax_m3(model: str) -> bool:
+     "minimax-m3": 1000000, "minimax": 204800,
+     # GLM — 5.3 / -flash / -flashx 1,048,576: Zhipu documents "1M" and the Nous, OpenRouter and NanoGPT
+     # (?detailed=true) catalogs all list exactly 1,048,576 (2026-11-18; the old 1,310,720 overstated, #154406);
+@@ -1505,7 +1506,7 @@ def _model_name_suggests_minimax_m3(model: str) -> bool:
  # would pin it forever. Only list keys whose catalog value is STRICTLY ABOVE every
  # shorter matching key and the 256K fallback — the threshold is inferred from them.
  _PRE_CATALOG_STALE_KEYS = frozenset({
 -    "minimax-m3",  # 1M; "minimax" catch-all persisted 204,800
 +    "minimax-m4", "minimax-m3",  # 1M; "minimax" catch-all persisted 204,800
      "muse-spark-1.3", "muse-spark",  # 1M; pre-entry builds fell through to the 256K fallback
-     "grok-4.3", "grok-4.6",  # 1M / 500K; "grok-4" catch-all persisted 256,000
-     "grok-4-fast", "grok-4.20",  # 2M; fell through to the 256K fallback
+     "grok-4.3", "grok-4.6", "grok-4.7",  # 1M / 500K / 500K; "grok-4" catch-all persisted 256,000
+     "grok-4-fast", "grok-4.20", "claude-haiku-5", "gpt-5.6",  # 2M / 1M: 256K fallback; 1M / 1.05M: "claude" / "gpt-5" catch-alls
 diff --git a/hermes_cli/models_catalog_static.py b/hermes_cli/models_catalog_static.py
-index c7084ee0..ccdadec2 100644
+index a8ea169f..4b4c7faf 100644
 --- a/hermes_cli/models_catalog_static.py
 +++ b/hermes_cli/models_catalog_static.py
-@@ -200,7 +200,7 @@ class _CuratedCatalog(dict):
+@@ -203,7 +203,7 @@ class _CuratedCatalog(dict):
  _OPENAI_CHAT_MODELS = [
      "gpt-5.4", "gpt-5.4-mini", "gpt-5-mini", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-4.1", "gpt-4o", "gpt-4o-mini",
  ]
@@ -68,7 +67,7 @@ index c7084ee0..ccdadec2 100644
  _TENCENT_MODELS = ["hy4-preview", "hy3", "hy3-preview"]
  # Alibaba DashScope Coding platform (coding-intl): Qwen + third-party (GLM, Kimi, MiniMax, DeepSeek).
  # Classic DashScope keys should override DASHSCOPE_BASE_URL to
-@@ -262,7 +262,7 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
+@@ -261,7 +261,7 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
          "kimi-k3", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
      ],
      "minimax": list(_MINIMAX_MODELS),
@@ -76,7 +75,7 @@ index c7084ee0..ccdadec2 100644
 +    "minimax-oauth": ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
      "minimax-cn": list(_MINIMAX_MODELS),
      "anthropic": [
-         "claude-fable-5-2", "claude-fable-5.1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5",
+         "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
 diff --git a/plugins/model-providers/custom/__init__.py b/plugins/model-providers/custom/__init__.py
 index 2858553d..05c961b1 100644
 --- a/plugins/model-providers/custom/__init__.py

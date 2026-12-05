@@ -1,8 +1,8 @@
 diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
-index 98bf6257..113509f3 100644
+index ca2e547d..6235999c 100644
 --- a/agent/auxiliary_client.py
 +++ b/agent/auxiliary_client.py
-@@ -1802,10 +1802,10 @@ class _AnthropicCompletionsAdapter:
+@@ -1736,10 +1736,10 @@ class _AnthropicCompletionsAdapter:
          if hasattr(response, "usage") and response.usage:
              prompt_tokens = getattr(response.usage, "input_tokens", 0) or 0
              completion_tokens = getattr(response.usage, "output_tokens", 0) or 0

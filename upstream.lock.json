@@ -1,50 +1,45 @@
 {
   "schema": 1,
   "repository": "https://github.com/NousResearch/hermes-agent",
-  "revision": "3b421578588243f920886e6fe79a6faa87ea026e",
+  "revision": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
   "release": {
-    "tag": "v0.23.1",
-    "commit": "3b421578588243f920886e6fe79a6faa87ea026e",
-    "id": 439803874,
-    "published_at": "2026-11-10T01:42:15Z",
-    "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.1"
+    "tag": "v0.23.6",
+    "commit": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
+    "id": 465813274,
+    "published_at": "2026-12-02T05:35:59Z",
+    "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.6"
   },
   "patches": [
     {
       "path": "patches/0001-runtime-almalinux.patch",
-      "sha256": "dd27db5ef0ed48c657736e3c8a8e723d5e96025ce55b7d6164dd664d74399f04",
+      "sha256": "4823e15f2953a749e5793cedbb7b12167e0dc104ee62b0e57fd9fb92a96bba2c",
       "description": "AlmaLinux x86-64-v2 image and runtime dependencies",
       "native_tests": []
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "ea30fe00ded5eb7819992e4fc206155ea00ef10d8fda0748cffb88e425d4761e",
+      "sha256": "176bf942359de69cd7c8e7da18bf26ca89b656c350b6ff56d58b90078f870cf1",
       "description": "SSH transport, file synchronization, sync coalescing and profile isolation",
       "native_tests": [
-        "tests/tools/test_ssh_command_batches.py",
-        "tests/tools/test_ssh_bulk_upload.py",
-        "tests/tools/test_ssh_environment.py",
-        "tests/tools/test_file_sync.py",
-        "tests/tools/test_file_sync_upload_snapshot.py",
-        "tests/tools/test_file_sync_back.py",
-        "tests/tools/test_ssh_return_scope.py",
-        "tests/tools/test_ssh_profile_sync.py",
-        "tests/tools/test_ssh_incremental_sync.py"
+        "tests/terminal_backends/test_ssh_command_batches.py",
+        "tests/terminal_backends/test_file_sync.py",
+        "tests/terminal_backends/test_file_sync_back.py",
+        "tests/terminal_backends/test_ssh_return_scope.py",
+        "tests/terminal_backends/test_ssh_profile_sync.py",
+        "tests/terminal_backends/test_ssh_incremental_sync.py"
       ]
     },
     {
       "path": "patches/0003-anthropic-usage.patch",
-      "sha256": "86488ddc400d2b188ed98949592c18a067d34ae16b8defa42a4914bab7f16985",
+      "sha256": "1df1b1625249fcd8da38e8da48e4ea2382b07f921801fbcf0da9f968990c52f6",
       "description": "Native Anthropic token and cache accounting in the auxiliary adapter",
       "native_tests": [
-        "tests/agent/test_anthropic_auxiliary_usage.py",
-        "tests/agent/test_auxiliary_client_anthropic_custom.py",
-        "tests/agent/test_moa_slot_api_mode.py"
+        "tests/agent/test_anthropic_auxiliary_usage.py"
       ]
     },
     {
       "path": "patches/0004-mcp-stdio-executor.patch",
-      "sha256": "4c1ed551f0bcb9f8b3e71e78c224fefde983436a3bb1263c4d789a9822a58e8f",
+      "sha256": "0bfb711b9b63b336253cd921b5c39097a49c0a400292d5e7657005bbbfcbca4f",
       "description": "External stdio executor and MCP catalog transport in the interface API",
       "native_tests": [
         "tests/tools/test_mcp_stdio_executor.py",
@@ -53,13 +48,13 @@
     },
     {
       "path": "patches/0005-managed-skills.patch",
-      "sha256": "9a5b415a91edbe9b6c52679dc49e67647c1b26ea6a4806d2db3427a46103c54f",
+      "sha256": "c6ea029e3ce9caafbbfb5235bc54d452ba98ed652055bd8eac58d77e705dfefd",
       "description": "Official skills adapted to the separate runtime and self-management bridge",
       "native_tests": []
     },
     {
       "path": "patches/0006-proxy-subscription-usage.patch",
-      "sha256": "920d55f46fce52d6e3e626503f537df1344273af49d2a4c3ad3735b5e3430c59",
+      "sha256": "4fe8654b548a82b23d117cb8b741f15f8fe86ef2359ba2ccbe93dab075f4371c",
       "description": "Read-only subscription telemetry for custom proxy providers",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py"
@@ -73,7 +68,7 @@
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "sha256": "cfef60ac2a959ee845e0c0f80fdbc9f48d724f1b0b3199a627ba8600ce6b6adb",
+      "sha256": "1048d093dc4727abd6c8bf50870b74f2c48f1b4112acb2661604498ace24862b",
       "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
@@ -82,7 +77,7 @@
     },
     {
       "path": "patches/0009-session-control-read-rpc.patch",
-      "sha256": "ff74b1c2c73b35eec4dc85a8342f1eabe8d4b9f99a3f8f109710fd2bb5f33fd8",
+      "sha256": "68c0cfb2a439bcce4edf8f33052a178e7aa25f3775793e9ae1225e476bebe74a",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -91,27 +86,16 @@
     },
     {
       "path": "patches/0010-desktop-session-control-reconnect.patch",
-      "sha256": "3c04578a8e0791ab4f7ac7369f9bda60b30cb39003199c47b25a06be3328db91",
+      "sha256": "40a806cdb64129dee2cc5fcab06535a00e783c202bc9521613d5e607ef7e1472",
       "description": "Refresh active session controls after gateway reconnects",
       "native_tests": []
     },
     {
       "path": "patches/0011-approval-rpc-cold-agent.patch",
-      "sha256": "3b03cbd00b5814208c276d286ec37abeba250964894bab334d9bc6394285e511",
+      "sha256": "e5d1fcf9362a64eb085a4fc6660536876990d9e987407e64305c6c7b4e073a10",
       "description": "Keep approval controls responsive during cold or failed agent initialization",
       "native_tests": [
-        "tests/tui_gateway/test_approval_cold_agent.py",
-        "tests/tui_gateway/test_protocol.py"
-      ]
-    },
-    {
-      "path": "patches/0012-db-lock-and-inline-rpc-timing.patch",
-      "sha256": "9a41f97edbaa2fd48cb0f521879471694ddcad227908f382562e02512bf405c7",
-      "description": "Log slow SessionDB writer-lock waits/holds and slow inline RPCs on the socket reader (requires 0009: shared files live in the first group)",
-      "native_tests": [
-        "tests/hermes_state/test_lock_timing.py",
-        "tests/tui_gateway/test_inline_rpc_timing.py",
-        "tests/tui_gateway/test_session_control.py"
+        "tests/tui_gateway/test_approval_cold_agent.py"
       ]
     },
     {
@@ -123,86 +107,52 @@
       ]
     },
     {
-      "path": "patches/0014-read-lock-diagnostics.patch",
-      "sha256": "241551a2bff53bf4da1f6427f3a871edb6ccabc85768460e1168ffa0a392923b",
-      "description": "Distinguish read-only handles and report writable read-pool fallback causes (requires 0009, 0012: shared files live in the first group)",
-      "native_tests": [
-        "tests/hermes_state/test_read_path_diagnostics.py",
-        "tests/hermes_state/test_lock_timing.py",
-        "tests/hermes_state/test_session_db_read_conn_pool.py"
-      ]
-    },
-    {
-      "path": "patches/0015-command-catalog-dispatch.patch",
-      "sha256": "79f9200c90070d2590f6a01c8ac0600b0a55c4e152b1cc06c0c85a0ea54f1e77",
-      "description": "Keep command catalog discovery off the WebSocket dispatcher and time its stages (requires 0009, 0013: shared files live in the first group)",
-      "native_tests": [
-        "tests/tui_gateway/test_slow_poll_dispatch.py",
-        "tests/tui_gateway/test_command_description_fidelity.py"
-      ]
-    },
-    {
       "path": "patches/0016-skill-catalog-cache-scopes.patch",
-      "sha256": "55bab63701a130900df7e246f2a9b78d9546ac04f6f2fc59b6a45b1cc7a25872",
+      "sha256": "6e55a30371efd4429ee3de6215a08aeffb983643160382b99ae00ee281adab74",
       "description": "Reuse separate skill catalogs across profile switches and start TTL after discovery",
       "native_tests": [
-        "tests/tools/test_skill_catalog_cache_scopes.py",
-        "tests/tools/test_skills_tool.py"
+        "tests/tools/test_skill_catalog_cache_scopes.py"
       ]
     },
     {
       "path": "patches/0017-display-order-after-prompt-rewrite.patch",
-      "sha256": "1cd27af7fdb15cfd55523c34b401b5d21ae9abca4c3b0073e345496aab95c504",
+      "sha256": "9faee5d13358a8162533d9d27a273a112e14e985815f04d08d1411c92ceb0ea0",
       "description": "Restore the display sort key after a prompt rewrite and keep NULL groups in display pages",
       "native_tests": [
-        "tests/hermes_state/test_display_order_after_user_content_rewrite.py",
-        "tests/hermes_state/test_get_messages_include_compacted.py",
-        "tests/hermes_state/test_display_split_heal.py",
-        "tests/hermes_state/test_display_projection_parity.py",
-        "tests/hermes_state/test_display_dedupe_pruned_tool_payload.py",
-        "tests/tui_gateway/test_submit_row_session_target.py"
+        "tests/hermes_state/test_display_order_after_user_content_rewrite.py"
       ]
     },
     {
       "path": "patches/0018-skill-frontmatter-cache.patch",
-      "sha256": "e8be1a9126d3deb31011fe49c25177ba3e7f844ebfd68e43bdc069201adb9795",
+      "sha256": "2134fe6b69aeaa4aa1928973ca158b5326fd957d52b290a4cf7b2f49f078a805",
       "description": "Parse each distinct skill frontmatter once per process",
       "native_tests": [
-        "tests/agent/test_skill_frontmatter_cache.py",
-        "tests/agent/test_skill_utils.py",
-        "tests/agent/test_skill_commands.py",
-        "tests/tools/test_skills_tool.py",
-        "tests/tools/test_skills_tool_discovery_cache.py"
+        "tests/agent/test_skill_frontmatter_cache.py"
       ]
     },
     {
       "path": "patches/0019-cwd-marker-xtrace.patch",
-      "sha256": "11d31d60e404ce54305df9d924cac3ead32de6bc5a1471e5782a983df0de88b7",
+      "sha256": "b8f98a4e5ff4448688f12690f17744788de1bc986151b2ae019ba801e363f0b7",
       "description": "Keep shell xtrace out of internal CWD markers",
       "native_tests": [
-        "tests/tools/test_base_environment.py"
+        "tests/terminal_backends/test_base_environment.py"
       ]
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "2683bcc05a28d70bdb3a1807ecf7f326644b8578cd849bd4d68675455554a35f",
+      "sha256": "ff721b10e62a93007606e496eb9e7776d9491a351186ce854517cf981a82b7d4",
       "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire",
       "native_tests": [
         "tests/plugins/model_providers/test_minimax_m31_flash.py",
-        "tests/agent/test_minimax_effort_thinking.py",
-        "tests/plugins/model_providers/test_minimax_profile.py",
-        "tests/plugins/model_providers/test_custom_profile.py",
-        "tests/hermes_cli/test_models.py",
-        "tests/agent/test_model_metadata.py"
+        "tests/agent/test_minimax_effort_thinking.py"
       ]
     },
     {
       "path": "patches/0021-anthropic-explicit-5m-cache-ttl.patch",
-      "sha256": "c9e717a58ce2ff061d37ec9bc2293c9a4e75a2a1ad2870f9306eb7d7c9519f26",
+      "sha256": "a00751994d89de469e927c071d4123162b49bb9e0d315fe4ec2954170622341a",
       "description": "Write ttl 5m explicitly on native Anthropic cache markers so CLIProxyAPI does not promote subagent caches to 1h",
       "native_tests": [
         "tests/agent/test_prompt_caching.py",
-        "tests/agent/test_prompt_cache_ttl_auto.py",
         "tests/agent/test_prompt_cache_ttl_propagation.py",
         "tests/agent/test_anthropic_adapter.py",
         "tests/agent/test_prompt_cache_boundary.py"
@@ -210,33 +160,23 @@
     },
     {
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
-      "sha256": "c268af5f49e51ac2bc572631a5d0f9e850099f60cc0ec3138691cfb6415b59b6",
+      "sha256": "851a10e7ac123805289e2f87cc6433f2fccfda6962c71938f193e60e2e67c2ea",
       "description": "Name the continuation offset when a refused read_file re-read follows a truncated read",
       "native_tests": [
-        "tests/tools/test_file_read_continue_hint.py",
-        "tests/tools/test_file_read_guards.py",
-        "tests/tools/test_file_tools.py"
+        "tests/tools/test_file_read_continue_hint.py"
       ]
     },
     {
       "path": "patches/0023-whatsapp-bridge-cluster-bind.patch",
-      "sha256": "b3a78be2affe4cd47e8e42bb62e69d06828551208526682cef54569125d5c5a3",
+      "sha256": "000169effc2b1a8061e7c619f221e415b3e56106cd225c526dbc022eca591ed3",
       "description": "Let the WhatsApp bridge listen beyond loopback and accept named cluster hosts, opt-in by env",
       "native_tests": [
         "tests/gateway/test_whatsapp_bridge_host_env.py"
       ]
     },
     {
-      "path": "patches/0024-whatsapp-bridge-mirror-refresh.patch",
-      "sha256": "a8de967ea101a5735c1f0c1914120f6799cdbe0ac828b41f165c6d8f6eeb5c6b",
-      "description": "Refresh the WhatsApp bridge mirror in HERMES_HOME from the install tree (backport of upstream 9edf4b18)",
-      "native_tests": [
-        "tests/gateway/test_whatsapp_bridge_dir_resolution.py"
-      ]
-    },
-    {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
-      "sha256": "79aa277a327cbb4078aa527f02487893f4dd9f1d806c6ee2922509f6cf0401af",
+      "sha256": "4c0a4e290e205195e6c48b0132aad63b907a996f8d81e14215d0c8f2717aa88a",
       "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note)",
       "native_tests": [
         "tests/gateway/test_unviewed_completion_notes.py",
@@ -245,7 +185,7 @@
     },
     {
       "path": "patches/0026-tool-search-keep-list.patch",
-      "sha256": "1a20b49a158a731378bd13044c326e044fc7538144d44d3989ff65e6ac4d4776",
+      "sha256": "3979ac5c62ca62598aa4f6f944f147b123a5968a613c974284264933cfcf87f2",
       "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array (requires 0004: shared files live in the first group)",
       "native_tests": [
         "tests/tools/test_tool_search.py"
@@ -253,19 +193,18 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "520de6817a6a6576d7d2e77433933ada8b9a39b74a9e4523cffe5f2c558d917c",
+      "sha256": "1f3765cef8881c2ff0a302553e3136179291268107e21eba288fc97f7a23ea2f",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
         "tests/tools/test_web_tools_truncate.py",
-        "tests/tools/test_tool_result_storage.py",
         "tests/gateway/test_cron_delivery_housekeeping.py",
         "tests/gateway/test_attachment_cleanup.py"
       ]
     },
     {
       "path": "patches/0028-remote-cwd-warning.patch",
-      "sha256": "1bdf6d5f6e39e9b31187a1a90d9d5d2faeffa9b33e4a4702ba1881fe11a59531",
+      "sha256": "7af0f823a63f56a446e359f5cc638d373ad356cac38e103b7c1b8e7f00352714",
       "description": "Do not warn that a remote terminal backend's cwd is missing on the Hermes host",
       "native_tests": [
         "tests/agent/test_runtime_cwd.py"
@@ -273,7 +212,7 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "7e732084c2df8e5ce9f3982f686d2dab975d82013395ce2f444e6634627c1a9b",
+      "sha256": "f8a49e48b4f09038015635edcd208c598d5e197e4cf522cbe400f001b8466af6",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
       "native_tests": [
         "tests/tools/test_checkpoint_inheritance.py",
@@ -283,18 +222,13 @@
     }
   ],
   "native_tests": [
-    "tests/tools/test_ssh_command_batches.py",
-    "tests/tools/test_ssh_bulk_upload.py",
-    "tests/tools/test_ssh_environment.py",
-    "tests/tools/test_file_sync.py",
-    "tests/tools/test_file_sync_upload_snapshot.py",
-    "tests/tools/test_file_sync_back.py",
-    "tests/tools/test_ssh_return_scope.py",
-    "tests/tools/test_ssh_profile_sync.py",
-    "tests/tools/test_ssh_incremental_sync.py",
+    "tests/terminal_backends/test_ssh_command_batches.py",
+    "tests/terminal_backends/test_file_sync.py",
+    "tests/terminal_backends/test_file_sync_back.py",
+    "tests/terminal_backends/test_ssh_return_scope.py",
+    "tests/terminal_backends/test_ssh_profile_sync.py",
+    "tests/terminal_backends/test_ssh_incremental_sync.py",
     "tests/agent/test_anthropic_auxiliary_usage.py",
-    "tests/agent/test_auxiliary_client_anthropic_custom.py",
-    "tests/agent/test_moa_slot_api_mode.py",
     "tests/tools/test_mcp_stdio_executor.py",
     "tests/tui_gateway/test_mcp_catalog_rpc_transport.py",
     "tests/hermes_cli/test_proxy_subscription_usage.py",
@@ -302,48 +236,24 @@
     "tests/tui_gateway/test_session_control.py",
     "tests/hermes_cli/test_loops.py",
     "tests/tui_gateway/test_approval_cold_agent.py",
-    "tests/tui_gateway/test_protocol.py",
-    "tests/hermes_state/test_lock_timing.py",
-    "tests/tui_gateway/test_inline_rpc_timing.py",
     "tests/tui_gateway/test_slow_poll_dispatch.py",
-    "tests/hermes_state/test_read_path_diagnostics.py",
-    "tests/hermes_state/test_session_db_read_conn_pool.py",
-    "tests/tui_gateway/test_command_description_fidelity.py",
     "tests/tools/test_skill_catalog_cache_scopes.py",
-    "tests/tools/test_skills_tool.py",
     "tests/hermes_state/test_display_order_after_user_content_rewrite.py",
-    "tests/hermes_state/test_get_messages_include_compacted.py",
-    "tests/hermes_state/test_display_split_heal.py",
-    "tests/hermes_state/test_display_projection_parity.py",
-    "tests/hermes_state/test_display_dedupe_pruned_tool_payload.py",
-    "tests/tui_gateway/test_submit_row_session_target.py",
     "tests/agent/test_skill_frontmatter_cache.py",
-    "tests/agent/test_skill_utils.py",
-    "tests/agent/test_skill_commands.py",
-    "tests/tools/test_skills_tool_discovery_cache.py",
-    "tests/tools/test_base_environment.py",
+    "tests/terminal_backends/test_base_environment.py",
     "tests/plugins/model_providers/test_minimax_m31_flash.py",
     "tests/agent/test_minimax_effort_thinking.py",
-    "tests/plugins/model_providers/test_minimax_profile.py",
-    "tests/plugins/model_providers/test_custom_profile.py",
-    "tests/hermes_cli/test_models.py",
-    "tests/agent/test_model_metadata.py",
     "tests/agent/test_prompt_caching.py",
-    "tests/agent/test_prompt_cache_ttl_auto.py",
     "tests/agent/test_prompt_cache_ttl_propagation.py",
     "tests/agent/test_anthropic_adapter.py",
     "tests/agent/test_prompt_cache_boundary.py",
     "tests/tools/test_file_read_continue_hint.py",
-    "tests/tools/test_file_read_guards.py",
-    "tests/tools/test_file_tools.py",
     "tests/gateway/test_whatsapp_bridge_host_env.py",
-    "tests/gateway/test_whatsapp_bridge_dir_resolution.py",
     "tests/gateway/test_unviewed_completion_notes.py",
     "tests/tools/test_process_registry.py",
     "tests/tools/test_tool_search.py",
     "tests/tools/test_web_result_cache.py",
     "tests/tools/test_web_tools_truncate.py",
-    "tests/tools/test_tool_result_storage.py",
     "tests/gateway/test_cron_delivery_housekeeping.py",
     "tests/gateway/test_attachment_cleanup.py",
     "tests/agent/test_runtime_cwd.py",
