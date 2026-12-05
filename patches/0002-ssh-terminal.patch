@@ -1,3 +1,115 @@
+diff --git a/terminal_backends/credential_files.py b/terminal_backends/credential_files.py
+index d4c284b9..3c1d347c 100644
+--- a/terminal_backends/credential_files.py
++++ b/terminal_backends/credential_files.py
+@@ -18,6 +18,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
+ 
+ from hermes_cli.config import cfg_get
+ from hermes_constants import get_hermes_dir, get_hermes_home
++from utils import RACY_MTIME_WINDOW_NS
+ 
+ from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
+ from agent.skill_utils import EXCLUDED_SKILL_DIRS
+@@ -41,6 +42,9 @@ _registered_files_var: ContextVar[dict[str, str]] = ContextVar("_registered_file
+ _config_files: dict[str, list[dict[str, str]]] = {}
+ # Reused across calls so sanitized skill copies don't accumulate.
+ _safe_skills_tempdir: Path | None = None
++# (host dir, container root) -> (directory signature, entries): a sync cycle reuses a listing while
++# no directory it walked changed, instead of re-walking every skill and cache file.
++_tree_listings: dict[tuple[str, str], tuple[tuple[tuple[str, int], ...], list[dict[str, str]]]] = {}
+ 
+ 
+ def _get_registered() -> dict[str, str]:
+@@ -276,11 +280,45 @@ def _safe_skills_path(skills_dir: Path) -> str:
+     return str(safe_dir)
+ 
+ 
++def _cached_tree(host_dir: Path, container_root: str, walk: Callable) -> list[dict[str, str]]:
++    """Entries of ``walk(host_dir, container_root) -> (dirs listed, (host, container) pairs)``,
++    reused while every listed directory keeps its mtime: adding, removing or renaming an entry changes
++    its directory's mtime, and content edits leave the listing as is (the sync compares file stats). A
++    directory changed less than the racy window before the walk began is not trusted, so a change made
++    during the walk can never be frozen into the cache."""
++    key = (str(host_dir), container_root)
++    cached = _tree_listings.get(key)
++    if cached is not None:
++        try:
++            if all(os.stat(d).st_mtime_ns == mtime for d, mtime in cached[0]):
++                return [_mount(h, c) for h, c in cached[1]]
++        except OSError:
++            pass
++    started = time.time_ns()
++    dirs, pairs = walk(host_dir, container_root)
++    try:
++        signature = tuple((d, os.stat(d).st_mtime_ns) for d in dirs)
++    except OSError:
++        signature = None
++    if signature is not None and all(started - mtime > RACY_MTIME_WINDOW_NS for _, mtime in signature):
++        _tree_listings[key] = (signature, tuple(pairs))
++    else:
++        _tree_listings.pop(key, None)
++    return [_mount(h, c) for h, c in pairs]
++
++
++def _skill_listing(host_dir: Path, container_root: str) -> tuple[list[str], list[tuple[str, str]]]:
++    dirs, pairs = [], []
++    for base, files in _walk_skill_tree(host_dir):
++        dirs.append(str(base))
++        pairs += [(str(f), f"{container_root}/{f.relative_to(host_dir).as_posix()}") for f in files]
++    return dirs, pairs
++
++
+ def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
+     """Per-file entries for all skills files (for backends that upload individually)."""
+-    return [_mount(item, f"{container_root}/{item.relative_to(host_dir).as_posix()}")
+-            for host_dir, container_root in _skill_dir_roots(container_base)
+-            for _base, files in _walk_skill_tree(host_dir) for item in files]
++    return [entry for host_dir, container_root in _skill_dir_roots(container_base)
++            for entry in _cached_tree(host_dir, container_root, _skill_listing)]
+ 
+ 
+ # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---
+@@ -429,20 +467,38 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+     return mapped if mapped is not None else host_path
+ 
+ 
++def _cache_listing(host_dir: Path, container_root: str) -> tuple[list[str], list[tuple[str, str]]]:
++    dirs, pairs = [str(host_dir)], []
++    for item in host_dir.rglob("*"):
++        try:
++            st = item.lstat()
++        except OSError:
++            continue
++        if stat.S_ISDIR(st.st_mode):
++            dirs.append(str(item))
++        elif stat.S_ISREG(st.st_mode):
++            pairs.append((str(item), f"{container_root}/{item.relative_to(host_dir)}"))
++    return dirs, pairs
++
++
+ def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
+     """Per-file cache entries (Modal upload/resync); skips symlinks. ``cache/generated`` is
+     never swept, so only its files from the last ``MEDIA_CACHE_MAX_AGE_HOURS`` are synced —
+-    otherwise every remote sync would re-walk and upload the whole generation history."""
++    otherwise every remote sync would re-walk and upload the whole generation history.
++    That age cut moves with the clock, not with directory mtimes, so it is never cached."""
+     generated_cutoff = time.time() - MEDIA_CACHE_MAX_AGE_HOURS * 3600
+     gen_root = f"{container_base.rstrip('/')}/{_GENERATED_CACHE}"
+     entries: list[dict[str, str]] = []
+     for host_dir, root in _cache_dir_roots(container_base, create_missing=False):
++        if root != gen_root:
++            entries += _cached_tree(host_dir, root, _cache_listing)
++            continue
+         for item in host_dir.rglob("*"):
+             try:
+                 st = item.lstat()
+             except OSError:
+                 continue
+-            if stat.S_ISREG(st.st_mode) and (root != gen_root or st.st_mtime >= generated_cutoff):
++            if stat.S_ISREG(st.st_mode) and st.st_mtime >= generated_cutoff:
+                 entries.append(_mount(item, f"{root}/{item.relative_to(host_dir)}"))
+     return entries
+ 
 diff --git a/terminal_backends/file_sync.py b/terminal_backends/file_sync.py
 index 3daaf212..0fd052d6 100644
 --- a/terminal_backends/file_sync.py
@@ -777,6 +889,217 @@ index ffabdd0d..f9abf090 100644
          for socket in self._control_sockets():
              if not socket.exists():
                  continue
+diff --git a/tests/terminal_backends/test_credential_files_listing_cache.py b/tests/terminal_backends/test_credential_files_listing_cache.py
+new file mode 100644
+index 00000000..b0df8ba7
+--- /dev/null
++++ b/tests/terminal_backends/test_credential_files_listing_cache.py
+@@ -0,0 +1,205 @@
++"""Tests for the directory-mtime listing cache behind iter_skills_files / iter_cache_files."""
++
++import itertools
++import os
++import time
++
++import pytest
++
++import terminal_backends.credential_files as cred
++from terminal_backends.credential_files import iter_cache_files, iter_skills_files
++from utils import RACY_MTIME_WINDOW_NS
++
++_age_step = itertools.count(1)
++
++
++@pytest.fixture(autouse=True)
++def _clean_listings():
++    cred._tree_listings.clear()
++    yield
++    cred._tree_listings.clear()
++
++
++@pytest.fixture
++def home(tmp_path, monkeypatch):
++    hermes_home = tmp_path / ".hermes"
++    hermes_home.mkdir()
++    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
++    return hermes_home
++
++
++@pytest.fixture
++def skill_walks(monkeypatch):
++    """Counter of full skill-tree walks (a cache hit must not add to it)."""
++    calls = []
++    real = cred._walk_skill_tree
++    monkeypatch.setattr(cred, "_walk_skill_tree", lambda root: calls.append(root) or real(root))
++    return calls
++
++
++@pytest.fixture
++def cache_walks(monkeypatch):
++    calls = []
++    real = cred._cache_listing
++    monkeypatch.setattr(cred, "_cache_listing", lambda d, r: calls.append(d) or real(d, r))
++    return calls
++
++
++def _age_dirs(root):
++    """Give every directory under *root* a distinct mtime well outside the racy window."""
++    base = time.time_ns() - 60 * RACY_MTIME_WINDOW_NS
++    for dirpath, _dirs, _files in os.walk(root):
++        ns = base - next(_age_step) * 1_000_000
++        os.utime(dirpath, ns=(ns, ns))
++
++
++def _put(path, text="x"):
++    path.parent.mkdir(parents=True, exist_ok=True)
++    path.write_text(text)
++
++
++def _container_paths(entries):
++    return sorted(e["container_path"] for e in entries)
++
++
++@pytest.fixture
++def skills(home):
++    root = home / "skills"
++    _put(root / "alpha" / "SKILL.md")
++    _put(root / "alpha" / "references" / "ref.md")
++    _put(root / "beta" / "SKILL.md")
++    _age_dirs(root)
++    return root
++
++
++class TestSkillsListingCache:
++    def test_second_call_reuses_listing_without_walking(self, skills, skill_walks):
++        first = iter_skills_files()
++        assert len(skill_walks) == 1
++        second = iter_skills_files()
++
++        assert second == first
++        assert len(skill_walks) == 1
++        assert "/root/.hermes/skills/alpha/references/ref.md" in _container_paths(second)
++
++    def test_new_file_in_skill_subfolder_appears(self, skills):
++        before = _container_paths(iter_skills_files())
++        _put(skills / "alpha" / "references" / "new.md")
++        _age_dirs(skills)
++
++        after = _container_paths(iter_skills_files())
++        assert after == sorted(before + ["/root/.hermes/skills/alpha/references/new.md"])
++
++    def test_removed_file_disappears(self, skills):
++        iter_skills_files()
++        (skills / "alpha" / "references" / "ref.md").unlink()
++        _age_dirs(skills)
++
++        assert "/root/.hermes/skills/alpha/references/ref.md" not in _container_paths(iter_skills_files())
++
++    def test_renamed_file_appears_under_new_name(self, skills):
++        iter_skills_files()
++        old = skills / "alpha" / "references" / "ref.md"
++        old.rename(old.with_name("renamed.md"))
++        _age_dirs(skills)
++
++        paths = _container_paths(iter_skills_files())
++        assert "/root/.hermes/skills/alpha/references/renamed.md" in paths
++        assert "/root/.hermes/skills/alpha/references/ref.md" not in paths
++
++    def test_content_edit_keeps_listing_and_does_not_rewalk(self, skills, skill_walks):
++        first = iter_skills_files()
++        (skills / "alpha" / "SKILL.md").write_text("edited, now much longer than before")
++
++        assert iter_skills_files() == first
++        assert len(skill_walks) == 1
++
++    def test_recent_dir_mtime_is_not_cached(self, home, skill_walks):
++        _put(home / "skills" / "fresh" / "SKILL.md")  # dirs just created: inside the racy window
++
++        iter_skills_files()
++        iter_skills_files()
++        assert len(skill_walks) == 2
++        assert cred._tree_listings == {}
++
++        _age_dirs(home / "skills")
++        iter_skills_files()
++        iter_skills_files()
++        assert len(skill_walks) == 3
++        assert len(cred._tree_listings) == 1
++
++    def test_new_dir_in_subfolder_then_file_inside_it_appears(self, skills):
++        iter_skills_files()
++        new_dir = skills / "alpha" / "references" / "deep"
++        new_dir.mkdir()
++        _age_dirs(skills)
++        iter_skills_files()  # lists the (empty) new dir, so its own mtime is now tracked
++
++        _put(new_dir / "inner.md")
++        _age_dirs(skills)
++
++        assert "/root/.hermes/skills/alpha/references/deep/inner.md" in _container_paths(iter_skills_files())
++
++    def test_result_matches_listing_made_with_empty_cache(self, skills):
++        _put(skills / "node_modules" / "pkg" / "index.js")  # excluded dir stays out either way
++        _age_dirs(skills)
++        iter_skills_files()
++        cached = iter_skills_files()
++
++        cred._tree_listings.clear()
++        fresh = iter_skills_files()
++
++        assert sorted(cached, key=lambda e: e["container_path"]) == sorted(fresh, key=lambda e: e["container_path"])
++        assert not any("node_modules" in e["container_path"] for e in cached)
++
++
++class TestCacheListingCache:
++    @pytest.fixture
++    def web(self, home):
++        web = home / "cache" / "web"
++        _put(web / "page.html")
++        _put(web / "sub" / "a.bin")
++        _age_dirs(home / "cache")
++        return web
++
++    def test_second_call_reuses_listing_without_walking(self, web, cache_walks):
++        first = iter_cache_files()
++        walks = len(cache_walks)
++        assert walks == 1
++
++        assert iter_cache_files() == first
++        assert len(cache_walks) == walks
++
++    def test_new_file_in_cache_dir_appears(self, web):
++        before = _container_paths(iter_cache_files())
++        _put(web / "sub" / "b.bin")
++        _age_dirs(web)
++
++        assert _container_paths(iter_cache_files()) == sorted(before + ["/root/.hermes/cache/web/sub/b.bin"])
++
++    def test_result_matches_listing_made_with_empty_cache(self, web):
++        iter_cache_files()
++        cached = iter_cache_files()
++        cred._tree_listings.clear()
++
++        assert _container_paths(cached) == _container_paths(iter_cache_files())
++        assert len(cached) == 2
++
++    def test_generated_file_ages_out_without_any_dir_change(self, home, monkeypatch):
++        monkeypatch.setattr(cred, "MEDIA_CACHE_MAX_AGE_HOURS", 1)
++        gen = home / "cache" / cred.GENERATED_SUBDIR
++        item = gen / "img.png"
++        _put(item)
++        _age_dirs(home / "cache")
++        now = time.time()
++        os.utime(item, (now - 1800, now - 1800))  # inside the 1 h window; a file utime leaves the dir mtime alone
++        expected = f"/root/.hermes/{cred._GENERATED_CACHE}/img.png"
++        dir_mtime = gen.stat().st_mtime_ns
++
++        assert _container_paths(iter_cache_files()) == [expected]
++        assert _container_paths(iter_cache_files()) == [expected]
++
++        os.utime(item, (now - 7200, now - 7200))
++        assert gen.stat().st_mtime_ns == dir_mtime
++        assert iter_cache_files() == []
++        assert not any(host.endswith(cred._GENERATED_CACHE) for host, _ in cred._tree_listings)
 diff --git a/tests/terminal_backends/test_file_sync.py b/tests/terminal_backends/test_file_sync.py
 index 2bae997e..7f80e883 100644
 --- a/tests/terminal_backends/test_file_sync.py
