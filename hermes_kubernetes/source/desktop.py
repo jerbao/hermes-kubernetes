@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,8 @@ from hermes_kubernetes.source.editable import ensure
 from hermes_kubernetes.source.prepare import project_revision
 from hermes_kubernetes.source.upstream import specification
 
+# Windows pnpm is pnpm.cmd, which CreateProcess cannot resolve from a bare name.
+PNPM = shutil.which("pnpm") or "pnpm"
 TESTS = [
     "src/components/provider-status-chip.test.tsx",
     "src/lib/provider-limit.test.ts",
@@ -54,6 +57,17 @@ def build(root, source):
     )
 
 
+def sign_app(source, app):
+    """Seal a locally built bundle with an ad-hoc signature and upstream's Electron entitlements."""
+    entitlements = source / "apps/desktop/electron/entitlements.mac.plist"
+    subprocess.run(
+        ["codesign", "--force", "--deep", "--sign", "-", "--options", "runtime"]
+        + ["--entitlements", str(entitlements), str(app)],
+        check=True,
+    )
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)
+
+
 def install_app(source, destination):
     """Replace a macOS application transactionally, retaining all user data."""
     if sys.platform != "darwin" or destination.suffix != ".app":
@@ -65,24 +79,7 @@ def install_app(source, destination):
         staged = Path(folder) / destination.name
         previous = Path(folder) / "previous.app"
         subprocess.run(["ditto", str(candidates[0]), str(staged)], check=True)
-        # Source builds have no Apple Developer identity. Seal the locally built
-        # bundle with an ad-hoc signature and upstream's Electron entitlements.
-        subprocess.run(
-            [
-                "codesign",
-                "--force",
-                "--deep",
-                "--sign",
-                "-",
-                "--options",
-                "runtime",
-                "--entitlements",
-                str(source / "apps/desktop/electron/entitlements.mac.plist"),
-                str(staged),
-            ],
-            check=True,
-        )
-        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(staged)], check=True)
+        sign_app(source, staged)
         subprocess.run(["osascript", "-e", 'tell application "Hermes" to quit'], check=True)
         if destination.exists():
             destination.rename(previous)
@@ -103,10 +100,11 @@ def main():
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--pack", action="store_true", help="Create a native unpacked application")
+    parser.add_argument("--sign-app", type=Path, help="Ad-hoc sign a macOS .app in place")
     parser.add_argument("--install-app", type=Path, help="Install a packed .app and reopen it")
     args = parser.parse_args()
-    if not any((args.install, args.test, args.build, args.pack, args.install_app)):
-        parser.error("Select --install, --test, --build, --pack or --install-app")
+    if not any((args.install, args.test, args.build, args.pack, args.install_app, args.sign_app)):
+        parser.error("Select --install, --test, --build, --pack, --sign-app or --install-app")
     source = args.source.resolve()
     ensure(root, source, allow_local_edits=True)
     app = source / "apps/desktop"
@@ -114,7 +112,7 @@ def main():
         # Hermes >= 0.23.1 installs its workspaces with pnpm only (npm is refused by engines).
         subprocess.run(
             [
-                "pnpm",
+                PNPM,
                 "install",
                 "--frozen-lockfile",
                 "--ignore-scripts",
@@ -125,15 +123,22 @@ def main():
             check=True,
         )
     if args.test:
-        subprocess.run(["pnpm", "run", "test:ui", *TESTS], cwd=app, check=True)
+        subprocess.run([PNPM, "run", "test:ui", *TESTS], cwd=app, check=True)
     if args.build or args.pack:
         build(root, source)
     if args.pack:
+        # The builder refuses to download Electron itself; prepare the locked runtime first.
         subprocess.run(
-            ["pnpm", "run", "builder", "--dir", "--publish", "never"],
+            ["node", str(source / "scripts/build/electron-runtime.mjs"), "--source", str(source)],
+            check=True,
+        )
+        subprocess.run(
+            [PNPM, "run", "builder", "--dir", "--publish", "never"],
             cwd=app,
             check=True,
         )
+    if args.sign_app:
+        sign_app(source, args.sign_app.resolve())
     if args.install_app:
         install_app(source, args.install_app.resolve())
 
