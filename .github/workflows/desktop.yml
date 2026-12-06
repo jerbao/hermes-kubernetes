@@ -1,0 +1,70 @@
+name: desktop
+on:
+  push:
+    tags: ['v*']
+    paths:
+      - patches/**
+      - upstream.lock.json
+      - hermes_kubernetes/source/**
+      - .github/workflows/desktop.yml
+  pull_request:
+    paths:
+      - patches/**
+      - upstream.lock.json
+      - hermes_kubernetes/source/**
+      - .github/workflows/desktop.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, target: macos-arm64}
+          - {os: ubuntu-latest, target: linux-x64}
+          - {os: windows-latest, target: windows-x64}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      # Matches packages.pnpm in the upstream pm/lock.json; its root preinstall refuses any other pnpm.
+      - run: npm install -g pnpm@12.15.0
+      - run: python -m hermes_kubernetes.source.desktop --install --pack
+      - name: Package
+        id: package
+        run: |
+          name="hermes-desktop-${{ matrix.target }}-${GITHUB_SHA::7}"
+          release=hermes-agent/apps/desktop/release
+          case "${{ runner.os }}" in
+            macOS)
+              python -m hermes_kubernetes.source.desktop --sign-app "$(echo $release/mac*/Hermes.app)"
+              ditto -c -k --keepParent $release/mac*/Hermes.app "$name.zip"
+              file="$name.zip" ;;
+            Linux)
+              tar -czf "$name.tar.gz" -C $release linux-unpacked
+              file="$name.tar.gz" ;;
+            Windows)
+              (cd $release && 7z a -tzip "$GITHUB_WORKSPACE/$name.zip" win-unpacked)
+              file="$name.zip" ;;
+          esac
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.file }}
+          if-no-files-found: error

@@ -77,6 +77,14 @@ python -m hermes_kubernetes.source.desktop --install --test --pack
 python -m hermes_kubernetes.source.desktop --install-app /Applications/Hermes.app
 ```
 
+Unsigned builds for macOS (arm64), Linux (x64) and Windows (x64) come from the
+`desktop` workflow (`.github/workflows/desktop.yml`): run it manually or push a
+`v*` tag, then download the artifact from the run page or with
+`gh run download <run-id> --repo jerbao/hermes-kubernetes`. Nothing is signed
+or published. A zip downloaded in a browser needs
+`xattr -dr com.apple.quarantine Hermes.app` on macOS (`gh run download` sets no
+quarantine flag); Windows SmartScreen will warn about the unsigned executable.
+
 Other platforms can run the native `pnpm run builder` targets in the prepared
 `hermes-agent/apps/desktop` checkout (pnpm at the version `pm/lock.json` pins). Updating Desktop directly from upstream may
 replace distribution UI patches; rebuild the client after adopting changes to

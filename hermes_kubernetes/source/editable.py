@@ -1,13 +1,19 @@
 """Keep editable code aligned with the lock without destroying work or a live runtime."""
 
 import datetime
-import fcntl
 import json
 import os
 import shlex
 import subprocess
 import tempfile
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    import msvcrt
+
+    fcntl = None
 
 from hermes_kubernetes.source.tree import fingerprint, is_source_path, source_files
 from hermes_kubernetes.source.upstream import (
@@ -21,6 +27,14 @@ from hermes_kubernetes.source.upstream import (
     record_checkout,
     specification,
 )
+
+
+def lock(handle):
+    if fcntl:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    else:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
 
 
 class SourceUpdateError(ValueError):
@@ -199,7 +213,7 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
     private.mkdir(exist_ok=True, mode=0o700)
     with (private / "source-update.lock").open("a") as guard:
         os.chmod(guard.name, 0o600)
-        fcntl.flock(guard, fcntl.LOCK_EX)
+        lock(guard)
         before = status(root, source)
         if source.exists() and has_locked_base(root, source) and before.get("expected_release"):
             try:
