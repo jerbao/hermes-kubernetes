@@ -104,7 +104,7 @@ def main():
     parser.add_argument("--install-app", type=Path, help="Install a packed .app and reopen it")
     args = parser.parse_args()
     if not any((args.install, args.test, args.build, args.pack, args.install_app, args.sign_app)):
-        parser.error("Select --install, --test, --build, --pack or --install-app")
+        parser.error("Select --install, --test, --build, --pack, --sign-app or --install-app")
     source = args.source.resolve()
     ensure(root, source, allow_local_edits=True)
     app = source / "apps/desktop"

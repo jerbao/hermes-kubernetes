@@ -80,7 +80,7 @@ python -m hermes_kubernetes.source.desktop --install-app /Applications/Hermes.ap
 Unsigned builds for macOS (arm64), Linux (x64) and Windows (x64) come from the
 `desktop` workflow (`.github/workflows/desktop.yml`): run it manually or push a
 `v*` tag, then download the artifact from the run page or with
-`gh run download <run-id> --repo jerbao/hermes-kubernetes`. Nothing is signed
+`gh run download <run-id> --repo <owner>/hermes-kubernetes`. Nothing is signed
 or published. A zip downloaded in a browser needs
 `xattr -dr com.apple.quarantine Hermes.app` on macOS (`gh run download` sets no
 quarantine flag); Windows SmartScreen will warn about the unsigned executable.
