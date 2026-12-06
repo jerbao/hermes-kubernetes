@@ -1,6 +1,7 @@
 name: desktop
 on:
   push:
+    branches: ['**']
     tags: ['v*']
     paths:
       - patches/**
