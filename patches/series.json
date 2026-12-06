@@ -374,9 +374,11 @@
       ]
     },
     {
-      "path": "patches/0031-desktop-pin-sync-three-way.patch",
-      "description": "Merge desktop pins three-way against the last server-confirmed set so an unpin made by another client is not re-asserted on cold start",
+      "path": "patches/0031-desktop-pin-sync-unverified-cache.patch",
+      "description": "Backport NousResearch/hermes-agent#161348: cached pins are unverified until a server row answers, so a cold start no longer re-pins chats unpinned on another client (#152798)",
       "files": [
+        "apps/desktop/src/store/gateway-switch.ts",
+        "apps/desktop/src/store/session-pin-boot.test.ts",
         "apps/desktop/src/store/session-pin-sync.ts",
         "apps/desktop/src/store/session-pin-sync.test.ts"
       ],
