@@ -372,6 +372,15 @@
       "native_tests": [
         "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py"
       ]
+    },
+    {
+      "path": "patches/0031-desktop-pin-sync-three-way.patch",
+      "description": "Merge desktop pins three-way against the last server-confirmed set so an unpin made by another client is not re-asserted on cold start",
+      "files": [
+        "apps/desktop/src/store/session-pin-sync.ts",
+        "apps/desktop/src/store/session-pin-sync.test.ts"
+      ],
+      "native_tests": []
     }
   ]
 }
