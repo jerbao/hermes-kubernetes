@@ -434,6 +434,10 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
         return {"status": "waiting-for-runtime", "files": len(names)}
     if any(not allowed(n, value) for n in names):
         raise ValueError("Unclassified project change")
+    # Usage counters change on every skill load, so they ride along with real work
+    # instead of filling main with telemetry-only commits. Fetch and merge still run,
+    # so a dirty counter never delays what arrives from origin.
+    usage_only = bool(names) and all(name.endswith("/skills/.usage.json") for name in names)
     secrets = environment_secrets(root)
     hashes = {}
 
@@ -470,7 +474,7 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
         review = review_remote(root, head, remote)
         if review:
             return {"status": review, "files": len(names)}
-    if names:
+    if names and not usage_only:
         git(root, "add", "--", *sorted(names))
         git(root, "commit", "-m", "Sync Hermes code and customizations")
     if incoming:
@@ -492,6 +496,8 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
             "files": len(names),
             "revision": git(root, "rev-parse", "HEAD"),
         }
+    if usage_only:
+        return {"status": "usage-only", "files": len(names)}
     return {"status": "current", "files": 0}
 
 

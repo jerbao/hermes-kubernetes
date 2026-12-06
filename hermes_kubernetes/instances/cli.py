@@ -36,7 +36,7 @@ def synchronize(root, publish_changes=False):
             # a dirty checkout prevents adopting the very release capture needs.
             # publish() still checks paths, secrets, stability and merge conflicts.
             publication = publish(root)
-            if publication["status"] not in {"current", "published"}:
+            if publication["status"] not in {"current", "published", "usage-only"}:
                 print(json.dumps({**publication, "workspace": state, "phase": "publication"}))
                 return 0 if publication["status"] == "waiting-for-stable-files" else 2
         pinned = json.loads((root / "platform.lock.json").read_text())["revision"]
@@ -61,6 +61,7 @@ def synchronize(root, publish_changes=False):
         if publish_changes and result["git"]["status"] not in {
             "current",
             "published",
+            "usage-only",
             "waiting-for-stable-files",
         }:
             return 2
