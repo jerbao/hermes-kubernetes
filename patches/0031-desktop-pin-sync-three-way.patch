@@ -1,10 +1,12 @@
 diff --git a/apps/desktop/src/store/session-pin-sync.test.ts b/apps/desktop/src/store/session-pin-sync.test.ts
-index 1ec3b3f2..2ae0843d 100644
+index 1ec3b3f2..4d1a6164 100644
 --- a/apps/desktop/src/store/session-pin-sync.test.ts
 +++ b/apps/desktop/src/store/session-pin-sync.test.ts
-@@ -17,7 +17,13 @@ import { $pinnedSessionIds } from '@/store/layout'
+@@ -16,8 +16,15 @@ vi.mock('@/hermes', () => ({
+ import { $pinnedSessionIds } from '@/store/layout'
  import { $activeGatewayProfile } from '@/store/profile'
  import { $cronSessions, $messagingSessions, $sessions, applySessionTitle, touchSessionActivity } from '@/store/session'
++import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
  
 -import { $unconfirmedPinWrites, forgetPinSyncState, resetSessionPinMirror, watchSessionPins } from './session-pin-sync'
 +import {
@@ -17,7 +19,7 @@ index 1ec3b3f2..2ae0843d 100644
  
  const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
    ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
-@@ -36,6 +42,7 @@ beforeEach(() => {
+@@ -36,6 +43,7 @@ beforeEach(() => {
    $cronSessions.set([])
    $messagingSessions.set([])
    $pinnedSessionIds.set([])
@@ -25,7 +27,7 @@ index 1ec3b3f2..2ae0843d 100644
    // The mirror/pending/unconfirmed maps are module-global, so one test's
    // bookkeeping would otherwise suppress the next test's PATCH (or fence out
    // its page). Same reset the gateway switch uses.
-@@ -48,6 +55,7 @@ afterEach(() => {
+@@ -48,6 +56,7 @@ afterEach(() => {
    $cronSessions.set([])
    $messagingSessions.set([])
    $pinnedSessionIds.set([])
@@ -33,7 +35,7 @@ index 1ec3b3f2..2ae0843d 100644
  })
  
  describe('watchSessionPins', () => {
-@@ -566,3 +574,95 @@ describe('watchSessionPins remote pull', () => {
+@@ -566,3 +575,199 @@ describe('watchSessionPins remote pull', () => {
      $activeGatewayProfile.set('default')
    })
  })
@@ -105,6 +107,110 @@ index 1ec3b3f2..2ae0843d 100644
 +})
 +
 +describe('watchSessionPins pin removed by another client', () => {
++  // Pin 'id' as already synced: row pinned on the server, held locally, in the base, mirrored.
++  const syncedPin = async (id: string) => {
++    $confirmedPinIds.set([id])
++    $pinnedSessionIds.set([id])
++    $sessions.set([row(id, { pinned: true })])
++    await flush()
++    await flush()
++    patch.mockClear()
++  }
++
++  it('a failed unpin drops the base, so a later remote pin is adopted instead of fought', async () => {
++    await syncedPin('x')
++    patch.mockImplementationOnce(() => Promise.reject(new Error('boom')))
++
++    $pinnedSessionIds.set([])
++    await flush()
++    await flush()
++    await flush()
++
++    expect(patch).toHaveBeenCalledWith('x', false, undefined)
++    expect($confirmedPinIds.get()).not.toContain('x')
++    patch.mockClear()
++
++    vi.useFakeTimers()
++
++    try {
++      vi.advanceTimersByTime(11_000)
++      // Another client pinned it meanwhile.
++      $sessions.set([row('x', { pinned: true })])
++      await flush()
++      await flush()
++
++      expect($pinnedSessionIds.get()).toContain('x')
++      expect(patch).not.toHaveBeenCalledWith('x', false, undefined)
++    } finally {
++      vi.useRealTimers()
++    }
++  })
++
++  it('a pin whose session is being removed leaves the base without a PATCH', async () => {
++    await syncedPin('y')
++    tombstoneSessions(['y'])
++    $sessions.set([])
++
++    try {
++      $pinnedSessionIds.set([])
++      await flush()
++      await flush()
++
++      expect(patch).not.toHaveBeenCalledWith('y', false, undefined)
++      expect($confirmedPinIds.get()).not.toContain('y')
++    } finally {
++      untombstoneSessions(['y'])
++    }
++  })
++
++  it('pull path: a failed offline unpin drops the base, so the server pin is adopted next page', async () => {
++    $confirmedPinIds.set(['x'])
++    resetSessionPinMirror()
++    patch.mockClear()
++    patch.mockImplementationOnce(() => Promise.reject(new Error('boom')))
++
++    $sessions.set([row('x', { pinned: true })])
++    await flush()
++    await flush()
++    await flush()
++
++    expect(patch).toHaveBeenCalledWith('x', false, undefined)
++    expect($confirmedPinIds.get()).not.toContain('x')
++    patch.mockClear()
++
++    vi.useFakeTimers()
++
++    try {
++      vi.advanceTimersByTime(11_000)
++      $sessions.set([row('x', { pinned: true })])
++      await flush()
++      await flush()
++
++      expect($pinnedSessionIds.get()).toContain('x')
++      expect(patch).not.toHaveBeenCalledWith('x', false, undefined)
++    } finally {
++      vi.useRealTimers()
++    }
++  })
++
++  it('pull path: a pin whose session is being removed leaves the base without a PATCH', async () => {
++    $confirmedPinIds.set(['y'])
++    resetSessionPinMirror()
++    patch.mockClear()
++    tombstoneSessions(['y'])
++
++    try {
++      $sessions.set([row('y', { pinned: true })])
++      await flush()
++      await flush()
++
++      expect(patch).not.toHaveBeenCalledWith('y', false, undefined)
++      expect($confirmedPinIds.get()).not.toContain('y')
++    } finally {
++      untombstoneSessions(['y'])
++    }
++  })
++
 +  it('synced app drops a pin another client removed, without re-PATCHing true', async () => {
 +    vi.useFakeTimers()
 +
@@ -130,7 +236,7 @@ index 1ec3b3f2..2ae0843d 100644
 +  })
 +})
 diff --git a/apps/desktop/src/store/session-pin-sync.ts b/apps/desktop/src/store/session-pin-sync.ts
-index 615f3c06..39b8b9d8 100644
+index 615f3c06..d9b51c9d 100644
 --- a/apps/desktop/src/store/session-pin-sync.ts
 +++ b/apps/desktop/src/store/session-pin-sync.ts
 @@ -25,7 +25,8 @@ import { atom } from 'nanostores'
@@ -198,7 +304,7 @@ index 615f3c06..39b8b9d8 100644
        // Deliberately NOT cleared here: a list request issued before this PATCH
        // can still land after the ack carrying the pre-write value. The guard
        // is released by pullRemotePins when a page confirms the written value,
-@@ -305,16 +341,35 @@ function pullRemotePins(): void {
+@@ -305,16 +341,38 @@ function pullRemotePins(): void {
      }
  
      if (row.pinned && !heldLocally) {
@@ -207,9 +313,12 @@ index 615f3c06..39b8b9d8 100644
 +      if (!isOptimisticRow(row) && isConfirmed(pinId, row.id)) {
 +        const id = isConfirmed(pinId) ? pinId : row.id
 +
-+        // Removal owns the durable write (archive clears the pin itself).
-+        if (!isSessionRemovalPending(id)) {
-+          void writePin(id, false, row.profile).catch(() => {})
++        // Removal owns the durable write (archive clears the pin itself). A
++        // failed unpin drops the base so the server pin is adopted, not fought.
++        if (isSessionRemovalPending(id)) {
++          setConfirmed(id, false)
++        } else {
++          void writePin(id, false, row.profile).catch(() => setConfirmed(id, false))
 +        }
 +
 +        continue
@@ -234,7 +343,20 @@ index 615f3c06..39b8b9d8 100644
      }
    }
  }
-@@ -390,6 +445,16 @@ function reconcileInner(): void {
+@@ -367,8 +425,10 @@ function reconcileInner(): void {
+ 
+       // Removal owns the durable write; a separate unpin would race its
+       // revision snapshot. Archive clears the pin in the same PATCH.
+-      if (!isSessionRemovalPending(id)) {
+-        void writePin(id, false, profileFor(id)).catch(() => {})
++      if (isSessionRemovalPending(id)) {
++        setConfirmed(id, false)
++      } else {
++        void writePin(id, false, profileFor(id)).catch(() => setConfirmed(id, false))
+       }
+     }
+   }
+@@ -390,6 +450,16 @@ function reconcileInner(): void {
      }
  
      pending.delete(id)
@@ -251,7 +373,7 @@ index 615f3c06..39b8b9d8 100644
      mirrored.add(id)
      void writePin(id, true, row.profile).catch(() => {
        // Let a later reconcile retry the mirror.
-@@ -442,4 +507,5 @@ export function forgetPinSyncState(id: string): void {
+@@ -442,4 +512,5 @@ export function forgetPinSyncState(id: string): void {
    mirrored.delete(id)
    pending.delete(id)
    unconfirmed.delete(id)
