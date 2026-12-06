@@ -16,11 +16,13 @@ RUN /opt/hermes/.venv/bin/python -c "from pathlib import Path; from pm.features 
 # The startup install check requires every locked package; upstream ships pnpm only in its
 # build stages. PM refuses to install into a sealed payload, so the manifest steps aside.
 # PM writes facts.json root-only and the gateway reads it as 10000.
+# The root-run ensure leaves install state in HERMES_HOME that 10000 cannot lock; the PVC replaces it anyway.
 RUN mv /opt/hermes/manifest.json /tmp/manifest.json && \
     /opt/hermes/.venv/bin/python -c "from pm import ensure; ensure('pnpm', explicit=True)" && \
     mv /tmp/manifest.json /opt/hermes/manifest.json && \
     chmod 0644 /opt/hermes/tools/facts.json && \
-    /opt/hermes/.venv/bin/python -c "from pm.install import drift; d = drift(); assert not d, d"
+    /opt/hermes/.venv/bin/python -c "from pm.install import drift; d = drift(); assert not d, d" && \
+    rm -rf /opt/data/installs
 COPY source-provenance.json install-stamp.json /opt/hermes/
 COPY hermes_kubernetes/ /opt/hermes-personal/hermes_kubernetes/
 # Native launchers deliberately ignore PYTHONPATH (-I). Make the distribution
