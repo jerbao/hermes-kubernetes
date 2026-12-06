@@ -49,12 +49,6 @@ jobs:
       # Matches packages.pnpm in the upstream pm/lock.json; its root preinstall refuses any other pnpm.
       - run: npm install -g pnpm@12.15.0
       - run: python -m hermes_kubernetes.source.desktop --install --pack
-      - if: failure()
-        run: |
-          python -c "import json;from hermes_kubernetes.source.editable import status;print(json.dumps(status('.'),indent=1))"
-          git -C hermes-agent status --short | head -20
-          git -C hermes-agent config -l | grep -i "crlf\|filemode\|symlinks"
-          python -c "from hermes_kubernetes.source import editable as e;from pathlib import Path;r=Path('.').resolve();s=r/'hermes-agent';t=e.locked_tree(r,s);print(e.git(s,'diff','--no-ext-diff','--no-textconv','--name-status','-z',t).decode().replace(chr(0),' ')[:2000]);print(sorted({str(n) for n in e.source_files(s)}^{n for n in e.git(s,'ls-tree','-r','--name-only','-z',t).decode().split(chr(0)) if n and e.is_source_path(n)})[:20])"
       - name: Package
         id: package
         run: |

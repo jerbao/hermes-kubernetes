@@ -96,7 +96,7 @@ def matches_lock(root, source):
         for name in git(source, "ls-tree", "-r", "--name-only", "-z", tree).decode().split("\0")
         if name and is_source_path(name)
     }
-    return {str(name) for name in source_files(source)} == expected
+    return {name.as_posix() for name in source_files(source)} == expected
 
 
 def status(root, source=None):
