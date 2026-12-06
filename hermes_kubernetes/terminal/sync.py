@@ -151,7 +151,13 @@ if __name__ == "__main__":
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(json.dumps({"workspace": "failed", "error_type": type(error).__name__}))
         raise SystemExit(1)
-    healthy = {"current", "published", "waiting-for-stable-files", "development-branch"}
+    healthy = {
+        "current",
+        "published",
+        "usage-only",
+        "waiting-for-stable-files",
+        "development-branch",
+    }
     if (versioning is None and result not in {"current", "updated"}) or (
         versioning is not None
         and versioning.get("status") != "waiting-for-runtime"

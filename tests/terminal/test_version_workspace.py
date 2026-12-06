@@ -595,6 +595,123 @@ class VersioningTests(unittest.TestCase):
             )
             self.assertEqual(workspace.publish(root, quiet_seconds=0)["status"], "git-conflict")
 
+    def test_usage_counter_alone_does_not_commit_but_rides_with_real_files(self):
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t).resolve()
+            origin, root = base / "origin.git", base / "project"
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(root), *args], stderr=subprocess.PIPE, text=True
+                ).strip()
+
+            def write(name, text):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+
+            subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
+            subprocess.run(
+                ["git", "clone", "-q", str(origin), str(root)],
+                check=True,
+                stderr=subprocess.DEVNULL,
+            )
+            git("switch", "-c", "main")
+            git("config", "user.name", "fixture")
+            git("config", "user.email", "fixture@example.test")
+            write(
+                "project-files.json", json.dumps({"schema": 1, "runtime_files": [], "skills": []})
+            )
+            write(".gitignore", "/*\n!project-files.json\n!customizations/\n")
+            git("add", ".")
+            git("commit", "-qm", "initial")
+            git("push", "-u", "origin", "main")
+
+            def publish():
+                return workspace.publish(root, quiet_seconds=0)
+
+            for profile in ("default", "testador"):
+                usage = f"customizations/{profile}/skills/.usage.json"
+                head = git("rev-parse", "HEAD")
+                write(usage, '{"skill": 1}')
+                self.assertEqual(publish(), {"status": "usage-only", "files": 1})
+                self.assertEqual(git("rev-parse", "HEAD"), head)
+                self.assertEqual(git("rev-parse", "origin/main"), head)
+                (root / usage).unlink()
+
+            write("customizations/default/skills/.usage.json", '{"skill": 1}')
+            write("customizations/default/config.json", "{}")
+            self.assertEqual(publish()["status"], "published")
+            self.assertEqual(
+                set(git("show", "--name-only", "--format=", "HEAD").splitlines()),
+                {
+                    "customizations/default/config.json",
+                    "customizations/default/skills/.usage.json",
+                },
+            )
+            self.assertEqual(publish()["status"], "current")
+
+            write("customizations/default/config.json", '{"a": 1}')
+            self.assertEqual(publish()["status"], "published")
+            self.assertEqual(
+                git("show", "--name-only", "--format=", "HEAD"),
+                "customizations/default/config.json",
+            )
+
+    def test_usage_only_still_merges_remote_without_committing_counter(self):
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t).resolve()
+            origin, root, other = base / "origin.git", base / "project", base / "other"
+
+            def git(path, *args):
+                return subprocess.check_output(
+                    ["git", "-C", str(path), *args], stderr=subprocess.PIPE, text=True
+                ).strip()
+
+            subprocess.run(["git", "init", "--bare", "-q", str(origin)], check=True)
+            subprocess.run(
+                ["git", "clone", "-q", str(origin), str(root)],
+                check=True,
+                stderr=subprocess.DEVNULL,
+            )
+            git(root, "switch", "-c", "main")
+            git(root, "config", "user.name", "fixture")
+            git(root, "config", "user.email", "fixture@example.test")
+            (root / "project-files.json").write_text(
+                json.dumps({"schema": 1, "runtime_files": [], "skills": []})
+            )
+            (root / ".gitignore").write_text("/*\n!project-files.json\n!customizations/\n")
+            git(root, "add", ".")
+            git(root, "commit", "-qm", "initial")
+            git(root, "push", "-u", "origin", "main")
+            subprocess.run(
+                ["git", "clone", "-q", "--branch", "main", str(origin), str(other)],
+                check=True,
+            )
+            git(other, "config", "user.name", "fixture")
+            git(other, "config", "user.email", "fixture@example.test")
+            (other / "customizations/default").mkdir(parents=True)
+            (other / "customizations/default/config.json").write_text("{}")
+            git(other, "add", ".")
+            git(other, "commit", "-qm", "remote config")
+            git(other, "push", "origin", "main")
+            remote_head = git(other, "rev-parse", "HEAD")
+            usage = root / "customizations/default/skills/.usage.json"
+            usage.parent.mkdir(parents=True)
+            usage.write_text('{"skill": 1}')
+
+            self.assertEqual(
+                workspace.publish(root, quiet_seconds=0), {"status": "usage-only", "files": 1}
+            )
+            self.assertEqual(git(root, "rev-parse", "HEAD"), remote_head)
+            self.assertEqual(git(root, "log", "-1", "--format=%s"), "remote config")
+            self.assertTrue((root / "customizations/default/config.json").is_file())
+            self.assertEqual(
+                git(root, "status", "--porcelain", "-uall"),
+                "?? " + usage.relative_to(root).as_posix(),
+            )
+            self.assertEqual(usage.read_text(), '{"skill": 1}')
+
     def test_private_key_body_stays_private_and_native_alias_restores(self):
         with tempfile.TemporaryDirectory() as t:
             home = self.home(Path(t).resolve() / "native")

@@ -109,6 +109,30 @@ class SynchronizationTests(unittest.TestCase):
         self.assertEqual(code, 2, "A blocked runtime must be observable as an incomplete sync")
         reconcile.assert_called_once()
 
+    def test_usage_counter_alone_does_not_abort_before_reconcile(self):
+        git(self.root, "checkout", "--", self.skill)
+        usage = self.root / "customizations/default/skills/.usage.json"
+        usage.write_text('{"skill": 1}')
+        origin_head = git(self.origin, "rev-parse", "main")
+        output = StringIO()
+        original = versioning.publish
+        with (
+            patch.object(
+                versioning, "publish", side_effect=lambda root: original(root, quiet_seconds=0)
+            ),
+            patch.object(
+                versioning, "reconcile", return_value={"status": "synchronized", "profiles": {}}
+            ) as reconcile,
+            redirect_stdout(output),
+        ):
+            code = cli.synchronize(self.root, True)
+        result = json.loads(output.getvalue().splitlines()[-1])
+        self.assertEqual(code, 0)
+        reconcile.assert_called_once()
+        self.assertEqual(result["git"], {"status": "usage-only", "files": 1})
+        self.assertEqual(git(self.origin, "rev-parse", "main"), origin_head)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), origin_head)
+
     def test_real_merge_conflict_preserves_both_versions_without_touching_runtime(self):
         self.incoming(conflict=True)
         code, result, reconcile = self.synchronize()
