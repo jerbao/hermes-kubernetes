@@ -127,6 +127,11 @@ def main():
     if args.build or args.pack:
         build(root, source)
     if args.pack:
+        # The builder refuses to download Electron itself; prepare the locked runtime first.
+        subprocess.run(
+            ["node", str(source / "scripts/build/electron-runtime.mjs"), "--source", str(source)],
+            check=True,
+        )
         subprocess.run(
             [PNPM, "run", "builder", "--dir", "--publish", "never"],
             cwd=app,

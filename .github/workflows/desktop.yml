@@ -35,7 +35,11 @@ jobs:
       run:
         shell: bash
     steps:
+      # CRLF checkouts change patch bytes, so the locked patch checksums fail on Windows.
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libx11-dev libxi-dev libxkbcommon-dev
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
