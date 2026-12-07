@@ -184,3 +184,16 @@ Read [structure and operations](references/structure.md) for state paths,
 compare-and-swap editing, MCP updates and backup boundaries. Use reusable scripts
 for changed behavior and pending failures. Do not repeat model/API calls for
 unchanged capabilities or run a complete backup for ordinary plugin management.
+
+## Testar plugin, config ou skill antes do merge
+
+Suba uma instância descartável no terminal, rode um cenário e remova-a. Não
+troque o plugin de produção para SHADOW nem copie código para o pod.
+
+```bash
+python3 hermes.py sandbox up --profile default --plugin NOME=PASTA_DO_PLUGIN
+python3 hermes.py sandbox run CENARIO.yaml
+python3 hermes.py sandbox down
+```
+
+Detalhes e formato do cenário: [sandbox](../../docs/operations/sandbox.md).
