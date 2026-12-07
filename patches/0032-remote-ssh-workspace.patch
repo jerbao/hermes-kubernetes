@@ -820,7 +820,7 @@ index 00000000..e4a153d3
 +    assert host_env.executed == []
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 00000000..4d781a19
+index 00000000..96749461
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
 @@ -0,0 +1,115 @@
@@ -873,7 +873,7 @@ index 00000000..4d781a19
 +        moved = await _move(owner, authority, sid, '/hostfs/proj')
 +        assert moved['result']['cwd'] == '/hostfs/proj', moved
 +        assert policy_for_source(authority.runner, authority.sessions[sid].source).cwd == '/hostfs/proj'
-+        assert 'feat' in str(moved) and str(root / 'proj') in str(moved), moved  # read by git on the host
++        assert (moved['result']['branch'], moved['result']['git_repo_root']) == ('feat', str(root / 'proj')), moved  # read by git on the host
 +    finally:
 +        await owner.close()
 +        store.close_all_db_handles()
