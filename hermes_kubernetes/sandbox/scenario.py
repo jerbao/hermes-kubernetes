@@ -16,7 +16,8 @@ for line in sys.stdin:
 
 
 def parse(text):
-    steps = (yaml.safe_load(text) or {}).get("passos")
+    document = yaml.safe_load(text) or {}
+    steps = document.get("passos") if isinstance(document, dict) else None
     if not isinstance(steps, list) or not steps:
         raise ValueError("Scenario needs a non-empty 'passos' list")
     parsed = []

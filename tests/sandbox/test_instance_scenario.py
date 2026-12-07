@@ -1,0 +1,232 @@
+"""Verify sandbox scenario parsing/checking and instance key, teardown and profile handling."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from hermes_kubernetes.sandbox import instance, scenario
+
+
+class ScenarioParseTest(unittest.TestCase):
+    def test_valid(self):
+        text = """
+passos:
+  - terminal: {command: ls}
+    espera: {contem: a, exit_code: 0}
+  - read_file: {path: /x}
+  - shell_host: echo hi
+"""
+        self.assertEqual(
+            scenario.parse(text),
+            [
+                ("terminal", {"command": "ls"}, {"contem": "a", "exit_code": 0}),
+                ("read_file", {"path": "/x"}, {}),
+                ("shell_host", "echo hi", {}),
+            ],
+        )
+
+    def test_invalid(self):
+        cases = {
+            "no passos": "outro: 1",
+            "empty text": "",
+            "empty list": "passos: []",
+            "no kind": "passos: [{espera: {}}]",
+            "two kinds": "passos: [{terminal: {a: 1}, shell_host: x}]",
+            "not dict": "passos: [abc]",
+            "unknown key": "passos: [{shell_host: x, foo: 1}]",
+            "unknown expectation": "passos: [{shell_host: x, espera: {foo: 1}}]",
+            "terminal not dict": "passos: [{terminal: ls}]",
+            "read_file not dict": "passos: [{read_file: /x}]",
+            "shell_host not str": "passos: [{shell_host: {a: 1}}]",
+        }
+        for name, text in cases.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                scenario.parse(text)
+
+    def test_top_level_list_is_value_error(self):
+        with self.assertRaises(ValueError):
+            scenario.parse("- a\n- b")
+
+
+class ScenarioCheckTest(unittest.TestCase):
+    def test_empty_expectation(self):
+        self.assertEqual(scenario.check("anything", {}), [])
+
+    def test_contem(self):
+        self.assertEqual(scenario.check("hello", {"contem": "ell"}), [])
+        self.assertEqual(scenario.check("hello", {"contem": "xyz"}), ["missing 'xyz'"])
+
+    def test_nao_contem(self):
+        self.assertEqual(scenario.check("hello", {"nao_contem": "xyz"}), [])
+        self.assertEqual(scenario.check("hello", {"nao_contem": "ell"}), ["contains 'ell'"])
+
+    def test_exit_code(self):
+        ok = json.dumps({"exit_code": 0})
+        self.assertEqual(scenario.check(ok, {"exit_code": 0}), [])
+        self.assertEqual(
+            scenario.check(json.dumps({"exit_code": 2}), {"exit_code": 0}),
+            ["exit_code 2 != 0"],
+        )
+        self.assertEqual(scenario.check("not json", {"exit_code": 0}), ["exit_code None != 0"])
+        self.assertEqual(scenario.check("[1]", {"exit_code": 0}), ["exit_code None != 0"])
+
+    def test_multiple_failures(self):
+        self.assertEqual(len(scenario.check("a", {"contem": "b", "nao_contem": "a"})), 2)
+
+
+class ScenarioSubstituteTest(unittest.TestCase):
+    def test_string_and_dict(self):
+        self.assertEqual(scenario.substitute("{work}/a", "/w"), "/w/a")
+        self.assertEqual(
+            scenario.substitute({"command": "ls {work}", "path": "{work}/{work}"}, "/w"),
+            {"command": "ls /w", "path": "/w//w"},
+        )
+
+
+class KeyLineTest(unittest.TestCase):
+    def test_format_and_strip(self):
+        self.assertEqual(
+            instance.key_line("\n  ssh-ed25519 AAAA c \n", "172.17.0.0/16", "ab12"),
+            'from="172.17.0.0/16" ssh-ed25519 AAAA c hermes-sandbox:ab12\n',
+        )
+
+
+class DropKeyTest(unittest.TestCase):
+    OTHER = 'from="x" ssh-rsa BBBB hermes-sandbox:zz\n'
+    BARE = "ssh-ed25519 CCCC user@host\n"
+
+    def test_removes_only_own_line_byte_exact(self):
+        mine = instance.key_line("ssh-ed25519 AAAA", "10.0.0.0/8", "ab")
+        text = self.BARE + mine + self.OTHER
+        self.assertEqual(instance.drop_key(text, "ab"), self.BARE + self.OTHER)
+
+    def test_prefix_id_not_confused(self):
+        short = instance.key_line("k1", "s", "ab")
+        long = instance.key_line("k2", "s", "abc")
+        self.assertEqual(instance.drop_key(short + long, "ab"), long)
+        self.assertEqual(instance.drop_key(short + long, "abc"), short)
+
+    def test_absent_unchanged(self):
+        text = self.BARE + self.OTHER
+        self.assertEqual(instance.drop_key(text, "ab"), text)
+        self.assertEqual(instance.drop_key("", "ab"), "")
+
+    def test_no_trailing_newline_preserved(self):
+        text = self.BARE + 'from="x" k hermes-sandbox:ab'
+        self.assertEqual(instance.drop_key(text, "ab"), self.BARE)
+
+
+class DownTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.root = self.tmp / "root"
+        self.home = self.tmp / "home"
+        (self.home / ".ssh").mkdir(parents=True)
+        self.workspace = self.root / ".local/sandbox/sandbox-ab"
+        (self.workspace / "home").mkdir(parents=True)
+        (self.workspace / "image").write_text("img@sha256:x")
+        self.keys = self.home / ".ssh/authorized_keys"
+        self.other = 'from="x" ssh-rsa BBBB hermes-sandbox:zz\n'
+        self.keys.write_text(self.other + instance.key_line("k", "s", "ab"))
+
+    def run_down(self):
+        with (
+            patch.object(instance, "docker") as docker,
+            patch.object(Path, "home", return_value=self.home),
+        ):
+            instance.down(self.root, "ab")
+        return docker
+
+    def test_idempotent(self):
+        docker = self.run_down()
+        self.assertFalse(self.workspace.exists())
+        self.assertEqual(self.keys.read_text(), self.other)
+        self.assertEqual(docker.call_args_list[0].args[:2], ("rm", "-f"))
+        self.assertIn("hermes-sandbox-ab", docker.call_args_list[0].args)
+        mtime = self.keys.stat().st_mtime_ns
+        self.run_down()
+        self.assertEqual(self.keys.read_text(), self.other)
+        self.assertEqual(self.keys.stat().st_mtime_ns, mtime)
+
+    def test_missing_authorized_keys(self):
+        self.keys.unlink()
+        self.run_down()
+        self.assertFalse(self.keys.exists())
+        self.assertFalse(self.workspace.exists())
+
+
+class ImageReferenceTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.root, True)
+        ref = "ghcr.io/owner/sub/hermes@sha256:" + "a" * 64
+        (self.root / "platform.lock.json").write_text(json.dumps({"images": {"hermes": ref}}))
+        self.ref = ref
+
+    def test_unchanged(self):
+        self.assertEqual(instance.image_reference(self.root), self.ref)
+
+    def test_registry_replaces_prefix_only(self):
+        self.assertEqual(
+            instance.image_reference(self.root, "localhost:5000/"),
+            "localhost:5000/hermes@sha256:" + "a" * 64,
+        )
+        self.assertEqual(
+            instance.image_reference(self.root, "reg.io/team"),
+            "reg.io/team/hermes@sha256:" + "a" * 64,
+        )
+
+
+class MaterializeTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.root = self.tmp / "root"
+        src = self.root / "customizations/p"
+        (src / "plugins/foo").mkdir(parents=True)
+        (src / "plugins/foo/old.py").write_text("old")
+        (src / "skills").mkdir()
+        (src / ".env").write_text("SECRET=1")
+        (src / ".env.local").write_text("SECRET=2")
+        (src / "config.json").write_text("{}")
+        (src / "persona").mkdir()
+        (src / "persona/SOUL.md").write_text("soul")
+        self.plugin = self.tmp / "newfoo"
+        self.plugin.mkdir()
+        (self.plugin / "new.py").write_text("new")
+        (self.plugin / "__pycache__").mkdir()
+        (self.plugin / "__pycache__/x.pyc").write_text("c")
+        self.home = self.tmp / "home"
+
+    def test_copies_without_env(self):
+        instance.materialize(self.root, "p", self.home, [])
+        names = {p.name for p in self.home.rglob("*")}
+        self.assertNotIn(".env", names)
+        self.assertNotIn(".env.local", names)
+        self.assertEqual((self.home / "config.yaml").read_text(), "{}")
+        self.assertEqual((self.home / "SOUL.md").read_text(), "soul")
+
+    def test_plugin_replaces(self):
+        instance.materialize(self.root, "p", self.home, [f"foo={self.plugin}"])
+        self.assertFalse((self.home / "plugins/foo/old.py").exists())
+        self.assertEqual((self.home / "plugins/foo/new.py").read_text(), "new")
+        self.assertFalse((self.home / "plugins/foo/__pycache__").exists())
+
+    def test_invalid(self):
+        for name, profile, plugins in (
+            ("no equals", "p", [str(self.plugin)]),
+            ("missing dir", "p", [f"foo={self.tmp / 'nope'}"]),
+            ("unknown profile", "nope", []),
+            ("traversal profile", "../p", []),
+        ):
+            with self.subTest(name):
+                home = self.tmp / ("h-" + name.replace(" ", "-"))
+                with self.assertRaises(ValueError):
+                    instance.materialize(self.root, profile, home, plugins)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -187,13 +187,13 @@ unchanged capabilities or run a complete backup for ordinary plugin management.
 
 ## Testar plugin, config ou skill antes do merge
 
-Suba uma instância descartável no terminal, rode um cenário e remova-a. Não
-troque o plugin de produção para SHADOW nem copie código para o pod.
+Bring up a disposable instance on the terminal, run a scenario and remove it.
+Do not switch the production plugin to SHADOW or copy code into the pod.
 
 ```bash
-python3 hermes.py sandbox up --profile default --plugin NOME=PASTA_DO_PLUGIN
-python3 hermes.py sandbox run CENARIO.yaml
+python3 hermes.py sandbox up --profile default --plugin NAME=PLUGIN_DIR
+python3 hermes.py sandbox run SCENARIO.yaml
 python3 hermes.py sandbox down
 ```
 
-Detalhes e formato do cenário: [sandbox](../../docs/operations/sandbox.md).
+Details and the scenario format: [sandbox](../../docs/operations/sandbox.md).
