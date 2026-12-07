@@ -2,7 +2,6 @@ name: desktop
 on:
   push:
     branches: ['**']
-    tags: ['v*']
     paths:
       - patches/**
       - upstream.lock.json
@@ -15,6 +14,8 @@ on:
       - hermes_kubernetes/source/**
       - .github/workflows/desktop.yml
   workflow_dispatch:
+  # release.yml builds the clients for each v* tag and attaches them to the release.
+  workflow_call:
 permissions:
   contents: read
 concurrency:
