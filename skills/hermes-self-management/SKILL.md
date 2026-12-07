@@ -185,7 +185,7 @@ compare-and-swap editing, MCP updates and backup boundaries. Use reusable script
 for changed behavior and pending failures. Do not repeat model/API calls for
 unchanged capabilities or run a complete backup for ordinary plugin management.
 
-## Testar plugin, config ou skill antes do merge
+## Test a plugin, config or skill before merge
 
 Bring up a disposable instance on the terminal, run a scenario and remove it.
 Do not switch the production plugin to SHADOW or copy code into the pod.
