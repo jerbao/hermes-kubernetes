@@ -95,8 +95,23 @@ def main():
     )
     setup.add_argument("--env-file", type=Path)
     setup.add_argument("--infra", action="store_true")
+    sandbox = commands.add_parser(
+        "sandbox", help="Disposable Hermes for testing plugins and config"
+    )
+    sandbox.add_argument("action", choices=["up", "run", "down"])
+    sandbox.add_argument("scenario", nargs="?", type=Path)
+    sandbox.add_argument("--profile", default="default")
+    sandbox.add_argument("--plugin", action="append", default=[], metavar="NAME=DIR")
+    sandbox.add_argument("--registry")
+    sandbox.add_argument("--id")
     a = p.parse_args()
     root = a.root.resolve()
+    if a.command == "sandbox":
+        from hermes_kubernetes.sandbox.instance import dispatch
+
+        if (a.action == "run") != bool(a.scenario):
+            raise ValueError("sandbox run takes a scenario file; up and down do not")
+        return dispatch(root, a.action, a.scenario, a.profile, a.plugin, a.registry, a.id)
     if a.command == "git-identity":
         from hermes_kubernetes.terminal.git_identity import configure, report
 
