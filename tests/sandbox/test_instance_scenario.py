@@ -5,6 +5,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -398,6 +399,55 @@ class KeysLockedConcurrencyTest(unittest.TestCase):
         with patch.object(instance.fcntl, "flock"):
             self.run_workers()
         self.assertNotEqual(self.keys.read_text(), self.user)
+
+
+class DownAtomicKeysTest(unittest.TestCase):
+    USERS = 20000
+    IDS = [f"{i:08x}" for i in range(20)]
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        (self.tmp / ".ssh").mkdir()
+        self.keys = self.tmp / ".ssh/authorized_keys"
+        self.user = "".join(f"ssh-rsa KEY{i} user{i}\n" for i in range(self.USERS))
+        self.keys.write_text(self.user + "".join(f"ssh-rsa S {instance.MARKER}{i}\n" for i in self.IDS))
+        self.keys.chmod(0o600)
+        env = patch.dict(os.environ, {"HOME": str(self.tmp)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def down_all(self):
+        with patch.object(instance, "docker"):
+            for i in self.IDS:
+                instance.down(self.tmp, i)
+
+    def test_reader_never_sees_partial_file(self):
+        bad, stop = [], threading.Event()
+
+        def reader():
+            while not stop.is_set():
+                text = self.keys.read_text()
+                if not text.startswith(self.user):
+                    bad.append(len(text))
+
+        t = threading.Thread(target=reader)
+        t.start()
+        try:
+            self.down_all()
+        finally:
+            stop.set()
+            t.join()
+        self.assertEqual(bad, [])
+        self.assertEqual(self.keys.read_text(), self.user)
+
+    def test_keeps_mode(self):
+        self.down_all()
+        self.assertEqual(self.keys.stat().st_mode & 0o777, 0o600)
+
+    def test_leaves_no_tmp(self):
+        self.down_all()
+        self.assertEqual([p.name for p in self.keys.parent.iterdir()], ["authorized_keys"])
 
 
 class CheckedTest(unittest.TestCase):
