@@ -383,6 +383,32 @@
         "apps/desktop/src/store/session-pin-sync.test.ts"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0032-remote-ssh-workspace.patch",
+      "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there",
+      "files": [
+        "gateway/local_desktop_ui.py",
+        "gateway/session_managed_worker.py",
+        "gateway/session_mutation_policy.py",
+        "gateway/session_policy.py",
+        "hermes_cli/ssh_workspace_fs.py",
+        "hermes_cli/web_git.py",
+        "hermes_cli/web_routers/git.py",
+        "tests/gateway/test_session_policy_ssh_host_cwd.py",
+        "tests/gateway/test_session_ssh_workspace_move.py",
+        "tests/hermes_cli/_ssh_host_fake.py",
+        "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
+        "tests/hermes_cli/test_web_git_ssh_routes.py"
+      ],
+      "native_tests": [
+        "tests/gateway/test_session_policy_ssh_host_cwd.py",
+        "tests/gateway/test_session_ssh_workspace_move.py",
+        "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
+        "tests/hermes_cli/test_web_git_ssh_routes.py",
+        "tests/gateway/test_session_policy_remote_cwd.py",
+        "tests/hermes_cli/test_web_server_git.py"
+      ]
     }
   ]
 }

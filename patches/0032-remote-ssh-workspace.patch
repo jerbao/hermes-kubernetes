@@ -1,0 +1,1129 @@
+diff --git a/gateway/local_desktop_ui.py b/gateway/local_desktop_ui.py
+index 1a760241..92390d35 100644
+--- a/gateway/local_desktop_ui.py
++++ b/gateway/local_desktop_ui.py
+@@ -181,15 +181,20 @@ def _move_workspace(task_id, path):
+     from gateway.config import Platform
+     if live.source.platform != Platform.LOCAL:
+         return None  # only a local chat's drain commits the move: a messaging chat keeps its folder
+-    resolved = os.path.abspath(os.path.expanduser(str(path)))
+-    if not os.path.isdir(resolved):
+-        raise FileNotFoundError(f"folder does not exist: {resolved}")
+     from gateway.session_local_recovery import local_adapter_map
+     # The chat's current folder, as its last committed move published it.
+     policy = local_adapter_map(authority)[Platform.LOCAL].policies.get(live.source.chat_id)
++    host = None
++    if policy is not None:  # an ssh session picks its folder on the host (apply_pending_workspace re-checks there)
++        from gateway.session_policy import session_host_fs
++        host = session_host_fs(policy, authority)
++    resolved = host.normalize(str(path)) if host is not None else os.path.abspath(os.path.expanduser(str(path)))
++    if not (host.is_dir(resolved) if host is not None else os.path.isdir(resolved)):
++        raise FileNotFoundError(f"folder does not exist: {resolved}")
+     if policy is not None and policy.source not in ("gui", "tui"):
+         return None  # a CLI chat on the gateway keeps its folder: only the active project changes
+-    if policy is not None and os.path.realpath(policy.cwd) == os.path.realpath(resolved):
++    if policy is not None and (policy.cwd == resolved if host is not None
++                               else os.path.realpath(policy.cwd) == os.path.realpath(resolved)):
+         live.pending_workspace = None  # already there: an earlier call's pending move is taken back
+         return True
+     live.pending_workspace = resolved
+diff --git a/gateway/session_managed_worker.py b/gateway/session_managed_worker.py
+index be130416..91e233ad 100644
+--- a/gateway/session_managed_worker.py
++++ b/gateway/session_managed_worker.py
+@@ -636,7 +636,7 @@ async def admit_managed(authority, ref, row, policy):
+     like the in-process runner: a worker failing in its policy scope reads as a LOST execution
+     (``unknown``) and parks every follower behind it."""
+     from gateway.session_policy import workspace_ready, workspace_unavailable_result
+-    if not workspace_ready(policy):
++    if not workspace_ready(policy, authority):
+         result = workspace_unavailable_result(policy)
+         authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
+         return result['final_response']
+diff --git a/gateway/session_mutation_policy.py b/gateway/session_mutation_policy.py
+index bb6a7ded..20913390 100644
+--- a/gateway/session_mutation_policy.py
++++ b/gateway/session_mutation_policy.py
+@@ -34,6 +34,15 @@ async def prepare_reasoning(authority, live, payload, prepared):
+     return _rebind(authority, prepared, old, replace(old, config_json=json.dumps(frozen)))
+ 
+ 
++def _host_branch(host, cwd):
++    """``git_probe.branch`` on the SSH host: the branch name, else the short HEAD."""
++    for args in (['branch', '--show-current'], ['rev-parse', '--short', 'HEAD']):
++        proc = host.run_argv(['git', *args], cwd, timeout=5)
++        if proc is not None and proc.returncode == 0 and proc.stdout.strip():
++            return proc.stdout.strip()
++    return ''
++
++
+ async def prepare_workspace(authority, live, payload, prepared):
+     """Move to project: execution cwd and TERMINAL_CWD move together (restore_policy's invariant)."""
+     import os
+@@ -42,8 +51,16 @@ async def prepare_workspace(authority, live, payload, prepared):
+     from tui_gateway import git_probe
+     old = restore_policy(prepared['snapshot']['receipt']['policy'])
+ 
++    from gateway.session_policy import session_host_fs
++    host = session_host_fs(old, authority)
++
+     def probe():
+-        # Off-loop: a stat and up to three `git` spawns.
++        # Off-loop: a stat and up to three `git` spawns (on the SSH host for an ssh session).
++        if host is not None:
++            cwd = host.normalize(payload['cwd'])
++            if not host.is_dir(cwd):
++                raise AuthorityRefusal('invalid_params')
++            return cwd, _host_branch(host, cwd), host.common_repo_root(cwd)
+         cwd = os.path.abspath(os.path.expanduser(translate_cwd_for_wsl_backend(payload['cwd'])))
+         if not os.path.isdir(cwd):
+             raise AuthorityRefusal('invalid_params')
+diff --git a/gateway/session_policy.py b/gateway/session_policy.py
+index 88244069..c02f842f 100644
+--- a/gateway/session_policy.py
++++ b/gateway/session_policy.py
+@@ -455,7 +455,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+     if 'model' in params and (not isinstance(model, str) or not model.strip()):
+         _refuse('model', 'must be a non-empty string')
+     cwd = params.get('cwd', str(resolve_agent_cwd()))
+-    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
++    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
++        _refuse('cwd', 'must be an absolute path to an existing directory')
++    terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
++    if not Path(cwd).is_dir() and not (params.get('cwd_explicit') is True and _host_dir(terminal, cwd)):
+         _refuse('cwd', 'must be an absolute path to an existing directory')
+     row_cwd = params.get('row_cwd')
+     if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
+@@ -483,7 +486,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+     named = workspace_posture and source != 'tool' and 'cwd' in params and 'toolsets' not in params
+     coding_posture = named and _in_coding_workspace(config, source, cwd)
+     enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
+-    terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
+     # The client's launch folder is a path on THIS host: a remote or container backend keeps its own
+     # configured cwd unless the user picked this folder for the session.
+     if params.get('cwd_explicit') is True or terminal_uses_host_cwd(terminal):
+@@ -512,6 +514,42 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+                               client_env_rules_json=rules)
+ 
+ 
++def _host_dir(terminal, cwd):
++    """Whether *cwd* is a directory on the SSH host *terminal* selects (False for any other backend,
++    or for an ssh profile without a host, which the terminal tool refuses at its own setup)."""
++    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError, workspace_fs_for_terminal
++    try:
++        fs = workspace_fs_for_terminal('session', terminal)
++    except SshWorkspaceFsError:
++        return False
++    return fs is not None and fs.is_dir(cwd)
++
++
++def session_terminal(policy, authority):
++    """The session's frozen ``TERMINAL_*`` scope with its extracted secrets (the SSH key path) restored."""
++    terminal = json.loads(policy.terminal_json)
++    if policy.config_secret_ref is not None and authority is not None:
++        from gateway.session_policy_credentials import recover_config_secrets
++        terminal.update({path[1]: value for path, value in recover_config_secrets(authority, policy).items()
++                         if path[0] is None})
++    return terminal
++
++
++def session_host_fs(policy, authority):
++    """The SSH host adapter of an ssh session's frozen terminal, else None."""
++    from hermes_cli.ssh_workspace_fs import workspace_fs_for_terminal
++    return workspace_fs_for_terminal(f'session:{getattr(authority, "profile_id", None) or "current"}',
++                                     session_terminal(policy, authority))
++
++
++def remote_workspace(policy, authority=None):
++    """The SSH host adapter when the session's cwd is a folder the user picked on that host: ssh with
++    ``TERMINAL_CWD`` equal to the cwd (an ssh session that picked none keeps its configured remote cwd)."""
++    if json.loads(policy.terminal_json).get('TERMINAL_CWD') != policy.cwd:
++        return None
++    return session_host_fs(policy, authority)
++
++
+ def terminal_uses_host_cwd(terminal):
+     """Whether the terminal works in the session's host cwd: the local backend, or docker mounting it at
+     ``/workspace``. ssh, modal and the other sandboxes resolve their own cwd."""
+@@ -1239,11 +1277,13 @@ def policy_for_source(runner, source):
+     return None
+ 
+ 
+-def workspace_ready(policy) -> bool:
++def workspace_ready(policy, authority=None) -> bool:
+     """Readiness, not structure: a removed workspace keeps the chat readable and movable, but no
+     turn runs in a missing directory. A cwd spelled for another OS restores (the receipt records where the
+     session was made) but is never ready here: on Windows ``/Users/x`` would resolve against the current
+     drive and bind a folder the session never named."""
++    if (fs := remote_workspace(policy, authority)) is not None:
++        return fs.is_dir(policy.cwd)
+     cwd = Path(policy.cwd)
+     return cwd.is_absolute() and cwd.is_dir()
+ 
+@@ -1287,7 +1327,7 @@ def policy_scope(policy, *, authority=None, home=None):
+     if policy is None:
+         yield
+         return
+-    if not workspace_ready(policy):
++    if not workspace_ready(policy, authority):
+         raise AuthorityRefusal('workspace_unavailable', field='cwd', detail=policy.cwd)
+     from agent.runtime_cwd import set_session_cwd
+     from agent.runtime_scope import bind_terminal_policy
+diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
+index 2de02f84..a17c9da7 100644
+--- a/hermes_cli/ssh_workspace_fs.py
++++ b/hermes_cli/ssh_workspace_fs.py
+@@ -5,10 +5,12 @@ from __future__ import annotations
+ import base64
+ import binascii
+ import posixpath
++import re
+ import shlex
+ import subprocess
+ import threading
+ import uuid
++from collections.abc import Mapping
+ from dataclasses import dataclass
+ from typing import Any, Iterator
+ 
+@@ -289,6 +291,54 @@ exit 1
+         result = self._execute(f"git -C {shlex.quote(target)} branch --show-current 2>/dev/null")
+         return (result.get("output") or "").strip() if result.get("returncode") == 0 else ""
+ 
++    def is_dir(self, path: str) -> bool:
++        try:
++            return self._execute(f"test -d {shlex.quote(self.normalize(path))}").get("returncode") == 0
++        except Exception:  # health: allow BLE001 -- a down host or bad path is "not a directory" to a readiness probe
++            return False
++
++    def common_repo_root(self, path: str) -> str:
++        """The main checkout's root, folding linked worktrees (``tui_gateway.git_probe.common_repo_root`` on the host)."""
++        result = self._execute(
++            f"git -C {shlex.quote(self.normalize(path))} rev-parse --show-toplevel --path-format=absolute --git-common-dir 2>/dev/null")
++        lines = (result.get("output") or "").splitlines()
++        if result.get("returncode") != 0 or len(lines) < 2:
++            return ""
++        top, common = lines[0].strip(), lines[1].strip()
++        return posixpath.dirname(common) if posixpath.basename(common) == ".git" else top
++
++    def run_argv(self, argv: list[str], cwd: str, *, env_overrides: Mapping[str, str] | None = None,
++                 timeout: int) -> subprocess.CompletedProcess | None:
++        """Run *argv* in *cwd* on the host with separate stdout/stderr. The script rides stdin, so
++        env values never reach the local ssh argv. None when the process could not run at all."""
++        script = [f"cd -- {shlex.quote(cwd)} || exit 127"]
++        script += [f"export {name}={shlex.quote(value)}" for name, value in (env_overrides or {}).items()
++                   if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name)]
++        script.append(f"exec {shlex.join(argv)} </dev/null")
++        try:
++            return subprocess.run(
++                [*self._env._build_ssh_command(), "bash", "-s"], input="\n".join(script) + "\n",
++                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
++                check=False, creationflags=windows_hide_flags())
++        except (OSError, subprocess.SubprocessError):
++            return None
++
++
++_TERMINAL_FS_KEYS = {
++    "backend": "TERMINAL_ENV", "ssh_host": "TERMINAL_SSH_HOST", "ssh_user": "TERMINAL_SSH_USER",
++    "ssh_port": "TERMINAL_SSH_PORT", "ssh_key": "TERMINAL_SSH_KEY", "timeout": "TERMINAL_TIMEOUT",
++}
++
++
++def workspace_fs_for_terminal(profile_key: str, terminal: Mapping[str, str]) -> SshWorkspaceFs | None:
++    """The adapter for a frozen ``TERMINAL_*`` scope (a session's policy), None unless it selects ssh.
++    Its cwd is fixed: a Move to project must not change the cache key, whose replacement closes the
++    control socket the profile's other adapters share."""
++    try:
++        return get_ssh_workspace_fs(profile_key, {key: terminal.get(name) for key, name in _TERMINAL_FS_KEYS.items()})
++    except SshWorkspaceFsError:  # ssh scope without host/user reaches no host: keep the gateway-local checks
++        return None
++
+ 
+ def get_ssh_workspace_fs(profile_key: str, terminal_config: dict[str, Any]) -> SshWorkspaceFs | None:
+     """Return a cached adapter when this profile selects the SSH backend."""
+diff --git a/hermes_cli/web_git.py b/hermes_cli/web_git.py
+index bd1b99fc..7290495f 100644
+--- a/hermes_cli/web_git.py
++++ b/hermes_cli/web_git.py
+@@ -13,9 +13,11 @@ import json
+ import os
+ import re
+ import shutil
++import contextvars
++import posixpath
+ import subprocess
+ from collections.abc import Callable
+-from pathlib import Path
++from pathlib import Path, PurePosixPath
+ 
+ from hermes_cli._subprocess_compat import (
+     FILTER_DISCOVERY_FAILED,
+@@ -37,11 +39,30 @@ _COMMIT_CONTEXT_UNTRACKED_MAX = 80
+ _TRUNK_BRANCHES = ("main", "master")
+ 
+ 
++# The SSH host adapter for the current request (set by the git routes); None = the gateway's own filesystem.
++_REMOTE: contextvars.ContextVar = contextvars.ContextVar("web_git_remote", default=None)
++# The gateway's env (paths, PATH, hardening) means nothing on the host: it only gets the prompt kill-switches.
++_REMOTE_ENV = {"GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "Never", "GH_PROMPT_DISABLED": "1", "GIT_PAGER": "cat",
++               "GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
++               "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false"}
++
++
++def _git_unusable(cwd: str) -> bool:
++    return _REMOTE.get() is None and _git_argv0_unusable(["git"], cwd=cwd)
++
++
++def _remote_test(flag: str, path: str) -> bool:
++    proc = _REMOTE.get().run_argv(["test", flag, path], "/", timeout=_GIT_TIMEOUT)
++    return proc is not None and proc.returncode == 0
++
++
+ def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.CompletedProcess | None:
+     """Non-interactive subprocess (stdin nulled, prompts disabled): a credential prompt from
+     ``fetch``/``push`` could never be answered from a REST request, so fail fast and surface
+     the real auth error in the toast. None when the process could not run at all, including a
+     git that is missing or is macOS's uninstalled CLT stub (launching it opens Apple's dialog)."""
++    if (remote := _REMOTE.get()) is not None:
++        return remote.run_argv(argv, cwd, env_overrides=_REMOTE_ENV, timeout=timeout)
+     if _git_argv0_unusable(argv, env, cwd=cwd):
+         return None
+     try:
+@@ -69,7 +90,7 @@ def _git(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int
+     in ``.gitattributes`` on a stat-dirty file, and those commands are emptied. When the filters
+     cannot be discovered git is not spawned and the result is ``(1, "", FILTER_DISCOVERY_FAILED)``.
+     """
+-    env = noninteractive_repo_git_env(cwd)
++    env = {} if _REMOTE.get() is not None else noninteractive_repo_git_env(cwd)
+     if env is None:
+         return 1, "", FILTER_DISCOVERY_FAILED
+     return _git_in(cwd, args, timeout, env)
+@@ -106,6 +127,8 @@ def _git_ok(cwd: str, args: list[str]) -> None:
+ 
+ 
+ def _is_dir(cwd: str) -> bool:
++    if (remote := _REMOTE.get()) is not None:
++        return remote.is_dir(cwd)
+     try:
+         return Path(cwd).is_dir()
+     except OSError:
+@@ -160,6 +183,11 @@ def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
+ 
+ def _untracked_insertions(cwd: str, rel: str) -> int:
+     """Line count of an untracked file (+N for new files in the review tree). Binary/oversized → 0."""
++    if _REMOTE.get() is not None:
++        # -I: a binary file counts 0; the size cap and "-f" mirror the local checks.
++        script = '[ -f "$1" ] && [ "$(wc -c <"$1")" -le %d ] && grep -I -c "" -- "$1"' % _UNTRACKED_LINE_MAX_BYTES
++        proc = _REMOTE.get().run_argv(["sh", "-c", script, "sh", rel], cwd, timeout=_GIT_TIMEOUT)
++        return int(proc.stdout.strip() or 0) if proc is not None and proc.stdout.strip().isdigit() else 0
+     try:
+         target = Path(cwd) / rel
+         if not os.path.isfile(target) or target.stat().st_size > _UNTRACKED_LINE_MAX_BYTES:
+@@ -321,9 +349,12 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
+ 
+ def _all_add_diff(cwd: str, file_path: str) -> str:
+     """Synthesized all-add diff for an untracked file (``--no-index`` exits non-zero by design)."""
+-    if not (Path(cwd) / file_path).is_file():
++    if _REMOTE.get() is not None:
++        if not _remote_test("-f", posixpath.join(cwd, file_path)):
++            return ""
++    elif not (Path(cwd) / file_path).is_file():
+         return ""
+-    return _git(cwd, ["diff", "--no-index", "--", os.devnull, file_path])[1]
++    return _git(cwd, ["diff", "--no-index", "--", "/dev/null" if _REMOTE.get() is not None else os.devnull, file_path])[1]
+ 
+ 
+ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
+@@ -334,7 +365,12 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
+         return ""
+     root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
+     target = (Path(cwd) / file_path).resolve()
+-    if any((root / name).resolve() != target for name in names.split("\0") if name):
++    if _REMOTE.get() is not None:  # shortcut: lexical, no symlink resolution on the host; upgrade if symlinked dirs matter
++        root, target = PurePosixPath(root.as_posix()), PurePosixPath(posixpath.normpath(posixpath.join(cwd, file_path)))
++        if any(PurePosixPath(posixpath.normpath(posixpath.join(root.as_posix(), name))) != target
++               for name in names.split("\0") if name):
++            raise RuntimeError("Expected a single file, not a directory")
++    elif any((root / name).resolve() != target for name in names.split("\0") if name):
+         raise RuntimeError("Expected a single file, not a directory")
+     return _git_out(cwd, ["diff", *args, "--no-renames", "--", literal])
+ 
+@@ -378,7 +414,7 @@ def review_unstage(cwd: str, file_path: str | None) -> dict:
+ 
+ def review_revert(cwd: str, file_path: str | None) -> dict:
+     """Discard changes back to the committed state (restore tracked, remove untracked)."""
+-    if _git_argv0_unusable(["git"], cwd=cwd):
++    if _git_unusable(cwd):
+         raise RuntimeError("git is not available")
+     target = ["--", file_path or "."]
+     _git_write(cwd, ["checkout", "HEAD", *target])
+@@ -401,6 +437,8 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
+     local/conditional config and author/committer environment precedence in *cwd*;
+     status, staging and the commit itself retain all noninteractive isolation.
+     """
++    if _REMOTE.get() is not None:  # the host's own git config answers identity; _run supplies the env
++        return {}
+     base = dict(os.environ)
+     env = noninteractive_git_env(base)
+     probe_env = dict(env)
+@@ -449,7 +487,7 @@ def _review_push(cwd: str) -> None:
+ 
+ 
+ def review_push(cwd: str) -> dict:
+-    if _git_argv0_unusable(["git"], cwd=cwd):
++    if _git_unusable(cwd):
+         raise RuntimeError("git is not available")
+     _review_push(cwd)
+     return {"ok": True}
+@@ -492,7 +530,7 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None
+ def _gh(cwd: str, args: list[str]) -> tuple[bool, str, str]:
+     """``(ok, stdout, stderr)`` of ``gh`` in ``cwd``. Never raises on non-zero exit —
+     the caller decides what a failure means, and the real reason rides in stderr."""
+-    if not shutil.which("gh"):
++    if _REMOTE.get() is None and not shutil.which("gh"):
+         return False, "", ""
+     # GH_PROMPT_DISABLED: gh's documented kill-switch for interactive prompts.
+     env = noninteractive_git_env()
+@@ -518,7 +556,7 @@ def review_ship_info(cwd: str) -> dict:
+     """gh availability/auth + this branch's PR. ghReady false when gh missing/unauthed, or when git
+     is macOS's CLT stub: gh reads the branch and repo with git, so neither the PR lookup nor
+     Create PR (gated on ghReady) can run without launching it."""
+-    if not _is_dir(cwd) or _git_argv0_unusable(["git"], cwd=cwd) or not _gh(cwd, ["auth", "status"])[0]:
++    if not _is_dir(cwd) or _git_unusable(cwd) or not _gh(cwd, ["auth", "status"])[0]:
+         return {"ghReady": False, "pr": None}
+     pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
+     if pr and pr.get("url"):
+@@ -571,7 +609,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
+         return not_ready
+     wanted = list(dict.fromkeys(str(b) for b in (branches or []) if b))[:_PR_QUERY_BRANCH_CAP]
+     by_number = list(dict.fromkeys(int(n) for n in (numbers or []) if n))[:_PR_QUERY_BRANCH_CAP]
+-    if (not wanted and not by_number) or _git_argv0_unusable(["git"], cwd=cwd):  # gh reads the repo from git
++    if (not wanted and not by_number) or _git_unusable(cwd):  # gh reads the repo from git
+         return not_ready
+     repo_ok, repo_out, _repo_err = _gh(cwd, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
+     owner, _, name = repo_out.strip().partition("/")
+@@ -596,7 +634,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
+ 
+ def review_create_pr(cwd: str) -> dict:
+     """Create a PR for the current branch (push first), letting gh fill title/body."""
+-    if _git_argv0_unusable(["git"], cwd=cwd):  # gh pr create --fill reads the branch and commits with git
++    if _git_unusable(cwd):  # gh pr create --fill reads the branch and commits with git
+         raise RuntimeError("git is not available")
+     try:
+         _review_push(cwd)
+@@ -697,7 +735,8 @@ def _ensure_repo(cwd: str) -> None:
+ 
+ def _unique_dir(base: str) -> str:
+     candidates = itertools.chain([base], (f"{base}-{n}" for n in itertools.count(2)))
+-    return next(c for c in candidates if not os.path.exists(c))
++    exists = (lambda c: _remote_test("-e", c)) if _REMOTE.get() is not None else os.path.exists
++    return next(c for c in candidates if not exists(c))
+ 
+ 
+ def _remote_of_ref(cwd: str, name: str) -> str:
+@@ -768,7 +807,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
+     options = options or {}
+     if options.get("existingBranch"):
+         result = _worktree_for_existing(root, options["existingBranch"])
+-        if result.get("path") != root:  # a new checkout, not a switch of the main tree
++        if result.get("path") != root and _REMOTE.get() is None:  # a new checkout (the registry is the gateway's)
+             from hermes_cli.worktree_registry import record_worktree_repo
+             record_worktree_repo(root)
+         return result
+@@ -797,8 +836,9 @@ def worktree_add(cwd: str, options: dict) -> dict:
+         if "already exists" not in (err or "").lower():
+             raise RuntimeError(err.strip() or "git worktree add failed")
+         _git_ok(root, ["worktree", "add", target, branch])
+-    from hermes_cli.worktree_registry import record_worktree_repo
+-    record_worktree_repo(root)
++    if _REMOTE.get() is None:
++        from hermes_cli.worktree_registry import record_worktree_repo
++        record_worktree_repo(root)
+     return {"path": target, "branch": branch, "repoRoot": root}
+ 
+ 
+diff --git a/hermes_cli/web_routers/git.py b/hermes_cli/web_routers/git.py
+index 560eab34..861f501a 100644
+--- a/hermes_cli/web_routers/git.py
++++ b/hermes_cli/web_routers/git.py
+@@ -7,10 +7,12 @@ wrappers (git/gh can block).
+ """
+ 
+ import asyncio
++import contextvars
++import posixpath
+ import shutil
+ import time
+ from functools import partial
+-from pathlib import Path
++from pathlib import Path, PurePosixPath
+ from typing import Optional
+ 
+ from fastapi import APIRouter, HTTPException, Request
+@@ -34,22 +36,47 @@ router = APIRouter()
+ # Late-bound so a test's monkeypatch on the owning module wins at call time.
+ 
+ 
+-async def _git_op(fn, *args):
+-    """Run a (blocking) git op off the event loop; map a failed mutation to 400."""
++async def _git_op(fn, *args, remote=None):
++    """Run a (blocking) git op off the event loop; map a failed mutation to 400. ``remote`` is the
++    profile's SSH adapter: web_git then runs everything on that host (its ContextVar, set in the
++    executor's copied context)."""
+     loop = asyncio.get_running_loop()
++    ctx = contextvars.copy_context()
++    ctx.run(_web_git._REMOTE.set, remote)
+     try:
+-        return await loop.run_in_executor(None, fn, *args)
++        return await loop.run_in_executor(None, ctx.run, fn, *args)
+     except RuntimeError as exc:
+         raise HTTPException(status_code=400, detail=str(exc) or "git operation failed")
+ 
+ 
+-def _git_path(path: str) -> str:
+-    return str(_fs_path(path))
++async def _remote(profile: Optional[str]):
++    """The profile's SSH workspace adapter (a profile with an ssh backend works on its host), or None."""
++    from hermes_cli.web_routers.files import _fs_backend
++    return await asyncio.to_thread(_fs_backend, profile)
++
++
++def _git_path(path: str, remote=None, *, cwd: str | None = None) -> str:
++    if remote is None:
++        return str(_fs_path(path, cwd=cwd))
++    try:
++        return remote.normalize(posixpath.join(cwd, path) if cwd else path)
++    except Exception as exc:  # SshWorkspaceFsError: the /api/fs mapping
++        from hermes_cli.web_routers.files import _raise_fs_backend_error
++        _raise_fs_backend_error(exc)
++
++
++def _remote_read_guard(target: str) -> None:
++    """The /api/fs SSH guard (credential stores) in place of the gateway's managed-root guard. No root
++    containment on purpose: /api/fs already reads any SSH-host path under this same guard."""
++    from hermes_cli.web_routers.files import _is_sensitive_path
++    if _is_sensitive_path(PurePosixPath(target)):
++        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+ 
+ 
+ @router.get("/api/git/status")
+-async def git_status_route(path: str):
+-    return await _git_op(_web_git.repo_status, _git_path(path))
++async def git_status_route(path: str, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.repo_status, _git_path(path, remote), remote=remote)
+ 
+ 
+ # Cached `gh auth status` for the desktop composer's GitHub suggestion pill. GitHub
+@@ -108,114 +135,149 @@ async def gh_auth_status_route(refresh: bool = False):
+ 
+ 
+ @router.get("/api/git/worktrees")
+-async def git_worktrees_route(path: str):
+-    return {"worktrees": await _git_op(_web_git.worktree_list, _git_path(path))}
++async def git_worktrees_route(path: str, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return {"worktrees": await _git_op(_web_git.worktree_list, _git_path(path, remote), remote=remote)}
+ 
+ 
+ @router.get("/api/git/branches")
+-async def git_branches_route(path: str):
+-    return {"branches": await _git_op(_web_git.branch_list, _git_path(path))}
++async def git_branches_route(path: str, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return {"branches": await _git_op(_web_git.branch_list, _git_path(path, remote), remote=remote)}
+ 
+ 
+ @router.get("/api/git/base-branches")
+-async def git_base_branches_route(path: str):
+-    return {"branches": await _git_op(_web_git.base_branch_list, _git_path(path))}
++async def git_base_branches_route(path: str, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return {"branches": await _git_op(_web_git.base_branch_list, _git_path(path, remote), remote=remote)}
+ 
+ 
+ @router.get("/api/git/review/list")
+-async def git_review_list_route(path: str, scope: str = "uncommitted", base: Optional[str] = None):
+-    return await _git_op(_web_git.review_list, _git_path(path), scope, base)
++async def git_review_list_route(
++    path: str, scope: str = "uncommitted", base: Optional[str] = None, profile: Optional[str] = None
++):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_list, _git_path(path, remote), scope, base, remote=remote)
++
++
++def _diff_target(file: str, cwd: str, remote, request: Request) -> str:
++    if remote is None:
++        target = _fs_path(file, cwd=cwd)
++        _hosted_fs_read_guard(target, request)
++        return str(target)
++    target = _git_path(file, remote, cwd=cwd)
++    _remote_read_guard(target)
++    return target
+ 
+ 
+ @router.get("/api/git/review/diff")
+ async def git_review_diff_route(
+     path: str, file: str, request: Request,
+-    scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False
++    scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False,
++    profile: Optional[str] = None,
+ ):
+-    cwd = _git_path(path)
+-    target = _fs_path(file, cwd=cwd)
+-    _hosted_fs_read_guard(target, request)
+-    return {"diff": await _git_op(_web_git.review_diff, cwd, str(target), scope, base, staged)}
++    remote = await _remote(profile)
++    cwd = _git_path(path, remote)
++    target = _diff_target(file, cwd, remote, request)
++    return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged, remote=remote)}
+ 
+ 
+ @router.get("/api/git/file-diff")
+-async def git_file_diff_route(path: str, file: str, request: Request):
+-    cwd = _git_path(path)
+-    target = _fs_path(file, cwd=cwd)
+-    _hosted_fs_read_guard(target, request)
+-    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, str(target))}
++async def git_file_diff_route(path: str, file: str, request: Request, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    cwd = _git_path(path, remote)
++    target = _diff_target(file, cwd, remote, request)
++    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, target, remote=remote)}
+ 
+ 
+ @router.get("/api/git/review/commit-context")
+-async def git_commit_context_route(path: str, request: Request):
+-    cwd = _git_path(path)
++async def git_commit_context_route(path: str, request: Request, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    cwd = _git_path(path, remote)
++    if remote is not None:
++        from hermes_cli.web_routers.files import _is_sensitive_path
++        return await _git_op(_web_git.review_commit_context, cwd,
++                             lambda p: not _is_sensitive_path(PurePosixPath(p.as_posix())), remote=remote)
+     root = _hosted_fs_read_guard(Path(cwd), request)
+     allowed = partial(_hosted_fs_path_allowed, root) if root is not None else None
+     return await _git_op(_web_git.review_commit_context, cwd, allowed)
+ 
+ 
+ @router.get("/api/git/review/rev-parse")
+-async def git_rev_parse_route(path: str, ref: Optional[str] = None):
+-    return {"sha": await _git_op(_web_git.review_rev_parse, _git_path(path), ref)}
++async def git_rev_parse_route(path: str, ref: Optional[str] = None, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return {"sha": await _git_op(_web_git.review_rev_parse, _git_path(path, remote), ref, remote=remote)}
+ 
+ 
+ @router.get("/api/git/review/ship-info")
+-async def git_ship_info_route(path: str):
+-    return await _git_op(_web_git.review_ship_info, _git_path(path))
++async def git_ship_info_route(path: str, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_ship_info, _git_path(path, remote), remote=remote)
+ 
+ 
+ @router.post("/api/git/review/pr-list")
+-async def git_pr_list_route(body: GitPrListBody):
+-    return await _git_op(_web_git.review_pr_list, _git_path(body.path), body.branches, body.numbers)
++async def git_pr_list_route(body: GitPrListBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_pr_list, _git_path(body.path, remote), body.branches, body.numbers, remote=remote)
+ 
+ 
+ @router.post("/api/git/review/stage")
+-async def git_stage_route(body: GitFileBody):
+-    return await _git_op(_web_git.review_stage, _git_path(body.path), body.file)
++async def git_stage_route(body: GitFileBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_stage, _git_path(body.path, remote), body.file, remote=remote)
+ 
+ 
+ @router.post("/api/git/review/unstage")
+-async def git_unstage_route(body: GitFileBody):
+-    return await _git_op(_web_git.review_unstage, _git_path(body.path), body.file)
++async def git_unstage_route(body: GitFileBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_unstage, _git_path(body.path, remote), body.file, remote=remote)
+ 
+ 
+ @router.post("/api/git/review/revert")
+-async def git_revert_route(body: GitFileBody):
+-    return await _git_op(_web_git.review_revert, _git_path(body.path), body.file)
++async def git_revert_route(body: GitFileBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_revert, _git_path(body.path, remote), body.file, remote=remote)
+ 
+ 
+ @router.post("/api/git/review/commit")
+-async def git_commit_route(body: GitCommitBody):
+-    return await _git_op(_web_git.review_commit, _git_path(body.path), body.message, body.push)
++async def git_commit_route(body: GitCommitBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_commit, _git_path(body.path, remote), body.message, body.push, remote=remote)
+ 
+ 
+ @router.post("/api/git/review/push")
+-async def git_push_route(body: GitPathBody):
+-    return await _git_op(_web_git.review_push, _git_path(body.path))
++async def git_push_route(body: GitPathBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_push, _git_path(body.path, remote), remote=remote)
+ 
+ 
+ @router.post("/api/git/review/create-pr")
+-async def git_create_pr_route(body: GitPathBody):
+-    return await _git_op(_web_git.review_create_pr, _git_path(body.path))
++async def git_create_pr_route(body: GitPathBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.review_create_pr, _git_path(body.path, remote), remote=remote)
+ 
+ 
+ @router.post("/api/git/worktree/add")
+-async def git_worktree_add_route(body: GitWorktreeAddBody):
++async def git_worktree_add_route(body: GitWorktreeAddBody, profile: Optional[str] = None):
+     options = {
+         key: value
+         for key, value in body.model_dump(include={"name", "branch", "base", "existingBranch"}).items()
+         if value
+     }
+-    return await _git_op(_web_git.worktree_add, _git_path(body.path), options)
++    remote = await _remote(profile)
++    return await _git_op(_web_git.worktree_add, _git_path(body.path, remote), options, remote=remote)
+ 
+ 
+ @router.post("/api/git/worktree/remove")
+-async def git_worktree_remove_route(body: GitWorktreeRemoveBody):
++async def git_worktree_remove_route(body: GitWorktreeRemoveBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
+     return await _git_op(
+-        _web_git.worktree_remove, _git_path(body.path), _git_path(body.worktreePath), body.force
++        _web_git.worktree_remove, _git_path(body.path, remote), _git_path(body.worktreePath, remote), body.force,
++        remote=remote,
+     )
+ 
+ 
+ @router.post("/api/git/branch/switch")
+-async def git_branch_switch_route(body: GitBranchSwitchBody):
+-    return await _git_op(_web_git.branch_switch, _git_path(body.path), body.branch)
++async def git_branch_switch_route(body: GitBranchSwitchBody, profile: Optional[str] = None):
++    remote = await _remote(profile)
++    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
+diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
+new file mode 100644
+index 00000000..e4a153d3
+--- /dev/null
++++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
+@@ -0,0 +1,103 @@
++"""An ssh session's folder is a folder on the host: build_policy accepts it and workspace_ready checks it there."""
++import json
++import shutil
++
++import pytest
++
++from tests.hermes_cli._ssh_host_fake import install
++
++SSH = {"backend": "ssh", "ssh_host": "h", "ssh_user": "u", "cwd": "/srv/app"}
++
++
++def _home(tmp_path, monkeypatch, terminal):
++    home = tmp_path / "home"
++    home.mkdir()
++    (home / "config.yaml").write_text(json.dumps({"terminal": terminal}), encoding="utf-8")  # JSON is YAML
++    monkeypatch.setenv("HERMES_HOME", str(home))
++
++
++def _params(cwd, **extra):
++    return {"source": "tui", "cwd": cwd, "model": "m", **extra}
++
++
++def test_ssh_explicit_cwd_accepts_a_host_only_folder_and_refuses_an_absent_one(tmp_path, monkeypatch):
++    from gateway.session_policy import build_policy
++    from persistence.core.errors import AuthorityRefusal
++
++    (tmp_path / "host" / "proj").mkdir(parents=True)
++    install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, SSH)
++
++    assert build_policy(_params("/hostfs/proj", cwd_explicit=True), {}).cwd == "/hostfs/proj"
++    with pytest.raises(AuthorityRefusal) as gone:
++        build_policy(_params("/hostfs/absent", cwd_explicit=True), {})
++    assert gone.value.field == "cwd"
++    with pytest.raises(AuthorityRefusal):  # not an explicit pick: the host is never asked
++        build_policy(_params("/hostfs/proj"), {})
++
++
++def test_local_profile_still_refuses_a_folder_missing_here(tmp_path, monkeypatch):
++    from gateway.session_policy import build_policy
++    from persistence.core.errors import AuthorityRefusal
++
++    (tmp_path / "host" / "proj").mkdir(parents=True)
++    install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, {"backend": "local"})
++    with pytest.raises(AuthorityRefusal):
++        build_policy(_params("/hostfs/proj", cwd_explicit=True), {})
++    here = tmp_path / "here"
++    here.mkdir()
++    assert build_policy(_params(str(here), cwd_explicit=True), {}).cwd == str(here)
++
++
++def test_ssh_profile_without_host_falls_back_to_the_plain_refusal(tmp_path, monkeypatch):
++    from gateway.session_policy import build_policy
++    from persistence.core.errors import AuthorityRefusal
++
++    install(monkeypatch, tmp_path)
++    _home(tmp_path, monkeypatch, {"backend": "ssh", "cwd": "/srv/app"})
++    with pytest.raises(AuthorityRefusal) as gone:
++        build_policy(_params("/hostfs/proj", cwd_explicit=True), {})
++    assert gone.value.field == "cwd"
++
++
++def test_workspace_ready_asks_the_host_for_a_picked_ssh_folder(tmp_path, monkeypatch):
++    from gateway.session_policy import build_policy, workspace_ready
++
++    (tmp_path / "host" / "proj").mkdir(parents=True)
++    install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, SSH)
++    policy = build_policy(_params("/hostfs/proj", cwd_explicit=True), {})
++
++    assert workspace_ready(policy) is True
++    shutil.rmtree(tmp_path / "host" / "proj")
++    assert workspace_ready(policy) is False
++
++
++def test_ssh_session_without_a_picked_folder_checks_locally_not_on_the_host(tmp_path, monkeypatch):
++    from gateway.session_policy import build_policy, workspace_ready
++
++    host_env = install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, SSH)
++    launch = tmp_path / "launch"
++    launch.mkdir()
++    policy = build_policy(_params(str(launch)), {})
++
++    assert workspace_ready(policy) is True
++    launch.rmdir()
++    assert workspace_ready(policy) is False
++    assert host_env.executed == []
++
++
++def test_local_session_readiness_is_unchanged(tmp_path, monkeypatch):
++    from gateway.session_policy import build_policy, workspace_ready
++
++    host_env = install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, {"backend": "local"})
++    here = tmp_path / "here"
++    here.mkdir()
++    policy = build_policy(_params(str(here), cwd_explicit=True), {})
++    assert workspace_ready(policy) is True
++    here.rmdir()
++    assert workspace_ready(policy) is False
++    assert host_env.executed == []
+diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
+new file mode 100644
+index 00000000..4d781a19
+--- /dev/null
++++ b/tests/gateway/test_session_ssh_workspace_move.py
+@@ -0,0 +1,115 @@
++"""Move to project and ``desktop_project`` switch on an ssh session pick the folder on the host."""
++import subprocess
++
++import pytest
++
++from gateway import local_desktop_ui
++from tests.gateway.test_session_policy_verbs import _mutation
++from tests.gateway.test_session_resume_config_refresh import _call, _connect, _home, _owner_authority
++from tests.hermes_cli._ssh_host_fake import install
++
++SSH = 'terminal:\n  backend: ssh\n  ssh_host: h\n  ssh_user: u\n  cwd: /srv/app\n'
++
++
++def _host(tmp_path, monkeypatch):
++    root = tmp_path / 'host'
++    (root / 'proj').mkdir(parents=True)  # exists only through the fake host
++    for args in (['init', '-q', '-b', 'feat'], ['-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q',
++                                                 '--allow-empty', '-m', 'x']):
++        subprocess.run(['git', *args], cwd=root / 'proj', check=True, capture_output=True)
++    install(monkeypatch, root)
++    return root
++
++
++async def _session(tmp_path, monkeypatch, ssh):
++    home = _home(monkeypatch)
++    if ssh:
++        (home / 'config.yaml').write_text(SSH)
++    start = tmp_path / 'start'
++    start.mkdir()
++    store, authority = await _owner_authority(home)
++    owner = _connect(authority)
++    sid = (await _call(owner, 'session.create', request_id='t', source='gui', cwd=str(start)))['session_id']
++    return store, authority, owner, sid
++
++
++async def _move(owner, authority, sid, cwd):
++    db = authority.persistence
++    return await owner.dispatch(_mutation(db, type('R', (), {'session_id': sid})(), 'mv', 'workspace', {'cwd': cwd}))
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_on_ssh_accepts_a_host_only_folder_with_host_branch_and_root(tmp_path, monkeypatch):
++    from gateway.session_policy import policy_for_source
++    root = _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        moved = await _move(owner, authority, sid, '/hostfs/proj')
++        assert moved['result']['cwd'] == '/hostfs/proj', moved
++        assert policy_for_source(authority.runner, authority.sessions[sid].source).cwd == '/hostfs/proj'
++        assert 'feat' in str(moved) and str(root / 'proj') in str(moved), moved  # read by git on the host
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_on_ssh_refuses_a_folder_missing_on_the_host(tmp_path, monkeypatch):
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        refused = await _move(owner, authority, sid, '/hostfs/absent')
++        assert refused['error']['data']['reason'] == 'invalid_params', refused
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_on_a_local_session_refuses_a_host_only_folder(tmp_path, monkeypatch):
++    _host(tmp_path, monkeypatch)
++    target = tmp_path / 'project-b'
++    target.mkdir()
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=False)
++    try:
++        refused = await _move(owner, authority, sid, '/hostfs/proj')
++        assert refused['error']['data']['reason'] == 'invalid_params', refused
++        assert (await _move(owner, authority, sid, str(target)))['result']['cwd'] == str(target)
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++async def _routed(tmp_path, monkeypatch, ssh):
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh)
++    route = authority.sessions[sid].route
++    monkeypatch.setattr(local_desktop_ui, '_workspace_routes', {sid: (authority, sid, route, None)})
++    return store, authority, owner, sid
++
++
++@pytest.mark.asyncio
++async def test_desktop_project_switch_on_ssh_accepts_a_host_only_folder(tmp_path, monkeypatch):
++    store, authority, owner, sid = await _routed(tmp_path, monkeypatch, ssh=True)
++    try:
++        assert local_desktop_ui._move_workspace(sid, '/hostfs/proj') == 'pending'
++        assert authority.sessions[sid].pending_workspace == '/hostfs/proj'
++        with pytest.raises(FileNotFoundError, match='folder does not exist: /hostfs/absent'):
++            local_desktop_ui._move_workspace(sid, '/hostfs/absent')
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_desktop_project_switch_on_a_local_session_refuses_a_host_only_folder(tmp_path, monkeypatch):
++    store, authority, owner, sid = await _routed(tmp_path, monkeypatch, ssh=False)
++    target = tmp_path / 'project-b'
++    target.mkdir()
++    try:
++        with pytest.raises(FileNotFoundError, match='folder does not exist: /hostfs/proj'):
++            local_desktop_ui._move_workspace(sid, '/hostfs/proj')
++        assert local_desktop_ui._move_workspace(sid, str(target)) == 'pending'
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
+diff --git a/tests/hermes_cli/_ssh_host_fake.py b/tests/hermes_cli/_ssh_host_fake.py
+new file mode 100644
+index 00000000..e4914765
+--- /dev/null
++++ b/tests/hermes_cli/_ssh_host_fake.py
+@@ -0,0 +1,41 @@
++"""A fake SSH host for tests: ``/hostfs/...`` exists only "on the host" (it maps to a tmp dir)."""
++import subprocess
++from pathlib import Path
++
++HOST = "/hostfs"
++
++
++class HostEnv:
++    """Stands in for SSHEnvironment: commands run in local bash, ``/hostfs`` rewritten to *root*."""
++
++    cwd = HOST
++    timeout = 30
++    _remote_home = HOST
++
++    def __init__(self, root: Path):
++        self.root = root
++        self.argv_log = root / "ssh_argv.log"
++        self.executed = []
++
++    def execute(self, command, cwd=None, stdin_data=None, timeout=None):
++        self.executed.append(command)
++        p = subprocess.run(["bash", "-c", command.replace(HOST, str(self.root))], input=stdin_data,
++                           capture_output=True, text=True, timeout=30, check=False)
++        return {"output": p.stdout + p.stderr, "returncode": p.returncode}
++
++    def _build_ssh_command(self):
++        script = f"printf '%s\\0' \"$@\" >> '{self.argv_log}'; sed 's#{HOST}#{self.root}#g' | bash -s"
++        return ["bash", "-c", script, "ssh"]  # the caller's trailing "bash -s" lands in $@ (the logged argv)
++
++    def cleanup(self):
++        pass
++
++
++def install(monkeypatch, root: Path) -> HostEnv:
++    """Make every ssh adapter built by ``get_ssh_workspace_fs`` ride a HostEnv."""
++    from hermes_cli import ssh_workspace_fs
++
++    env = HostEnv(root)
++    monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", lambda **_kw: env)
++    monkeypatch.setattr(ssh_workspace_fs, "_BACKENDS", {})
++    return env
+diff --git a/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py b/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py
+new file mode 100644
+index 00000000..9e8c827a
+--- /dev/null
++++ b/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py
+@@ -0,0 +1,38 @@
++"""SshWorkspaceFs.run_argv: argv reaches the host literally, with separate streams."""
++from hermes_cli.ssh_workspace_fs import SshWorkspaceFs
++from tests.hermes_cli._ssh_host_fake import HostEnv
++
++
++def _fs(tmp_path):
++    env = HostEnv(tmp_path)
++    return SshWorkspaceFs(env), env
++
++
++def test_awkward_arguments_arrive_literal_and_nul_survives(tmp_path):
++    fs, _ = _fs(tmp_path)
++    args = ["a b", "it's \"q\"", "$HOME", "`id`", "x;y"]
++    proc = fs.run_argv(["printf", "%s\\0", *args], str(tmp_path), timeout=10)
++    assert proc.returncode == 0
++    assert proc.stdout == "".join(a + "\0" for a in args)
++
++
++def test_stderr_is_separate_and_exit_code_kept(tmp_path):
++    fs, _ = _fs(tmp_path)
++    proc = fs.run_argv(["sh", "-c", "echo out; echo err >&2; exit 3"], str(tmp_path), timeout=10)
++    assert (proc.stdout, proc.stderr, proc.returncode) == ("out\n", "err\n", 3)
++
++
++def test_runs_in_the_requested_cwd_and_missing_cwd_exits_127(tmp_path):
++    fs, _ = _fs(tmp_path)
++    (tmp_path / "sub").mkdir()
++    assert fs.run_argv(["pwd"], str(tmp_path / "sub"), timeout=10).stdout.strip() == str(tmp_path / "sub")
++    assert fs.run_argv(["true"], str(tmp_path / "nope"), timeout=10).returncode == 127
++
++
++def test_env_value_reaches_the_command_but_not_the_ssh_argv(tmp_path):
++    fs, env = _fs(tmp_path)
++    secret = "s3cr3t value'$x"
++    proc = fs.run_argv(["sh", "-c", 'printf %s "$TOKEN"'], str(tmp_path),
++                       env_overrides={"TOKEN": secret, "bad-name": "dropped"}, timeout=10)
++    assert proc.stdout == secret
++    assert secret not in env.argv_log.read_text() and "TOKEN" not in env.argv_log.read_text()
+diff --git a/tests/hermes_cli/test_web_git_ssh_routes.py b/tests/hermes_cli/test_web_git_ssh_routes.py
+new file mode 100644
+index 00000000..b73699a7
+--- /dev/null
++++ b/tests/hermes_cli/test_web_git_ssh_routes.py
+@@ -0,0 +1,91 @@
++"""/api/git/review/{list,commit} with an ssh-backed profile run on the host, not on the gateway."""
++import subprocess
++
++import pytest
++
++from hermes_cli import ssh_workspace_fs, web_server
++from hermes_cli.web_routers import files as file_routes
++from tests.hermes_cli._ssh_host_fake import HostEnv
++
++pytest.importorskip("starlette.testclient")
++from starlette.testclient import TestClient
++
++
++def _git(repo, *args):
++    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
++
++
++@pytest.fixture
++def client():
++    previous = getattr(web_server.app.state, "auth_required", None)
++    web_server.app.state.auth_required = False
++    c = TestClient(web_server.app)
++    c.headers[web_server._SESSION_HEADER_NAME] = web_server._SESSION_TOKEN
++    try:
++        yield c
++    finally:
++        if previous is None:
++            del web_server.app.state.auth_required
++        else:
++            web_server.app.state.auth_required = previous
++
++
++@pytest.fixture
++def host_repo(tmp_path):
++    """A git repo at /hostfs/repo, which exists only through the fake host."""
++    root = tmp_path / "repo"
++    root.mkdir()
++    _git(root, "init", "-q")
++    _git(root, "config", "user.email", "t@example.com")
++    _git(root, "config", "user.name", "Test")
++    (root / "a.txt").write_text("one\n", encoding="utf-8")
++    _git(root, "add", "-A")
++    _git(root, "commit", "-qm", "init")
++    (root / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
++    (root / "new.py").write_text("print(1)\nprint(2)\n", encoding="utf-8")
++    return root
++
++
++@pytest.fixture
++def ssh_profile(tmp_path, monkeypatch):
++    env = HostEnv(tmp_path)
++    backend = ssh_workspace_fs.SshWorkspaceFs(env)
++    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: backend if profile == "remote-dev" else None)
++    return env
++
++
++def test_review_list_reads_the_host_repo(client, host_repo, ssh_profile):
++    body = client.get("/api/git/review/list", params={"path": "/hostfs/repo", "profile": "remote-dev"}).json()
++    files = {f["path"]: f for f in body["files"]}
++    assert set(files) == {"a.txt", "new.py"}
++    assert files["new.py"]["added"] == 2  # an untracked file's line count is read on the host
++    assert ssh_profile.argv_log.read_text()  # went through the ssh transport
++
++
++def test_review_list_without_an_ssh_profile_does_not_reach_the_host(client, host_repo, ssh_profile):
++    r = client.get("/api/git/review/list", params={"path": "/hostfs/repo"})
++    assert r.status_code != 200 or r.json().get("files") in (None, [])
++    assert not ssh_profile.argv_log.exists()
++
++
++def test_review_commit_commits_on_the_host(client, host_repo, ssh_profile):
++    r = client.post("/api/git/review/commit", params={"profile": "remote-dev"},
++                    json={"path": "/hostfs/repo", "message": "from the gateway"})
++    assert r.status_code == 200, r.text
++    assert _git(host_repo, "log", "-1", "--format=%s").strip() == "from the gateway"
++    assert _git(host_repo, "status", "--porcelain").strip() == ""
++
++
++def test_review_list_and_commit_without_profile_keep_local_behaviour(client, tmp_path, ssh_profile):
++    local = tmp_path / "local"
++    local.mkdir()
++    _git(local, "init", "-q")
++    _git(local, "config", "user.email", "t@example.com")
++    _git(local, "config", "user.name", "Test")
++    (local / "f.txt").write_text("x\n", encoding="utf-8")
++    listed = client.get("/api/git/review/list", params={"path": str(local)}).json()
++    assert [f["path"] for f in listed["files"]] == ["f.txt"]
++    done = client.post("/api/git/review/commit", json={"path": str(local), "message": "local"})
++    assert done.status_code == 200, done.text
++    assert _git(local, "log", "-1", "--format=%s").strip() == "local"
++    assert not ssh_profile.argv_log.exists()
