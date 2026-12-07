@@ -223,7 +223,8 @@ def down(root, sandbox):
             capture_output=True,
         )
     shutil.rmtree(workspace, ignore_errors=True)
-    if not authorized_keys().parent.is_dir():  # no .ssh: nothing to lock or read, as before the lock existed
+    # no .ssh: nothing to lock or read, as before the lock existed
+    if not authorized_keys().parent.is_dir():
         return
     with keys_locked() as path:
         if path.is_file():
