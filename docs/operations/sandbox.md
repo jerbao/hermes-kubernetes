@@ -24,8 +24,9 @@ need `--id` when there are several.
 - `home/` (the container's `HERMES_HOME`) receives the profile's plugins,
   skills, `config.json`, `features.json`, `installations.json` and persona files.
   `.env` files are never copied: the sandbox holds no credentials.
-- Each `--plugin NAME=DIR` replaces `plugins/NAME` with a copy of `DIR`, so
-  base and head of a plugin can be compared with two sandboxes.
+- Each `--plugin NAME=DIR` replaces `plugins/NAME` with a copy of `DIR` and
+  enables `NAME` even when the profile config disables it, so base and head of
+  a plugin can be compared with two sandboxes.
 - The terminal backend is forced to `ssh` to `host.docker.internal` as the
   current user, with `cwd` set to the sandbox `work/` folder.
 - A fresh ed25519 key is generated per sandbox. Its public half is appended to

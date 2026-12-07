@@ -83,7 +83,7 @@ def materialize(root, profile, home, plugins):
         )
 
 
-def write_config(home, work):
+def write_config(home, work, plugins=()):
     path = home / "config.yaml"
     config = json.loads(path.read_text()) if path.is_file() else {}
     config.setdefault("terminal", {}).update(
@@ -94,6 +94,13 @@ def write_config(home, work):
         ssh_key="/sandbox/key/id",
         cwd=str(work),
     )
+    # A plugin under test must run even when the profile disables it.
+    section = config.setdefault("plugins", {})
+    names = [spec.partition("=")[0] for spec in plugins]
+    section["disabled"] = [n for n in section.get("disabled", []) if n not in names]
+    section["enabled"] = section.get("enabled", []) + [
+        n for n in names if n not in section.get("enabled", [])
+    ]
     path.write_text(json.dumps(config))
 
 
@@ -124,6 +131,12 @@ def scratch(root):
     return root / ".local/sandbox"
 
 
+def checked(sandbox):
+    if not re.fullmatch(r"[0-9a-f]{8}", sandbox):
+        raise ValueError(f"Invalid sandbox id: {sandbox}")
+    return sandbox
+
+
 def up(root, profile, plugins, registry):
     known = sandboxes()
     for stale in scratch(root).glob("sandbox-*"):
@@ -139,7 +152,7 @@ def up(root, profile, plugins, registry):
         work = workspace / "work"
         work.mkdir()
         materialize(root, profile, workspace / "home", plugins)
-        write_config(workspace / "home", work)
+        write_config(workspace / "home", work, plugins)
         public = make_key(workspace / "key")
         (workspace / "image").write_text(image)
         subprocess.run(["chmod", "-R", "a+rwX", workspace / "home"], check=True)
@@ -205,7 +218,7 @@ def down(root, sandbox):
 def resolve(root, sandbox):
     running = [name for name, state in sandboxes().items() if state == "running"]
     if sandbox:
-        return sandbox
+        return checked(sandbox)
     if len(running) != 1:
         raise ValueError(f"Expected one running sandbox, found {len(running)}: pass --id")
     return running[0]
@@ -218,7 +231,7 @@ def dispatch(
         print(up(root, profile, list(plugins), registry))
         return 0
     if action == "down":
-        found = [sandbox] if sandbox else list(sandboxes())
+        found = [checked(sandbox)] if sandbox else list(sandboxes())
         if len(found) > 1:
             raise ValueError("Several sandboxes exist: pass --id")
         for name in found:
