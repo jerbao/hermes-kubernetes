@@ -171,8 +171,9 @@ def up(root, profile, plugins, registry):
         public = make_key(workspace / "key")
         (workspace / "image").write_text(image)
         subprocess.run(["chmod", "-R", "a+rwX", workspace / "home"], check=True)
+        subnet = bridge_subnet()
         with keys_locked() as path, path.open("a") as keys:
-            keys.write(key_line(public, bridge_subnet(), sandbox))
+            keys.write(key_line(public, subnet, sandbox))
         docker(
             "run",
             "-d",
@@ -222,6 +223,8 @@ def down(root, sandbox):
             capture_output=True,
         )
     shutil.rmtree(workspace, ignore_errors=True)
+    if not authorized_keys().parent.is_dir():  # no .ssh: nothing to lock or read, as before the lock existed
+        return
     with keys_locked() as path:
         if path.is_file():
             text = path.read_text()

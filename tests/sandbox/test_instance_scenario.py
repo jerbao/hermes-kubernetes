@@ -161,6 +161,76 @@ class DownTest(unittest.TestCase):
         self.assertFalse(self.workspace.exists())
 
 
+class DownWithoutSshTest(unittest.TestCase):
+    """~/.ssh absent: `down` must not touch keys_locked(), which os.open()s that directory."""
+
+    SANDBOX = "abcdef12"
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        self.root = self.tmp / "root"
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.workspace = self.root / ".local/sandbox" / f"sandbox-{self.SANDBOX}"
+        (self.workspace / "home").mkdir(parents=True)
+        (self.workspace / "image").write_text("img@sha256:x")
+
+    def run_down(self):
+        with (
+            patch.object(instance, "docker") as docker,
+            patch.object(Path, "home", return_value=self.home),
+        ):
+            code = instance.dispatch(self.root, "down", sandbox=self.SANDBOX)
+        return code, docker
+
+    def test_missing_ssh_directory_is_noop(self):
+        code, docker = self.run_down()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.home / ".ssh").exists())
+        self.assertFalse(self.workspace.exists())
+        self.assertEqual(docker.call_args_list[0].args[:2], ("rm", "-f"))
+
+    def test_noop_does_not_depend_on_flock(self):
+        with patch.object(instance.fcntl, "flock") as flock:
+            code, _ = self.run_down()
+        self.assertEqual(code, 0)
+        self.assertFalse((self.home / ".ssh").exists())
+        flock.assert_not_called()
+
+
+class UpSubnetBeforeLockTest(unittest.TestCase):
+    def test_bridge_subnet_before_flock(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, tmp, True)
+        home = tmp / "home"
+        (home / ".ssh").mkdir(parents=True)
+        locked_when_subnet_read = []
+
+        def subnet():
+            locked_when_subnet_read.append(flock.called)
+            return "172.17.0.0/16"
+
+        with (
+            patch.object(instance, "docker"),
+            patch.object(instance, "sandboxes", return_value={}),
+            patch.object(instance, "image_reference", return_value="img@sha256:x"),
+            patch.object(instance, "materialize"),
+            patch.object(instance, "write_config"),
+            patch.object(instance, "make_key", return_value="ssh-ed25519 AAAA c\n"),
+            patch.object(instance, "subprocess"),
+            patch.object(instance, "bridge_subnet", side_effect=subnet),
+            patch.object(instance.fcntl, "flock") as flock,
+            patch.object(Path, "home", return_value=home),
+        ):
+            sandbox = instance.up(tmp / "root", "default", [], None)
+
+        self.assertEqual(locked_when_subnet_read, [False])
+        self.assertEqual(len(flock.call_args_list), 1)
+        keys = (home / ".ssh/authorized_keys").read_text()
+        self.assertEqual(keys, instance.key_line("ssh-ed25519 AAAA c", "172.17.0.0/16", sandbox))
+
+
 class ImageReferenceTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
