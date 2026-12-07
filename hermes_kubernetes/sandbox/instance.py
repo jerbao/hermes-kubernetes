@@ -95,6 +95,7 @@ def write_config(home, work, plugins=()):
         cwd=str(work),
     )
     # A plugin under test must run even when the profile disables it.
+    # shortcut: plugins/enabled/disabled set to null raise here, harden with `or {}`/`or []` when a profile config writes null.
     section = config.setdefault("plugins", {})
     names = [spec.partition("=")[0] for spec in plugins]
     section["disabled"] = [n for n in section.get("disabled", []) if n not in names]
@@ -208,6 +209,7 @@ def down(root, sandbox):
         )
     shutil.rmtree(workspace, ignore_errors=True)
     path = authorized_keys()
+    # shortcut: read-modify-write without a lock, a concurrent up/down can drop a line; add fcntl.flock when sandboxes run in parallel.
     if path.is_file():
         text = path.read_text()
         kept = drop_key(text, sandbox)
