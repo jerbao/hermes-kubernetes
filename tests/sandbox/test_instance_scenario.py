@@ -228,5 +228,72 @@ class MaterializeTest(unittest.TestCase):
                     instance.materialize(self.root, profile, home, plugins)
 
 
+class WriteConfigPluginsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+
+    def run_write(self, initial, plugins):
+        if initial is not None:
+            (self.tmp / "config.yaml").write_text(json.dumps(initial))
+        instance.write_config(self.tmp, self.tmp / "work", plugins)
+        return json.loads((self.tmp / "config.yaml").read_text())
+
+    def test_disabled_moves_to_enabled(self):
+        config = self.run_write(
+            {"plugins": {"disabled": ["a", "b", "c"], "enabled": ["x"]}}, ["a=/d", "c=/e"]
+        )
+        self.assertEqual(config["plugins"]["disabled"], ["b"])
+        self.assertEqual(config["plugins"]["enabled"], ["x", "a", "c"])
+
+    def test_already_enabled_not_duplicated(self):
+        config = self.run_write({"plugins": {"enabled": ["a", "x"]}}, ["a=/d"])
+        self.assertEqual(config["plugins"]["enabled"], ["a", "x"])
+        self.assertEqual(config["plugins"]["disabled"], [])
+
+    def test_no_plugins_section(self):
+        config = self.run_write({}, ["a=/d"])
+        self.assertEqual(config["plugins"], {"disabled": [], "enabled": ["a"]})
+        self.assertEqual(config["terminal"]["backend"], "ssh")
+        self.assertEqual(config["terminal"]["cwd"], str(self.tmp / "work"))
+
+    def test_no_config_file_and_no_plugins_keeps_others(self):
+        config = self.run_write(None, [])
+        self.assertEqual(config["plugins"], {"disabled": [], "enabled": []})
+        self.assertEqual(config["terminal"]["ssh_key"], "/sandbox/key/id")
+        config = self.run_write({"plugins": {"disabled": ["b"], "enabled": ["x"]}}, [])
+        self.assertEqual(config["plugins"], {"disabled": ["b"], "enabled": ["x"]})
+
+
+class CheckedTest(unittest.TestCase):
+    def test_accepts_eight_lower_hex(self):
+        for value in ("0123abcd", "ffffffff", "00000000"):
+            with self.subTest(value):
+                self.assertEqual(instance.checked(value), value)
+
+    def test_rejects(self):
+        for value in ("../x", "ABCDEF12", "abcdef1", "abcdef123", "", "abcdefg1", "abcdef12\n"):
+            with self.subTest(value), self.assertRaises(ValueError):
+                instance.checked(value)
+
+    def test_down_rejects_before_docker_or_files(self):
+        with (
+            patch.object(instance, "docker") as docker,
+            patch.object(instance, "down") as down,
+            patch.object(instance.shutil, "rmtree") as rmtree,
+        ):
+            with self.assertRaises(ValueError):
+                instance.dispatch(Path("/nonexistent"), "down", sandbox="../x")
+        docker.assert_not_called()
+        down.assert_not_called()
+        rmtree.assert_not_called()
+
+    def test_resolve_rejects_traversal(self):
+        with patch.object(instance, "docker") as docker:
+            docker.return_value.stdout = ""
+            with self.assertRaises(ValueError):
+                instance.resolve(Path("/nonexistent"), "../x")
+
+
 if __name__ == "__main__":
     unittest.main()
