@@ -110,6 +110,8 @@ jobs:
   # Separate from publish so a slow or failed client build never holds back the images.
   desktop-assets:
     needs: [publish, desktop]
+    # A platform whose build fails (macOS runners are often unavailable) must not block the others.
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
