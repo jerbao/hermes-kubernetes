@@ -1,5 +1,8 @@
+from contextlib import contextmanager
+import fcntl
 import getpass
 import json
+import os
 from pathlib import Path
 import re
 import secrets
@@ -41,6 +44,18 @@ def drop_key(text, sandbox):
 
 def authorized_keys():
     return Path.home() / ".ssh/authorized_keys"
+
+
+@contextmanager
+def keys_locked():
+    # Lock the .ssh directory: sandboxes from different roots share one authorized_keys.
+    path = authorized_keys()
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield path
+    finally:
+        os.close(fd)
 
 
 def bridge_subnet():
@@ -95,13 +110,12 @@ def write_config(home, work, plugins=()):
         cwd=str(work),
     )
     # A plugin under test must run even when the profile disables it.
-    # shortcut: plugins/enabled/disabled set to null raise here, harden with `or {}`/`or []` when a profile config writes null.
-    section = config.setdefault("plugins", {})
-    names = [spec.partition("=")[0] for spec in plugins]
-    section["disabled"] = [n for n in section.get("disabled", []) if n not in names]
-    section["enabled"] = section.get("enabled", []) + [
-        n for n in names if n not in section.get("enabled", [])
-    ]
+    section = config.get("plugins") or {}
+    config["plugins"] = section
+    names = list(dict.fromkeys(spec.partition("=")[0] for spec in plugins))
+    enabled = section.get("enabled") or []
+    section["disabled"] = [n for n in section.get("disabled") or [] if n not in names]
+    section["enabled"] = enabled + [n for n in names if n not in enabled]
     path.write_text(json.dumps(config))
 
 
@@ -157,7 +171,7 @@ def up(root, profile, plugins, registry):
         public = make_key(workspace / "key")
         (workspace / "image").write_text(image)
         subprocess.run(["chmod", "-R", "a+rwX", workspace / "home"], check=True)
-        with authorized_keys().open("a") as keys:
+        with keys_locked() as path, path.open("a") as keys:
             keys.write(key_line(public, bridge_subnet(), sandbox))
         docker(
             "run",
@@ -208,13 +222,12 @@ def down(root, sandbox):
             capture_output=True,
         )
     shutil.rmtree(workspace, ignore_errors=True)
-    path = authorized_keys()
-    # shortcut: read-modify-write without a lock, a concurrent up/down can drop a line; add fcntl.flock when sandboxes run in parallel.
-    if path.is_file():
-        text = path.read_text()
-        kept = drop_key(text, sandbox)
-        if kept != text:
-            path.write_text(kept)
+    with keys_locked() as path:
+        if path.is_file():
+            text = path.read_text()
+            kept = drop_key(text, sandbox)
+            if kept != text:
+                path.write_text(kept)
 
 
 def resolve(root, sandbox):

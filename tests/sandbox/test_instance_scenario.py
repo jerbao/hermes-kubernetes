@@ -1,8 +1,11 @@
 """Verify sandbox scenario parsing/checking and instance key, teardown and profile handling."""
 
 import json
+import multiprocessing
+import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -263,6 +266,68 @@ class WriteConfigPluginsTest(unittest.TestCase):
         self.assertEqual(config["terminal"]["ssh_key"], "/sandbox/key/id")
         config = self.run_write({"plugins": {"disabled": ["b"], "enabled": ["x"]}}, [])
         self.assertEqual(config["plugins"], {"disabled": ["b"], "enabled": ["x"]})
+
+    def test_null_values_do_not_raise(self):
+        cases = {
+            "plugins null": {"plugins": None},
+            "enabled null": {"plugins": {"enabled": None, "disabled": ["a", "b"]}},
+            "disabled null": {"plugins": {"enabled": ["x"], "disabled": None}},
+        }
+        for name, initial in cases.items():
+            with self.subTest(name):
+                section = self.run_write(initial, ["a=/d"])["plugins"]
+                self.assertIn("a", section["enabled"])
+                self.assertNotIn("a", section["disabled"])
+
+    def test_same_name_twice_written_once(self):
+        config = self.run_write({}, ["a=X", "a=Y"])
+        self.assertEqual(config["plugins"]["enabled"], ["a"])
+
+
+def _append_then_drop(sandbox, barrier):
+    barrier.wait()
+    with instance.keys_locked() as path, path.open("a") as keys:
+        keys.write(instance.key_line("k", "s", sandbox))
+    with instance.keys_locked() as path:
+        text = path.read_text()
+        time.sleep(0.01)  # widens the read/write window the lock must close
+        path.write_text(instance.drop_key(text, sandbox))
+
+
+class KeysLockedConcurrencyTest(unittest.TestCase):
+    N = 8
+
+    def setUp(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, tmp, True)
+        (tmp / ".ssh").mkdir()
+        self.keys = tmp / ".ssh/authorized_keys"
+        self.user = "ssh-rsa AAAA user1\nssh-rsa BBBB user2\n"
+        self.keys.write_text(self.user)
+        env = patch.dict(os.environ, {"HOME": str(tmp)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_workers(self):
+        ctx = multiprocessing.get_context("fork")
+        barrier = ctx.Barrier(self.N)
+        procs = [
+            ctx.Process(target=_append_then_drop, args=(f"{i:08x}", barrier)) for i in range(self.N)
+        ]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(60)
+        self.assertEqual([p.exitcode for p in procs], [0] * self.N)
+
+    def test_locked_up_and_down_keep_user_lines(self):
+        self.run_workers()
+        self.assertEqual(self.keys.read_text(), self.user)
+
+    def test_without_flock_lines_are_lost_or_left(self):
+        with patch.object(instance.fcntl, "flock"):
+            self.run_workers()
+        self.assertNotEqual(self.keys.read_text(), self.user)
 
 
 class CheckedTest(unittest.TestCase):
