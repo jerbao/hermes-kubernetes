@@ -234,6 +234,19 @@
       "sha256": "594b07f5d870aa59f3bef456e04132de519dbfc551e419de1cf8fc0426a26624",
       "description": "Backport NousResearch/hermes-agent#161348: cached pins are unverified until a server row answers, so a cold start no longer re-pins chats unpinned on another client (#152798)",
       "native_tests": []
+    },
+    {
+      "path": "patches/0032-remote-ssh-workspace.patch",
+      "sha256": "00ce25545b0d8b2178d47c8ce0b46ed48321a9fde9fe4be303255a0e82a60b46",
+      "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there",
+      "native_tests": [
+        "tests/gateway/test_session_policy_ssh_host_cwd.py",
+        "tests/gateway/test_session_ssh_workspace_move.py",
+        "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
+        "tests/hermes_cli/test_web_git_ssh_routes.py",
+        "tests/gateway/test_session_policy_remote_cwd.py",
+        "tests/hermes_cli/test_web_server_git.py"
+      ]
     }
   ],
   "native_tests": [
@@ -276,6 +289,12 @@
     "tests/tools/test_checkpoint_inheritance.py",
     "tests/tools/test_checkpoint_remote.py",
     "tests/tools/test_checkpoint_strict_restore.py",
-    "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py"
+    "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py",
+    "tests/gateway/test_session_policy_ssh_host_cwd.py",
+    "tests/gateway/test_session_ssh_workspace_move.py",
+    "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
+    "tests/hermes_cli/test_web_git_ssh_routes.py",
+    "tests/gateway/test_session_policy_remote_cwd.py",
+    "tests/hermes_cli/test_web_server_git.py"
   ]
 }
