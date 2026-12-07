@@ -105,6 +105,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version || github.ref_name }}
         run: python hermes_kubernetes/releases/publisher.py --version "$VERSION" --digests .build/release
+  desktop:
+    uses: ./.github/workflows/desktop.yml
+  # Separate from publish so a slow or failed client build never holds back the images.
+  desktop-assets:
+    needs: [publish, desktop]
+    # A platform whose build fails (macOS runners are often unavailable) must not block the others.
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: hermes-desktop-*
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          for f in dist/*; do mv "$f" "${f/-${GITHUB_SHA::7}/-$VERSION}"; done
+          gh release upload "$VERSION" dist/* --repo "$GITHUB_REPOSITORY"
   notify:
     needs: [hermes, mcp, publish]
     if: always()
