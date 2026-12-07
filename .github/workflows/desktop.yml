@@ -19,7 +19,9 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref }}
+  # When release.yml calls this workflow github.ref is the caller's, so a dispatch on main
+  # would share and cancel the push builds of main without the workflow name in the group.
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
