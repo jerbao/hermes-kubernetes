@@ -158,10 +158,10 @@ index 64eb8a0c..593d5f9f 100644
 +        names = scoped_deferrable_names([_td("keep_scope_pinned"), _td("keep_scope_free")])
 +        assert names == frozenset({"keep_scope_free"})
 diff --git a/tools/deferral.py b/tools/deferral.py
-index 1c8bb509..a1e9ca47 100644
+index d93bc2a4..faafd264 100644
 --- a/tools/deferral.py
 +++ b/tools/deferral.py
-@@ -356,6 +356,9 @@ class ToolSearchConfig:
+@@ -357,6 +357,9 @@ class ToolSearchConfig:
      listing_max_tokens: int = 4000  # budget = min(this, threshold_pct% of context)
      # None = curated default; an explicit list replaces it wholesale ([] = defer no core tools).
      defer_tools: Optional[frozenset] = None
@@ -171,7 +171,7 @@ index 1c8bb509..a1e9ca47 100644
  
      @property
      def effective_defer_tools(self) -> frozenset:
-@@ -377,6 +380,7 @@ class ToolSearchConfig:
+@@ -378,6 +381,7 @@ class ToolSearchConfig:
                  "(e.g. [todo_list, computer_use]; [] keeps every tool eager) - "
                  "using the curated default set.", defer_raw)
              defer_raw = None
@@ -179,7 +179,7 @@ index 1c8bb509..a1e9ca47 100644
          return cls(
              enabled=_tri_state(raw.get("enabled", "auto")),
              threshold_pct=max(0.0, min(100.0, _safe_float(raw.get("threshold_pct"), 5.0))),
-@@ -386,7 +390,9 @@ class ToolSearchConfig:
+@@ -387,7 +391,9 @@ class ToolSearchConfig:
              listing=_tri_state(raw.get("listing", "auto")),
              listing_max_tokens=_clamped_int(raw.get("listing_max_tokens"), 4000, 200, 60000),
              defer_tools=(frozenset(str(n).strip() for n in defer_raw if str(n).strip())
@@ -190,8 +190,8 @@ index 1c8bb509..a1e9ca47 100644
  
  
  _TRI_STATE_ALIASES = {"true": "on", "1": "on", "yes": "on", "false": "off", "0": "off", "no": "off"}
-@@ -450,11 +456,12 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
- _DEFAULT_DEFERRED_TOOLS = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
+@@ -451,11 +457,12 @@ _DIRECT_SURFACE_TOOLSETS = CLIENT_SURFACE_TOOLSETS | TOOLSET_SESSION_PLATFORMS.k
+ _DEFAULT_DEFERRED_TOOLS: frozenset[str] = frozenset(DEFAULT_CONFIG["tools"]["tool_search"]["defer"])
  
  
 -def is_deferrable_tool_name(name: str, defer_tools: Optional[frozenset] = None) -> bool:
@@ -206,7 +206,7 @@ index 1c8bb509..a1e9ca47 100644
          return False
      if defer_tools is not None and name in defer_tools:
          return True
-@@ -478,20 +485,21 @@ def session_tool_names(tool_defs: Iterable[dict[str, Any]]) -> frozenset[str]:
+@@ -479,20 +486,21 @@ def session_tool_names(tool_defs: Iterable[dict[str, Any]]) -> frozenset[str]:
  
  
  def classify_tools(tool_defs: list[dict[str, Any]], defer_tools: Optional[frozenset] = None,
@@ -231,7 +231,7 @@ index 1c8bb509..a1e9ca47 100644
  
  
  def estimate_tokens_from_schemas(tool_defs: Iterable[dict[str, Any]]) -> int:
-@@ -651,7 +659,7 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
+@@ -652,7 +660,7 @@ def assemble_tool_defs(tool_defs: list[dict[str, Any]], *, context_length: Optio
      config = config or load_config()
      incoming = [td for td, name in zip(tool_defs, _tool_def_names(tool_defs))
                  if name not in BRIDGE_TOOL_NAMES]
@@ -240,7 +240,7 @@ index 1c8bb509..a1e9ca47 100644
      connections_granted = connections_in_scope(incoming)
      if not deferrable:
          if should_activate(config, 0, context_length, connections_granted=connections_granted):
-@@ -827,7 +835,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
+@@ -828,7 +836,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
              # A core tool absent here, deferred or not: tool_search cannot surface it.
              errors[name] = unavailable
          elif _registry_entry(name) is not None and not is_deferrable_tool_name(
@@ -249,7 +249,7 @@ index 1c8bb509..a1e9ca47 100644
              # Registered but bridge/core/GUI-surface: a real name, wrong door.
              errors[name] = not_deferrable_error(name, session_names)
          else:
-@@ -847,9 +855,9 @@ def scoped_deferrable_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
+@@ -848,9 +856,9 @@ def scoped_deferrable_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
      """Deferrable names in the *pre-assembly* ``tool_defs`` of the session scope — the
      universe ``tool_call`` may reach. Gates bridge dispatch AND the executor unwrap so a
      restricted session cannot invoke an out-of-scope tool via the bridge."""
@@ -261,7 +261,7 @@ index 1c8bb509..a1e9ca47 100644
  
  
  def out_of_scope_reason(name: str) -> Optional[str]:
-@@ -912,7 +920,8 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
+@@ -913,7 +921,8 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
      unavailable = session_unavailable_error(name, session_tool_names)
      if unavailable:
          return None, {}, unavailable

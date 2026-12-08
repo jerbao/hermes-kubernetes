@@ -1,5 +1,5 @@
 diff --git a/agent/anthropic_adapter.py b/agent/anthropic_adapter.py
-index b538cf67..194b7745 100644
+index f29eb7e2..3e31ee3e 100644
 --- a/agent/anthropic_adapter.py
 +++ b/agent/anthropic_adapter.py
 @@ -106,6 +106,8 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = ("claude-fable", "claude-mythos", "claud
@@ -11,7 +11,7 @@ index b538cf67..194b7745 100644
  
  
  def _is_claude_model(model: str | None) -> bool:
-@@ -684,8 +686,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
+@@ -691,8 +693,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
  
  def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int) -> dict[str, Any]:
      """Map ``reasoning_config`` to Anthropic thinking kwargs. Adaptive models (Claude 4.6+,
@@ -23,7 +23,7 @@ index b538cf67..194b7745 100644
      4.7+ ``thinking.display`` defaults to "omitted", hiding the reasoning Hermes shows in its CLI,
      so "summarized" is requested to keep the activity feed populated."""
      if reasoning_config.get("enabled") is False:
-@@ -698,6 +701,9 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
+@@ -705,6 +708,9 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
      if _is_pre_thinking_haiku(model):
          return {}
      effort = str(reasoning_config.get("effort", "medium")).lower()
@@ -33,107 +33,6 @@ index b538cf67..194b7745 100644
      if _supports_adaptive_thinking(model):
          adaptive_effort = ADAPTIVE_EFFORT_MAP.get(effort, "medium")
          if adaptive_effort == "xhigh" and not _supports_xhigh_effort(model):
-diff --git a/agent/model_metadata.py b/agent/model_metadata.py
-index b885934b..e8714718 100644
---- a/agent/model_metadata.py
-+++ b/agent/model_metadata.py
-@@ -332,6 +332,7 @@ DEFAULT_CONTEXT_LENGTHS = {
-     "qwen3.8-max": 1_000_000, "qwen3.8-flash": 1_000_000, "qwen3.6-plus": 1048576, "qwen3.7-plus": 1048576,
-     "qwen3-coder-plus": 1000000, "qwen3-coder": 262144, "qwen3-max": 262144, "qwen": 131072,
-     # MiniMax — M3 is 1M; M2.x is 204,800. https://platform.minimax.io/docs/api-reference/text-chat-openai
-+    "minimax-m4": 1000000, "minimax-m3": 1000000, "minimax": 204800,
-     "minimax-m3": 1000000, "minimax": 204800,
-     # GLM — 5.3 / -flash / -flashx 1,048,576: Zhipu documents "1M" and the Nous, OpenRouter and NanoGPT
-     # (?detailed=true) catalogs all list exactly 1,048,576 (2026-11-18; the old 1,310,720 overstated, #154406);
-@@ -1505,7 +1506,7 @@ def _model_name_suggests_minimax_m3(model: str) -> bool:
- # would pin it forever. Only list keys whose catalog value is STRICTLY ABOVE every
- # shorter matching key and the 256K fallback — the threshold is inferred from them.
- _PRE_CATALOG_STALE_KEYS = frozenset({
--    "minimax-m3",  # 1M; "minimax" catch-all persisted 204,800
-+    "minimax-m4", "minimax-m3",  # 1M; "minimax" catch-all persisted 204,800
-     "muse-spark-1.3", "muse-spark",  # 1M; pre-entry builds fell through to the 256K fallback
-     "grok-4.3", "grok-4.6", "grok-4.7",  # 1M / 500K / 500K; "grok-4" catch-all persisted 256,000
-     "grok-4-fast", "grok-4.20", "claude-haiku-5", "gpt-5.6",  # 2M / 1M: 256K fallback; 1M / 1.05M: "claude" / "gpt-5" catch-alls
-diff --git a/hermes_cli/models_catalog_static.py b/hermes_cli/models_catalog_static.py
-index a8ea169f..4b4c7faf 100644
---- a/hermes_cli/models_catalog_static.py
-+++ b/hermes_cli/models_catalog_static.py
-@@ -203,7 +203,7 @@ class _CuratedCatalog(dict):
- _OPENAI_CHAT_MODELS = [
-     "gpt-5.4", "gpt-5.4-mini", "gpt-5-mini", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-4.1", "gpt-4o", "gpt-4o-mini",
- ]
--_MINIMAX_MODELS = ["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"]
-+_MINIMAX_MODELS = ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.5", "MiniMax-M2.1", "MiniMax-M2"]
- _TENCENT_MODELS = ["hy4-preview", "hy3", "hy3-preview"]
- # Alibaba DashScope Coding platform (coding-intl): Qwen + third-party (GLM, Kimi, MiniMax, DeepSeek).
- # Classic DashScope keys should override DASHSCOPE_BASE_URL to
-@@ -261,7 +261,7 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
-         "kimi-k3", "kimi-k2.6", "kimi-k2.5", "kimi-k2-thinking", "kimi-k2-turbo-preview", "kimi-k2-0905-preview",
-     ],
-     "minimax": list(_MINIMAX_MODELS),
--    "minimax-oauth": ["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
-+    "minimax-oauth": ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed"],
-     "minimax-cn": list(_MINIMAX_MODELS),
-     "anthropic": [
-         "claude-fable-5-2", "claude-fable-5-1", "claude-fable-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
-diff --git a/plugins/model-providers/custom/__init__.py b/plugins/model-providers/custom/__init__.py
-index 2858553d..05c961b1 100644
---- a/plugins/model-providers/custom/__init__.py
-+++ b/plugins/model-providers/custom/__init__.py
-@@ -27,6 +27,11 @@ def _looks_like_ollama_endpoint(base_url: str | None) -> bool:
-     return bool(host) and (host == "ollama.com" or host.endswith(".ollama.com") or "ollama" in host.split("."))
- 
- 
-+def _always_thinks(model: str | None) -> bool:
-+    """Models that reject ``reasoning_effort: "none"`` (MiniMax-M3.1-Flash / M4 via any OpenAI-compatible host)."""
-+    return str(model or "").strip().lower().rsplit("/", 1)[-1] in {"minimax-m3.1-flash", "minimax-m4"}
-+
-+
- class CustomProfile(ProviderProfile):
-     """Custom/Ollama local provider — think=false and num_ctx support."""
- 
-@@ -71,8 +76,8 @@ class CustomProfile(ProviderProfile):
-         if reasoning_config and isinstance(reasoning_config, dict):
-             effort = (reasoning_config.get("effort") or "").strip().lower()
-             if effort == "none" or reasoning_config.get("enabled", True) is False:
--                # See #14820.
--                top_level["reasoning_effort"] = "none"
-+                # See #14820. MiniMax-M3.1-Flash always thinks and 400s on "none", so it gets its lowest level.
-+                top_level["reasoning_effort"] = "low" if _always_thinks(ctx.get("model")) else "none"
-                 if _looks_like_ollama_endpoint(ctx.get("base_url")):
-                     extra_body["think"] = False
-             elif effort and base_url_host_matches(str(ctx.get("base_url") or ""), "api.groq.com"):
-diff --git a/plugins/model-providers/minimax/__init__.py b/plugins/model-providers/minimax/__init__.py
-index 27e1dd12..6666062c 100644
---- a/plugins/model-providers/minimax/__init__.py
-+++ b/plugins/model-providers/minimax/__init__.py
-@@ -1,7 +1,7 @@
- """MiniMax provider profiles (international, China, OAuth).
- 
- Default routes use anthropic_messages (base URLs end in /anthropic). Users can
--opt MiniMax-M3 into the OpenAI-compatible https://api.minimax.io/v1 route,
-+opt MiniMax-M3 / M3.1-Flash into the OpenAI-compatible https://api.minimax.io/v1 route,
- which needs MiniMax-specific reasoning controls in extra_body.
- """
- 
-@@ -26,11 +26,14 @@ class MiniMaxProfile(ProviderProfile):
-     ) -> tuple[dict[str, Any], dict[str, Any]]:
-         """M3 on api.minimax.io/v1 keeps thinking inline unless ``reasoning_split``
-         is sent; effort levels only select adaptive vs disabled ``thinking``."""
--        is_m3 = str(model or "").strip().lower() in {"minimax-m3", "minimax/minimax-m3"}
--        if not _is_minimax_global_openai_base_url(base_url) or not is_m3:
-+        name = str(model or "").strip().lower()
-+        is_m3 = name in {"minimax-m3", "minimax/minimax-m3"}
-+        is_m31 = name in {"minimax-m3.1-flash", "minimax/minimax-m3.1-flash", "minimax-m4", "minimax/minimax-m4"}
-+        if not _is_minimax_global_openai_base_url(base_url) or not (is_m3 or is_m31):
-             return {}, {}
-         extra_body: dict[str, Any] = {"reasoning_split": True}
--        if isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False:
-+        # M3.1 thinking cannot be turned off (it 400s), so never send ``disabled`` for it.
-+        if is_m3 and isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False:
-             extra_body["thinking"] = {"type": "disabled"}
-         elif reasoning_config is not None:
-             extra_body["thinking"] = {"type": "adaptive"}
 diff --git a/tests/agent/test_minimax_effort_thinking.py b/tests/agent/test_minimax_effort_thinking.py
 new file mode 100644
 index 00000000..2d3edf8e
@@ -188,117 +87,3 @@ index 00000000..2d3edf8e
 +    assert out["temperature"] == 1
 +    assert out["max_tokens"] == 16000 + 4096
 +    assert "output_config" not in out
-diff --git a/tests/plugins/model_providers/test_minimax_m31_flash.py b/tests/plugins/model_providers/test_minimax_m31_flash.py
-new file mode 100644
-index 00000000..54f93c7d
---- /dev/null
-+++ b/tests/plugins/model_providers/test_minimax_m31_flash.py
-@@ -0,0 +1,108 @@
-+"""MiniMax-M3.1-Flash: catalog entry, 1M context, and OpenAI-route reasoning extras.
-+
-+MiniMax-M3.1-Flash rejects a disabled-thinking request (it 400s), so it must be
-+listed ahead of M3 in every MiniMax catalog, must resolve to a 1M context
-+window, must never be sent ``thinking: disabled`` on the OpenAI route, and must
-+never be sent ``reasoning_effort: "none"`` through the custom profile (it gets
-+its lowest level instead). M3 keeps its previous behaviour in all four.
-+
-+Adapted from upstream PR #141412; only the discovery/import order differs
-+(``model_tools`` before ``providers``, mirroring the sibling profile tests).
-+"""
-+
-+from __future__ import annotations
-+
-+import pytest
-+
-+
-+@pytest.fixture
-+def minimax_profile():
-+    """The registered ``minimax`` profile.
-+
-+    ``model_tools`` is imported before ``providers`` so plugin discovery has
-+    already run when the profile is looked up (same order as the sibling
-+    ``tests/plugins/model_providers/`` tests).
-+    """
-+    import model_tools
-+    import providers
-+
-+    profile = providers.get_provider_profile("minimax")
-+    assert profile is not None, "minimax provider profile must be registered"
-+    return profile
-+
-+
-+@pytest.fixture
-+def custom_profile():
-+    """The registered ``custom`` profile (any OpenAI-compatible relay)."""
-+    import model_tools
-+    import providers
-+
-+    profile = providers.get_provider_profile("custom")
-+    assert profile is not None, "custom provider profile must be registered"
-+    return profile
-+
-+
-+@pytest.mark.parametrize("provider", ["minimax", "minimax-cn", "minimax-oauth"])
-+def test_catalog_lists_m31_flash_first(provider):
-+    """M3.1-Flash heads every MiniMax catalog; M3 stays right behind it."""
-+    from hermes_cli.models_catalog_static import _PROVIDER_MODELS
-+
-+    assert _PROVIDER_MODELS[provider][:3] == ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3"]
-+
-+
-+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "MiniMax-M4"])
-+def test_context_length_is_1m(model):
-+    """M3.1-Flash and M4 get the 1M window (M3's), not the 204,800 M2.x default."""
-+    from agent.model_metadata import get_model_context_length
-+
-+    assert get_model_context_length(model, provider="minimax") == 1_000_000
-+
-+
-+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "minimax/MiniMax-M3.1-Flash", "MiniMax-M4", "minimax/MiniMax-M4"])
-+def test_openai_route_never_disables_thinking(minimax_profile, model):
-+    """M3.1 keeps thinking on the OpenAI route: ``adaptive``, never ``disabled``."""
-+    extra, _top = minimax_profile.build_api_kwargs_extras(
-+        reasoning_config={"enabled": False},
-+        model=model,
-+        base_url="https://api.minimax.io/v1",
-+    )
-+    assert extra == {"reasoning_split": True, "thinking": {"type": "adaptive"}}
-+
-+
-+def test_openai_route_still_disables_thinking_for_m3(minimax_profile):
-+    """M3 keeps its ``thinking: disabled`` opt-out on the OpenAI route."""
-+    extra, _top = minimax_profile.build_api_kwargs_extras(
-+        reasoning_config={"enabled": False},
-+        model="MiniMax-M3",
-+        base_url="https://api.minimax.io/v1",
-+    )
-+    assert extra["thinking"] == {"type": "disabled"}
-+
-+
-+@pytest.mark.parametrize(
-+    "reasoning_config",
-+    [{"enabled": False}, {"enabled": True, "effort": "none"}],
-+)
-+@pytest.mark.parametrize("model", ["MiniMax-M3.1-Flash", "minimax/MiniMax-M3.1-Flash", "MiniMax-M4", "minimax/MiniMax-M4"])
-+def test_custom_route_never_sends_effort_none(custom_profile, reasoning_config, model):
-+    """M3.1 is sent ``low`` (its lowest level) instead of ``none`` on the custom route."""
-+    _extra, top = custom_profile.build_api_kwargs_extras(
-+        reasoning_config=reasoning_config,
-+        model=model,
-+        base_url="https://api.minimaxi.com/v1",
-+    )
-+    assert top == {"reasoning_effort": "low"}
-+
-+
-+@pytest.mark.parametrize(
-+    "reasoning_config",
-+    [{"enabled": False}, {"enabled": True, "effort": "none"}],
-+)
-+def test_custom_route_still_sends_effort_none_for_m3(custom_profile, reasoning_config):
-+    """M3 keeps the ``none`` opt-out on the custom route."""
-+    _extra, top = custom_profile.build_api_kwargs_extras(
-+        reasoning_config=reasoning_config,
-+        model="MiniMax-M3",
-+        base_url="https://api.minimaxi.com/v1",
-+    )
-+    assert top == {"reasoning_effort": "none"}
