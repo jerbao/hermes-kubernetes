@@ -11,6 +11,7 @@ provides_hooks:
   - subagent_start
   - transform_llm_output
   - transform_tool_result
+  - pre_verify
 provides_middleware:
   - tool_execution
 provides_commands:
