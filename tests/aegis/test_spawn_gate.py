@@ -1,0 +1,233 @@
+"""execute_code subprocess gate: the check sees the final argv of each process the script starts."""
+
+import glob
+import json
+import os
+import subprocess
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import plugins.aegis as aegis
+from plugins.aegis.gates import spawn
+
+SERVER = r'''
+import json, sys, io, contextlib
+g = {"__name__": "__main__"}
+for line in sys.stdin:
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        try:
+            exec(json.loads(line), g)
+        except BaseException as e:
+            print("EXC", type(e).__name__, e)
+    print(json.dumps(buf.getvalue()), flush=True)
+'''
+
+
+def sh(command, timeout):
+    done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+    return done.returncode, done.stdout
+
+
+def one_shot(args):
+    p = subprocess.run([sys.executable, "-c", args["code"]], capture_output=True, text=True, timeout=60)
+    return p.stdout + p.stderr
+
+
+class Kernel:
+    """One interpreter that outlives its cells, like the execute_code kernel."""
+
+    def __init__(self):
+        self.p = subprocess.Popen([sys.executable, "-c", SERVER], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+
+    def __call__(self, args):
+        self.p.stdin.write(json.dumps(args["code"]) + "\n")
+        self.p.stdin.flush()
+        return json.loads(self.p.stdout.readline())
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(10)
+
+
+class SpawnGateTest(unittest.TestCase):
+    def setUp(self):
+        self.seen = []
+        self.channels = []
+
+    def run_cell(self, code, check, child=one_shot, run=None, on=True):
+        base = run or sh
+
+        def tracked(command, timeout):
+            rc, out = base(command, timeout)
+            if "mktemp" in command and rc == 0:
+                self.channels.append(out.strip())
+            return rc, out
+        return spawn.run({"code": code}, child, tracked, check, on=on)
+
+    def deny_repo(self, command, cwd):
+        self.seen.append((command, cwd))
+        return {"allow": "repo" not in command, "reason": "barrado: " + command}
+
+    def test_final_argv_is_checked_for_every_way_to_start_a_process(self):
+        out = self.run_cell(
+            'import subprocess, os\n'
+            'alvo = "re" + "po"\n'
+            'print("A", subprocess.run(["echo", "ok"], capture_output=True, text=True).stdout.strip())\n'
+            'for n, f in (("shell", lambda: subprocess.run("touch /tmp/" + alvo, shell=True)),\n'
+            '             ("system", lambda: os.system("echo " + alvo)),\n'
+            '             ("execvp", lambda: os.execvp("echo", ["echo", alvo])),\n'
+            '             ("posix", lambda: os.posix_spawn("/bin/echo", ["echo", alvo], os.environ))):\n'
+            '    try:\n        f(); print("PASSOU", n)\n'
+            '    except PermissionError as e: print("BLOQ", n, e)\n', self.deny_repo)
+        self.assertIn("A ok", out)
+        self.assertNotIn("PASSOU", out)
+        for n, cmd in (("shell", "/bin/sh -c 'touch /tmp/repo'"), ("system", "echo repo"),
+                       ("execvp", "echo repo"), ("posix", "echo repo")):
+            self.assertIn(f"BLOQ {n} barrado: {cmd}", out)
+        self.assertIn("echo ok", [c for c, _ in self.seen])
+        self.assertTrue(all(cwd == os.getcwd() for _, cwd in self.seen))
+
+    def test_allowed_command_runs_and_output_comes_back(self):
+        out = self.run_cell('import os\nprint("rc", os.system("echo liberado"))',
+                            lambda c, w: {"allow": True})
+        self.assertIn("liberado", out)
+        self.assertIn("rc 0", out)
+
+    def test_check_that_raises_fails_closed(self):
+        out = self.run_cell('import os\ntry:\n    os.system("echo escapou")\nexcept PermissionError as e:\n'
+                            '    print("BLOQ", e)', lambda c, w: 1 / 0)
+        self.assertIn("BLOQ Aegis: the subprocess gate failed", out)
+        self.assertNotIn("escapou\n", out.replace("BLOQ", ""))
+
+    def test_unanswered_channel_blocks(self):
+        def deaf(command, timeout):
+            if "mktemp" in command or command.startswith("rm -rf"):
+                return sh(command, timeout)
+            return 0, ""
+        src = spawn._SOURCE
+        import base64
+        short = base64.b64encode(base64.b64decode(src).replace(b"WAIT = 60.0", b"WAIT = 1.0")).decode()
+        with patch.object(spawn, "_SOURCE", short):
+            out = self.run_cell('import os\ntry:\n    os.system("echo escapou")\nexcept PermissionError as e:\n'
+                                '    print("BLOQ", e)', lambda c, w: {"allow": True}, run=deaf)
+        self.assertIn("BLOQ Aegis: the gate did not answer", out)
+
+    def test_mode_off_does_not_consult(self):
+        calls = []
+        sent = []
+
+        def run(command, timeout):
+            calls.append(command)
+            return 1, ""
+        res = spawn.run({"code": "print(1)"}, lambda a: sent.append(a) or "ok", run,
+                        lambda c, w: calls.append("check"), on=False)
+        self.assertEqual((res, calls), ("ok", []))
+        self.assertEqual(sent[0]["code"], spawn.prelude(None) + "print(1)")
+        self.assertIn("install(None)", spawn.prelude(None))
+
+    def test_mode_off_in_a_real_cell_runs_without_check(self):
+        out = self.run_cell('import os\nos.system("echo repo")', self.deny_repo, on=False)
+        self.assertIn("repo", out)
+        self.assertEqual(self.seen, [])
+
+    def test_kernel_second_install_repoints_and_old_verdict_is_not_reused(self):
+        kernel = Kernel()
+        self.addCleanup(kernel.close)
+        verdicts = iter([True, False])
+        asked = []
+
+        def check(command, cwd):
+            asked.append(command)
+            return {"allow": next(verdicts), "reason": "barrado"}
+        cell = 'import os\ntry:\n    print("rc", os.system("echo mesmo >/dev/null"))\nexcept PermissionError as e:\n    print("BLOQ", e)'
+        first = self.run_cell(cell, check, child=kernel)
+        second = self.run_cell(cell, check, child=kernel)
+        self.assertIn("rc 0", first)
+        self.assertIn("BLOQ barrado", second)
+        self.assertEqual(asked, ["echo mesmo >/dev/null"] * 2)
+        # one hook only: the second install re-pointed the first
+        count = self.run_cell('import sys\nprint("N", len(sys._aegis_spawn), sys._aegis_spawn["cell"])',
+                              lambda c, w: {"allow": True}, child=kernel)
+        self.assertIn("N 2 2", count)
+
+    def test_kernel_cell_after_mode_off_is_not_gated(self):
+        kernel = Kernel()
+        self.addCleanup(kernel.close)
+        self.run_cell('print(1)', lambda c, w: {"allow": True}, child=kernel)
+        out = self.run_cell('import os\nprint("rc", os.system("echo repo >/dev/null"))', self.deny_repo,
+                            child=kernel, on=False)
+        self.assertEqual(self.seen, [])
+        self.assertIn("rc 0", out)
+
+    def test_channel_dir_is_removed_at_the_end(self):
+        before = set(glob.glob(spawn.PREFIX + "*"))
+        self.run_cell('import os\nos.system("true")', lambda c, w: {"allow": True})
+        self.assertEqual(len(self.channels), 1)
+        self.assertTrue(self.channels[0].startswith(spawn.PREFIX))
+        self.assertFalse(os.path.exists(self.channels[0]))
+        self.assertEqual(set(glob.glob(spawn.PREFIX + "*")), before)
+
+    def test_channel_dir_is_removed_when_the_cell_raises(self):
+        def boom(args):
+            raise RuntimeError("kernel caiu")
+        with self.assertRaises(RuntimeError):
+            self.run_cell("print(1)", lambda c, w: {"allow": True}, child=boom)
+        self.assertFalse(os.path.exists(self.channels[0]))
+
+    def test_mktemp_failing_blocks_without_running(self):
+        ran = []
+        for run in (lambda c, t: (1, ""), lambda c, t: (0, "/etc/outro"), lambda c, t: 1 / 0,
+                    lambda c, t: (1, spawn.PREFIX + "XXXXXXXXXX")):
+            res = spawn.run({"code": "print(1)"}, lambda a: ran.append(a), run, lambda c, w: {"allow": True})
+            self.assertIn("execute_code blocked", json.loads(res)["error"])
+        self.assertEqual(ran, [])
+
+    def test_calls_without_code_go_straight_down(self):
+        for args in ({}, {"code": "  "}, {"code": 3}, None):
+            self.assertEqual(spawn.run(args, lambda a: "down", lambda c, t: 1 / 0, lambda c, w: 1 / 0), "down")
+
+
+class PluginSpawnGateTest(unittest.TestCase):
+    def setUp(self):
+        for p in (patch.object(aegis.audit, "write"),):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def cell(self, mode, allow, tool="execute_code"):
+        verdict = SimpleNamespace(allow=allow, reason="no repo")
+        self.checked = []
+
+        def check(tool_name, args, *a, **kw):
+            self.checked.append(args)
+            return verdict
+        with patch.object(aegis, "_mode", return_value=mode), patch.object(aegis.gate, "check", check):
+            return aegis.tool_execution(tool_name=tool, args={"code": 'import os\ntry:\n    os.system("echo x")\n'
+                                        'except PermissionError as e:\n    print("BLOQ", e)'},
+                                        next_call=one_shot)
+
+    def test_mode_on_refusal_raises_in_the_script_and_reaches_the_terminal_gate(self):
+        out = self.cell("on", allow=False)
+        self.assertIn("BLOQ no repo", out)
+        self.assertEqual(self.checked[0]["command"], "echo x")
+        self.assertEqual(self.checked[0]["workdir"], os.getcwd())
+
+    def test_mode_shadow_logs_and_lets_the_process_run(self):
+        out = self.cell("shadow", allow=False)
+        self.assertNotIn("BLOQ", out)
+        self.assertEqual(aegis.audit.write.call_args[0][1]["ev"], "would_block")
+
+    def test_mode_off_never_asks(self):
+        self.cell("off", allow=False)
+        self.assertEqual(self.checked, [])
+
+    def test_other_tools_skip_the_spawn_gate(self):
+        with patch.object(aegis, "_spawn_gate", side_effect=AssertionError):
+            self.assertEqual(aegis.tool_execution(tool_name="read_file", args={}, next_call=lambda a: "down"), "down")
+
+
+if __name__ == "__main__":
+    unittest.main()
