@@ -123,8 +123,8 @@ Clone the shared distribution and generate an independent installation from a
 published stable release:
 
 ```sh
-git clone https://github.com/jerbao/hermes-kubernetes.git
-cd hermes-kubernetes
+git clone https://github.com/jerbao/Nyra-Agent.git
+cd Nyra-Agent
 python3 -m hermes_kubernetes.instances.generator --directory ../my-hermes --release v0.2.0
 cd ../my-hermes
 python3 hermes.py setup init
@@ -188,7 +188,7 @@ that owns the change:
 ```mermaid
 flowchart TD
   Official[Stable official Hermes release] --> PublicCheck[Public repository: upstream review]
-  PublicCheck --> PublicPR[PR in hermes-kubernetes]
+  PublicCheck --> PublicPR[PR in Nyra-Agent]
   PublicPR --> PublicMerge[Maintainer reviews and merges]
   PublicMerge --> Publish[Maintainer tags or dispatches a distribution release]
   Publish --> Release[distribution.json and immutable image digests]
@@ -205,7 +205,7 @@ flowchart TD
 |---|---|---|---|
 | [Review official Hermes release](.github/workflows/upstream-release.yml) | Public distribution | Daily at 10:23 UTC, or manual dispatch | Reviews stable official Hermes releases, applies patches, runs candidate checks and opens a public PR when the pin changes |
 | [Publish distribution release](.github/workflows/release.yml) | Public distribution | `v*` tag push, or manual dispatch | Tests/builds Hermes and both MCP images, then publishes a stable release manifest |
-| [Review shared Hermes updates](examples/instance/.github/workflows/update.yml) | Each generated private instance | Daily at 11:43 UTC, or manual dispatch | Checks stable `hermes-kubernetes` releases, reconciles private skills and opens a PR in that instance |
+| [Review shared Hermes updates](examples/instance/.github/workflows/update.yml) | Each generated private instance | Daily at 11:43 UTC, or manual dispatch | Checks stable `Nyra-Agent` releases, reconciles private skills and opens a PR in that instance |
 
 These schedules are GitHub Actions cron triggers, with execution time subject
 to GitHub scheduling. The private workflow is a scaffold here: it only becomes
