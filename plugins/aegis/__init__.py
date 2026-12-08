@@ -5,7 +5,8 @@ Modes (``core.switches``), from the profile config unless a command set them, el
   ``bots``    off | shadow | on   - on injects the recommendation; shadow only records it
   ``skills``  off | shadow | on   - the same, for skills
   ``research`` off | shadow | on  - remind to look facts up, flag answers that state them unsourced
-  ``verify``  off | on            - after a command, report source files that changed
+  ``verify``  off | on            - after a command, report source files that changed; flag an answer
+                                    that says checks pass when code changed after they last ran
   ``polling`` off | on            - refuse a foreground ``sleep N; check`` (on unless set off)
   ``waiting`` off | on            - wait inside the plugin for a ``sleep N; check`` instead (on unless set off)
 """
@@ -20,7 +21,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 from .core import limits, switches
-from .fundamentum import terminal as workspace
+from .fundamentum import shell, terminal as workspace
 from .fundamentum.config import setting
 from .gates import audit, bots, evidence, followup, gate, polling, research, skills_tree, verify, waiting
 
@@ -205,11 +206,14 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
     if status != "ok" or not session_id or not turn_id or not isinstance(tool_name, str):
         return None
     _record_evidence(tool_name, args, session_id, turn_id, task_id, result)
+    moved: List[str] = []
     if before and before.get("shot") is not None:
         moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"]))
         unseen = [p for p in moved if not evidence.covers(evidence.seen(session_id, turn_id), "codegraph", p)]
         if unseen:
             audit.write("verify", {"ev": "uncovered_change", "n": len(unseen), "s": session_id, "t": turn_id})
+    if _mode("verify") == "on":
+        _note_checks(tool_name, args, session_id, task_id, before, moved)
     if _mode("research") != "off" and research.is_lookup(tool_name, args):
         _note_lookup(session_id, turn_id)
     if tool_name == "terminal" and isinstance(args, dict) and isinstance(args.get("command"), str):
@@ -227,6 +231,52 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
     if _touches_skill(tool_name, args):
         _DIRTY.set()
     return None
+
+
+_CHECKS: Dict[str, Dict[str, bool]] = {}   # session -> git root where checks ran -> code edited since
+
+
+def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: Optional[Dict[str, Any]],
+                 moved: List[str]) -> None:
+    """Keep, per repo, whether code changed after the last test, lint or build run there."""
+    if not isinstance(args, dict):
+        return
+    command = args.get("command") if tool_name == "terminal" and isinstance(args.get("command"), str) else None
+    edited: List[str] = []
+    if tool_name in gate.EDIT_TOOLS and isinstance(args.get("path"), str):
+        edited = [args["path"]]
+    elif command:
+        edited = shell.parse(command, before["cwd"] if before else None).files + moved   # moved: what it really wrote
+    edited = [p for p in edited if gate._is_source(p)]   # docs and data do not make a test run stale
+    if not edited and not (command and verify.is_check(command)):
+        return
+    try:
+        host = before["host"] if before else _space(task_id).get()
+        cwd = before["cwd"] if before else host.cwd
+        dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ([cwd] if command else [])
+        repos = host.inspect({"cwd": cwd, "repos": dirs}).get("repos") or {}
+    except workspace.ProbeError:
+        return
+    with _LOCK:
+        seen = _CHECKS.setdefault(session, {})
+        for d in dirs[:len(edited)]:
+            if repos.get(d) in seen:
+                seen[repos[d]] = True
+        if command and verify.is_check(command) and repos.get(cwd):   # a run after its own edits is fresh
+            seen[repos[cwd]] = False
+        while len(_CHECKS) > 256:
+            _CHECKS.pop(next(iter(_CHECKS)))
+
+
+def _stale_claim(session: str, response_text: str) -> bool:
+    with _LOCK:
+        stale = any((_CHECKS.get(session) or {}).values())
+    if not stale or not limits.admit(shadow=False)[0]:
+        return False
+    p, cost = verify.claims_checks_pass(response_text, timeout=RESEARCH_WAIT_SECONDS)
+    limits.charge(cost)
+    audit.write("verify", {"ev": "stale_claim", "p": None if p is None else round(p, 3), "s": session})
+    return p is not None and p >= verify.CLAIM_CUT
 
 
 def _note_lookup(session: str, turn: str) -> None:
@@ -568,18 +618,24 @@ def transform_llm_output(response_text: str = "", session_id: str = "", turn_id:
                          ) -> Optional[str]:
     """Flag a final answer that states specific facts when nothing was looked up in the turn, unless
     those facts belong to a question the conversation already looked up."""
+    if _mode("verify") == "on" and isinstance(response_text, str) and response_text.strip() \
+            and _run(lambda: _stale_claim(session_id, response_text), "on", RESEARCH_WAIT_SECONDS + 0.5):
+        response_text += verify.FLAG
+        flagged = response_text
+    else:
+        flagged = None
     mode = _mode("research")
     if mode == "off" or not isinstance(response_text, str) or len(response_text.strip()) < 40:
-        return None
+        return flagged
     with _LOCK:
         request = _REQUESTS.pop((session_id, turn_id), "")
     if _looked_up(session_id, turn_id):
         audit.write("research", {"ev": "answer", "sourced": True, "s": session_id, "t": turn_id})
-        return None
+        return flagged
     allowed, why = limits.admit(shadow=(mode == "shadow"))
     if not allowed:
         audit.write("research-skip", {"why": why, "s": session_id, "t": turn_id})
-        return None
+        return flagged
 
     with _LOCK:
         earlier = list(_RESEARCHED.get(session_id, ()))
@@ -601,7 +657,7 @@ def transform_llm_output(response_text: str = "", session_id: str = "", turn_id:
         return event["sourced"] is False and p >= research.ANSWER_CUT
 
     flag = _run(work, mode, 2 * RESEARCH_WAIT_SECONDS + 0.5)
-    return response_text + research.FLAG if flag else None
+    return response_text + research.FLAG if flag else flagged
 
 
 # Hermes and agent-mesh deliver their notices as user messages; nobody asked anything.
