@@ -33,6 +33,7 @@ COPY config/rclone.lock.json /opt/hermes-personal/rclone.lock.json
 RUN /opt/hermes/.venv/bin/python /opt/hermes-personal/hermes_kubernetes/backup/tools.py \
     --lock /opt/hermes-personal/rclone.lock.json --destination /usr/local/bin/rclone
 COPY skills/ /opt/hermes-personal/skills/
+COPY plugins/ /opt/hermes/plugins/
 COPY config/ /opt/hermes-personal/config/
 ENV HERMES_HOME=/opt/data
 ENV HERMES_MANAGED_DIR=/etc/hermes-policy

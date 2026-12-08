@@ -44,6 +44,8 @@ CODE_DIRECTORIES = {
     "dependencies",
     "systemd",
 }
+# Distribution-only code areas; in an instance HERMES_HOME/plugins is private installed state.
+DISTRIBUTION_DIRECTORIES = {"plugins", "fundamentum"}
 # Agent folders the nyra-project plugin reads; tracked by default, their *.local.* files stay private.
 AGENT_DIRECTORIES = {".claude", ".agents", ".gemini", ".codex", ".cursor", ".nyra"}
 PRIVATE_PARTS = {
@@ -89,6 +91,8 @@ def layout(root):
         raise ValueError("Invalid project directory name")
     if set(directories) & (PRIVATE_PARTS | PRIVATE_DOT_DIRECTORIES):
         raise ValueError("Project directory overlaps a reserved name")
+    if not set(value.get("code_directories", [])) <= DISTRIBUTION_DIRECTORIES:
+        raise ValueError("Unknown distribution code directory")
     return value
 
 
@@ -126,6 +130,7 @@ def allowed(name, value):
         parts[0] in CODE_DIRECTORIES
         or parts[0] in AGENT_DIRECTORIES
         or parts[0] in value.get("directories", [])
+        or parts[0] in value.get("code_directories", [])
     ):
         return True
     if parts[0] == "runtime":
@@ -140,6 +145,7 @@ def ignore_text(value):
     ]
     lines += ["!/" + name for name in sorted(ROOT_FILES)]
     lines += ["!/" + name + "/" for name in sorted(CODE_DIRECTORIES)]
+    lines += ["!/" + name + "/" for name in sorted(value.get("code_directories", []))]
     lines += [
         "!/" + name + "/" for name in sorted(set(value.get("directories", [])) | AGENT_DIRECTORIES)
     ]

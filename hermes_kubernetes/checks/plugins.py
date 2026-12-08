@@ -1,0 +1,158 @@
+"""Keep plugins/ consistent: fundamentum copies, manifests, settings and the pinned Hermes."""
+
+import sys as _sys
+from pathlib import Path as _Path
+
+if __name__ == "__main__" and "__file__" in globals():
+    _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
+import argparse
+import ast
+import filecmp
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SOURCE = "fundamentum"
+
+
+def plugins(root):
+    return sorted(p.parent for p in (Path(root) / "plugins").glob("*/plugin.yaml"))
+
+
+def _files(directory):
+    directory = Path(directory)
+    if not directory.is_dir():
+        return set()
+    return {
+        p.relative_to(directory)
+        for p in directory.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts
+    }
+
+
+def sync(root):
+    for plugin in plugins(root):
+        target = plugin / SOURCE
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.copytree(Path(root) / SOURCE, target, ignore=shutil.ignore_patterns("__pycache__"))
+    return plugins(root)
+
+
+def drift(root):
+    source = Path(root) / SOURCE
+    expected = _files(source)
+    problems = []
+    for plugin in plugins(root):
+        copy = plugin / SOURCE
+        found = _files(copy)
+        for name in sorted(expected ^ found):
+            problems.append(f"{copy.relative_to(root) / name}: missing or extra")
+        for name in sorted(expected & found):
+            if not filecmp.cmp(source / name, copy / name, shallow=False):
+                problems.append(f"{copy.relative_to(root) / name}: differs from {SOURCE}/{name}")
+    return problems
+
+
+def manifest_problems(root, plugin):
+    manifest = yaml.safe_load((plugin / "plugin.yaml").read_text()) or {}
+    name = str(manifest.get("name") or "")
+    where = f"plugins/{plugin.name}/plugin.yaml"
+    problems = []
+    if name != plugin.name:
+        problems.append(f"{where}: name must match the directory")
+    if not str(manifest.get("requires_hermes") or "").strip():
+        problems.append(f"{where}: declare requires_hermes with the tested range")
+    if manifest.get("requires_env"):
+        problems.append(f"{where}: settings are optional_env entries with a default")
+    prefix = re.sub(r"[^A-Z0-9]", "_", name.upper()) + "_"
+    for entry in manifest.get("optional_env") or []:
+        if not isinstance(entry, dict) or not {"name", "description", "default"} <= entry.keys():
+            problems.append(f"{where}: optional_env entries need name, description and default")
+        elif not str(entry["name"]).startswith(prefix):
+            problems.append(f"{where}: {entry['name']} must start with {prefix}")
+    for path in plugin.rglob("*.py"):
+        if path.relative_to(plugin).parts[0] == SOURCE:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+            # A multiplexed gateway's os.environ may hold another profile's value.
+            if (
+                isinstance(node, ast.Attribute)
+                and node.attr in {"getenv", "environ"}
+                and getattr(node.value, "id", "") == "os"
+            ):
+                problems.append(
+                    f"{path.relative_to(root)}:{node.lineno}: "
+                    f"read settings with fundamentum.config.setting, not os.{node.attr}"
+                )
+    return problems
+
+
+def check(root):
+    problems = drift(root)
+    for plugin in plugins(root):
+        problems += manifest_problems(root, plugin)
+    if problems:
+        raise SystemExit(
+            "\n".join(problems + ["Copies: python3 -m hermes_kubernetes.checks.plugins --sync"])
+        )
+    print(f"Plugins validated: {len(plugins(root))}; {SOURCE} copies identical")
+
+
+PROBE = """
+import sys
+from hermes_cli.plugin_validate import validate_plugin_dir
+from hermes_cli.plugins_manifest import version_satisfies
+from utils import fast_safe_load
+plugin, release = sys.argv[1:3]
+spec = fast_safe_load(open(plugin + "/plugin.yaml").read())["requires_hermes"]
+assert version_satisfies(spec, release), f"{plugin}: requires_hermes {spec!r} excludes {release}"
+report = validate_plugin_dir(plugin)
+assert report.ok, f"{plugin}: " + "; ".join(report.failures)
+"""
+
+
+def against_source(root, source):
+    """Admission checks and each plugin's own tests against the pinned, patched Hermes."""
+    source = Path(source).absolute()
+    lock = json.loads((Path(root) / "upstream.lock.json").read_text())
+    release = lock["release"]["tag"]
+    bundled = {p.name for p in (source / "plugins").iterdir()}
+    path = os.pathsep.join(filter(None, [str(source), os.environ.get("PYTHONPATH")]))
+    env = {**os.environ, "PYTHONPATH": path}
+    # The checkout's own dependency environment, as its test runner uses.
+    python = ["bash", str(source / "scripts/run-in-hermes-env"), "python3"]
+    for plugin in plugins(root):
+        if plugin.name in bundled:
+            raise SystemExit(f"plugins/{plugin.name} collides with a bundled Hermes plugin")
+        subprocess.run(
+            [*python, "-c", PROBE, str(plugin), release], cwd=source, env=env, check=True
+        )
+        if (plugin / "tests").is_dir():
+            subprocess.run(
+                [*python, "-m", "unittest", "discover", "-s", f"{plugin.name}/tests", "-t", "."],
+                cwd=plugin.parent,
+                env=env,
+                check=True,
+            )
+    print(
+        f"Plugins tested against Hermes {release} ({lock['revision'][:12]}): {len(plugins(root))}"
+    )
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--sync", action="store_true", help=f"copy {SOURCE}/ into every plugin")
+    p.add_argument("--source", type=Path, help="pinned Hermes checkout to test the plugins against")
+    a = p.parse_args()
+    if a.sync:
+        print(f"Synchronized {SOURCE} into {len(sync(ROOT))} plugins")
+    elif a.source:
+        against_source(ROOT, a.source)
+    else:
+        check(ROOT)

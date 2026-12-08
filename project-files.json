@@ -1,5 +1,9 @@
 {
   "schema": 1,
+  "code_directories": [
+    "fundamentum",
+    "plugins"
+  ],
   "runtime_files": [],
   "skills": [
     "hermes-self-management"
