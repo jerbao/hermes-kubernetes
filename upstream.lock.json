@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "repository": "https://github.com/NousResearch/hermes-agent",
-  "revision": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
+  "revision": "2e0157dd930767521e3f9ed1a7f61a7b59a0576d",
   "release": {
-    "tag": "v0.23.6",
-    "commit": "a6d60eda2aa6d0bf59189a79647ca8e35600a141",
-    "id": 465813274,
-    "published_at": "2026-12-02T05:35:59Z",
-    "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.6"
+    "tag": "v1.0.0",
+    "commit": "2e0157dd930767521e3f9ed1a7f61a7b59a0576d",
+    "id": 473443844,
+    "published_at": "2026-12-08T12:23:18Z",
+    "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.0.0"
   },
   "patches": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "d33784cf40dd91f172b7f87b14249999933310dd15dcfa551f9eef4a1baeab30",
+      "sha256": "52ea09c346c79da4bacf8a87df44859ae39f62b338ed0436adbedd9e6337d2d3",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
         "tests/terminal_backends/test_ssh_command_batches.py",
@@ -40,11 +40,10 @@
     },
     {
       "path": "patches/0004-mcp-stdio-executor.patch",
-      "sha256": "0bfb711b9b63b336253cd921b5c39097a49c0a400292d5e7657005bbbfcbca4f",
+      "sha256": "e27137d8aabdd23d4858296d1736ce084c2f4b2067f595a3fcd302dc31b7223c",
       "description": "External stdio executor and MCP catalog transport in the interface API",
       "native_tests": [
-        "tests/tools/test_mcp_stdio_executor.py",
-        "tests/tui_gateway/test_mcp_catalog_rpc_transport.py"
+        "tests/tools/test_mcp_stdio_executor.py"
       ]
     },
     {
@@ -63,13 +62,13 @@
     },
     {
       "path": "patches/0007-desktop-quota-windows.patch",
-      "sha256": "0e30e3de7a27364cab383d78f9379bc01dc7b671da53214986a537e4bbb04f63",
+      "sha256": "9aa0ea0d5a6a85f9f1b6d63ecd1dd76c22f8b415220838350527b9b96901f74f",
       "description": "Show every reported subscription window in the Desktop account tooltip",
       "native_tests": []
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "sha256": "1048d093dc4727abd6c8bf50870b74f2c48f1b4112acb2661604498ace24862b",
+      "sha256": "dd49a5c70f869810569764c040f8d8d18e984e0246546b3425cae06dbd9d5326",
       "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
@@ -78,7 +77,7 @@
     },
     {
       "path": "patches/0009-session-control-read-rpc.patch",
-      "sha256": "68c0cfb2a439bcce4edf8f33052a178e7aa25f3775793e9ae1225e476bebe74a",
+      "sha256": "a7ed192b98fe3bb1c75e8f24453ce96f350ca0b617123f596ad2087bc00ab263",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -87,13 +86,13 @@
     },
     {
       "path": "patches/0010-desktop-session-control-reconnect.patch",
-      "sha256": "40a806cdb64129dee2cc5fcab06535a00e783c202bc9521613d5e607ef7e1472",
+      "sha256": "161c0c1423cc18c72a4e7339571516e8ee460fbce9efa5f9bbf8fb684311c6e6",
       "description": "Refresh active session controls after gateway reconnects",
       "native_tests": []
     },
     {
       "path": "patches/0011-approval-rpc-cold-agent.patch",
-      "sha256": "e5d1fcf9362a64eb085a4fc6660536876990d9e987407e64305c6c7b4e073a10",
+      "sha256": "486917cb2a261d4510f56f9fa4d7eeacab3be6a1fc4fa408026f04be92f93b6e",
       "description": "Keep approval controls responsive during cold or failed agent initialization",
       "native_tests": [
         "tests/tui_gateway/test_approval_cold_agent.py"
@@ -117,7 +116,7 @@
     },
     {
       "path": "patches/0017-display-order-after-prompt-rewrite.patch",
-      "sha256": "9faee5d13358a8162533d9d27a273a112e14e985815f04d08d1411c92ceb0ea0",
+      "sha256": "8c6220ebe5dd77938985ea3be7224aba360a7cdcbb52e79793eef57b05c5392e",
       "description": "Restore the display sort key after a prompt rewrite and keep NULL groups in display pages",
       "native_tests": [
         "tests/hermes_state/test_display_order_after_user_content_rewrite.py"
@@ -141,10 +140,9 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "ff721b10e62a93007606e496eb9e7776d9491a351186ce854517cf981a82b7d4",
+      "sha256": "9220afb358c2143123563fadfc1e2394e56ad38aa76cffe791ad20d0d8669455",
       "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire",
       "native_tests": [
-        "tests/plugins/model_providers/test_minimax_m31_flash.py",
         "tests/agent/test_minimax_effort_thinking.py"
       ]
     },
@@ -186,7 +184,7 @@
     },
     {
       "path": "patches/0026-tool-search-keep-list.patch",
-      "sha256": "3979ac5c62ca62598aa4f6f944f147b123a5968a613c974284264933cfcf87f2",
+      "sha256": "933f1bd96bd770164f0c4308850da01e18c135ca8ad4037928eee9fc810a3f5b",
       "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array (requires 0004: shared files live in the first group)",
       "native_tests": [
         "tests/tools/test_tool_search.py"
@@ -194,7 +192,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "1f3765cef8881c2ff0a302553e3136179291268107e21eba288fc97f7a23ea2f",
+      "sha256": "2b14147d363e42e93eb8de3abe0e27b6c3ac5d7c27c152eec96b41d9b9b425f2",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
@@ -223,7 +221,7 @@
     },
     {
       "path": "patches/0030-container-no-unmanaged-gateway.patch",
-      "sha256": "1b76b0b40e254452e036215becd8aa2b39d4a2c3eab5ec696f627bf545f35ed2",
+      "sha256": "87b422b35fd2ba44bd786035f114b4bed601e16bdc6ed98cfec7e5bc2847d75a",
       "description": "Refuse unmanaged gateways when HERMES_UNMANAGED_GATEWAY_DISABLED=1 and wait for the supervised owner during restart gaps",
       "native_tests": [
         "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py"
@@ -231,13 +229,13 @@
     },
     {
       "path": "patches/0031-desktop-pin-sync-unverified-cache.patch",
-      "sha256": "594b07f5d870aa59f3bef456e04132de519dbfc551e419de1cf8fc0426a26624",
+      "sha256": "eb7a8310a075e60643ce4708a78d7bc9ff71508610f01367e631a58cb4e72cdf",
       "description": "Backport NousResearch/hermes-agent#161348: cached pins are unverified until a server row answers, so a cold start no longer re-pins chats unpinned on another client (#152798)",
       "native_tests": []
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "1dc1c4ffe97c91a9b5d780fa10caa454ef9ac25bb243bc2962ac1b3ce35388c9",
+      "sha256": "c86a2400169b741f14061e5d682375f2e8ea5a8effce0cc6fdfd933fa967dee0",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
@@ -259,7 +257,6 @@
     "tests/terminal_backends/test_credential_files_listing_cache.py",
     "tests/agent/test_anthropic_auxiliary_usage.py",
     "tests/tools/test_mcp_stdio_executor.py",
-    "tests/tui_gateway/test_mcp_catalog_rpc_transport.py",
     "tests/hermes_cli/test_proxy_subscription_usage.py",
     "tests/hermes_cli/test_user_providers_model_switch.py",
     "tests/tui_gateway/test_session_control.py",
@@ -270,7 +267,6 @@
     "tests/hermes_state/test_display_order_after_user_content_rewrite.py",
     "tests/agent/test_skill_frontmatter_cache.py",
     "tests/terminal_backends/test_base_environment.py",
-    "tests/plugins/model_providers/test_minimax_m31_flash.py",
     "tests/agent/test_minimax_effort_thinking.py",
     "tests/agent/test_prompt_caching.py",
     "tests/agent/test_prompt_cache_ttl_propagation.py",

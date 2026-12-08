@@ -1,8 +1,8 @@
 diff --git a/hermes_cli/goals.py b/hermes_cli/goals.py
-index 86d5bd5c..20df7d96 100644
+index 1cc758bb..42504724 100644
 --- a/hermes_cli/goals.py
 +++ b/hermes_cli/goals.py
-@@ -733,6 +733,37 @@ def _session_waiting(session_id: str) -> bool:
+@@ -843,6 +843,37 @@ def _session_waiting(session_id: str) -> bool:
          return False
  
  
@@ -40,7 +40,7 @@ index 86d5bd5c..20df7d96 100644
  _JSON_OBJECT_RE = re.compile(r"\{.*?\}", re.DOTALL)
  
  
-@@ -1407,24 +1438,12 @@ class GoalManager:
+@@ -1550,24 +1581,12 @@ class GoalManager:
          s = self._state
          if s is None:
              return False
@@ -70,10 +70,10 @@ index 86d5bd5c..20df7d96 100644
          return still
  
 diff --git a/hermes_cli/loops.py b/hermes_cli/loops.py
-index aa9e54b9..a8de6de7 100644
+index 75f44970..b0eb186c 100644
 --- a/hermes_cli/loops.py
 +++ b/hermes_cli/loops.py
-@@ -623,15 +623,17 @@ class LoopManager:
+@@ -627,15 +627,17 @@ class LoopManager:
          return {"status": "active", "stopped": False, "reason": "loop continues", "message": ""}
  
  
@@ -94,11 +94,11 @@ index aa9e54b9..a8de6de7 100644
          return mgr.is_active() and not mgr.is_waiting()
      except Exception:
 diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
-index 058f5282..5dfb5fe8 100644
+index 41a11a3f..08cedd34 100644
 --- a/persistence/sqlite/_holder.py
 +++ b/persistence/sqlite/_holder.py
-@@ -1431,6 +1431,24 @@ class StoreHolder:
-             row = self._conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
+@@ -1553,6 +1553,24 @@ class StoreHolder:
+             row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
          return None if row is None else row[0]
  
 +    def get_meta_many(self, keys: "list[str]") -> "dict[str, str]":
@@ -345,13 +345,13 @@ index 2b7f2380..e6a39620 100644
  
  @method("session.control")
 diff --git a/tui_gateway/server.py b/tui_gateway/server.py
-index bbb7f7e0..8f04a553 100644
+index 8278208a..90c97026 100644
 --- a/tui_gateway/server.py
 +++ b/tui_gateway/server.py
-@@ -200,6 +200,8 @@ _LONG_HANDLERS = frozenset({
+@@ -202,6 +202,8 @@ _LONG_HANDLERS = frozenset({
      "wake.status", "session.active_list", "session.branch", "session.compress", "session.list",
      "session.resume", "session.save", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
-     "onboarding.start", "onboarding.state", "subagent.roster",
+     "onboarding.start", "onboarding.state", "onboarding.set_run", "subagent.roster",
 +    "session.context_breakdown", "subagent.list", "pet.info.meta", "commands.catalog",
 +    "session.control.read",  # WAL snapshot read; keep shared-DB contention off the WS dispatcher
      "command.dispatch",  # /goal draft invokes the auxiliary model; never block the RPC reader

@@ -1,8 +1,8 @@
 diff --git a/apps/desktop/src/store/gateway-switch.ts b/apps/desktop/src/store/gateway-switch.ts
-index c2711e25..26688b41 100644
+index 806b1622..c35645f2 100644
 --- a/apps/desktop/src/store/gateway-switch.ts
 +++ b/apps/desktop/src/store/gateway-switch.ts
-@@ -218,9 +218,8 @@ export function wipeSessionListsForGatewaySwitch(): void {
+@@ -224,9 +224,8 @@ export function wipeSessionListsForGatewaySwitch(): void {
    // overwrite what the new backend reports — that stale write is how a
    // remote/Cloud connection apply made the profile rail vanish (#85731).
    invalidateProfileListFetches()
@@ -173,10 +173,10 @@ index 00000000..1e1372ca
 +  })
 +})
 diff --git a/apps/desktop/src/store/session-pin-sync.test.ts b/apps/desktop/src/store/session-pin-sync.test.ts
-index 1ec3b3f2..96efee37 100644
+index 02d65027..8cbe1403 100644
 --- a/apps/desktop/src/store/session-pin-sync.test.ts
 +++ b/apps/desktop/src/store/session-pin-sync.test.ts
-@@ -188,6 +188,21 @@ describe('watchSessionPins remote pull', () => {
+@@ -407,6 +407,21 @@ describe('watchSessionPins remote pull', () => {
      expect(patch).not.toHaveBeenCalled()
    })
  
@@ -199,7 +199,7 @@ index 1ec3b3f2..96efee37 100644
      $pinnedSessionIds.set(['gone'])
      $sessions.set([row('gone', { pinned: true })])
 diff --git a/apps/desktop/src/store/session-pin-sync.ts b/apps/desktop/src/store/session-pin-sync.ts
-index 615f3c06..8994fa8d 100644
+index c7a8bf85..c0c35988 100644
 --- a/apps/desktop/src/store/session-pin-sync.ts
 +++ b/apps/desktop/src/store/session-pin-sync.ts
 @@ -7,9 +7,9 @@
@@ -215,8 +215,8 @@ index 615f3c06..8994fa8d 100644
   *
   * Pull: session rows now carry `pinned`, and the list endpoints back-fill
   * pinned conversations past their LIMIT, so a row's absence from a page no
-@@ -47,6 +47,15 @@ import type { SessionInfo } from '@/types/hermes'
- const mirrored = new Set<string>()
+@@ -75,6 +75,15 @@ export function localPinToggles(row: SessionInfo): string {
+ }
  // pin ids awaiting their row so we can resolve the owning profile before PATCH.
  const pending = new Set<string>()
 +// Pin ids read from localStorage (at boot, or reloaded by a connection
@@ -231,7 +231,7 @@ index 615f3c06..8994fa8d 100644
  // Writes we've issued, id -> the value we wrote and when. A list page already
  // in flight when we PATCH still carries the OLD value, and it can land after
  // our ack — so the ack is not proof the page we're reading is newer than the
-@@ -304,6 +313,18 @@ function pullRemotePins(): void {
+@@ -353,6 +362,18 @@ function pullRemotePins(): void {
        continue
      }
  
@@ -250,7 +250,7 @@ index 615f3c06..8994fa8d 100644
      if (row.pinned && !heldLocally) {
        // Mark mirrored first: pinSession fires the pin listener synchronously,
        // and the nested reconcile must not see this as a new pin to PATCH.
-@@ -347,6 +368,14 @@ function reconcile(): void {
+@@ -396,6 +417,14 @@ function reconcile(): void {
  }
  
  function reconcileInner(): void {
@@ -265,7 +265,7 @@ index 615f3c06..8994fa8d 100644
    // Config/session REST is only reachable through the Electron bridge.
    if (!window.hermesDesktop) {
      return
-@@ -360,10 +389,11 @@ function reconcileInner(): void {
+@@ -409,10 +438,11 @@ function reconcileInner(): void {
    const current = new Set($pinnedSessionIds.get())
  
    // Unpinned: anything we were tracking that's no longer in the set.
@@ -275,10 +275,10 @@ index 615f3c06..8994fa8d 100644
        mirrored.delete(id)
        pending.delete(id)
 +      unverified.delete(id)
+       countLocalToggle(id)
  
        // Removal owns the durable write; a separate unpin would race its
-       // revision snapshot. Archive clears the pin in the same PATCH.
-@@ -373,9 +403,24 @@ function reconcileInner(): void {
+@@ -424,9 +454,25 @@ function reconcileInner(): void {
      }
    }
  
@@ -287,13 +287,14 @@ index 615f3c06..8994fa8d 100644
 +  // cached pin waits for its row instead; only a backend predating the flag
 +  // gets it pushed (legacy migration), otherwise pullRemotePins settles it.
    for (const id of current) {
--    if (!mirrored.has(id)) {
+-    if (!mirrored.has(id) && !pending.has(id)) {
 +    if (mirrored.has(id) || pending.has(id)) {
 +      continue
 +    }
 +
 +    if (!unverified.has(id)) {
 +      pending.add(id)
++      countLocalToggle(id)
 +
 +      continue
 +    }
@@ -303,9 +304,9 @@ index 615f3c06..8994fa8d 100644
 +    if (row && typeof row.pinned !== 'boolean') {
 +      unverified.delete(id)
        pending.add(id)
+       countLocalToggle(id)
      }
-   }
-@@ -418,18 +463,26 @@ export function watchSessionPins(): void {
+@@ -470,18 +516,26 @@ export function watchSessionPins(): void {
   * Forget what we've mirrored, because the backend we mirrored it TO is gone.
   *
   * `mirrored` / `pending` / `unconfirmed` all mean "relative to the gateway we
@@ -338,10 +339,11 @@ index 615f3c06..8994fa8d 100644
  }
  
  /**
-@@ -441,5 +494,6 @@ export function resetSessionPinMirror(): void {
+@@ -493,6 +547,7 @@ export function resetSessionPinMirror(): void {
  export function forgetPinSyncState(id: string): void {
    mirrored.delete(id)
    pending.delete(id)
 +  unverified.delete(id)
    unconfirmed.delete(id)
  }
+ 
