@@ -55,8 +55,9 @@ _GH_MUTATION = re.compile(
     r"\b(?:createRepository|updateRepository|cloneTemplateRepository|transferRepository)\b"
 )
 # options that take a value, per launcher: (short letters, long names)
+# shortcut: an unlisted value-taking option makes its value read as the program, so the gh after it passes; add the option when a launcher version grows one
 _LAUNCHERS = {
-    "sudo": ("ughpCDrtTU", {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type",
+    "sudo": ("ughpCDRrtTU", {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type",
                             "--other-user", "--close-from", "--command-timeout"}),
     "doas": ("uC", set()),
     "env": ("uCS", {"--unset", "--chdir", "--split-string"}),
@@ -76,9 +77,11 @@ def _launched(words: list[str]) -> list[str]:
                 break
             value = None
             if flag.startswith("--"):
-                name, eq, value = flag.partition("=")
-                if not eq and name in long:
+                flag, eq, value = flag.partition("=")
+                if not eq and flag in long:
                     value, rest = (rest[0], rest[1:]) if rest else ("", rest)
+                elif not eq:
+                    value = None
             else:
                 at = next((i for i, c in enumerate(flag[1:], 1) if c in short), None)
                 if at is not None:
@@ -86,7 +89,7 @@ def _launched(words: list[str]) -> list[str]:
                     if value is None:
                         value, rest = (rest[0], rest[1:]) if rest else ("", rest)
                     flag = flag[: at + 1]
-            if value is not None and posixpath.basename(words[0]) == "env" and flag[-1] == "S" or flag == "--split-string":
+            if value is not None and (flag == "--split-string" or posixpath.basename(words[0]) == "env" and flag[-1:] == "S" and not flag.startswith("--")):
                 split = permissions._lex(value, False)
         words = permissions._strip(split + rest)
     return words
