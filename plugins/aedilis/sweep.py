@@ -67,26 +67,26 @@ def _ignored(path):
 
 
 def _environment(path):
-    """A virtualenv or node_modules: rebuilt by a sync, but in daily use without its mtime moving."""
+    """A virtualenv or node_modules: rebuilt by a sync, but in daily use without its mtime moving, so its age
+    also counts reads (atime; relatime moves it at most once a day, a noatime mount would make it look old)."""
     return os.path.basename(path) == "node_modules" or os.path.exists(os.path.join(path, "pyvenv.cfg"))
 
 
-def _newest(path, deadline, depth=3):
-    """Most recent mtime in the top ``depth`` levels; None when it ran out of time (then the tree is kept).
-    shortcut: a build touches its top dirs (target/debug, .fingerprint, .cargo-lock), so a full walk of
-    millions of files on NFS is not needed; walk deeper if a tool turns up that only writes leaves."""
-    newest = os.lstat(path).st_mtime
-    base = path.rstrip(os.sep).count(os.sep)
+def _newest(path, deadline, atime=False):
+    """Most recent mtime (and atime, when asked) in the whole tree; None when it ran out of time (then the
+    tree is kept)."""
+    def stamp(p):
+        st = os.lstat(p)
+        return max(st.st_mtime, st.st_atime) if atime else st.st_mtime
+    newest = stamp(path)
     for top, dirs, files in os.walk(path):
         if time.monotonic() > deadline:
             return None
         for name in files + dirs:
             try:
-                newest = max(newest, os.lstat(os.path.join(top, name)).st_mtime)
+                newest = max(newest, stamp(os.path.join(top, name)))
             except OSError:
                 pass
-        if top.count(os.sep) - base >= depth - 1:
-            dirs[:] = []
     return newest
 
 
@@ -139,8 +139,7 @@ def run(request):
     max_age = float(request.get("max_age_days") or 3) * 86400
     apply = bool(request.get("apply"))
     before = _usage(root)
-    out = {"usage_before": before, "threshold": threshold, "removed": [], "skipped": [], "environments": [],
-           "freed": 0}
+    out = {"usage_before": before, "threshold": threshold, "removed": [], "skipped": [], "freed": 0}
     now = time.time()
     budget = float(request.get("budget_seconds") or 240)
     deadline = time.monotonic() + budget
@@ -158,7 +157,7 @@ def run(request):
             if TRASH in name or os.path.islink(path):
                 continue
             # the whole tree: work going on deep inside keeps a workbench (the time budget bounds the walk)
-            newest = _newest(path, bench_deadline, depth=64) if os.path.isdir(path) else os.lstat(path).st_mtime
+            newest = _newest(path, bench_deadline) if os.path.isdir(path) else os.lstat(path).st_mtime
             if newest is None:
                 out["skipped"].append({"path": path, "why": "time"})
                 break
@@ -189,12 +188,7 @@ def run(request):
         for path in leftovers:      # an earlier run was cut off mid-rmtree: finish it
             shutil.rmtree(path, ignore_errors=True)
     for path in builds:
-        if _environment(path):
-            # shortcut: a venv in daily use keeps an old mtime, so age cannot tell it from an abandoned one;
-            # listed for the user instead of removed. Use atime or a last-sync marker to automate it.
-            out["environments"].append({"path": path})
-            continue
-        newest = _newest(path, deadline)
+        newest = _newest(path, deadline, atime=_environment(path))
         if newest is None:
             out["skipped"].append({"path": path, "why": "time"})
             break

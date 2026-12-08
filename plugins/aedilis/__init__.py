@@ -70,11 +70,10 @@ def _launch_command(force: bool) -> str:
     sweep = f"python3 -c \"import base64; exec(base64.b64decode('{program}').decode())\""
     state = STATE.replace("~", "$HOME", 1)
     benches = " ".join(shlex.quote(d) for d in _scratch())
-    # a workbench whose top level is older than the limit starts a sweep at any usage
-    # shortcut: find sees only the top mtime, so an entry with recent work deep inside starts a sweep that
-    # removes nothing, every 10 minutes; cheap (one ssh round trip), upgrade if that shows in the logs
-    stale = (f"[ -n \"$(find {benches} -mindepth 1 -maxdepth 1 -mmin +{_max_age_days() * 1440} 2>/dev/null | head -1)\" ] || "
-             if benches else "")
+    # a workbench entry with nothing changed in its whole tree for the limit starts a sweep at any usage
+    fresh = shlex.quote(f'[ -z "$(find "$1" -mmin -{_max_age_days() * 1440} -print -quit 2>/dev/null)" ]')
+    stale = (f"[ -n \"$(find {benches} -mindepth 1 -maxdepth 1 ! -type l ! -name '*.aedilis-trash*' "
+             f"-exec sh -c {fresh} _ {{}} \\; -print -quit 2>/dev/null)\" ] || " if benches else "")
     check = "" if force else (
         f"used=$(df -P \"$HOME\" | awk 'NR==2{{sub(/%/,\"\",$5); print $5}}'); "
         f"{stale}[ \"${{used:-0}}\" -ge {_threshold()} ] || {{ echo AEDILIS-OK $used; exit 0; }}; ")
@@ -132,9 +131,6 @@ def _describe(result: dict) -> str:
              f"liberou {_gib(result.get('freed'))} em {len(result.get('removed') or [])} item(ns)"]
     if result.get("usage_after", 0) >= result.get("threshold", _threshold()):
         parts.append(f"continua acima do limite: não há mais saída de build com {_max_age_days()} dias sem uso")
-    envs = result.get("environments") or []
-    if envs:
-        parts.append(f"{len(envs)} ambiente(s) .venv/node_modules não foram tocados (use /aedilis envs)")
     return "; ".join(parts) + "."
 
 
@@ -206,8 +202,6 @@ def _command(raw: str = "") -> str:
     result = _last("")
     if not result:
         return "aedilis: nenhuma limpeza registrada ainda."
-    if argv and argv[0] == "envs":
-        return "\n".join(e["path"] for e in result.get("environments") or []) or "nenhum ambiente listado."
     lines = [_describe(result)]
     lines += [f"  {_gib(r['bytes'])}  {r['path']}" for r in sorted(result.get("removed") or [],
                                                                   key=lambda r: -r["bytes"])[:15]]
@@ -219,4 +213,4 @@ def register(ctx) -> None:
     ctx.register_hook("pre_llm_call", pre_llm_call)
     if hasattr(ctx, "register_command"):
         ctx.register_command("aedilis", handler=_command,
-                             description="Disk cleanup on the terminal host: status, run, envs.")
+                             description="Disk cleanup on the terminal host: status, run.")
