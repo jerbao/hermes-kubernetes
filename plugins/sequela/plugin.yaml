@@ -1,0 +1,16 @@
+name: sequela
+version: 0.1.0
+description: "Coupling index: docs/architecture/couplings.md rows with fixed roles, checked against the code (python3 -m sequela check in CI) and shown as one line after write_file, patch and terminal."
+author: jerb
+kind: standalone
+requires_hermes: ">=0.23.6"
+# size rule counts tokens with cl100k_base
+python_dependencies:
+  - tiktoken==0.14.0
+provides_hooks:
+  - on_session_start
+  - transform_tool_result
+optional_env:
+  - name: SEQUELA_REPOS
+    description: "Repositories on the terminal host joined into the session index, separated by ':'. Empty: the repository of the terminal's working directory."
+    default: ""

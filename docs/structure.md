@@ -30,6 +30,8 @@ where container supervisors or bootstrap scripts require absolute paths.
 | `config/` | Generic configuration, tool pins and executor catalog |
 | `patches/` | Focused changes to official Hermes; never patches for our own files |
 | `skills/` | Distribution self-management instructions |
+| `plugins/` | Hermes plugins bundled into the image; rules in `plugins/README.md` |
+| `fundamentum/` | Single source of the code each plugin copies (terminal, shell tokenizer, probe, settings) |
 | `examples/instance/` | Minimal private repository scaffold with its own CLI/workflow/units |
 | `tests/` | Domain-oriented tests and integration scripts; no model calls |
 | `docs/` | Installation, operations and development documentation |

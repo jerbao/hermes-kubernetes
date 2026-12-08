@@ -1,0 +1,21 @@
+name: aedilis
+version: 0.1.0
+description: "Keep the terminal host's disk under a threshold: remove build outputs untouched for days, the uv cache and stale scratch entries (AEGIS_SCRATCH_DIRS), via Hermes' terminal backend."
+author: jerb
+kind: standalone
+requires_hermes: ">=0.23.6"
+provides_hooks:
+  - on_session_end
+  - pre_llm_call
+provides_commands:
+  - aedilis
+optional_env:
+  - name: AEDILIS_THRESHOLD
+    description: "Percent of the terminal host's home disk at which build outputs and caches are removed."
+    default: "80"
+  - name: AEDILIS_MAX_AGE_DAYS
+    description: "A build output or scratch entry is removed only when nothing in it changed for this many days."
+    default: "3"
+  - name: AEDILIS_ROOTS
+    description: "Directories searched for build outputs, separated by ':'."
+    default: "~"

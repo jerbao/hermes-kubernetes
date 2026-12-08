@@ -30,6 +30,8 @@
 !/scripts/
 !/systemd/
 !/tests/
+!/fundamentum/
+!/plugins/
 !/.agents/
 !/.claude/
 !/.codex/

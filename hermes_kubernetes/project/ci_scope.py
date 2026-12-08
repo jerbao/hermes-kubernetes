@@ -23,6 +23,8 @@ IMAGE = [
     "dependencies/**",
     "config/**",
     "skills/**",
+    "plugins/**",
+    "fundamentum/**",
     "scripts/**",
     "tests/**",
     "requirements-dev.txt",
