@@ -11,6 +11,7 @@ import shlex
 import subprocess
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 from . import board_notify, context, gate, hooks, mcp_servers, permissions, project
@@ -53,6 +54,10 @@ _GH_CREATES = re.compile(
 _GH_REPO = re.compile(r"^/?repos/[^/]+/[^/]+/?$")
 _GH_MUTATION = re.compile(
     r"\b(?:createRepository|updateRepository|cloneTemplateRepository|transferRepository)\b"
+)
+_SKILLS = (
+    ("brainstorming", "Turn an idea into an approved design before any code; spec goes to the project docs root."),
+    ("writing-plans", "Write a step-by-step implementation plan from an approved spec, before touching code."),
 )
 _LAUNCHERS = {"env", "sudo", "doas"}
 
@@ -494,7 +499,8 @@ def on_session_finalize(session_id: str = "", task_id: str = "", **_: Any) -> No
 
 
 def _ledgers() -> tuple[str, ...]:
-    return tuple(f"/{d}/PENDENCIAS.md" for d in project.agent_dirs()) + ("/docs/MEMORIA.md",)
+    return (tuple(f"/{d}/pending.md" for d in project.doc_roots()) + tuple(f"/{d}/PENDENCIAS.md" for d in project.agent_dirs())
+            + ("/docs/MEMORIA.md",))
 
 
 def pre_verify(final_response: Any = "", changed_paths: Any = (), attempt: int = 0, **_: Any) -> dict[str, str] | None:
@@ -508,8 +514,8 @@ def pre_verify(final_response: Any = "", changed_paths: Any = (), attempt: int =
         "action": "continue",
         "message": (
             f"regula: your reply names a pending item ({said.group(0)!r}) but this turn wrote no ledger "
-            f"line. Record each one now: {gate.LEDGER_LINE} in the repo's <agent dir>/PENDENCIAS.md "
-            "(or docs/MEMORIA.md), plus a Kanban card. "
+            f"line. Record each one now: {gate.LEDGER_LINE} in the repo's pending.md "
+            "(docs/ or the agent folder), plus a Kanban card. "
             "If nothing is actually pending, finish without changes."
         ),
     }
@@ -744,3 +750,6 @@ def register(ctx: Any) -> None:
     ctx.register_hook("post_llm_call", post_llm_call)
     ctx.register_hook("on_session_finalize", on_session_finalize)
     ctx.register_hook("pre_verify", pre_verify)
+    if hasattr(ctx, "register_skill"):
+        for name, desc in _SKILLS:
+            ctx.register_skill(name, Path(__file__).parent / "skills" / name / "SKILL.md", desc)

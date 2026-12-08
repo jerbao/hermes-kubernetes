@@ -8,6 +8,9 @@ optional_env:
   - name: REGULA_AGENT_DIR
     description: "Agent folder regula reads alongside .claude/.agents/... and creates when a repo has none; its <NAME>.md counts like CLAUDE.md."
     default: ".nyra"
+  - name: REGULA_OWNERS
+    description: "host/owner prefixes of repos you own (github.com/you gitlab.work.com). github.com match = personal, other host = work, no match = third-party (docs go to the agent folder, excluded from git). Empty: every repo counts as owned."
+    default: ""
   - name: REGULA_REVIEW_STATUS
     description: "Commit status context the reviewer sets; gh pr create/merge needs it green on the head commit."
     default: "regula/review"
