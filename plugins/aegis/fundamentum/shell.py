@@ -894,9 +894,14 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     saved: List[Optional[str]] = []
     current = cwd
     segment: List[Tok] = []
+    known: Dict[str, str] = {}
+    # a name assigned twice anywhere (a nested script, a perl `$B=`) may not hold the value we saw
+    names = re.findall(r"\b([A-Za-z_]\w*)=", command)
+    twice = {n for n in names if names.count(n) > 1}
     for tok in tokens + [Tok("\n", True)]:
         if tok.op and tok.text in _SEPARATORS:
             if segment:
+                segment = _assign(segment, known, twice)
                 current = _segment(segment, current, plan, depth)
             segment = []
             if tok.text == "(":
@@ -906,6 +911,33 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         else:
             segment.append(tok)
     return plan
+
+
+_DECL = {"export", "declare", "local", "readonly", "typeset"}
+_VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+_ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
+
+
+def _assign(seg: List[Tok], known: Dict[str, str], twice: Set[str]) -> List[Tok]:
+    """Learn ``VAR=literal`` from an assignment-only segment; expand the variables known so far.
+
+    A value that still holds ``$`` or a backquote (``$(...)``, an unknown variable) forgets the
+    variable, so a later ``$VAR`` stays unresolved.
+    """
+    sub = lambda s: _VAR.sub(lambda v: known.get(v[1] or v[2], v[0]), s)
+    words = [t.text for t in seg if not t.op]
+    if words and len(words) == len(seg) and all(w in _DECL or w.startswith("-") or _ASSIGN.fullmatch(w)
+                                                for w in words):
+        for m in filter(None, map(_ASSIGN.fullmatch, words)):
+            value = sub(m[2])
+            if "$" in value or "`" in value or m[1] in twice:
+                known.pop(m[1], None)
+            else:
+                known[m[1]] = value
+        return seg
+    # shortcut: quotes are gone by now, so '$B' in single quotes (not expanded by the shell) is
+    # expanded here too, and `( B=x )` leaks out of its subshell; upgrade with a quote-aware tokenizer.
+    return [Tok(sub(t.text), t.op) for t in seg]
 
 
 def _segment(seg: List[Tok], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:
