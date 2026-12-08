@@ -326,11 +326,11 @@ def test_the_store_has_no_project_copy_helpers():
     assert not hasattr(store, "RUNTIME_FILES")
 
 
-# ------------------------------------------------------------------ 7. /review and skills
+# ------------------------------------------------------------------ 7. /concilium-review and skills
 
 
 def test_review_command_refuses_without_a_reviewer_bot(monkeypatch):
-    """Covers: ``/review`` with no CONCILIUM_REVIEW_BOT tells the user to set it and dispatches nothing."""
+    """Covers: ``/concilium-review`` with no CONCILIUM_REVIEW_BOT tells the user to set it and dispatches nothing."""
     plugin = _plugin()
     monkeypatch.setattr(plugin, "setting", lambda name, default=None: default)
     out = plugin.review_command("owner/repo main..feat")
@@ -355,4 +355,4 @@ def test_register_registers_the_three_existing_skills(tmp_path, monkeypatch):
     assert set(ctx.skills) == {"delegating", "receiving-code-review", "review"}
     for name, path in ctx.skills.items():
         assert Path(path) == ROOT / "skills" / name / "SKILL.md" and Path(path).is_file(), name
-    assert ctx.commands == ["mesh", "review"]
+    assert ctx.commands == ["mesh", "concilium-review"]

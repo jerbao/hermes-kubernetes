@@ -66,8 +66,7 @@ def test_the_plugin_always_registers_the_eight_mesh_tools(tmp_path):
     assert out["enabled"], out["error"]
     assert out["tools"] == MESH_TOOLS
     assert {"pre_llm_call", "transform_tool_result"} <= set(out["hooks"])
-    # This Hermes has a built-in /review: register_command skips the plugin's with a warning.
-    assert out["commands"] == ["mesh"]
+    assert out["commands"] == ["concilium-review", "mesh"]
     assert "concilium.parent" in out["sections"]
 
 
