@@ -11,6 +11,7 @@ import re
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from ..core import client, privacy
+from . import effects
 from .bots import bot_for
 
 MAX_TEXT = 2500
@@ -65,20 +66,6 @@ _LOOKUP_COMMANDS = re.compile(r"(?:^|[\s;&|(])(?:curl|wget|man|pydoc3?|perldoc|r
                               r"\bpython3? -m pydoc\b|\b(?:pip3?|uv pip) (?:show|index)\b|"
                               r"\bnpm (?:view|info|show)\b|\bgo doc\b|\bcargo (?:search|info)\b|"
                               r"\bgh (?:api|release)\b|\bapt(?:-cache)? (?:show|policy)\b")
-# terminal commands that read the user's own systems: an answer that reports what they showed is sourced.
-# shortcut: a verb list at the start of a shell segment, not a parser; a segment that redirects into a file
-# or pipes into tee is not a read, and SQL/redis clients count even when they write (a missed flag is the
-# cost). Upgrade if answers built on other reads keep getting flagged.
-_READ_COMMANDS = re.compile(
-    r"(?:^|[;&|(\n]\s*)(?:sudo(?:\s+-u\s+\S+)?\s+)?(?:\w+=\S*\s+)*(?:"
-    r"cat|head|tail|grep|egrep|rg|wc|jq|yq|stat|df|du|ps|journalctl|psql|sqlite3|mysql|redis-cli"
-    r"|kubectl(?:\s+-n\s+\S+)?\s+(?:get|describe|logs|top|events|auth\s+can-i)"
-    r"|git(?:\s+-C\s+\S+)?\s+(?:log|show|diff|status|blame|rev-parse|ls-files|grep)"
-    r"|docker\s+(?:ps|logs|inspect|images|stats)|systemctl\s+(?:status|is-active|show|list-units)"
-    r"|gh\s+(?:pr|run|issue)\s+(?:view|list|checks|diff)|python3\s+hermes\.py\s+runtime\s+exec"
-    r")\b(?![^;&\n]*?(?<![<>&])>(?!&|\s*/dev/null))(?![^;&\n]*\|\s*tee\b)")
-# ssh host "psql ...": the read is the quoted remote command, judged by the same list
-_REMOTE = re.compile(r"\bssh\b[^'\"\n]*['\"]([^'\"]+)['\"]")
 _BOT_TOOLS = ("agent_spawn", "agent_request", "agent_send", "message_agent")
 # tools that read the user's own skills, files and past sessions: an answer drawn from them is sourced
 _READ_TOOLS = frozenset({"skill_view", "read_file", "search_files", "session_search"})
@@ -97,8 +84,8 @@ def is_lookup(tool_name: str, args: Any) -> bool:
         return bool(researcher) and researcher in (args.get("bot"), args.get("to"))
     if tool_name == "terminal" and isinstance(args.get("command"), str):
         command = args["command"]
-        return bool(_LOOKUP_COMMANDS.search(command) or _READ_COMMANDS.search(command)
-                    or any(_READ_COMMANDS.search(remote) for remote in _REMOTE.findall(command)))
+        # a read of the user's own systems is a source too: an answer that reports it is not recalled
+        return bool(_LOOKUP_COMMANDS.search(command)) or effects.reads(command)
     return False
 
 

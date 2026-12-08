@@ -419,8 +419,7 @@ _READS_ONLY = frozenset({"skill_view", "read_file", "search_files", "session_sea
 
 
 def _touches_skill(tool_name: str, args: Any) -> bool:
-    # shortcut: an in-place edit made outside the agent (echo >> SKILL.md) changes no folder
-    # listing and is missed until the next add/remove; per-file stats (~1-7s) if that ever matters.
+    # edits made outside the agent are caught by the SKILL.md mtimes in dirs_signature
     if tool_name in _READS_ONLY:
         return False
     return tool_name == "skill_manage" or "SKILL.md" in str(args)

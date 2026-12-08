@@ -93,7 +93,7 @@ class SkillTree:
     catalog_hash: str
     total_skills: int
     depth: int
-    dirs_sig: str = ""  # mtimes of the folders holding skills: changes on add/remove/rename
+    dirs_sig: str = ""  # dirs_signature: changes on add/remove/rename and on any SKILL.md edit
 
 
 @dataclass
@@ -410,13 +410,13 @@ def build_tree_from_skills(
 
 
 def dirs_signature(tree: SkillTree) -> str:
-    """blake2b over the visible entries of every folder that holds a skill, plus the plugins folder.
+    """blake2b over the visible entries of every folder that holds a skill, the plugins folder,
+    and the mtime of every SKILL.md in the tree.
 
-    Adding, removing or renaming a skill changes a listing, so ~20 folder reads answer "did the
-    catalog change shape?" without opening ~1000 files. Folder mtimes are not enough: Hermes
-    rewrites skills/.usage.json by rename on every skill_view, which moves the folder's mtime
-    without changing any skill. Content edits inside an existing SKILL.md change no listing;
-    the caller covers those.
+    Listings catch an added, removed or renamed skill; the SKILL.md mtimes catch an edit made in
+    place, by the agent or by hand. Folder mtimes are not enough: Hermes rewrites
+    skills/.usage.json by rename on every skill_view, which moves the folder's mtime without
+    changing any skill. Only stats, no file is opened (167 skills: 0.5 ms on the terminal's btrfs).
     """
     folders = {str(Path(n.data["path"]).parent.parent) for n in _leaves(tree.root) if n.data.get("path")}
     home = switches.home()
@@ -429,6 +429,11 @@ def dirs_signature(tree: SkillTree) -> str:
             parts.append(folder + "\0" + "\0".join(names))
         except OSError:
             parts.append(f"{folder}\0-")
+    for leaf in sorted(n.data["path"] for n in _leaves(tree.root) if n.data.get("path")):
+        try:
+            parts.append(f"{leaf}\0{os.stat(leaf).st_mtime_ns}")
+        except OSError:
+            parts.append(f"{leaf}\0-")
     return hashlib.blake2b("\0".join(parts).encode("utf-8"), digest_size=16).hexdigest()
 
 
