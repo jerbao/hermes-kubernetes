@@ -1086,7 +1086,7 @@ class Research(Env):
         # Cobre: avisos do Hermes/mesh entram como mensagem de usuário, mas ninguém perguntou nada.
         self.mode(research="on", bots="on", skills="on")
         notices = ("[IMPORTANT: Background process proc_1 exited (exit code 0).]",
-                   "[agent-mesh] lima (lima-1) done after 3m, 1 run(s).",
+                   "[agent-mesh] helper-bot (helper-bot-1) done after 3m, 1 run(s).",
                    "[ASYNC DELEGATION RESULT] ok",
                    "[System: The active model for this chat has changed to x]",
                    "  [STILL IN PROGRESS] still running")

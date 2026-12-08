@@ -696,7 +696,7 @@ class WaitingSwitch(Env):
             switches.set_mode("waiting", "shadow")
 
     def test_the_kill_switch_wins(self):
-        # Cobre: <root>/sysone/WAITING_OFF desliga o waiting, mesmo com o estado em `on`.
+        # Cobre: <root>/aegis/WAITING_OFF desliga o waiting, mesmo com o estado em `on`.
         # Derruba: um switch de emergência que não tira o feature do caminho.
         marker = switches.kill_switch("waiting")
         self.assertEqual(marker.name, "WAITING_OFF")

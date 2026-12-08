@@ -84,7 +84,7 @@ class ShellScan(Tmp):
 
     def test_bash_c_is_unwrapped_and_wrappers_are_skipped(self):
         self.assertEqual(self.names("bash -c 'echo hi > w.py'"), ["w.py"])
-        self.assertEqual(self.names("sudo -u nyra tee t.py"), ["t.py"])
+        self.assertEqual(self.names("sudo -u alice tee t.py"), ["t.py"])
         self.assertEqual(self.names("FOO=1 sed -i s/a/b/ q.py"), ["q.py"])
 
     def test_inline_python_that_writes(self):
@@ -545,7 +545,7 @@ class Languages(Tmp):
 
     def test_wrappers_do_not_hide_the_tool(self):
         self.assertEqual([os.path.basename(t) for t in
-                          shell.scan("sudo -u nyra env FOO=1 gofmt -w a.go", str(self.repo)).targets], ["a.go"])
+                          shell.scan("sudo -u alice env FOO=1 gofmt -w a.go", str(self.repo)).targets], ["a.go"])
         self.assertEqual([os.path.basename(t) for t in
                           shell.scan("timeout 30 prettier --write a.js", str(self.repo)).targets], ["a.js"])
 

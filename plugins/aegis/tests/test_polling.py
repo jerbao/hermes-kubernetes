@@ -102,7 +102,7 @@ class PollingHook(Env):
         self.assertEqual(events[0]["reason"], "polling")
 
     def test_the_kill_switch_wins(self):
-        # Cobre: <root>/sysone/POLLING_OFF presente desliga o gate, mesmo com o estado em `on`.
+        # Cobre: <root>/aegis/POLLING_OFF presente desliga o gate, mesmo com o estado em `on`.
         # Derruba: um switch de emergência que não tira o gate do caminho.
         marker = switches.kill_switch("polling")
         self.assertEqual(marker.name, "POLLING_OFF")
