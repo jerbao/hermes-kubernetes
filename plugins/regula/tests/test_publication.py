@@ -24,6 +24,11 @@ PUBLICA = [
     "xargs gh repo create",
     "gh api repos/a/b -X DELETE",
     "sudo -- gh repo create x",
+    "env -a x gh repo create y --public",
+    "xargs --replace gh repo create y",
+    "xargs --eof gh repo create y",
+    "sudo -u gh repo create x",
+    "sudo echo gh repo create",
 ]
 
 # None = a mensagem termina no proprio comando (shlex.join o mantem igual)
@@ -80,8 +85,6 @@ LEITURA = [
     "gh api graphql -f query='{viewer{login}}'",
     "gh api repos/a/b/pulls -f title=x -f head=y -f base=main",
     "ls repos",
-    "sudo -u gh repo create x",
-    "sudo echo gh repo create",
 ]
 
 
