@@ -33,26 +33,37 @@ SCRATCH_DIRS: Tuple[str, ...] = ()
 EDIT_TOOLS = ("write_file", "patch")
 
 UNRESOLVED_QUESTION = client.noul(
-    "Does this shell command overwrite, modify, or delete existing tracked source files in the git repository?",
-    {"true": "The command modifies or overwrites existing source files",
-     "false": "The command is read-only, runs tests, or writes only to temp/scratch"},
+    "The shell `command` runs in `cwd`, inside the git repository at `repo_root`. A parser already "
+    "found the files in `resolved_targets`; it could not tell where the parts in `unresolved_parts` "
+    "write. Does running the command create, change or delete the content of a source code file "
+    "inside `repo_root`? Writing under one of `scratch_dirs` or outside `repo_root` does not count. "
+    "git add and git commit do not count: they only record edits already made.",
+    {"true": "Some part of the command creates, changes or deletes a source file inside repo_root",
+     "false": "The command only reads, builds or runs tests, writes outside repo_root or under scratch_dirs, "
+              "or only stages and commits"},
 )
+# the whole command goes to the model; this cap only stops a pasted file from filling the request
+MAX_COMMAND = 20_000
+
+
+def unresolved_state(command: str, cwd: str, top: str, scratch: Sequence[str],
+                     targets: Sequence[str], pending: Sequence[str]) -> Dict[str, Any]:
+    """What the model sees for an unresolved write: the command and what the parser already knows."""
+    return {"command": privacy.redact(command, limit=MAX_COMMAND), "is_untrusted": True, "cwd": cwd,
+            "repo_root": top, "scratch_dirs": list(scratch), "resolved_targets": list(targets),
+            "unresolved_parts": [privacy.redact(p, limit=MAX_COMMAND) for p in pending]}
 
 
 def disambiguate_unresolved(
-    command: str,
-    cwd: str,
+    state: Dict[str, Any],
     *,
     ask: Any = client.ask,
     timeout: float = 6.0,
     **ask_kwargs: Any,
 ) -> Tuple[bool, float]:
-    """Ask System One whether an unresolved command actually modifies source files. Returns (is_write, p)."""
-    if not command or not command.strip():
-        return False, 0.0
-    safe_state = f"CWD: {cwd}\nCOMMAND: {privacy.redact(command, limit=500)}"
+    """Ask System One whether an unresolved command writes source code. Returns (is_write, p)."""
     try:
-        reply = ask(safe_state, {"is_write": UNRESOLVED_QUESTION}, timeout=timeout, **ask_kwargs)
+        reply = ask(state, {"is_write": UNRESOLVED_QUESTION}, timeout=timeout, **ask_kwargs)
         prob = float(reply["answers"]["is_write"]["noul"])
         return prob >= 0.5, round(prob, 3)
     except client.DecisionError:
@@ -191,7 +202,8 @@ def _check_shell(args: dict, entries: set, space: Optional[spaces.Lazy] = None, 
     top = (facts.get("repos") or {}).get(cwd)
     if not top or evidence.covers(entries, "codegraph", top):
         return ALLOW                      # outside a repo, or the agent looked at this one this turn
-    is_write, p = disambiguate_unresolved(command, cwd, ask=ask)
+    is_write, p = disambiguate_unresolved(
+        unresolved_state(command, cwd, top, scratch, writes.targets, plan.pending), ask=ask)
     audit.write("unresolved", {"cmd": privacy.redact(command, limit=120), "cwd": cwd,
                                "s": session, "t": turn, "is_write": is_write, "p": p})
     if disambiguate and not is_write:
