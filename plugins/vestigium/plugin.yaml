@@ -1,0 +1,10 @@
+name: vestigium
+version: 0.1.0
+description: "Let the agent list, diff and safely restore Hermes filesystem checkpoints (the /rollback snapshots). Image-only: needs patch 0029-remote-checkpoints."
+author: jerb
+kind: standalone
+requires_hermes: ">=0.23.6"
+provides_tools:
+  - checkpoint_list
+  - checkpoint_diff
+  - checkpoint_restore
