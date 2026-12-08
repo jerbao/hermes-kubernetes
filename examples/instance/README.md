@@ -19,7 +19,7 @@ setup commits them without committing `.env`, keys, SQLite, OAuth or caches.
 Use `setup drive-auth` for a one-time encrypted Google Drive authorization.
 
 The complete settings reference and infrastructure prerequisites are in the
-public distribution's [installation guide](https://github.com/jerbao/hermes-kubernetes/blob/main/docs/installation/environment.md).
+public distribution's [installation guide](https://github.com/jerbao/Nyra-Agent/blob/main/docs/installation/environment.md).
 
 Use `python3 hermes.py runtime` or Desktop/API to manage the live runtime.
 `python3 hermes.py source` prepares the exact official core and distribution

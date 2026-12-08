@@ -81,7 +81,7 @@ Unsigned builds for macOS (arm64), Linux (x64) and Windows (x64) are attached to
 every distribution release (`hermes-desktop-<target>-<version>`). The `desktop`
 workflow (`.github/workflows/desktop.yml`) also builds them for any branch: run it
 manually and download the artifact from the run page or with
-`gh run download <run-id> --repo <owner>/hermes-kubernetes`. Nothing is signed.
+`gh run download <run-id> --repo <owner>/Nyra-Agent`. Nothing is signed.
 A zip downloaded in a browser needs
 `xattr -dr com.apple.quarantine Hermes.app` on macOS (`gh run download` sets no
 quarantine flag); Windows SmartScreen will warn about the unsigned executable.
