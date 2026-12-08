@@ -732,10 +732,10 @@ index 60fbcad8..e0e65f72 100644
 +    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
 diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
 new file mode 100644
-index 00000000..e4a153d3
+index 00000000..ab18f83a
 --- /dev/null
 +++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,130 @@
 +"""An ssh session's folder is a folder on the host: build_policy accepts it and workspace_ready checks it there."""
 +import json
 +import shutil
@@ -839,6 +839,33 @@ index 00000000..e4a153d3
 +    here.rmdir()
 +    assert workspace_ready(policy) is False
 +    assert host_env.executed == []
++
++
++def test_turn_on_an_absent_ssh_folder_is_refused_without_recreating_a_local_worktree(tmp_path, monkeypatch):
++    from types import SimpleNamespace
++
++    from gateway import session_authorities, session_policy
++    from gateway.run_turn_runner import TurnRunner
++    from hermes_cli import tui_worktree_resume
++
++    (tmp_path / "host" / "proj").mkdir(parents=True)
++    install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, SSH)
++    policy = session_policy.build_policy(_params("/hostfs/proj", cwd_explicit=True), {})
++    shutil.rmtree(tmp_path / "host" / "proj")
++
++    probed = []
++    monkeypatch.setattr(tui_worktree_resume, "recorded_tree_for", lambda cwd: probed.append(cwd))
++    monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: policy)
++    monkeypatch.setattr(session_authorities, "active_authority", lambda runner: None)
++    turn = TurnRunner(SimpleNamespace(), SimpleNamespace(source=None, session_id="session", session_key=None))
++
++    result = turn.run_sync()
++
++    assert result["failed"] and not result["completed"] and result["api_calls"] == 0, result
++    assert result["failure_reason"] == "workspace_unavailable", result
++    assert "/hostfs/proj" in result["final_response"]
++    assert probed == []  # a remote cwd has no local worktree to recover
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
 index 00000000..96749461
