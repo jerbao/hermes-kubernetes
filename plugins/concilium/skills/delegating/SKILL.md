@@ -17,7 +17,7 @@ Pick the bots from the roster in the system prompt; any other name is refused.
 | Independent tasks, no shared files | One `agent_spawn` per task, all in the same turn |
 | A plan with many steps | One card per task with `parents=[...]`, or one bot per task in order |
 | Tests (`tests/`, fixtures) | The tester bot; inside a card, a child card for it |
-| Review of a non-trivial diff | `/review` or, inside a card, `kanban_request_review(reviewer=...)` |
+| Review of a non-trivial diff | `/concilium-review` or, inside a card, `kanban_request_review(reviewer=...)` |
 | Change that can break what is not its target when it runs | The acceptance bot after review, before merge |
 
 ## The brief

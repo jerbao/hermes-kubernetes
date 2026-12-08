@@ -199,7 +199,7 @@ def register(ctx: Any) -> None:
     ctx.register_hook("on_session_reset", mesh.on_session_reset)
     ctx.register_command("mesh", mesh.command, description="Agentes do agent-mesh: estado, custo e mensagens",
                          args_hint="[stop <id>|all]")
-    ctx.register_command("review", review_command, description="Review a diff, PR or MR with the reviewer bot",
+    ctx.register_command("concilium-review", review_command, description="Review a diff, PR or MR with the reviewer bot",
                          args_hint="<mr|pr-url|repo base..head>")
     for name, description in SKILLS.items():
         ctx.register_skill(name, SKILLS_DIR / name / "SKILL.md", description=description)

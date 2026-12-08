@@ -25,7 +25,7 @@ provides_skills:
   - review
 optional_env:
   - name: CONCILIUM_REVIEW_BOT
-    description: Profile name of the bot that /review dispatches to; /review refuses while unset.
+    description: Profile name of the bot that /concilium-review dispatches to; /concilium-review refuses while unset.
     default: ""
 provides_hooks:
   - pre_llm_call
