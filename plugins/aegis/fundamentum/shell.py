@@ -824,6 +824,28 @@ def _read_script(code: str, cwd: Optional[str], plan: Plan) -> None:
         plan.unresolved = True
 
 
+def parse_code(code: str, cwd: Optional[str] = ".") -> Plan:
+    """What Python ``code`` writes: its own file writes, plus each string literal (and each list of
+    string literals, joined) read as a shell command, the way ``subprocess`` would get it."""
+    # shortcut: a command built from variables or concatenation is not seen; upgrade by gating the subprocess layer
+    import ast
+    import shlex
+    plan = Plan()
+    _read_script(code, cwd, plan)
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        plan.merge(parse(code, cwd))
+        return plan
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            plan.merge(parse(node.value, cwd, 1))
+        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts and all(
+                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
+            plan.merge(parse(shlex.join(e.value for e in node.elts), cwd, 1))
+    return plan
+
+
 # -- parse ----------------------------------------------------------------------------------
 
 _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)

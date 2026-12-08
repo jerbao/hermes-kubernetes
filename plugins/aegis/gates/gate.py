@@ -102,7 +102,7 @@ def check(tool: str, args: Any, session: str = "", turn: str = "",
           workspace: Optional[spaces.Lazy] = None) -> Verdict:
     """The verdict for one tool call. ``workspace`` defaults to this machine."""
     try:
-        if tool not in EDIT_TOOLS + ("terminal",):
+        if tool not in EDIT_TOOLS + ("terminal", "execute_code", "process_manage"):
             return ALLOW
         if not isinstance(args, dict):
             return Verdict(False, "Aegis gates: invalid arguments; call blocked.", "bad_input")
@@ -110,6 +110,13 @@ def check(tool: str, args: Any, session: str = "", turn: str = "",
         entries = evidence.seen(session, turn)
         if tool in EDIT_TOOLS:
             return _check_edit(tool, args, entries, space)
+        if tool == "execute_code":
+            return _check_shell({"command": args.get("code", "")}, entries, space, session=session, turn=turn,
+                                parse=shell.parse_code)
+        if tool == "process_manage":
+            if args.get("action") not in ("submit", "write"):
+                return ALLOW
+            args = {"command": args.get("data", "")}  # stdin of a shell is a shell command
         return _check_shell(args, entries, space, session=session, turn=turn)
     except spaces.ProbeError as exc:
         return Verdict(False, f"Aegis gates: could not inspect the files on the terminal host ({exc}); "
@@ -169,17 +176,17 @@ _SOMEWHERE = "/\0aegis-cwd"
 
 
 def _check_shell(args: dict, entries: set, space: Optional[spaces.Lazy] = None, session: str = "", turn: str = "",
-                 disambiguate: bool = False, ask: Any = client.ask) -> Verdict:
+                 disambiguate: bool = False, ask: Any = client.ask, parse: Any = shell.parse) -> Verdict:
     space = space or spaces.Lazy(spaces.LocalWorkspace)
     command = args.get("command", "")
     if not isinstance(command, str):
         return ALLOW
     workdir = args.get("workdir") if isinstance(args.get("workdir"), str) and args.get("workdir") else None
-    if shell.parse(command, workdir if workdir and posixpath.isabs(workdir) else _SOMEWHERE).empty():
+    if parse(command, workdir if workdir and posixpath.isabs(workdir) else _SOMEWHERE).empty():
         return ALLOW                      # writes nothing: no need to ask the terminal anything
     cwd = workdir if workdir and posixpath.isabs(workdir) else posixpath.normpath(
         posixpath.join(space.get().cwd, workdir or "."))
-    plan = shell.parse(command, cwd)
+    plan = parse(command, cwd)
     facts = space.get().inspect(request(cwd=cwd, repos=[cwd], **plan.request()))
     writes = shell.resolve(plan, facts)
     verdict = _uncovered(facts, [t for t in writes.targets if t in writes.existing], writes.trees, entries, space)
