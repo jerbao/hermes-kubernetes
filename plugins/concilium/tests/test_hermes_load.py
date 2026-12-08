@@ -23,9 +23,9 @@ pytest.importorskip("hermes_cli.plugins")
 
 def _home(tmp_path: Path) -> Path:
     home = tmp_path / "hermes"
-    shutil.copytree(ROOT, home / "plugins" / "agent-mesh",
+    shutil.copytree(ROOT, home / "plugins" / "concilium",
                     ignore=shutil.ignore_patterns(".git", "tests", "passos", "docs", "__pycache__", ".github"))
-    (home / "config.yaml").write_text("plugins:\n  enabled: [agent-mesh]\n")
+    (home / "config.yaml").write_text("plugins:\n  enabled: [concilium]\n")
     profile = home / "profiles" / "lima"
     profile.mkdir(parents=True)
     (profile / "config.yaml").write_text("model: {default: test}\n")
@@ -48,7 +48,7 @@ LOAD = """
     from hermes_cli import plugins as pmod
     mgr = pmod.PluginManager()
     mgr.discover_and_load()
-    lp = mgr._plugins["agent-mesh"]
+    lp = mgr._plugins["concilium"]
     print(json.dumps({"enabled": lp.enabled, "error": lp.error, "tools": sorted(lp.tools_registered),
                       "hooks": sorted(lp.hooks_registered), "commands": sorted(lp.commands_registered),
                       "sections": sorted(mgr._system_prompt_sections)}))
@@ -66,8 +66,9 @@ def test_the_plugin_always_registers_the_eight_mesh_tools(tmp_path):
     assert out["enabled"], out["error"]
     assert out["tools"] == MESH_TOOLS
     assert {"pre_llm_call", "transform_tool_result"} <= set(out["hooks"])
+    # This Hermes has a built-in /review: register_command skips the plugin's with a warning.
     assert out["commands"] == ["mesh"]
-    assert "agent-mesh.parent" in out["sections"]
+    assert "concilium.parent" in out["sections"]
 
 
 def test_the_mesh_env_does_not_change_the_registration(tmp_path):

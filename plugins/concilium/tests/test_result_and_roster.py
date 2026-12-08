@@ -268,7 +268,7 @@ def test_bot_protocol_tells_it_to_look_up_a_single_fact_itself(mesh, host):
     _spawn(mesh, "lima", "@work 1")
     protocol = mesh._protocol("lima", team_of(mesh))
     assert ("- A single fact (a version, a date, one documentation page) you look up yourself with web_search; "
-            "ask for pesquisa only for multi-source research.") in protocol
+            "ask for a research bot only for multi-source research.") in protocol
     assert ("The bot list and agent_spawn guidance in your system prompt are written for the main assistant: "
             "for you they are the bots you may ask for.") in protocol
 
@@ -283,7 +283,7 @@ def test_profile_description_reads_profile_yaml(tmp_path, monkeypatch):
 
 
 def test_register_registers_parent_section_as_callable(tmp_path, monkeypatch):
-    """Covers: 'agent-mesh.parent' is registered and its text is now built at call time."""
+    """Covers: 'concilium.parent' is registered and its text is now built at call time."""
     monkeypatch.setenv("HERMES_MESH_ROOT", str(tmp_path / "mesh"))
     sections: dict = {}
     # The real Host needs Hermes' hermes_constants; the section only has to reach profile_description.
@@ -297,6 +297,6 @@ def test_register_registers_parent_section_as_callable(tmp_path, monkeypatch):
             sections[name] = text
 
     plugin.register(Ctx({"members": ["lima"]}))
-    assert callable(sections["agent-mesh.parent"])
-    rendered = sections["agent-mesh.parent"]({})
+    assert callable(sections["concilium.parent"])
+    rendered = sections["concilium.parent"]({})
     assert rendered.startswith(PARENT_GUIDANCE) and "  - lima" in rendered

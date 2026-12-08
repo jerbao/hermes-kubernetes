@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -31,9 +34,19 @@ _spec.loader.exec_module(fake_llm)
 
 
 class _VenvHost(Host):
-    # The checkout's published launcher may pin another interpreter; use this venv's entry point.
+    # The checkout's published launcher may pin another interpreter; prefer this venv's entry point,
+    # else the checkout's launcher (what Host resolves), else there is no CLI to run.
     def hermes_cli(self) -> str:
-        return str(Path(sys.executable).parent / "hermes")
+        venv = Path(sys.executable).parent / "hermes"
+        cli = str(venv) if venv.is_file() else super().hermes_cli()
+        if not Path(cli).is_file():
+            pytest.skip("no hermes CLI: neither the venv entry point nor the checkout's .hermes/bin/hermes exists")
+        with tempfile.TemporaryDirectory() as home:
+            probe = subprocess.run([cli, "status"], capture_output=True, text=True, timeout=120,
+                                   env={**os.environ, "HERMES_HOME": home})
+        if probe.returncode != 0:
+            pytest.skip(f"hermes CLI does not start in this environment: {probe.stderr.strip().splitlines()[-1:]}")
+        return cli
 
 
 class RealHermesHost(FakeHost):
@@ -54,12 +67,14 @@ class RealHermesHost(FakeHost):
 def install_plugin(profile_home: Path) -> Path:
     """Install this plugin build as a user plugin of the profile: the gateway never loads the
     project's ``.hermes/plugins``, so the bot finds the plugin in its own profile."""
-    dest = profile_home / "plugins" / "agent-mesh"
+    dest = profile_home / "plugins" / "concilium"
     dest.mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT / "plugin.yaml", dest / "plugin.yaml")
     shutil.copy2(ROOT / "__init__.py", dest / "__init__.py")
     shutil.copytree(ROOT / "agent_mesh", dest / "agent_mesh", dirs_exist_ok=True,
                     ignore=shutil.ignore_patterns("__pycache__"))
+    for sub in ("fundamentum", "skills"):
+        shutil.copytree(ROOT / sub, dest / sub, dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__"))
     return dest
 
 
@@ -78,7 +93,7 @@ def test_agent_runs_real_hermes_turn_with_plugin_in_bot_mode(tmp_path, monkeypat
         fake_llm.write_hermes_home(root, server.base_url)
         # The bot profile enables the plugin and carries it as a user plugin of the profile.
         lima = fake_llm.write_hermes_home(root / "profiles" / "lima", server.base_url,
-                                          extra_config="plugins:\n  enabled: [agent-mesh]\n"
+                                          extra_config="plugins:\n  enabled: [concilium]\n"
                                                        "  isolation: in_process\n")
         install_plugin(lima)
         monkeypatch.setenv("HERMES_HOME", str(root))

@@ -190,6 +190,7 @@ class _Ctx:
         self.hooks: list[tuple[str, object]] = []
         self.commands: list[str] = []
         self.sections: list[str] = []
+        self.skills: dict[str, object] = {}
 
     def get_config(self, key, default=None):
         return self.config.get(key, default)
@@ -205,6 +206,9 @@ class _Ctx:
 
     def register_system_prompt_section(self, name, text, **kwargs):
         self.sections.append(name)
+
+    def register_skill(self, name, path, description=""):
+        self.skills[name] = path
 
     def inject_message(self, text, role=None, session_key=None):
         return True
@@ -320,3 +324,35 @@ def test_the_store_has_no_project_copy_helpers():
     Failure path: the copy would keep being written (and never loaded)."""
     assert not hasattr(store, "install_project_copy")
     assert not hasattr(store, "RUNTIME_FILES")
+
+
+# ------------------------------------------------------------------ 7. /review and skills
+
+
+def test_review_command_refuses_without_a_reviewer_bot(monkeypatch):
+    """Covers: ``/review`` with no CONCILIUM_REVIEW_BOT tells the user to set it and dispatches nothing."""
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "setting", lambda name, default=None: default)
+    out = plugin.review_command("owner/repo main..feat")
+    assert "CONCILIUM_REVIEW_BOT" in out and "owner/repo" not in out
+
+
+def test_review_command_names_the_bot_and_the_target(monkeypatch):
+    """Covers: with the bot configured the reply cites it and the target; no target asks for one."""
+    plugin = _plugin()
+    monkeypatch.setattr(plugin, "setting", lambda name, default=None: "revisor" if name == "CONCILIUM_REVIEW_BOT" else default)
+    out = plugin.review_command(" owner/repo main..feat ")
+    assert "'revisor'" in out and "ALVO: owner/repo main..feat" in out and "concilium:review" in out
+    assert "ask the user for the target" in plugin.review_command("")
+
+
+def test_register_registers_the_three_existing_skills(tmp_path, monkeypatch):
+    """Covers: register_skill gets delegating, receiving-code-review and review, each an existing SKILL.md,
+    and the ``review`` command is registered next to ``mesh``."""
+    monkeypatch.setenv("HERMES_MESH_ROOT", str(tmp_path / "mesh"))
+    ctx = _Ctx({"members": ["lima"]})
+    _plugin().register(ctx)
+    assert set(ctx.skills) == {"delegating", "receiving-code-review", "review"}
+    for name, path in ctx.skills.items():
+        assert Path(path) == ROOT / "skills" / name / "SKILL.md" and Path(path).is_file(), name
+    assert ctx.commands == ["mesh", "review"]
