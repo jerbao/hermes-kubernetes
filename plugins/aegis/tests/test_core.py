@@ -249,7 +249,7 @@ class Privacy(unittest.TestCase):
 
     def test_is_sensitive(self):
         for text in ("my password is x", "Authorization: Bearer abcdefgh12345", "AWS_SECRET_ACCESS_KEY=abc",
-                     "token ghp_" + "a" * 24, "-----BEGIN RSA PRIVATE KEY-----"):
+                     "token ghp_" + "a" * 24, "-----BEGIN RSA " + "PRIVATE KEY-----"):
             with self.subTest(text=text):
                 self.assertTrue(privacy.is_sensitive(text))
         self.assertFalse(privacy.is_sensitive("rename the helper and add a docstring"))
