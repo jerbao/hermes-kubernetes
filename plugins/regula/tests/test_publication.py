@@ -18,6 +18,17 @@ PUBLICA = [
     "gh api repos/a/template/generate -F name=x",
     "gh api repos/a/b -X PATCH -F private=false",
     "gh api repos/a/b -X PATCH -f visibility=public",
+    "gh api repos/a/b -fvisibility=public -X PATCH",
+    "gh api graphql --input q.json",
+    "xargs -n1 gh repo create",
+    "xargs gh repo create",
+    "gh api repos/a/b -X DELETE",
+    "sudo -- gh repo create x",
+    "env -a x gh repo create y --public",
+    "xargs --replace gh repo create y",
+    "xargs --eof gh repo create y",
+    "sudo -u gh repo create x",
+    "sudo echo gh repo create",
 ]
 
 # None = a mensagem termina no proprio comando (shlex.join o mantem igual)
@@ -47,6 +58,9 @@ NORMALIZA = [
     ("gh api graphql -F query=@m.graphql", None),
     ("gh api repos/a/b -X PATCH --input b.json", None),
     ("gh api repos/a/b --field=private=false", None),
+    ("env -S 'gh repo create x'", None),
+    ('env --split-string="gh repo create x --public"', None),
+    ('env --split-string "gh repo create x"', None),
 ]
 
 LEITURA = [
