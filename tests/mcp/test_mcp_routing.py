@@ -278,11 +278,16 @@ class McpRoutingTests(unittest.TestCase):
             {entry["transport"] for entry in catalog["catalog"].values()}, {"http", "stdio"}
         )
         self.assertEqual(
-            resolve_executor("repo-reader", {"command": "npx", "args": ["@example/repo-reader"]}, {}, catalog)[0],
+            resolve_executor(
+                "repo-reader", {"command": "npx", "args": ["@example/repo-reader"]}, {}, catalog
+            )[0],
             "workspace",
         )
         self.assertEqual(
-            resolve_executor("remote-docs", {"url": "https://docs.example.com/mcp"}, {}, catalog)[0], "api"
+            resolve_executor("remote-docs", {"url": "https://docs.example.com/mcp"}, {}, catalog)[
+                0
+            ],
+            "api",
         )
         for name, entry in catalog["catalog"].items():
             self.assertIn(entry["transport"], {"http", "stdio"}, name)
