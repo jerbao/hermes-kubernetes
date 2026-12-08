@@ -394,10 +394,13 @@ class TerminalHost(Env):
         self.assertEqual(seen, [])
 
     def test_register_points_the_hooks_at_hermes_only_inside_hermes(self):
-        import importlib.util
         plugin.register(mock.Mock())
-        inside = importlib.util.find_spec("tools") is not None and importlib.util.find_spec("tools.file_tools")
-        self.assertEqual(plugin._WORKSPACE is workspace.for_task, bool(inside))
+        try:
+            import tools.file_tools  # noqa: F401  find_spec is not enough: a spec can exist and still fail to import
+            inside = True
+        except ImportError:
+            inside = False
+        self.assertEqual(plugin._WORKSPACE is workspace.for_task, inside)
 
 
 class RemoteRunSkipsFileSync(Env):
