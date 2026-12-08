@@ -41,10 +41,10 @@ def put(path, text="x"):
 def age(path, seconds=OLD):
     """Push mtimes of the tree (files and dirs, including itself) back; call it after the tree is complete."""
     t = time.time() - seconds
-    for top, dirs, files in os.walk(path):
-        for name in dirs + files:
-            os.utime(os.path.join(top, name), (t, t))
-    os.utime(path, (t, t))
+    # list everything first: walking a directory after setting its atime would move the atime back to now
+    found = [os.path.join(top, name) for top, dirs, files in os.walk(path) for name in dirs + files]
+    for p in found + [str(path)]:
+        os.utime(p, (t, t))
 
 
 def request(home, **kw):
@@ -118,16 +118,39 @@ class SweepTest(Home):
         self.assertEqual(out["removed"], [])
         self.assertTrue((r / "target" / "debug" / "a.o").exists())
 
-    def test_old_venv_and_node_modules_kept_and_listed(self):
+    def test_old_venv_and_node_modules_removed(self):
         r = repo(self.home, ".venv/\nnode_modules/\n")
         put(r / ".venv" / "pyvenv.cfg")
         put(r / "node_modules" / "pkg" / "i.js")
         age(r / ".venv")
         age(r / "node_modules")
         out = sweep.run(request(self.home))
+        self.assertEqual(paths(out["removed"]), {real(r / ".venv"), real(r / "node_modules")})
+        self.assertNotIn("environments", out)
+        self.assertFalse((r / ".venv").exists() or (r / "node_modules").exists())
+
+    def test_venv_read_recently_in_a_deep_leaf_stays_and_an_unread_one_goes(self):
+        r, deep = repo(self.home, ".venv/\n"), "lib/python3/site-packages/pkg"
+        keep = repo(self.home, ".venv/\n", "keep")
+        for p in (r, keep):
+            put(p / ".venv" / "pyvenv.cfg")
+            put(p / ".venv" / deep / "mod.py")
+            age(p / ".venv")
+        leaf = keep / ".venv" / deep / "mod.py"
+        os.utime(leaf, (time.time(), time.time() - OLD))  # read now, written long ago
+        out = sweep.run(request(self.home))
+        self.assertEqual(paths(out["removed"]), {real(r / ".venv")})
+        self.assertTrue(leaf.exists())
+
+    def test_build_with_a_new_mtime_only_in_a_deep_leaf_stays(self):
+        r, deep = repo(self.home, "target/\n"), "debug/deps/a/b/c/d"
+        put(r / "target" / deep / "new.o")
+        put(r / "target" / "a.o")
+        age(r / "target")
+        os.utime(r / "target" / deep / "new.o", None)
+        out = sweep.run(request(self.home))
         self.assertEqual(out["removed"], [])
-        self.assertEqual(paths(out["environments"]), {real(r / ".venv"), real(r / "node_modules")})
-        self.assertTrue((r / ".venv" / "pyvenv.cfg").exists() and (r / "node_modules" / "pkg" / "i.js").exists())
+        self.assertTrue((r / "target" / deep / "new.o").exists())
 
     def test_build_inside_ignored_parent_stays(self):
         r = repo(self.home, "var/\n")
@@ -294,10 +317,10 @@ class ScratchSweepTest(Home):
         # the bench walk gets half of budget_seconds; the clock jumps 60% of it while the bench is walked
         budget, clock, real_newest = 100, [0.0], sweep._newest
 
-        def newest(path, deadline, depth=3):
-            if depth == 64:
+        def newest(path, deadline, atime=False):
+            if path.startswith(str(self.home / "bench")):
                 clock[0] += 0.6 * budget
-            return real_newest(path, deadline, depth)
+            return real_newest(path, deadline, atime)
 
         home = self.home
         with mock.patch.object(sweep.time, "monotonic", lambda: clock[0]), \
@@ -519,7 +542,8 @@ class SettingsTest(PluginBase):
         self.secrets.update(AEDILIS_THRESHOLD="90", AEDILIS_MAX_AGE_DAYS="7", AEGIS_SCRATCH_DIRS="/srv/a")
         cmd = plug._launch_command(False)
         self.assertIn('-ge 90 ]', cmd)
-        self.assertIn("find /srv/a -mindepth 1 -maxdepth 1 -mmin +10080", cmd)
+        self.assertIn("find /srv/a -mindepth 1 -maxdepth 1", cmd)
+        self.assertIn("-mmin -10080", cmd)
         self.secrets["AEDILIS_THRESHOLD"] = "alto"
         self.assertIn('-ge 80 ]', plug._launch_command(False))
 
@@ -533,8 +557,9 @@ class SettingsTest(PluginBase):
         self.assertTrue("find " not in plain and "-mmin" not in plain and "AEDILIS-OK" in plain)
         self.secrets["AEGIS_SCRATCH_DIRS"] = "/srv/a"
         cmd = plug._launch_command(False)
-        find = "find /srv/a -mindepth 1 -maxdepth 1 -mmin +4320"
+        find = "find /srv/a -mindepth 1 -maxdepth 1"
         self.assertIn(find, cmd)
+        self.assertIn("-mmin -4320", cmd)
         self.assertLess(cmd.index(find), cmd.index("AEDILIS-OK"))  # a stale entry short-circuits the usage check
 
     def test_roots_setting_decides_what_the_sweep_searches(self):
@@ -578,6 +603,21 @@ class ScratchThroughPluginTest(PluginBase):
         self.secrets["AEGIS_SCRATCH_DIRS"] = str(fresh)
         self.assertIn("AEDILIS-OK", plug._run(plug._launch_command(False), "")[1])
         self.assertTrue((fresh / "new.txt").exists())
+
+    def test_launch_command_ignores_a_bench_entry_with_an_old_top_and_a_new_deep_leaf(self):
+        home, deep = self.home, "l1/l2/l3/l4"
+        busy = home / "bench" / "busy"
+        put(busy / deep / "new.o")
+        put(busy / "a.o")
+        age(busy)
+        os.utime(busy / deep / "new.o", None)
+        self.secrets.update(AEGIS_SCRATCH_DIRS=str(home / "bench"), AEDILIS_THRESHOLD="101")
+        self.assertIn("AEDILIS-OK", plug._run(plug._launch_command(False), "")[1])
+        time.sleep(0.5)
+        self.assertTrue((busy / deep / "new.o").exists())
+        age(busy / deep)  # now the leaf is old too: the same command starts the sweep
+        age(busy)
+        self.assertIn("AEDILIS-STARTED", plug._run(plug._launch_command(False), "")[1])
 
     def test_max_age_setting_decides_which_scratch_entries_are_old(self):
         b = self.home / "bench"
