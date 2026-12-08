@@ -77,7 +77,8 @@ def manifest_problems(root, plugin):
         elif not str(entry["name"]).startswith(prefix):
             problems.append(f"{where}: {entry['name']} must start with {prefix}")
     for path in plugin.rglob("*.py"):
-        if path.relative_to(plugin).parts[0] == SOURCE:
+        # tests set up the process environment (HOME, PATH) for the code under test
+        if path.relative_to(plugin).parts[0] in {SOURCE, "tests"}:
             continue
         for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
             # A multiplexed gateway's os.environ may hold another profile's value.
