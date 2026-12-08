@@ -54,19 +54,41 @@ _GH_REPO = re.compile(r"^/?repos/[^/]+/[^/]+/?$")
 _GH_MUTATION = re.compile(
     r"\b(?:createRepository|updateRepository|cloneTemplateRepository|transferRepository)\b"
 )
-_LAUNCHERS = {"env", "sudo", "doas"}
+# options that take a value, per launcher: (short letters, long names)
+_LAUNCHERS = {
+    "sudo": ("ughpCDrtTU", {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type",
+                            "--other-user", "--close-from", "--command-timeout"}),
+    "doas": ("uC", set()),
+    "env": ("uCS", {"--unset", "--chdir", "--split-string"}),
+    "xargs": ("adEILnPs", {"--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args",
+                           "--max-procs", "--max-chars", "--process-slot-var"}),
+}
 
 
 def _launched(words: list[str]) -> list[str]:
     words = permissions._strip(words)
     while words and posixpath.basename(words[0]) in _LAUNCHERS:
-        # launcher flags may take values (sudo -u USER), so resume at the first known program after it
-        rest = words[1:]
-        at = next(
-            (i for i, x in enumerate(rest) if posixpath.basename(x) in permissions._SHELLS | {"gh", "eval"} | _LAUNCHERS),
-            len(rest),
-        )
-        words = permissions._strip(rest[at:])
+        short, long = _LAUNCHERS[posixpath.basename(words[0])]
+        rest, split = words[1:], []
+        while rest and rest[0].startswith("-") and rest[0] != "-":
+            flag, rest = rest[0], rest[1:]
+            if flag == "--":
+                break
+            value = None
+            if flag.startswith("--"):
+                name, eq, value = flag.partition("=")
+                if not eq and name in long:
+                    value, rest = (rest[0], rest[1:]) if rest else ("", rest)
+            else:
+                at = next((i for i, c in enumerate(flag[1:], 1) if c in short), None)
+                if at is not None:
+                    value = flag[at + 1 :] or None
+                    if value is None:
+                        value, rest = (rest[0], rest[1:]) if rest else ("", rest)
+                    flag = flag[: at + 1]
+            if value is not None and posixpath.basename(words[0]) == "env" and flag[-1] == "S" or flag == "--split-string":
+                split = permissions._lex(value, False)
+        words = permissions._strip(split + rest)
     return words
 
 
@@ -88,19 +110,21 @@ def _gh_publishes(w: list[str]) -> bool:
         return False
     fields = [v for k, v in zip(w[1:], w[2:]) if k.startswith(_GH_WRITE_FLAGS)]
     fields += [x.split("=", 1)[1] for x in w[1:] if x.startswith(tuple(f + "=" for f in _GH_WRITE_FLAGS if f.startswith("--")))]
+    fields += [x[2:] for x in w[1:] if re.match(r"-[fF].", x)]
+    # a body read from a file cannot be inspected, so it is treated as a possible mutation
+    unseen = any(x.startswith("--input") for x in w)
     if "graphql" in w[1:]:
-        # a query read from a file cannot be inspected, so it is treated as a possible mutation
-        return any(_GH_MUTATION.search(v) or v.startswith("query=@") for v in fields)
+        return unseen or any(_GH_MUTATION.search(v) or v.startswith("query=@") for v in fields)
     method = re.search(r"(?:-X|--method)[\s=]*([A-Za-z]+)", " ".join(w))
-    writes = (method and method.group(1).upper() != "GET") or bool(fields)
+    method = method and method.group(1).upper()
+    writes = (method and method != "GET") or bool(fields)
     endpoint = next((x for x in w[1:] if not x.startswith("-") and "/" in x and "=" not in x), "")
     if not writes:
         return False
     if _GH_CREATES.search(endpoint):
         return True
-    # an --input body cannot be inspected, so any write to the repository itself counts
     sets_visibility = any(re.match(r"(?:private|visibility)=", v) for v in fields)
-    return bool(_GH_REPO.search(endpoint) and (sets_visibility or any(x.startswith("--input") for x in w)))
+    return bool(_GH_REPO.search(endpoint) and (sets_visibility or unseen or method == "DELETE"))
 
 
 def _publication(tool_name: str, args: Any) -> str | None:
