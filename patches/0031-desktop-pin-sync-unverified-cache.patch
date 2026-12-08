@@ -16,10 +16,11 @@ index 806b1622..c35645f2 100644
    // entered would root the next draft's cwd in the old source's project.
 diff --git a/apps/desktop/src/store/session-pin-boot.test.ts b/apps/desktop/src/store/session-pin-boot.test.ts
 new file mode 100644
-index 00000000..1e1372ca
+index 00000000..5da60fdb
 --- /dev/null
 +++ b/apps/desktop/src/store/session-pin-boot.test.ts
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,187 @@
++// @vitest-environment jsdom
 +import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 +
 +import type { HermesConnection } from '@/global'
@@ -60,7 +61,7 @@ index 00000000..1e1372ca
 +  sync.watchSessionPins()
 +  await flush()
 +
-+  return { ...layout, ...session }
++  return { ...layout, ...session, sync }
 +}
 +
 +// The first import transforms the whole store graph; keep that cost out of
@@ -170,6 +171,40 @@ index 00000000..1e1372ca
 +
 +    expect(patch).toHaveBeenCalledWith('fresh', true, undefined)
 +    expect($pinnedSessionIds.get()).toEqual(['fresh'])
++  })
++})
++
++describe('local toggle count as a cached pin leaves unverified', () => {
++  it('counts a cached pin the user unpins before its row loads once', async () => {
++    const { sync, unpinSession } = await bootWithCachedPins(['gone'])
++    const before = sync.localPinToggleCount('gone')
++
++    unpinSession('gone')
++    await flush()
++
++    expect(sync.localPinToggleCount('gone') - before).toBe(1)
++  })
++
++  it('counts a cached pin migrated to a backend without the pinned flag once', async () => {
++    const { $sessions, sync } = await bootWithCachedPins(['legacy'])
++    const before = sync.localPinToggleCount('legacy')
++
++    $sessions.set([row('legacy')])
++    await flush()
++    $sessions.set([row('legacy', { title: 'again' })])
++    await flush()
++
++    expect(sync.localPinToggleCount('legacy') - before).toBe(1)
++  })
++
++  it('does not count a cached pin the server settles', async () => {
++    const { $sessions, sync } = await bootWithCachedPins(['kept'])
++    const before = sync.localPinToggleCount('kept')
++
++    $sessions.set([row('kept', { pinned: true })])
++    await flush()
++
++    expect(sync.localPinToggleCount('kept') - before).toBe(0)
 +  })
 +})
 diff --git a/apps/desktop/src/store/session-pin-sync.test.ts b/apps/desktop/src/store/session-pin-sync.test.ts
