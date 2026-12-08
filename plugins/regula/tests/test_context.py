@@ -174,12 +174,15 @@ def test_arroba_override_nao_vira_import():
 MAX = context.MAX_CHARS
 
 
+BIG = context.CAP - 1000  # under the per-file cap, so only the total cuts
+
+
 def test_contexto_limitado_a_max_chars_com_nota_de_truncamento():
-    files = {"AGENTS.md": "a" * (MAX - 1000), "CLAUDE.local.md": "b" * 2000}
+    files = {"AGENTS.md": "a" * BIG, "CLAUDE.local.md": "b" * BIG}
     out = build(files, agent=None)
     assert len(out) <= MAX + 300
     assert out.endswith(f"[truncated at {MAX} chars, omitted: CLAUDE.local.md]")
-    assert "b" * 100 not in out and "a" * (MAX - 1000) in out
+    assert "b" * 100 not in out and "a" * BIG in out
 
 
 def test_imports_enormes_tambem_respeitam_o_limite():
@@ -306,5 +309,5 @@ def test_nota_de_truncamento_cabe_no_limite_mesmo_com_nomes_enormes():
 
 
 def test_poucos_omitidos_nao_mostram_mais_n():
-    out = build({"AGENTS.md": "a" * (MAX - 1000), "CLAUDE.local.md": "b" * 2000}, agent=None)
+    out = build({"AGENTS.md": "a" * BIG, "CLAUDE.local.md": "b" * BIG}, agent=None)
     assert _omitidos(out) == "CLAUDE.local.md"
