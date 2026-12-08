@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..core import client, privacy
-from .bots import bot_for
+from ..fundamentum.config import setting
 
 MAX_TEXT = 2500
 # A needless reminder costs one line of context.
@@ -29,6 +29,15 @@ NEEDS_SOURCE = client.noul(
               "what is already in the conversation or in the user's own files, or a one-line definition of a "
               "general concept"},
 )
+def bot_for() -> Optional[str]:
+    """The research profile, from the ``research=<profile>`` entry of AEGIS_BOTS."""
+    for item in (setting("AEGIS_BOTS", "") or "").split(","):
+        role, _, profile = item.partition("=")
+        if role.strip() == "research" and profile.strip():
+            return profile.strip()
+    return None
+
+
 def _ask(state: Any, question: Dict[str, Any], ask: Callable[..., Dict[str, Any]], timeout: float,
          **ask_kwargs: Any) -> Tuple[Optional[float], float]:
     """(p, cost), or (None, 0) when System One did not answer."""
@@ -55,7 +64,7 @@ def needs_source(request: str, *, ask: Callable[..., Dict[str, Any]] = client.as
 def guidance(role: str) -> str:
     """What to tell the agent before it answers, by who it is: ``research`` (the research bot itself),
     ``bot`` (another bot) or ``main``."""
-    researcher = bot_for("research")
+    researcher = bot_for()
     how = "check each one in a source (documentation, web search) and cite it"
     if researcher and role == "bot":
         how = (f"check them in a source (documentation, web search) or ask {researcher} with "

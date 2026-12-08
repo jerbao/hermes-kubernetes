@@ -1,6 +1,6 @@
 name: aegis
 version: "0.1.0"
-description: "Block edits to existing source the agent has not looked at (CodeGraph or search first); recommend bots and skills per request; tell the agent to look facts up. Decisions go to a System One model on OpenRouter."
+description: "Block edits to existing source the agent has not looked at (CodeGraph or search first); tell the agent to look facts up; flag an answer that says checks pass when code changed after they last ran. Decisions go to a System One model on OpenRouter."
 author: jerb
 kind: standalone
 requires_hermes: ">=0.23.6"
@@ -10,7 +10,6 @@ provides_hooks:
   - post_tool_call
   - subagent_start
   - transform_llm_output
-  - transform_tool_result
 provides_middleware:
   - tool_execution
 provides_commands:
@@ -18,13 +17,12 @@ provides_commands:
   - aegis-shadow-on
   - aegis-shadow-off
   - aegis-reset
-  - aegis-report
 optional_env:
   - name: AEGIS_SCRATCH_DIRS
     description: "Scratch folders on the terminal host, separated by ':'. Writes there skip the gate; nothing else counts as scratch, /tmp included."
     default: ""
   - name: AEGIS_BOTS
-    description: "Which profile plays each role, as role=profile pairs separated by ','. Roles: reviewer, tester, tester-background, research, acceptance, security, reverse-engineering, performance. Without it, bots are described from their own profiles and nothing is recommended at tool calls."
+    description: "role=profile pairs separated by ','; only research=<profile> is read: the research reminder then points to that bot."
     default: ""
   - name: AEGIS_MODEL
     description: "Decision model asked first."

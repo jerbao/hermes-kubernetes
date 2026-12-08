@@ -345,9 +345,9 @@ class Switches(Isolated):
 
     def test_the_profile_config_applies_until_a_command_sets_a_mode(self):
         self.addCleanup(switches.configure, None)
-        switches.configure(lambda: {"gates": "on", "bots": "nonsense"})
+        switches.configure(lambda: {"gates": "on", "waiting": "nonsense"})
         self.assertEqual(switches.mode("gates"), "on")
-        self.assertEqual(switches.mode("bots"), "off")
+        self.assertEqual(switches.mode("waiting"), "off")
         self.assertEqual(switches.describe("gates")["gates"]["source"], "config")
         switches.set_mode("gates", "shadow")
         self.assertEqual(switches.describe("gates")["gates"], {"mode": "shadow", "source": "state", "kill_switch": False})
