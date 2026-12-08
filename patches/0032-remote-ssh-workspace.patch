@@ -443,7 +443,7 @@ index bd1b99fc..7290495f 100644
  
  
 diff --git a/hermes_cli/web_routers/git.py b/hermes_cli/web_routers/git.py
-index 560eab34..861f501a 100644
+index 560eab34..ab3e41be 100644
 --- a/hermes_cli/web_routers/git.py
 +++ b/hermes_cli/web_routers/git.py
 @@ -7,10 +7,12 @@ wrappers (git/gh can block).
@@ -515,7 +515,7 @@ index 560eab34..861f501a 100644
  
  
  # Cached `gh auth status` for the desktop composer's GitHub suggestion pill. GitHub
-@@ -108,114 +135,149 @@ async def gh_auth_status_route(refresh: bool = False):
+@@ -108,114 +135,150 @@ async def gh_auth_status_route(refresh: bool = False):
  
  
  @router.get("/api/git/worktrees")
@@ -556,8 +556,9 @@ index 560eab34..861f501a 100644
 +    if remote is None:
 +        target = _fs_path(file, cwd=cwd)
 +        _hosted_fs_read_guard(target, request)
-+        return str(target)
-+    target = _git_path(file, remote, cwd=cwd)
++        target = str(target)
++    else:
++        target = _git_path(file, remote, cwd=cwd)
 +    _remote_read_guard(target)
 +    return target
  
