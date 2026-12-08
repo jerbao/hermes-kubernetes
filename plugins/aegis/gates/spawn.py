@@ -7,6 +7,7 @@ the gate's verdict. Nothing in Hermes' core is involved; the channel goes throug
 """
 from __future__ import annotations
 
+import ast
 import base64
 import json
 import shlex
@@ -23,11 +24,32 @@ FAILED = {"allow": False, "reason": "Aegis: the subprocess gate failed; command 
 
 
 def prelude(channel: str) -> str:
-    # shortcut: a cell starting with `from __future__` stops compiling under this line; move the
-    # prelude past those imports if a script ever needs them.
     tail = f"\ninstall({channel!r})"
     return (f"__import__('builtins').exec(__import__('base64').b64decode({_SOURCE!r}).decode() "
             f"+ {tail!r}, {{'__name__': 'aegis_spawn'}})\n")
+
+
+def inject(code: str, channel: str) -> str:
+    """``code`` with the prelude after its docstring and ``from __future__`` imports, which must stay first."""
+    try:
+        body = ast.parse(code).body
+    except SyntaxError:
+        return prelude(channel) + code
+    last = None
+    for i, node in enumerate(body):
+        doc = i == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) \
+            and isinstance(node.value.value, str)
+        if not (doc or isinstance(node, ast.ImportFrom) and node.module == "__future__"):
+            break
+        last = node
+    if last is None:
+        return prelude(channel) + code
+    lines = code.splitlines(keepends=True)
+    cut = sum(len(line) for line in lines[:last.end_lineno - 1])
+    cut += len(lines[last.end_lineno - 1].encode()[:last.end_col_offset].decode())
+    # `from __future__ import x; import os` keeps its tail after the prelude, so it runs hooked
+    rest = code[cut:].lstrip(" \t;")
+    return code[:cut] + "\n" + prelude(channel) + rest
 
 
 def answer(lines: str, check: Check) -> Dict[str, Dict[str, Any]]:
@@ -65,7 +87,7 @@ def run(args: Any, next_call: Callable[[Any], Any], run: Runner, check: Check, o
     if not isinstance(code, str) or not code.strip():
         return next_call(args)
     if not on:    # a kernel that took the hook in an earlier cell keeps it: point it at nothing
-        return next_call({**args, "code": prelude(None) + code})
+        return next_call({**args, "code": inject(code, None)})
     try:
         rc, out = run(f"umask 077 && mktemp -d {PREFIX}XXXXXXXXXX", TIMEOUT)
         channel = (out or "").strip().splitlines()[-1] if (out or "").strip() else ""
@@ -78,7 +100,7 @@ def run(args: Any, next_call: Callable[[Any], Any], run: Runner, check: Check, o
     worker = threading.Thread(target=serve, args=(channel, run, check, stop), daemon=True)
     worker.start()
     try:
-        return next_call({**args, "code": prelude(channel) + code})
+        return next_call({**args, "code": inject(code, channel)})
     finally:
         stop.set()
         worker.join(TIMEOUT)
