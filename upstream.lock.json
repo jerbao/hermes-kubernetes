@@ -229,7 +229,7 @@
     },
     {
       "path": "patches/0031-desktop-pin-sync-unverified-cache.patch",
-      "sha256": "eb7a8310a075e60643ce4708a78d7bc9ff71508610f01367e631a58cb4e72cdf",
+      "sha256": "fddd918e18515e694e718a7f8f582e3780a252d728c00fa084d9325229db844a",
       "description": "Backport NousResearch/hermes-agent#161348: cached pins are unverified until a server row answers, so a cold start no longer re-pins chats unpinned on another client (#152798)",
       "native_tests": []
     },
