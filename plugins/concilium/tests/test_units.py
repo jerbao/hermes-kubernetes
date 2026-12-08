@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import threading
+
+from agent_mesh import acl, progress
+from agent_mesh.runner import Runner
+from agent_mesh.store import PARENT, Team, new_agent_record, unique_agent_id
+
+
+def test_acl_members_isolated_and_peer_rules():
+    rules = acl.normalize({"members": ["lima", "pesquisa", "jogo"], "isolated": ["jogo"],
+                           "peers": {"lima->pesquisa": "deny", "bad": "allow"}})
+    assert rules["members"] == ["lima", "pesquisa"]
+    assert acl.spawn_error(rules, "jogo") and "isolated" in acl.spawn_error(rules, "jogo")
+    assert "not a mesh member" in acl.spawn_error(rules, "novo")
+    assert acl.spawn_error(rules, "lima") is None
+    assert acl.can_talk(rules, PARENT, "lima") and acl.can_talk(rules, "lima", PARENT)
+    assert not acl.can_talk(rules, "lima", "pesquisa")
+    assert acl.can_talk(rules, "pesquisa", "lima")
+    assert not acl.can_talk(rules, "jogo", "lima") and not acl.can_talk(rules, PARENT, "jogo")
+
+
+def test_budget_merge_and_limits():
+    budget = progress.merge_budget({"max_runs": 5}, {"max_minutes": 45, "max_messages": None, "junk": 1})
+    assert budget == {"max_runs": 5, "max_messages": None, "max_turns": None, "max_minutes": 45.0}
+    record = {"budget": budget, "runs": 5, "sent": 10_000, "started_at": 1000.0}
+    assert not progress.runs_left(record)
+    assert progress.messages_left(record)
+    assert progress.seconds_left(record, now=1000.0 + 44 * 60) == 60.0
+
+
+def _team_with(tmp_path, *agents):
+    team = Team(tmp_path / "t")
+    with team.update() as state:
+        for agent_id in agents:
+            state["agents"][agent_id] = new_agent_record(agent_id=agent_id, bot=agent_id, task="x", budget={},
+                                                         workdir=None)
+    return team
+
+
+def test_loop_pauses_only_without_progress(tmp_path):
+    team = _team_with(tmp_path, "a", "b")
+    with team.update() as state:
+        reasons = [progress.note_bot_message(state, s, r, "can you check the config file again?", None)
+                   for s, r in [("a", "b"), ("b", "a")] * 3]
+    assert reasons[-1] and "no tool work" in reasons[-1]
+    with team.update() as state:
+        assert progress.resume_pairs(state, "b") == ["a|b"]
+        reasons = []
+        for _ in range(6):
+            state["agents"]["a"]["progress_tools"] += 1
+            state["agents"]["b"]["progress_tools"] += 1
+            reasons.append(progress.note_bot_message(state, "a", "b", "can you check the config file again?", None))
+            reasons.append(progress.note_bot_message(state, "b", "a", "can you check the config file again?", None))
+    assert not any(reasons), "work between messages is progress"
+
+
+def test_new_content_is_progress(tmp_path):
+    team = _team_with(tmp_path, "a", "b")
+    with team.update() as state:
+        reasons = [progress.note_bot_message(state, "a", "b", f"finding {i}: line {i * 37} uses {i}x memory", None)
+                   for i in range(8)]
+    assert not any(reasons)
+
+
+def test_mailbox_cursors_and_concurrent_writers(tmp_path):
+    team = _team_with(tmp_path, "a", "b")
+
+    def writer(sender: str) -> None:
+        for i in range(50):
+            with team.update() as state:
+                team.post(state, sender=sender, to=PARENT, body=f"{sender}-{i}")
+
+    threads = [threading.Thread(target=writer, args=(s,)) for s in ("a", "b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    messages = team.take_unread(PARENT)
+    assert len(messages) == 100
+    assert [m["seq"] for m in messages] == list(range(1, 101))
+    assert team.take_unread(PARENT) == []
+
+
+def test_unique_agent_ids():
+    state = {"agents": {"lima": {}, "lima-2": {}}}
+    assert unique_agent_id(state, "Lima") == "lima-3"
+    assert unique_agent_id(state, "parent") == "parent-2"
+    assert unique_agent_id(state, "Revisor de Código!") == "revisor-de-c-digo"
+
+
+def _runner_with_team(tmp_path) -> tuple[Team, Runner]:
+    team = Team(tmp_path / "t")
+    return team, Runner(team, "a", hermes_cli="x", profile_home=None, env={}, park_minutes=1)
+
+
+def test_keep_result_writes_the_first_result_as_is(tmp_path):
+    """Covers: first result of an agent (nothing stored yet) is written verbatim.
+    Failure path: if ``previous`` were read as non-empty, the fresh result would be polluted with
+    the "--- previous result of this agent ---" separator."""
+    team, runner = _runner_with_team(tmp_path)
+    runner._keep_result("resposta completa do agente")
+    assert team.read_result("a") == "resposta completa do agente"
+
+
+def test_keep_result_keeps_the_previous_answer_when_the_new_one_is_much_shorter(tmp_path):
+    """Covers: a resumed run answering with much less than the stored result must not erase it.
+    Failure path: without the size guard the long stored answer would be overwritten and lost."""
+    team, runner = _runner_with_team(tmp_path)
+    previous = "R" * 200
+    team.write_result("a", previous)
+    runner._keep_result("nova")
+    assert team.read_result("a") == f"nova\n\n--- previous result of this agent ---\n{previous}"
+
+
+def test_keep_result_replaces_the_previous_answer_when_the_new_one_is_comparable(tmp_path):
+    """Covers: a new answer of comparable size replaces the stored one, and an identical answer is
+    not duplicated. Failure path: keeping both here would leave the agent with a stale answer glued
+    to the current one."""
+    team, runner = _runner_with_team(tmp_path)
+    previous = "R" * 200
+    team.write_result("a", previous)
+    runner._keep_result("N" * 100)  # exactly half: not "much shorter", so it replaces
+    assert team.read_result("a") == "N" * 100
+    team.write_result("a", previous)
+    runner._keep_result(previous)
+    assert team.read_result("a") == previous
+    assert "--- previous result of this agent ---" not in team.read_result("a")
+
+
+def test_keep_result_never_lets_an_empty_reply_erase_the_stored_result(tmp_path):
+    """Covers: a turn that produces no output keeps the stored answer (the runner calls
+    ``_keep_result(out.strip())`` on every turn, empty output included).
+    Failure path: an empty reply wiping the result would lose the agent's only answer."""
+    team, runner = _runner_with_team(tmp_path)
+    previous = "R" * 200
+    team.write_result("a", previous)
+    runner._keep_result("")
+    assert previous in team.read_result("a")

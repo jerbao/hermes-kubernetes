@@ -19,6 +19,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = "fundamentum"
+# Marks a read of a variable Hermes or a test sets for the process, which no profile configures.
+PROCESS_ENV = "# process env"
 
 
 def plugins(root):
@@ -77,14 +79,17 @@ def manifest_problems(root, plugin):
         elif not str(entry["name"]).startswith(prefix):
             problems.append(f"{where}: {entry['name']} must start with {prefix}")
     for path in plugin.rglob("*.py"):
-        if path.relative_to(plugin).parts[0] == SOURCE:
+        if path.relative_to(plugin).parts[0] in {SOURCE, "tests"}:
             continue
-        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+        text = path.read_text()
+        lines = text.splitlines()
+        for node in ast.walk(ast.parse(text, filename=str(path))):
             # A multiplexed gateway's os.environ may hold another profile's value.
             if (
                 isinstance(node, ast.Attribute)
                 and node.attr in {"getenv", "environ"}
                 and getattr(node.value, "id", "") == "os"
+                and PROCESS_ENV not in lines[node.lineno - 1]
             ):
                 problems.append(
                     f"{path.relative_to(root)}:{node.lineno}: "
@@ -154,9 +159,11 @@ def against_source(root, source):
             [*python, "-c", PROBE, str(plugin), release], cwd=source, env=env, check=True
         )
         if (plugin / "tests").is_dir():
+            # pytest also collects unittest cases, and a plugin's conftest needs it.
             subprocess.run(
-                [*python, "-m", "unittest", "discover", "-s", f"{plugin.name}/tests", "-t", "."],
-                cwd=plugin.parent,
+                [*python[:-1], "bash", "-c", 'exec "$__HERMES_TEST_PYTHON" "$@"', "pytest",
+                 "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                cwd=plugin / "tests",
                 env=env,
                 check=True,
             )
