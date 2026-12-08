@@ -214,8 +214,6 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
             audit.write("verify", {"ev": "uncovered_change", "n": len(unseen), "s": session_id, "t": turn_id})
     if _mode("verify") == "on":
         _note_checks(tool_name, args, session_id, task_id, before, moved)
-    if _mode("research") != "off" and research.is_lookup(tool_name, args):
-        _note_lookup(session_id, turn_id)
     if tool_name == "terminal" and isinstance(args, dict) and isinstance(args.get("command"), str):
         _note_bot_use(args["command"], session_id, turn_id)
     elif tool_name == "agent_spawn" and isinstance(args, dict) and isinstance(args.get("bot"), str):
@@ -277,31 +275,6 @@ def _stale_claim(session: str, response_text: str) -> bool:
     limits.charge(cost)
     audit.write("verify", {"ev": "stale_claim", "p": None if p is None else round(p, 3), "s": session})
     return p is not None and p >= verify.CLAIM_CUT
-
-
-def _note_lookup(session: str, turn: str) -> None:
-    evidence.record(session, turn, "lookup", "/")
-    _remember_research(session, turn)
-    parent = evidence.parent_of(session)
-    if parent:                      # a subagent's lookup sources the answer of the turn that spawned it
-        evidence.record(parent[0], parent[1], "lookup", "/")
-        _remember_research(*parent)
-
-
-def _remember_research(session: str, turn: str) -> None:
-    """Keep the latest questions this session looked things up for; later turns often reuse them."""
-    with _LOCK:
-        request = _REQUESTS.get((session, turn))
-        if not request:
-            return
-        recent = [q for q in _RESEARCHED.pop(session, []) if q != request]
-        _RESEARCHED[session] = (recent + [request])[-RESEARCHED_PER_SESSION:]
-        while len(_RESEARCHED) > 256:
-            _RESEARCHED.pop(next(iter(_RESEARCHED)))
-
-
-def _looked_up(session: str, turn: str) -> bool:
-    return "lookup:/" in evidence.seen(session, turn, kind="lookup")
 
 
 # Calls that usually belong to a bot. The pre_llm_call ranking sees only the request; the need for a
@@ -562,11 +535,6 @@ def _with_context(text: str, history: Any) -> str:
 
 # -- research: look facts up, do not recall them ----------------------------------------------
 
-_REQUESTS: Dict[tuple, str] = {}   # (session, turn) -> the user's message, for the answer check
-_RESEARCHED: Dict[str, List[str]] = {}   # session -> latest questions answered with a lookup
-RESEARCHED_PER_SESSION = 3
-
-
 def _role() -> str:
     home = switches.home()
     if home.parent.name == "profiles" and home.name == bots.bot_for("research"):
@@ -577,10 +545,6 @@ def _role() -> str:
 def _evaluate_research(text: str, mode: str, session_id: str, turn_id: str) -> Optional[str]:
     if mode == "off":
         return None
-    with _LOCK:
-        _REQUESTS[(session_id, turn_id)] = text
-        while len(_REQUESTS) > 256:
-            _REQUESTS.pop(next(iter(_REQUESTS)))
     allowed, why = limits.admit(shadow=(mode == "shadow"))
     if not allowed:
         audit.write("research-skip", {"why": why, "s": session_id, "t": turn_id})
@@ -613,50 +577,12 @@ def _remind(session: str) -> bool:
         return True
 
 
-def transform_llm_output(response_text: str = "", session_id: str = "", turn_id: str = "", **_: Any
-                         ) -> Optional[str]:
-    """Flag a final answer that states specific facts when nothing was looked up in the turn, unless
-    those facts belong to a question the conversation already looked up."""
+def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any) -> Optional[str]:
+    """Flag a final answer that says checks pass when code changed after the last run."""
     if _mode("verify") == "on" and isinstance(response_text, str) and response_text.strip() \
             and _run(lambda: _stale_claim(session_id, response_text), "on", RESEARCH_WAIT_SECONDS + 0.5):
-        response_text += verify.FLAG
-        flagged = response_text
-    else:
-        flagged = None
-    mode = _mode("research")
-    if mode == "off" or not isinstance(response_text, str) or len(response_text.strip()) < 40:
-        return flagged
-    with _LOCK:
-        request = _REQUESTS.pop((session_id, turn_id), "")
-    if _looked_up(session_id, turn_id):
-        audit.write("research", {"ev": "answer", "sourced": True, "s": session_id, "t": turn_id})
-        return flagged
-    allowed, why = limits.admit(shadow=(mode == "shadow"))
-    if not allowed:
-        audit.write("research-skip", {"why": why, "s": session_id, "t": turn_id})
-        return flagged
-
-    with _LOCK:
-        earlier = list(_RESEARCHED.get(session_id, ()))
-
-    def work() -> bool:
-        p, cost = research.states_facts(request, response_text, timeout=RESEARCH_WAIT_SECONDS)
-        limits.charge(cost)
-        if p is None:
-            return False
-        event = {"ev": "answer", "sourced": False, "p": round(p, 3), "s": session_id, "t": turn_id}
-        if p >= research.ANSWER_CUT and earlier:
-            q, cost = research.covered_earlier(earlier, response_text, timeout=RESEARCH_WAIT_SECONDS)
-            limits.charge(cost)
-            if q is not None:
-                event["earlier"] = round(q, 3)
-                if q >= research.EARLIER_CUT:
-                    event["sourced"] = "earlier"
-        audit.write("research", event)
-        return event["sourced"] is False and p >= research.ANSWER_CUT
-
-    flag = _run(work, mode, 2 * RESEARCH_WAIT_SECONDS + 0.5)
-    return response_text + research.FLAG if flag else flagged
+        return response_text + verify.FLAG
+    return None
 
 
 # Hermes and agent-mesh deliver their notices as user messages; nobody asked anything.

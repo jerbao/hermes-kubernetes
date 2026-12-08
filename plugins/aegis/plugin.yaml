@@ -1,6 +1,6 @@
 name: aegis
 version: "0.1.0"
-description: "Block edits to existing source the agent has not looked at (CodeGraph or search first); recommend bots and skills per request; flag unsourced facts. Decisions go to a System One model on OpenRouter."
+description: "Block edits to existing source the agent has not looked at (CodeGraph or search first); recommend bots and skills per request; tell the agent to look facts up. Decisions go to a System One model on OpenRouter."
 author: jerb
 kind: standalone
 requires_hermes: ">=0.23.6"
