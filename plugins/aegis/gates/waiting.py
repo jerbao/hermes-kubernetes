@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..core import client, limits, privacy
 
-from . import audit, polling
+from . import audit, effects, polling
 
 # guess: Hermes abandons a sequential tool call at 420 s by default (agent/tool_executor.py:138); stay under
 BUDGET_SECONDS = 300.0
@@ -62,18 +62,6 @@ def plan(args: Any, budget: float = BUDGET_SECONDS, session: str = "") -> Option
 _POLL_LOOP = re.compile(r"\b(?:for|while|until)\b[\s\S]*\bsleep\s+\d")
 # only the counts and pauses of a wait vary between resends; any other number names the target (PR 12)
 _WAIT_NUMBERS = re.compile(r"\b(seq|sleep)((?:\s+\d+(?:\.\d+)?[smhd]?)+)")
-# rerunning without the model is safe only for a loop that just looks: anything that may write stays the model's
-# shortcut: a word list, not a parser; a writing command it misses is rerun at most MAX_ATTEMPTS times
-_WRITES = re.compile(
-    r"(?<![<>&0-9])>(?!&|\s*/dev/null)|\btee\b|\b(?:rm|mv|cp|dd|truncate|mkdir|touch|install|chmod|chown|pkill)\b"
-    r"|\bkill\b(?!\s+-0\b)"
-    r"|\bcurl\b[^|;]*?(?:\s-X\s*(?!GET)|\s--request\s|\s(?:-d|--data\S*|-F|--form|-T|--upload-file)\b)"
-    r"|\bgh\s+(?:pr|issue|release|repo|run|workflow)\s+(?:create|merge|close|edit|delete|comment|rerun|cancel"
-    r"|run|ready|review|reopen|fork|upload)\b|\bgh\s+api\b[^|;]*?(?:-X\s*(?!GET)|--method|\s-f\s|\s-F\s|--field)"
-    r"|\bkubectl\s+(?:apply|create|delete|patch|edit|scale|rollout\s+restart|annotate|label|exec|cp|drain|cordon)\b"
-    r"|\bgit\s+(?:push|commit|merge|rebase|reset|checkout|switch|tag|stash|apply|am|cherry-pick|revert|clean)\b"
-    r"|(?:^|[;&|(`]|\$\(|\b(?:do|then|else)\b)\s*(?:sudo\s+)?(?:apt|apt-get|dnf|yum|pip|npm|pnpm|uv|cargo|docker"
-    r"|podman|systemctl|make|ansible\S*|tofu|terraform)\b")
 _MAX_SESSIONS = 256
 _LAST_LOOP: Dict[str, str] = {}
 
@@ -85,8 +73,8 @@ def _shape(command: str) -> str:
 
 def repeated_loop(session: str, command: str) -> bool:
     """True when ``command`` is a read-only sleeping loop of the same shape as this session's previous one."""
-    # a word inside single quotes is a pattern or a jq filter (pgrep -f 'cargo ...'), not a command
-    if not _POLL_LOOP.search(command) or _WRITES.search(re.sub(r"'[^']*'", "''", command)):
+    # rerunning without the model is safe only for a loop that just looks
+    if not _POLL_LOOP.search(command) or effects.writes(command):
         _LAST_LOOP.pop(session, None)
         return False
     shape = _shape(command)
