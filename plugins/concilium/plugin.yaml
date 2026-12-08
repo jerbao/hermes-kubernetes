@@ -1,0 +1,67 @@
+name: concilium
+version: 0.2.0
+description: Background agents for Hermes profiles, like Codex subagents — spawn, steer, wait, bot-to-bot messages, per-agent worktrees.
+author: jerb
+kind: standalone
+requires_hermes: ">=0.23.6"
+platforms:
+  - linux
+  - macos
+provides_tools:
+  - agent_spawn
+  - agent_send
+  - agent_wait
+  - agent_list
+  - agent_close
+  - agent_integrate
+  - agent_inbox
+  - agent_request
+provides_commands:
+  - mesh
+  - review
+provides_skills:
+  - delegating
+  - receiving-code-review
+  - review
+optional_env:
+  - name: CONCILIUM_REVIEW_BOT
+    description: Profile name of the bot that /review dispatches to; /review refuses while unset.
+    default: ""
+provides_hooks:
+  - pre_llm_call
+  - transform_tool_result
+  - on_session_finalize
+  - on_session_reset
+config_schema:
+  members:
+    type: list
+    description: Profiles that may join the mesh. Anything not listed is refused.
+    default: []
+  isolated:
+    type: list
+    description: Profiles that never join the mesh, never receive or send messages (bots exposed to untrusted input).
+    default: []
+  peers:
+    type: dict
+    description: 'Optional rules per sender->recipient pair, e.g. {"tester->writer": "deny"}. Without a rule, members talk freely.'
+    default: {}
+  budget:
+    type: dict
+    description: Default per-task budget (max_runs, max_messages, max_turns, max_minutes). The main assistant overrides it per task.
+    default: {max_runs: 30, max_messages: 300}
+  loop_rounds:
+    type: int
+    description: Bot-to-bot messages without tool work and with repeated content before the pair is paused.
+    default: 4
+  loop_similarity:
+    type: float
+    description: Share of a message's words (0-1) already said in the pair for it to count as repeated.
+    default: 0.85
+  park_minutes:
+    type: float
+    description: How long a bot parked waiting for a teammate stays alive before giving up.
+    default: 180
+  worktree_root:
+    type: str
+    description: Directory on the terminal host for per-agent git worktrees.
+    default: ~/mesh-worktrees
