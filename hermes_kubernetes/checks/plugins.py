@@ -123,6 +123,16 @@ from fundamentum.terminal import Workspace, for_task
 from tools.file_tools import _get_file_ops
 assert isinstance(for_task("fundamentum-contract"), Workspace)
 assert callable(_get_file_ops("fundamentum-contract")._exec), "file ops lost _exec"
+
+# The remote branch without a real ssh: the real file ops, but Hermes' terminal config says ssh.
+import tools.file_tools as file_tools, tools.terminal_tool as terminal_tool
+ops, config = _get_file_ops("fundamentum-contract"), terminal_tool._get_env_config
+file_tools._get_file_ops = lambda task_id="default": ops
+terminal_tool._get_env_config = lambda: {**config(), "env_type": "ssh"}
+remote = for_task("fundamentum-contract")
+assert remote.remote, "for_task ignored the ssh env_type"
+code, out = remote._run("echo fundamentum-ok", 5)
+assert (code, out.strip()) == (0, "fundamentum-ok"), "ops._exec contract changed"
 """
 
 
