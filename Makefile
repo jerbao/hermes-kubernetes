@@ -7,8 +7,10 @@ SOURCE ?= hermes-agent
 validate:
 	$(PYTHON) hermes_kubernetes/project/validation.py
 	$(PYTHON) -m hermes_kubernetes.checks.structure
+	$(PYTHON) -m hermes_kubernetes.checks.plugins
 test:
 	$(PYTHON) hermes_kubernetes/source/prepare.py --checkout --output "$(SOURCE)" --allow-local-edits
+	$(PYTHON) -m hermes_kubernetes.checks.plugins --source "$(SOURCE)"
 	$(PYTHON) -m hermes_kubernetes.mcp.catalog --source "$(SOURCE)" --check
 	$(PYTHON) hermes_kubernetes/source/skill_patches.py --source "$(SOURCE)"
 	HERMES_SOURCE_DIR="$(abspath $(SOURCE))" $(PYTHON) -m unittest discover -s tests -t . -v

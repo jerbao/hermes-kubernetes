@@ -22,7 +22,7 @@ def prepare(root, output, component="hermes"):
     assert_paths(root, files, value)
     dockerfile = f"containers/{component}.Dockerfile"
     prefixes = (
-        ("hermes_kubernetes/", "config/", "skills/")
+        ("hermes_kubernetes/", "config/", "skills/", "plugins/")
         if component == "hermes"
         else ("hermes_kubernetes/executors/", "dependencies/mcp/")
     )
