@@ -1,4 +1,4 @@
-"""nyra-project: project.load() against real git repos in tmp_path, through a local shell Runner."""
+"""regula: project.load() against real git repos in tmp_path, through a local shell Runner."""
 
 import os
 import subprocess
@@ -135,11 +135,11 @@ def test_agent_dir_ignored_false_when_not_gitignored(home):
     assert project.load(run, str(r)).agent_dir_ignored is False
 
 
-VALID = 'NYRA-PROJECT {"root": "/r", "agent_dir": null, "ignored": false, "files": {}}\n'
+VALID = 'REGULA-PROJECT {"root": "/r", "agent_dir": null, "ignored": false, "files": {}}\n'
 
 
-@pytest.mark.parametrize("reply", [(1, VALID), (4, "fatal: x"), (0, ""), (0, "garbage"), (0, "NYRA-PROJECT {not json\n"),
-                                   (0, "NYRA-PROJECT {}\n")])
+@pytest.mark.parametrize("reply", [(1, VALID), (4, "fatal: x"), (0, ""), (0, "garbage"), (0, "REGULA-PROJECT {not json\n"),
+                                   (0, "REGULA-PROJECT {}\n")])
 def test_bad_runner_reply_raises_project_error(reply):
     with pytest.raises(project.ProjectError):
         project.load(lambda c, t: reply, "/r")

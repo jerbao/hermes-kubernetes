@@ -1,4 +1,4 @@
-"""nyra-project: gate.check('pr') with a body that names a pending item and no new ledger line."""
+"""regula: gate.check('pr') with a body that names a pending item and no new ledger line."""
 
 import json
 import re
@@ -68,7 +68,7 @@ def test_pr_merge_without_body_still_requires_only_statuses(tmp_path):
     d["pr"]["5"] = {"headRefOid": sha, "baseRefName": "main"}
     f.write_text(json.dumps(d))
     msg = pr(root, "gh pr merge 5 --squash")
-    assert msg and "nyra/revisor" in msg and "pending item" not in msg
+    assert msg and "regula/review" in msg and "pending item" not in msg
     statuses(root, sha, revisor="success", homologador="success")
     assert pr(root, "gh pr merge 5 --squash") is None
 
@@ -107,7 +107,7 @@ def test_merge_with_pending_body_requires_only_statuses(tmp_path, flag):
     d["pr"]["5"] = {"headRefOid": sha, "baseRefName": "main"}
     f.write_text(json.dumps(d))
     msg = pr(root, f"gh pr merge 5 --squash {flag}")
-    assert msg and "nyra/revisor" in msg and "pending item" not in msg
+    assert msg and "regula/review" in msg and "pending item" not in msg
     statuses(root, sha, revisor="success", homologador="success")
     assert pr(root, f"gh pr merge 5 --squash {flag}") is None
 

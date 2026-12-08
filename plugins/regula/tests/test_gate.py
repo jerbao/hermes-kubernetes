@@ -1,4 +1,4 @@
-"""nyra-project: pre_tool_call / transform_tool_result gates in __init__.py with a recording fake Runner."""
+"""regula: pre_tool_call / transform_tool_result gates in __init__.py with a recording fake Runner."""
 
 import json
 import os
@@ -54,7 +54,7 @@ def test_register_liga_o_comando_quando_o_host_tem_register_command(hooks):
     ctx = type("C", (), {"register_hook": lambda self, n, f: None,
                          "register_command": lambda self, name, fn, *a, **k: cmds.__setitem__(name, fn)})()
     hooks.register(ctx)
-    assert cmds == {"nyra-project": hooks.hooks.command}
+    assert cmds == {"regula": hooks.hooks.command}
 
 
 def test_read_file_negado_bloqueia(hooks):
@@ -67,7 +67,7 @@ def test_read_file_negado_bloqueia(hooks):
 def test_regra_ask_pede_aprovacao_com_rule_key(hooks):
     setup(hooks)
     out = pre(hooks, "write_file", path="docs/a.md")
-    assert out["action"] == "approve" and out["rule_key"] == "nyra-project:Edit(docs/**)"
+    assert out["action"] == "approve" and out["rule_key"] == "regula:Edit(docs/**)"
     assert "Edit(docs/**)" in out["message"] and "write_file" in out["message"]
 
 
@@ -183,21 +183,21 @@ def test_transform_remove_matches_negadas_e_desconta_total(hooks):
                                                           {"path": "a.py", "line": 2, "content": "v"},
                                                           {"path": "sub/.env", "line": 1, "content": "z"}]))
     assert [m["path"] for m in out["matches"]] == ["a.py"] and out["total_count"] == 1
-    assert out["_nyra_project"] == "[nyra-project: 2 results hidden by project permissions]"
+    assert out["_regula"] == "[regula: 2 results hidden by project permissions]"
 
 
 def test_transform_files_e_counts_com_um_resultado(hooks):
     setup(hooks)
     out = json.loads(search(hooks, total_count=2, files=[".env", "ok.py"]))
-    assert out["files"] == ["ok.py"] and out["total_count"] == 1 and "1 result hidden" in out["_nyra_project"]
+    assert out["files"] == ["ok.py"] and out["total_count"] == 1 and "1 result hidden" in out["_regula"]
     out = json.loads(search(hooks, total_count=2, counts={".env": 3, "ok.py": 1}))
-    assert out["counts"] == {"ok.py": 1} and "1 result hidden" in out["_nyra_project"]
+    assert out["counts"] == {"ok.py": 1} and "1 result hidden" in out["_regula"]
 
 
 def test_transform_matches_text_remove_arquivo_negado_com_suas_linhas(hooks):
     setup(hooks)
     out = json.loads(search(hooks, total_count=3, matches_text="a.py\n  1: x\n.env\n  4: y\n  5: z"))
-    assert out["matches_text"] == "a.py\n  1: x" and "2 results hidden" in out["_nyra_project"]
+    assert out["matches_text"] == "a.py\n  1: x" and "2 results hidden" in out["_regula"]
 
 
 def test_transform_sem_negados_devolve_none(hooks):

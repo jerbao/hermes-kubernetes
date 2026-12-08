@@ -1,4 +1,4 @@
-"""nyra-project: a deleted session folder must not block the tools (nor the mkdir that recreates it)."""
+"""regula: a deleted session folder must not block the tools (nor the mkdir that recreates it)."""
 
 import json
 import shutil

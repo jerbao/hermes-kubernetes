@@ -1,4 +1,4 @@
-"""nyra-project: permissions.Rules built from settings files and .claudeignore."""
+"""regula: permissions.Rules built from settings files and .claudeignore."""
 
 import json
 import os
@@ -42,7 +42,7 @@ def test_deny_vence_ask():
 
 def test_ask_sem_deny_pede_aprovacao():
     r = rules({"ask": ["Edit(docs/**)"]})
-    assert decide(r, "write_file", "docs/a.md") == ("approve", "nyra-project:Edit(docs/**)")
+    assert decide(r, "write_file", "docs/a.md") == ("approve", "regula:Edit(docs/**)")
 
 
 def test_sem_regra_retorna_none():
@@ -139,7 +139,7 @@ def test_patch_v4a_ask_em_qualquer_caminho_pede_aprovacao():
     for header in ("*** Update File: docs/a", "*** Add File: docs/a", "*** Delete File: docs/a",
                    "*** Move File: ok -> docs/a", "*** Move File: docs/a -> ok"):
         out = r.decide("patch", v4a("*** Update File: fine", header))
-        assert out == ("approve", "nyra-project:Edit(docs/**)"), header
+        assert out == ("approve", "regula:Edit(docs/**)"), header
 
 
 def test_patch_v4a_deny_vence_ask_entre_caminhos_diferentes():

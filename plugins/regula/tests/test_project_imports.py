@@ -1,4 +1,4 @@
-"""nyra-project: project.refs() and the @import collection done by project.load() in a real git repo."""
+"""regula: project.refs() and the @import collection done by project.load() in a real git repo."""
 
 import os
 import subprocess

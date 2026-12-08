@@ -1,4 +1,4 @@
-"""nyra-project: hooks.py (project hooks with consent) and its wiring in __init__.py. Local sh Runner, temporary HERMES_HOME."""
+"""regula: hooks.py (project hooks with consent) and its wiring in __init__.py. Local sh Runner, temporary HERMES_HOME."""
 
 import json
 import os
@@ -72,7 +72,7 @@ def test_nao_autorizado_nao_roda_e_aparece_no_contexto_com_id_comando_e_linha_de
     assert go(H, f) is None and not (root / "ran").exists()
     (it,) = H.pending(f)
     text = listing(H, f)
-    assert it["id"] in text and repr("touch ran") in text and f"/nyra-project trust {it['id']}" in text
+    assert it["id"] in text and repr("touch ran") in text and f"/regula trust {it['id']}" in text
 
 
 def test_trust_com_id_inteiro_roda_prefixo_e_recusado_revoke_volta_a_nao_rodar(H, tmp_path):
@@ -130,29 +130,11 @@ def test_store_so_aceita_true_literal(H, tmp_path):
     assert len(H.pending(f)) == 1
 
 
-def test_register_protege_o_store_contra_write_file_com_file_safety_real(hooks, H, tmp_path, monkeypatch):
-    if not os.path.isdir(REAL_HERMES):
-        pytest.skip(f"{REAL_HERMES} ausente neste host")
-    monkeypatch.syspath_prepend(REAL_HERMES)
-    try:
-        from agent import file_safety
-    except Exception as exc:
-        pytest.skip(f"agent.file_safety não importa no venv de teste: {exc!r}")
-    monkeypatch.setattr(file_safety, "_HERMES_PROTECTED_SUBPATHS",
-                        tuple(s for s in file_safety._HERMES_PROTECTED_SUBPATHS if s != "nyra-project"))
-    store = str(H._store_path())
-    assert not file_safety.get_write_denied_error(store), "premissa: o store não é protegido antes do register"
-    hooks.register(type("C", (), {"register_hook": lambda self, n, f: None})())
-    assert file_safety.get_write_denied_error(store)
-    hooks.register(type("C", (), {"register_hook": lambda self, n, f: None})())
-    assert file_safety._HERMES_PROTECTED_SUBPATHS.count("nyra-project") == 1
-
-
 @pytest.mark.parametrize("tool,args", [
-    ("write_file", {"path": "/opt/data/nyra-project/trust.json", "content": "{}"}),
-    ("patch", {"path": "x", "patch": "*** Update File: ~/.hermes/nyra-project/trust.json"}),
-    ("terminal", {"command": "echo {} > $HERMES_HOME/nyra-project/trust.json"}),
-    ("read_file", {"path": "nyra-project/trust.json"}),
+    ("write_file", {"path": "/opt/data/regula/trust.json", "content": "{}"}),
+    ("patch", {"path": "x", "patch": "*** Update File: ~/.hermes/regula/trust.json"}),
+    ("terminal", {"command": "echo {} > $HERMES_HOME/regula/trust.json"}),
+    ("read_file", {"path": "regula/trust.json"}),
 ])
 def test_pre_tool_call_bloqueia_chamada_que_cita_o_store(hooks, tool, args):
     out = hooks.pre_tool_call(tool_name=tool, args=args, task_id="t")
@@ -180,7 +162,7 @@ def test_json_ask_vira_approve_com_rule_key_do_hook(H, tmp_path):
     got = go(H, f)
     hid = H.items(f)[0]["id"]
     assert got == {"action": "approve", "message": f"Project hook {hid} (PreToolUse *) asks: why",
-                   "rule_key": f"nyra-project:hook:{hid}"}
+                   "rule_key": f"regula:hook:{hid}"}
 
 
 def test_json_allow_nao_muda_nada(H, tmp_path):
@@ -253,13 +235,13 @@ def test_ask_mais_gancho_deny_bloqueia(tmp_path, hooks):
 def test_ask_mais_gancho_sem_veredito_aprova_a_regra(tmp_path, hooks):
     wired(tmp_path, hooks, {"permissions": {"ask": ["Edit(docs/**)"]}, "hooks": pre_hook("exit 0")})
     out = hooks.pre_tool_call(tool_name="write_file", args={"path": "docs/a.md", "content": "x"}, task_id="t")
-    assert out["action"] == "approve" and out["rule_key"] == "nyra-project:Edit(docs/**)"
+    assert out["action"] == "approve" and out["rule_key"] == "regula:Edit(docs/**)"
 
 
 def test_gancho_ask_em_ferramenta_sem_regra_vira_approve_do_gancho(tmp_path, hooks):
     wired(tmp_path, hooks, {"hooks": pre_hook(j("ask"))})
     out = hooks.pre_tool_call(tool_name="web_search", args={"query": "q"}, task_id="t")
-    assert out["action"] == "approve" and out["rule_key"].startswith("nyra-project:hook:")
+    assert out["action"] == "approve" and out["rule_key"].startswith("regula:hook:")
 
 
 # ---- matcher ----

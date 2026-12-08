@@ -1,4 +1,4 @@
-"""nyra-project: context.build() precedence, path-scoped rules, header, @imports, cap, untrusted label."""
+"""regula: context.build() precedence, path-scoped rules, header, @imports, cap, untrusted label."""
 
 import re
 import sys

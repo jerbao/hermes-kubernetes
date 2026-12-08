@@ -1,4 +1,4 @@
-"""nyra-project: pre_verify (a reply that names a pending item without a ledger line) and the hook registration."""
+"""regula: pre_verify (a reply that names a pending item without a ledger line) and the hook registration."""
 
 import pytest
 
@@ -17,7 +17,7 @@ TERMS = {
 
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
-    # the OFF/SHADOW switch lives in $HERMES_HOME/nyra-project; without it the hook could return None
+    # the OFF/SHADOW switch lives in $HERMES_HOME/regula; without it the hook could return None
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
 
 

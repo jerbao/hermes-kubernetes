@@ -1,4 +1,4 @@
-"""nyra-project: gate.kind / gate.check for PRs, with real git repos and a fake `gh` on PATH."""
+"""regula: gate.kind / gate.check for PRs, with real git repos and a fake `gh` on PATH."""
 
 import json
 import os
@@ -11,7 +11,7 @@ sys.path.insert(0, str(PLUGIN))
 import gate  # noqa: E402
 import project  # noqa: E402
 
-INFRA = "nyra-project: could not evaluate"
+INFRA = "regula: could not evaluate"
 
 FAKE_GH = f"""#!{sys.executable}
 import json, os, re, sys
@@ -95,7 +95,7 @@ def feature(tmp_path, files, files_main=None):
 def statuses(root, sha, **ctx):
     p = Path(root).parent / "gh.json"
     f = json.loads(p.read_text())
-    f["statuses"][sha] = [{"context": f"nyra/{k}", "state": v} for k, v in ctx.items()]
+    f["statuses"][sha] = [{"context": f"regula/{ {'revisor': 'review', 'homologador': 'acceptance'}[k]}", "state": v} for k, v in ctx.items()]
     p.write_text(json.dumps(f))
 
 
@@ -134,28 +134,28 @@ def test_sem_revisor_bloqueia_citando_status_e_sha_curto(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, homologador="success")
     msg = pr(root)
-    assert msg and "nyra/revisor" in msg and sha[:7] in msg and not msg.startswith(INFRA)
+    assert msg and "regula/review" in msg and sha[:7] in msg and not msg.startswith(INFRA)
 
 
 def test_revisor_failure_bloqueia(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, revisor="failure", homologador="success")
     msg = pr(root)
-    assert msg and "nyra/revisor" in msg and sha[:7] in msg
+    assert msg and "regula/review" in msg and sha[:7] in msg
 
 
 def test_sem_homologador_bloqueia_e_nao_cita_revisor_ok(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, revisor="success")
     msg = pr(root)
-    assert msg and "nyra/homologador" in msg and sha[:7] in msg
+    assert msg and "regula/acceptance" in msg and sha[:7] in msg
 
 
 def test_homologador_failure_bloqueia(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, revisor="success", homologador="failure")
     msg = pr(root)
-    assert msg and "nyra/homologador" in msg
+    assert msg and "regula/acceptance" in msg
 
 
 def test_status_so_no_commit_anterior_bloqueia(tmp_path):
@@ -163,7 +163,7 @@ def test_status_so_no_commit_anterior_bloqueia(tmp_path):
     statuses(root, sha, revisor="success", homologador="success")
     new = commit(root, {"internal/y.go": "package y\n"})
     msg = pr(root)
-    assert msg and "nyra/revisor" in msg and new[:7] in msg
+    assert msg and "regula/review" in msg and new[:7] in msg
 
 
 def test_diff_so_docs_libera_sem_status(tmp_path):
@@ -174,13 +174,13 @@ def test_diff_so_docs_libera_sem_status(tmp_path):
 def test_diff_so_requirements_txt_exige_revisor(tmp_path):
     root, _ = feature(tmp_path, {"requirements.txt": "x==1\n"})
     msg = pr(root)
-    assert msg and "nyra/revisor" in msg
+    assert msg and "regula/review" in msg
 
 
 def test_diff_so_codigo_dentro_de_docs_exige_revisor(tmp_path):
     root, _ = feature(tmp_path, {"docs/x.py": "x = 1\n"})
     msg = pr(root)
-    assert msg and "nyra/revisor" in msg
+    assert msg and "regula/review" in msg
 
 
 def test_diff_so_markdown_e_rst_libera_sem_status(tmp_path):
@@ -191,7 +191,7 @@ def test_diff_so_markdown_e_rst_libera_sem_status(tmp_path):
 def test_docs_mais_codigo_exige_status(tmp_path):
     root, _ = feature(tmp_path, {"README.md": "y\n", "internal/x.go": "package x\n"})
     msg = pr(root)
-    assert msg and "nyra/revisor" in msg
+    assert msg and "regula/review" in msg
 
 
 def test_gate_glob_sem_match_dispensa_homologador_mas_exige_revisor(tmp_path):
@@ -204,7 +204,7 @@ def test_gate_glob_sem_match_dispensa_homologador_mas_exige_revisor(tmp_path):
     assert pr(root) is None
     statuses(root, sha)
     msg = pr(root)
-    assert msg and "nyra/revisor" in msg
+    assert msg and "regula/review" in msg
 
 
 def test_gate_glob_com_match_exige_homologador(tmp_path):
@@ -212,7 +212,7 @@ def test_gate_glob_com_match_exige_homologador(tmp_path):
     sha = git(root, "rev-parse", "HEAD")
     statuses(root, sha, revisor="success")
     msg = pr(root)
-    assert msg and "nyra/homologador" in msg and "nyra/revisor" not in msg
+    assert msg and "regula/acceptance" in msg and "regula/review" not in msg
 
 
 def test_sem_linha_gate_com_codigo_exige_homologador(tmp_path):
@@ -220,14 +220,14 @@ def test_sem_linha_gate_com_codigo_exige_homologador(tmp_path):
     sha = git(root, "rev-parse", "HEAD")
     statuses(root, sha, revisor="success")
     msg = pr(root)
-    assert msg and "nyra/homologador" in msg
+    assert msg and "regula/acceptance" in msg
 
 
 def test_sem_arquivo_de_homologacao_com_codigo_exige_homologador(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, revisor="success")
     msg = pr(root)
-    assert msg and "nyra/homologador" in msg
+    assert msg and "regula/acceptance" in msg
 
 
 def test_pr_merge_usa_headrefoid_e_base_do_gh_nao_a_branch_local(tmp_path):
@@ -239,15 +239,15 @@ def test_pr_merge_usa_headrefoid_e_base_do_gh_nao_a_branch_local(tmp_path):
     d["pr"]["5"] = {"headRefOid": sha, "baseRefName": "main"}
     f.write_text(json.dumps(d))
     assert pr(root, "gh pr merge 5 --squash") is None
-    d["statuses"][sha] = [{"context": "nyra/revisor", "state": "success"}]
+    d["statuses"][sha] = [{"context": "regula/review", "state": "success"}]
     f.write_text(json.dumps(d))
     msg = pr(root, "gh pr merge 5 --squash")
-    assert msg and "nyra/homologador" in msg and sha[:7] in msg
+    assert msg and "regula/acceptance" in msg and sha[:7] in msg
 
 
 def test_runner_com_exit_diferente_de_zero_bloqueia_com_prefixo_de_infra(tmp_path):
     root, _ = feature(tmp_path, CODE)
-    msg = gate.check("pr", "gh pr create", lambda c, t: (1, "NYRA-GATE {}"), found(root))
+    msg = gate.check("pr", "gh pr create", lambda c, t: (1, "REGULA-GATE {}"), found(root))
     assert msg and msg.startswith(INFRA)
 
 
@@ -259,7 +259,7 @@ def test_saida_sem_linha_nyra_gate_bloqueia_com_prefixo_de_infra(tmp_path):
 
 def test_linha_nyra_gate_com_json_invalido_bloqueia_com_prefixo_de_infra(tmp_path):
     root, _ = feature(tmp_path, CODE)
-    msg = gate.check("pr", "gh pr create", lambda c, t: (0, "NYRA-GATE {nao json\n"), found(root))
+    msg = gate.check("pr", "gh pr create", lambda c, t: (0, "REGULA-GATE {nao json\n"), found(root))
     assert msg and msg.startswith(INFRA)
 
 
@@ -275,7 +275,7 @@ def test_kind_nao_pr():
 
 
 def test_kind_status():
-    cmd = "gh api -X POST repos/a/b/statuses/s -f context=nyra/revisor -f state=success"
+    cmd = "gh api -X POST repos/a/b/statuses/s -f context=regula/review -f state=success"
     assert gate.kind(cmd) == "status"
 
 
@@ -288,10 +288,10 @@ def test_kind_commit_e_push():
 
 def test_status_de_revisor_ou_homologador_e_bloqueado(tmp_path):
     root = mkrepo(tmp_path)
-    for ctx in ("nyra/revisor", "nyra/homologador"):
+    for ctx in ("regula/review", "regula/acceptance"):
         cmd = f"gh api -X POST repos/a/b/statuses/s -f state=success -f context={ctx}"
         msg = gate.check("status", cmd, Run(root), found(root))
-        assert msg and "only the revisor/homologador sign" in msg
+        assert msg and "only the reviewer and the acceptance tester sign" in msg
 
 
 def test_status_de_outro_contexto_libera(tmp_path):
@@ -328,7 +328,7 @@ def test_status_via_input_com_contexto_desconhecido_bloqueia(tmp_path):
     root = mkrepo(tmp_path)
     cmd = "gh api repos/o/r/statuses/abc --input f.json"
     msg = gate.check("status", cmd, Run(root), found(root))
-    assert msg and "only the revisor/homologador sign" in msg
+    assert msg and "only the reviewer and the acceptance tester sign" in msg
 
 
 def test_status_com_contexto_literal_de_outro_nome_libera(tmp_path):
@@ -362,7 +362,7 @@ def test_status_com_contexto_de_variavel_ou_crase_bloqueia_sem_runner():
     for cmd in ('gh api repos/o/r/statuses/abc -f context="$C" -f state=success',
                 "gh api repos/o/r/statuses/abc -f context=`cat f` -f state=success"):
         msg = gate.check("status", cmd, None, None)
-        assert msg and "only the revisor/homologador sign" in msg, cmd
+        assert msg and "only the reviewer and the acceptance tester sign" in msg, cmd
 
 
 def test_gh_api_de_leitura_nao_bloqueia():

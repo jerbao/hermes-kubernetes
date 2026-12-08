@@ -1,4 +1,4 @@
-"""nyra-project: hooks in __init__.py (pre_llm_call / post_tool_call) with a local sh Runner, no real Hermes."""
+"""regula: hooks in __init__.py (pre_llm_call / post_tool_call) with a local sh Runner, no real Hermes."""
 
 import importlib.util
 import os
@@ -32,10 +32,10 @@ def hooks(tmp_path, monkeypatch):
     fake("tools.approval", get_current_session_key=lambda default="": "sess")
     fake("tools.file_tools", _get_file_ops=lambda task_id: ops)
     fake("tools.terminal_tool", get_session_cwd=lambda key: state.cwd, _get_env_config=lambda: {"env_type": "local"})
-    spec = importlib.util.spec_from_file_location("nyra_project_pkg", PLUGIN / "__init__.py",
+    spec = importlib.util.spec_from_file_location("regula_pkg", PLUGIN / "__init__.py",
                                                   submodule_search_locations=[str(PLUGIN)])
     mod = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "nyra_project_pkg", mod)
+    monkeypatch.setitem(sys.modules, "regula_pkg", mod)
     spec.loader.exec_module(mod)
     mod.state = state
     return mod

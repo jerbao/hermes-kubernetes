@@ -1,4 +1,4 @@
-"""nyra-project: _live — backend remoto sem terminal ativo nao cria terminal dentro de pre_llm_call/_fire."""
+"""regula: _live — backend remoto sem terminal ativo nao cria terminal dentro de pre_llm_call/_fire."""
 
 import subprocess
 import sys
@@ -20,7 +20,8 @@ def backend(monkeypatch, env_type, active, lifecycle=True):
         mod.get_active_env = lambda task_id: asked.append(task_id) or active
         monkeypatch.setitem(sys.modules, "tools.terminal_tool_lifecycle", mod)
         return asked
-    monkeypatch.setitem(sys.modules, "tools.terminal_tool_lifecycle", None)  # None => import levanta ImportError
+    # sem get_active_env o `from ... import` levanta ImportError; um None em sys.modules quebraria o rebind_loaded_modules do skeleton
+    monkeypatch.setitem(sys.modules, "tools.terminal_tool_lifecycle", types.ModuleType("tools.terminal_tool_lifecycle"))
 
 
 def spy_file_ops(hooks, monkeypatch, ops=None):

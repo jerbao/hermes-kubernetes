@@ -1,4 +1,4 @@
-"""nyra-project: pre_tool_call pede ao usuario antes de criar ou publicar um repositorio (_publication)."""
+"""regula: pre_tool_call pede ao usuario antes de criar ou publicar um repositorio (_publication)."""
 
 import pytest
 
@@ -147,8 +147,8 @@ def test_regra_deny_do_projeto_vence_o_approve(hooks):
 
 def test_modo_off_ainda_pede_ao_usuario_e_nao_mexe_no_resto(hooks, tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "nyra-project").mkdir()
-    (tmp_path / "nyra-project" / "OFF").write_text("")
+    (tmp_path / "regula").mkdir()
+    (tmp_path / "regula" / "OFF").write_text("")
     setup(hooks)
     assert hooks.mode() == "off"
     aprova(pre(hooks, "terminal", command="gh repo create x"), "gh repo create x")

@@ -1,4 +1,4 @@
-"""nyra-project: chave OFF/SHADOW (mode, _shadow_record, _switched e o laço que embrulha os 6 hooks)."""
+"""regula: chave OFF/SHADOW (mode, _shadow_record, _switched e o laço que embrulha os 6 hooks)."""
 
 import json
 
@@ -7,8 +7,8 @@ import pytest
 from test_gate import pre, setup
 from test_hooks import hooks, make_repo  # noqa: F401  (fixture)
 
-BLOCK = {"action": "block", "message": "nyra-project: project permissions could not be loaded (x)"}
-TRUST = {"action": "block", "message": "nyra-project: the hook trust store is user-only"}
+BLOCK = {"action": "block", "message": "regula: project permissions could not be loaded (x)"}
+TRUST = {"action": "block", "message": "regula: the hook trust store is user-only"}
 HOOKS = ("pre_llm_call", "post_tool_call", "pre_tool_call", "transform_tool_result", "post_llm_call",
          "on_session_finalize")
 
@@ -16,7 +16,7 @@ HOOKS = ("pre_llm_call", "post_tool_call", "pre_tool_call", "transform_tool_resu
 @pytest.fixture
 def pasta(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
-    p = tmp_path / "home" / "nyra-project"
+    p = tmp_path / "home" / "regula"
     p.mkdir(parents=True)
     return p
 
@@ -91,11 +91,11 @@ def test_shadow_pre_tool_call_vira_none_e_grava_jsonl(hooks, pasta):
     assert isinstance(rec["ts"], float)
 
 
-INFRA = ["nyra-project: project permissions could not be loaded (boom)", "nyra-project: project hooks failed (boom)",
-         "nyra-project: could not evaluate permissions (boom)"]
-NAO_INFRA = ["Blocked by project rule Read(.env): .env", "nyra-project: hook h denied: no", "nyra-project: hook h blocked: no",
-             "nyra-project: hook h could not run", "nyra-project: cannot resolve /x (untrackable cd)",
-             "nyra-project: cannot expand glob *.py", "nyra-project: x"]
+INFRA = ["regula: project permissions could not be loaded (boom)", "regula: project hooks failed (boom)",
+         "regula: could not evaluate permissions (boom)"]
+NAO_INFRA = ["Blocked by project rule Read(.env): .env", "regula: hook h denied: no", "regula: hook h blocked: no",
+             "regula: hook h could not run", "regula: cannot resolve /x (untrackable cd)",
+             "regula: cannot expand glob *.py", "regula: x"]
 
 
 @pytest.mark.parametrize("msg", INFRA)
@@ -128,15 +128,15 @@ def test_shadow_approve_continua(hooks, pasta):
 
 def test_shadow_block_de_infra_vira_none_e_grava(hooks, pasta):
     (pasta / "SHADOW").write_text("")
-    infra = {"action": "block", "message": "nyra-project: project permissions could not be loaded (x)"}
+    infra = {"action": "block", "message": "regula: project permissions could not be loaded (x)"}
     assert hooks._switched("pre_tool_call", spy(infra))(tool_name="read_file", args={}) is None
     (rec,) = linhas(pasta)
     assert rec["message"] == infra["message"]
 
 
 @pytest.mark.parametrize("modo", ["on", "shadow", "off"])
-@pytest.mark.parametrize("cmd", ["touch /opt/data/nyra-project/OFF", "echo > $HERMES_HOME/nyra-project/SHADOW",
-                                 "rm nyra-project/trust.json"])
+@pytest.mark.parametrize("cmd", ["touch /opt/data/regula/OFF", "echo > $HERMES_HOME/regula/SHADOW",
+                                 "rm regula/trust.json"])
 def test_guard_do_switch_e_trust_vale_em_qualquer_modo(hooks, pasta, modo, cmd):
     if modo != "on":
         (pasta / modo.upper()).write_text("")
@@ -147,8 +147,8 @@ def test_guard_do_switch_e_trust_vale_em_qualquer_modo(hooks, pasta, modo, cmd):
 
 def test_guard_nao_pega_arquivo_so_parecido_nem_tool_fora_do_gate(hooks, pasta):
     f = hooks._switched("pre_tool_call", spy(None))
-    assert f(tool_name="terminal", args={"command": "cat nyra-project/OFFICE.md"}) is None
-    assert f(tool_name="web_search", args={"query": "touch nyra-project/OFF"}) is None
+    assert f(tool_name="terminal", args={"command": "cat regula/OFFICE.md"}) is None
+    assert f(tool_name="web_search", args={"query": "touch regula/OFF"}) is None
 
 
 def test_shadow_pre_tool_call_none_passa_e_nao_grava(hooks, pasta):

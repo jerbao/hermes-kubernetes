@@ -1,4 +1,4 @@
-"""nyra-project: _fire sem projeto carregado (_CACHE vazio) nao toca no terminal; com projeto segue como antes."""
+"""regula: _fire sem projeto carregado (_CACHE vazio) nao toca no terminal; com projeto segue como antes."""
 
 import pytest
 

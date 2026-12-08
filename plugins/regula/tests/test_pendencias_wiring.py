@@ -1,4 +1,4 @@
-"""nyra-project: pendencias wiring (gate, mcp names/notes, relative cwd, 25 s deadline, trust.json pin, hook script pins)."""
+"""regula: pendencias wiring (gate, mcp names/notes, relative cwd, 25 s deadline, trust.json pin, hook script pins)."""
 
 import hashlib
 import json

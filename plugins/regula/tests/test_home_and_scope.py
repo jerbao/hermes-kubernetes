@@ -1,4 +1,4 @@
-"""nyra-project: ~ expanded with the terminal home, rule-file guard, per-session/task keys."""
+"""regula: ~ expanded with the terminal home, rule-file guard, per-session/task keys."""
 
 import json
 import os
@@ -150,7 +150,7 @@ def test_deny_explicito_vence_o_ask_implicito_dos_arquivos_de_regra():
 
 
 def test_ask_explicito_vence_o_ask_implicito():
-    assert rules({"ask": ["Edit(.mcp.json)"]}).decide("write_file", {"path": ".mcp.json"}) == ("approve", "nyra-project:Edit(.mcp.json)")
+    assert rules({"ask": ["Edit(.mcp.json)"]}).decide("write_file", {"path": ".mcp.json"}) == ("approve", "regula:Edit(.mcp.json)")
 
 
 @pytest.mark.parametrize("path", ["sub/.mcp.json", "sub/.claude/settings.json", "x/.claudeignore", ".mcp.json.bak", "mcp.json"])

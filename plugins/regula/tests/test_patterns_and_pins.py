@@ -1,4 +1,4 @@
-"""nyra-project: //, ~/ and ! patterns, hook helper pins, ~/ wiring and the notes floor."""
+"""regula: //, ~/ and ! patterns, hook helper pins, ~/ wiring and the notes floor."""
 
 import json
 import os
@@ -193,7 +193,7 @@ def test_com_max_pins_mais_um_o_gancho_nao_e_pendente_nao_roda_e_a_nota_explica(
     H.run("PreToolUse", base, p, lambda: local)
     assert not (r / "ran").exists()
     note = H.section(p, [], True, 10**6)
-    assert "unsupported (not run)" in note and "too-many-helper-files" in note and "/nyra-project trust" not in note
+    assert "unsupported (not run)" in note and "too-many-helper-files" in note and "/regula trust" not in note
 
 
 def test_trust_antigo_do_mesmo_comando_nao_faz_o_gancho_rodar(tmp_path, home, monkeypatch):
@@ -286,7 +286,7 @@ def test_contexto_de_40k_com_gancho_pendente_mostra_o_trust_e_cabe_no_teto(tmp_p
     hooks.state.cwd = str(root)
     out = call(hooks)["context"]
     item = H.items(project.load(run, str(root)))[0]
-    assert f"/nyra-project trust {item['id']}" in out and len(out) > context.MAX_CHARS - 1500
+    assert f"/regula trust {item['id']}" in out and len(out) > context.MAX_CHARS - 1500
     assert len(out) <= context.MAX_CHARS + hooks.NOTES_FLOOR + 2
 
 
@@ -324,5 +324,5 @@ def test_trust_pendente_vem_antes_dos_nao_suportados_mesmo_com_teto_de_4000(tmp_
     f = project.Project(ROOT, ".claude", {".claude/settings.json": json.dumps(cfg)}, False)
     out = H.section(f, [], True, 4000)
     (it,) = H.pending(f)
-    assert f"/nyra-project trust {it['id']}" in out and len(out) <= 4000
+    assert f"/regula trust {it['id']}" in out and len(out) <= 4000
     assert out.index("untrusted, not run") < out.index("unsupported (not run)")

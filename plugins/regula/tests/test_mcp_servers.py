@@ -1,4 +1,4 @@
-"""nyra-project: mcp_servers.py (.mcp.json servers with consent), mcp__ permission rules and the id format. Fake registration API."""
+"""regula: mcp_servers.py (.mcp.json servers with consent), mcp__ permission rules and the id format. Fake registration API."""
 
 import hashlib
 import json
@@ -76,7 +76,7 @@ def test_nao_autorizado_nunca_e_registrado_e_aparece_na_listagem(env):
     it = one(f)
     assert line.startswith("untrusted, not registered:") and it["id"] in line and "server='s'" in line
     assert "type='stdio'" in line and "command='node'" in line and "args=['a.js', 'b']" in line
-    assert "env_keys=['A', 'KEY']" in line and f"/nyra-project trust {it['id']}" in line and "root=/repo" in line
+    assert "env_keys=['A', 'KEY']" in line and f"/regula trust {it['id']}" in line and "root=/repo" in line
 
 
 def test_trust_registra_com_cwd_na_raiz_e_nome_proj(env):
@@ -356,7 +356,7 @@ def test_deny_vence_ask_em_mcp():
 
 
 def test_ask_em_mcp_devolve_a_regra_como_chave():
-    assert rules({"ask": ["mcp__proj_s"]}).decide("mcp__proj_s__t", {}) == ("approve", "nyra-project:mcp__proj_s")
+    assert rules({"ask": ["mcp__proj_s"]}).decide("mcp__proj_s__t", {}) == ("approve", "regula:mcp__proj_s")
 
 
 def test_mcp_nao_e_julgado_por_regras_de_caminho():
@@ -371,7 +371,7 @@ def test_pre_tool_call_deny_bloqueia_ask_aprova_e_outro_servidor_passa(tmp_path,
     wired(tmp_path, pkg, {"permissions": {"deny": ["mcp__proj_x__*"], "ask": ["mcp__proj_y"]}})
     assert pkg.pre_tool_call(tool_name="mcp__proj_x__t", args={"a": 1}, task_id="t")["action"] == "block"
     out = pkg.pre_tool_call(tool_name="mcp__proj_y__t", args={}, task_id="t")
-    assert out["action"] == "approve" and out["rule_key"] == "nyra-project:mcp__proj_y"
+    assert out["action"] == "approve" and out["rule_key"] == "regula:mcp__proj_y"
     assert pkg.pre_tool_call(tool_name="mcp__proj_z__t", args={}, task_id="t") is None
 
 

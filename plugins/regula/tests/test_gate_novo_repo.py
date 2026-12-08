@@ -1,4 +1,4 @@
-"""nyra-project: gate.where com `~` e push em repo novo / branch nova, com repos git reais e remote bare."""
+"""regula: gate.where com `~` e push em repo novo / branch nova, com repos git reais e remote bare."""
 
 import subprocess
 
@@ -134,13 +134,13 @@ def sem_origin_head(tmp_path, head="main"):
 def test_pr_clone_de_repo_vazio_acha_a_base_no_remoto(tmp_path):
     root = sem_origin_head(tmp_path)
     msg = gate.check("pr", "gh pr create --fill", Run(root), found(root))
-    assert msg and "lacks nyra/revisor" in msg and not msg.startswith(gate.INFRA)
+    assert msg and "lacks regula/review" in msg and not msg.startswith(gate.INFRA)
 
 
 def test_pr_base_explicita_nao_consulta_o_remoto(tmp_path):
     root = sem_origin_head(tmp_path, head="nada")
     msg = gate.check("pr", "gh pr create --base main --fill", Run(root), found(root))
-    assert msg and "lacks nyra/revisor" in msg
+    assert msg and "lacks regula/review" in msg
 
 
 def test_push_sem_upstream_considera_so_o_origin_e_barra_commit_que_so_outro_remoto_tem(tmp_path):

@@ -1,4 +1,4 @@
-"""nyra-project: board_notify.spawn_detached grava a saída do filho em HERMES_HOME/logs/board_notify.log. Filho real, `hermes` falso."""
+"""regula: board_notify.spawn_detached grava a saída do filho em HERMES_HOME/logs/board_notify.log. Filho real, `hermes` falso."""
 
 import importlib.util
 import sys

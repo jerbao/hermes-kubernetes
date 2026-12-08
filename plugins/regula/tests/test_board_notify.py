@@ -1,4 +1,4 @@
-"""nyra-project: board_notify (post_tool_call de kanban_create inscreve cards raiz no `quadro` do board). Sem kanban nem pod reais."""
+"""regula: board_notify (post_tool_call de kanban_create inscreve cards raiz no `quadro` do board). Sem kanban nem pod reais."""
 
 import json
 import logging
@@ -15,10 +15,10 @@ def bn(hooks, monkeypatch):
     """O módulo vem do plugin carregado (hooks.board_notify); as costuras de kanban/sessão viram doubles."""
     m = hooks.board_notify
     m.calls = []
-    m.desc = f"VPN hub\nquadro: sess-1"
+    m.desc = f"VPN hub\nqb: sess-1"
     m.ended = set()
 
-    monkeypatch.delenv("NYRA_BOARD_NOTIFIER_PROFILE", raising=False)
+    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "qb")
     monkeypatch.setattr(m, "read_description", lambda board: m.desc)
     monkeypatch.setattr(m, "session_ended", lambda profile, sid: sid in m.ended)
 
@@ -55,15 +55,16 @@ def subs(bn):
 def test_card_raiz_e_inscrito_no_quadro_do_board_com_perfil_padrao_e_modo_wake(bn):
     create(bn)
     assert [c[1] for c in subs(bn)] == [
-        {"board": BOARD, "task_id": "t_1", "session_id": "sess-1", "notifier_profile": "quadro", "delivery_mode": "wake"}
+        {"board": BOARD, "task_id": "t_1", "session_id": "sess-1", "notifier_profile": "qb", "delivery_mode": "wake"}
     ]
-    assert [c[0] for c in bn.calls] == ["subscribe"]  # sessão viva e descrição com `quadro:`: nada a recriar
+    assert [c[0] for c in bn.calls] == ["subscribe"]  # sessão viva e descrição com `qb:`: nada a recriar
 
 
 def test_perfil_do_notificador_vem_da_variavel(bn, monkeypatch):
-    monkeypatch.setenv("NYRA_BOARD_NOTIFIER_PROFILE", "outro")
+    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "outro")
+    bn.desc = "VPN hub\noutro: sess-1"
     create(bn)
-    assert subs(bn)[0][1]["notifier_profile"] == "outro"
+    assert subs(bn)[0][1]["notifier_profile"] == "outro" and subs(bn)[0][1]["session_id"] == "sess-1"
 
 
 @pytest.mark.parametrize("args,result,status", [
@@ -89,18 +90,18 @@ def test_parents_vazio_conta_como_card_raiz(bn, parents):
 
 
 @pytest.mark.parametrize("desc,ended", [
-    ("VPN hub\nquadro: sess-1", {"sess-1"}),
+    ("VPN hub\nqb: sess-1", {"sess-1"}),
     ("VPN hub", set()),
     ("", set()),
 ], ids=["sessao-encerrada", "descricao-sem-quadro", "descricao-vazia"])
 def test_hook_sem_sessao_viva_so_dispara_o_processo_em_segundo_plano(bn, desc, ended):
     bn.desc, bn.ended = desc, ended
     create(bn)
-    assert bn.calls == [("spawn_detached", BOARD, "t_1", "quadro")]
+    assert bn.calls == [("spawn_detached", BOARD, "t_1", "qb")]
 
 
 def test_hook_sem_sessao_viva_passa_o_perfil_da_variavel(bn, monkeypatch):
-    monkeypatch.setenv("NYRA_BOARD_NOTIFIER_PROFILE", "outro")
+    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "outro")
     bn.desc = ""
     create(bn)
     assert bn.calls == [("spawn_detached", BOARD, "t_1", "outro")]
@@ -108,11 +109,11 @@ def test_hook_sem_sessao_viva_passa_o_perfil_da_variavel(bn, monkeypatch):
 
 def test_background_sessao_encerrada_cria_nova_regrava_descricao_e_inscreve_nela(bn):
     bn.ended.add("sess-1")
-    bn._background(BOARD, "t_1", "quadro")
-    assert bn.calls[0] == ("create_session", "quadro", BOARD)
-    assert bn.calls[1] == ("write_description", BOARD, "VPN hub\nquadro: sess-2")
+    bn._background(BOARD, "t_1", "qb")
+    assert bn.calls[0] == ("create_session", "qb", BOARD)
+    assert bn.calls[1] == ("write_description", BOARD, "VPN hub\nqb: sess-2")
     assert [c[1] for c in subs(bn)] == [
-        {"board": BOARD, "task_id": "t_1", "session_id": "sess-2", "notifier_profile": "quadro", "delivery_mode": "wake"}
+        {"board": BOARD, "task_id": "t_1", "session_id": "sess-2", "notifier_profile": "qb", "delivery_mode": "wake"}
     ]
     assert [c[0] for c in bn.calls] == ["create_session", "write_description", "subscribe"]
 
@@ -121,18 +122,18 @@ def test_background_descricao_sem_quadro_acrescenta_a_linha(bn):
     bn.desc = "VPN hub"
     bn._background(BOARD, "t_1", "outro")
     assert bn.calls[0] == ("create_session", "outro", BOARD)
-    assert bn.desc == "VPN hub\nquadro: sess-2"
+    assert bn.desc == "VPN hub\noutro: sess-2"  # a linha leva o perfil, não um nome fixo
     assert [c[1]["session_id"] for c in subs(bn)] == ["sess-2"]
 
 
 def test_background_descricao_vazia_grava_so_a_linha(bn):
     bn.desc = ""
-    bn._background(BOARD, "t_1", "quadro")
-    assert bn.desc == "quadro: sess-2"
+    bn._background(BOARD, "t_1", "qb")
+    assert bn.desc == "qb: sess-2"
 
 
 def test_background_sessao_viva_inscreve_sem_criar(bn):
-    bn._background(BOARD, "t_1", "quadro")
+    bn._background(BOARD, "t_1", "qb")
     assert [c[0] for c in bn.calls] == ["subscribe"]
     assert subs(bn)[0][1]["session_id"] == "sess-1"
 
@@ -152,10 +153,24 @@ def test_falha_vai_so_para_o_log_e_nao_levanta(bn, monkeypatch, caplog, quebra):
 
 @pytest.mark.parametrize("valor", ["", "   "])
 def test_variavel_vazia_desliga_o_hook(bn, monkeypatch, valor):
-    monkeypatch.setenv("NYRA_BOARD_NOTIFIER_PROFILE", valor)
+    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", valor)
     bn.desc = ""
     create(bn)
     assert bn.calls == []
+
+
+def test_variavel_ausente_desliga_o_hook_por_padrao(bn, monkeypatch):
+    monkeypatch.delenv("REGULA_BOARD_NOTIFIER_PROFILE")
+    bn.desc = ""
+    create(bn)
+    assert bn.calls == []
+
+
+def test_perfil_diferente_de_quadro_sem_sessao_viva_dispara_com_o_perfil(bn, monkeypatch):
+    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "outro")
+    bn.desc = "VPN hub\nqb: sess-1"  # a linha de outro perfil não conta
+    create(bn)
+    assert bn.calls == [("spawn_detached", BOARD, "t_1", "outro")]
 
 
 @pytest.fixture
@@ -218,19 +233,19 @@ def test_subscribe_propaga_falha_do_add_notify_sub_e_fecha_a_conexao(hooks, inpr
     monkeypatch.setattr(sys.modules["hermes_cli.kanban_db_notify"], "add_notify_sub", boom)
     with pytest.raises(RuntimeError, match="kaboom"):
         hooks.board_notify.subscribe(board=BOARD, task_id="t_1", session_id="sess-1",
-                                     notifier_profile="quadro", delivery_mode="wake")
+                                     notifier_profile="qb", delivery_mode="wake")
     assert inproc["closed"] == 1
 
 
 def test_hook_com_sessao_viva_inscreve_em_processo_sem_abrir_subprocesso(hooks, inproc, monkeypatch):
     m = hooks.board_notify  # subscribe real: só a descrição e a sessão são doubles
-    monkeypatch.setattr(m, "read_description", lambda board: "VPN hub\nquadro: sess-1")
+    monkeypatch.setattr(m, "read_description", lambda board: "VPN hub\nqb: sess-1")
     monkeypatch.setattr(m, "session_ended", lambda profile, sid: False)
-    monkeypatch.delenv("NYRA_BOARD_NOTIFIER_PROFILE", raising=False)
+    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "qb")
     monkeypatch.setattr(m, "spawn_detached", lambda *a: pytest.fail("não devia disparar o processo em segundo plano"))
     m.on_tool_call("kanban_create", {"title": "t", "assignee": "dev", "board": BOARD}, "ok",
                    json.dumps({"ok": True, "task_id": "t_1", "subscribed": False}))
     assert inproc["spawned"] == []
     assert inproc["connects"] == [BOARD]
     assert inproc["adds"] == [{"task_id": "t_1", "platform": "local", "chat_id": "sess-1",
-                               "notifier_profile": "quadro", "delivery_mode": "wake"}]
+                               "notifier_profile": "qb", "delivery_mode": "wake"}]

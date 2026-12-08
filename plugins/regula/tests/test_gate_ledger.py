@@ -1,4 +1,4 @@
-"""nyra-project: gate.check for the shortcut ledger on commit and push, with real git repos."""
+"""regula: gate.check for the shortcut ledger on commit and push, with real git repos."""
 
 import sys
 from pathlib import Path
@@ -93,14 +93,14 @@ def test_sem_pasta_de_agente_e_sem_memoria_manda_criar_pendencias_quando_origin_
     root = mkrepo(tmp_path, bare=False, url="git@github.com:jerbao/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
-    assert msg and ".nyra/PENDENCIAS.md" in msg and "Jerb" not in msg
+    assert msg and ".nyra/PENDENCIAS.md" in msg and "ask the user" not in msg
 
 
-def test_sem_pasta_de_agente_e_sem_memoria_pede_ao_jerb_quando_origin_e_outro_host(tmp_path):
+def test_sem_pasta_de_agente_e_sem_memoria_pede_ao_usuario_quando_origin_e_outro_host(tmp_path):
     root = mkrepo(tmp_path, bare=False, url="git@gitlab.example.com:team/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
-    assert msg and "Jerb" in msg and ".nyra/PENDENCIAS.md" not in msg
+    assert msg and "ask the user before creating one" in msg and ".nyra/PENDENCIAS.md" not in msg
 
 
 def test_comentarios_slash_slash_e_slash_estrela_tambem_contam(tmp_path):

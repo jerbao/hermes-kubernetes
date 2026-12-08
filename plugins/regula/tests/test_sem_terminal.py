@@ -1,4 +1,4 @@
-"""nyra-project: pre_tool_call sem terminal ativo nao cria terminal nem roda comando; runner remoto sem file sync."""
+"""regula: pre_tool_call sem terminal ativo nao cria terminal nem roda comando; runner remoto sem file sync."""
 
 import contextlib
 import json
@@ -136,7 +136,6 @@ def test_remoto_runner_sem_without_file_sync_ainda_executa(hooks, monkeypatch):
 
 # --- fallback local de _without_file_sync (nenhum core traz without_file_sync) ---
 
-SYSONE = Path(__file__).resolve().parents[2] / "sysone" / "__init__.py"
 
 
 class Manager:
@@ -161,16 +160,9 @@ def ops_com(manager):
     return types.SimpleNamespace(env=types.SimpleNamespace(cwd=None, _sync_manager=manager))
 
 
-def sysone_mod():
-    spec = importlib.util.spec_from_file_location("sysone_sob_teste", SYSONE)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-@pytest.fixture(params=["nyra", "sysone"])
-def alvo(request, hooks):
-    return hooks._without_file_sync if request.param == "nyra" else sysone_mod()._without_file_sync
+@pytest.fixture
+def alvo(hooks):
+    return hooks._without_file_sync
 
 
 @pytest.mark.parametrize("core", ["ausente", "sem_funcao"])

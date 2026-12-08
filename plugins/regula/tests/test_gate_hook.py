@@ -1,4 +1,4 @@
-"""nyra-project: gate.code_kinds e o hook _gate (terminal fechado, process_manage)."""
+"""regula: gate.code_kinds e o hook _gate (terminal fechado, process_manage)."""
 
 import pytest
 
@@ -21,7 +21,7 @@ def test_code_kinds_vazio(code):
     ("os.system('git commit -m x')", ["commit"]),
     ("terminal('cd r && git push')", ["push"]),
     ("subprocess.run(['gh','pr','merge','7'])", ["pr"]),
-    ("s = 'gh api repos/o/r/statuses/a -f context=nyra/revisor'", ["status"]),
+    ("s = 'gh api repos/o/r/statuses/a -f context=regula/review'", ["status"]),
     ("def broken(:\n git push", ["push"]),
 ])
 def test_code_kinds_acha(code, want):

@@ -1,4 +1,4 @@
-"""nyra-project: permissions.decide() for the terminal tool (Bash rules and path rules inside commands)."""
+"""regula: permissions.decide() for the terminal tool (Bash rules and path rules inside commands)."""
 
 import pytest
 
@@ -33,7 +33,7 @@ def test_comando_sem_arquivo_negado_passa(command):
 
 def test_bash_ask_pede_aprovacao():
     out = term(rules({"ask": ["Bash(git push *)"]}), "git push origin main")
-    assert out == ("approve", "nyra-project:Bash(git push *)")
+    assert out == ("approve", "regula:Bash(git push *)")
 
 
 def test_bash_deny_bloqueia_em_qualquer_parte_da_linha_e_vence_ask():

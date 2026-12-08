@@ -1,4 +1,4 @@
-"""nyra-project: pendencias (terminal text analysis, rule files via terminal, execute_code/process_manage, clamped MCP names)."""
+"""regula: pendencias (terminal text analysis, rule files via terminal, execute_code/process_manage, clamped MCP names)."""
 
 import hashlib
 
@@ -153,7 +153,7 @@ def test_execute_code_com_literal_de_arquivo_de_regra_pede_aprovacao_mesmo_sem_r
     for code in ("open('.mcp.json','w').write('{}')", "open('.claude/settings.json','w')"):
         for cfg in ({}, {"ask": ["Bash(git push *)"]}):
             out = rules(cfg, root=ROOT).decide("execute_code", {"code": code}, cwd=ROOT, home=HOME)
-            assert out == ("approve", "nyra-project:Edit(rule files: this code may change project permissions)"), (code, cfg)
+            assert out == ("approve", "regula:Edit(rule files: this code may change project permissions)"), (code, cfg)
         assert rules({"deny": ["Edit(.mcp.json)", "Edit(.claude/**)"]}, root=ROOT).decide("execute_code", {"code": code}, cwd=ROOT, home=HOME)[0] == "block"
     for cfg in ({}, {"ask": ["Bash(git push *)"]}):
         assert rules(cfg, root=ROOT).decide("execute_code", {"code": "print('hi')"}, cwd=ROOT, home=HOME) is None
