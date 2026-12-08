@@ -7,6 +7,7 @@ Modes (``core.switches``), from the profile config unless a command set them, el
                                     that says checks pass when code changed after they last ran
   ``polling`` off | on            - refuse a foreground ``sleep N; check`` (on unless set off)
   ``waiting`` off | on            - wait inside the plugin for a ``sleep N; check`` instead (on unless set off)
+  ``gaps``    off | shadow | on   - on hands the turn back when the answer leaves a test gap in changed code
 """
 from __future__ import annotations
 
@@ -20,9 +21,9 @@ from typing import Any, Callable, Dict, List, Optional
 from .core import limits, switches
 from .fundamentum import shell, terminal as workspace
 from .fundamentum.config import setting
-from .gates import audit, evidence, gate, polling, research, verify, waiting
+from .gates import audit, evidence, gaps, gate, polling, research, verify, waiting
 
-FEATURES = ("gates", "research", "verify", "polling", "waiting")
+FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps")
 _MIDDLEWARE = threading.Event()   # set by register() once Hermes took the tool_execution middleware
 RESEARCH_WAIT_SECONDS = 6.0
 # Hermes gives pre_tool_call 30 s; past that it blocks the call, and keeps blocking the agent's later
@@ -200,6 +201,9 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
     if status != "ok" or not session_id or not turn_id or not isinstance(tool_name, str):
         return None
     _record_evidence(tool_name, args, session_id, turn_id, task_id, result)
+    if gaps.dispatches_tester(tool_name, args):
+        with _LOCK:
+            _TESTED.add(session_id)
     moved: List[str] = []
     if before and before.get("shot") is not None:
         moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"]))
@@ -348,12 +352,62 @@ _RUNTIME_NOTICE = ("[IMPORTANT", "[agent-mesh]", "[ASYNC DELEGATION", "[System:"
 def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = "",
                  conversation_history: Any = None, **_: Any) -> Optional[Dict[str, str]]:
     text = _text(user_message).strip()
+    if text and not text.startswith(_RUNTIME_NOTICE):
+        with _LOCK:
+            _TESTED.discard(session_id)     # a new request: an earlier dispatch does not cover it
     if not text or text.startswith(_RUNTIME_NOTICE):
         return None
     with _LOCK:
         if session_id in _REMINDED:
             _REMINDED[session_id] += 1
     return {"context": advice} if (advice := _evaluate_research(text, _mode("research"), session_id, turn_id)) else None
+
+
+# -- pre_verify: a test gap left in changed code goes back to the agent -------------------------
+
+_TESTED: set = set()   # sessions that dispatched a tester since the last user request
+GAPS_WAIT_SECONDS = 6.0
+
+
+def _changed_files(paths: List[str]) -> List[str]:
+    """The paths the turn edited plus what their repos' worktrees hold modified or untracked."""
+    out = set(paths)
+    host = _space("").get()
+    for top in {posixpath.dirname(p) for p in paths}:
+        # shortcut: uncommitted changes only; work committed in an earlier turn is not seen. Upgrade with
+        # a diff against the branch base if gaps in committed work keep slipping through.
+        out.update(verify.snapshot(top, workspace=host) or ())
+    return sorted(out)
+
+
+def pre_verify(session_id: str = "", final_response: Any = "", changed_paths: Any = None, attempt: int = 0,
+               **_: Any) -> Optional[Dict[str, str]]:
+    mode = _mode("gaps")
+    if mode == "off" or attempt or not isinstance(final_response, str) or not changed_paths:
+        return None
+    with _LOCK:
+        if session_id in _TESTED:
+            return None
+    allowed, why = limits.admit(shadow=(mode == "shadow"))
+    if not allowed:
+        audit.write("gaps-skip", {"why": why, "s": session_id})
+        return None
+
+    def work() -> bool:
+        edited = [p for p in changed_paths if isinstance(p, str)]
+        try:
+            changed = _changed_files(edited)
+        except workspace.ProbeError:
+            changed = edited
+        p, cost = gaps.leaves_gap(final_response, changed, timeout=GAPS_WAIT_SECONDS)
+        limits.charge(cost)
+        if p is None:
+            return False
+        audit.write("gaps", {"p": round(p, 3), "n": len(changed), "s": session_id})
+        return p >= gaps.CUT
+
+    hit = _run(work, mode, GAPS_WAIT_SECONDS + 8.0)
+    return {"action": "continue", "message": gaps.message()} if hit else None
 
 
 # -- slash commands --------------------------------------------------------------------------
@@ -430,6 +484,7 @@ def register(ctx: Any) -> None:
     ctx.register_hook("post_tool_call", post_tool_call)
     ctx.register_hook("subagent_start", subagent_start)
     ctx.register_hook("transform_llm_output", transform_llm_output)
+    ctx.register_hook("pre_verify", pre_verify)
     if hasattr(ctx, "register_command"):
         ctx.register_command("aegis-status", cmd_status, description="Show Aegis switches and brakes status.")
         ctx.register_command("aegis-shadow-on", cmd_shadow_on, description="Enable shadow mode for gates and research.")

@@ -10,6 +10,7 @@ provides_hooks:
   - post_tool_call
   - subagent_start
   - transform_llm_output
+  - pre_verify
 provides_middleware:
   - tool_execution
 provides_commands:
@@ -22,7 +23,7 @@ optional_env:
     description: "Scratch folders on the terminal host, separated by ':'. Writes there skip the gate; nothing else counts as scratch, /tmp included."
     default: ""
   - name: AEGIS_BOTS
-    description: "role=profile pairs separated by ','; only research=<profile> is read: the research reminder then points to that bot."
+    description: "role=profile pairs separated by ','; read roles: research (the research reminder points to that bot), tester and tester-background (a turn that dispatched one of them has no test gap)."
     default: ""
   - name: AEGIS_MODEL
     description: "Decision model asked first."

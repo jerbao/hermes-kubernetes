@@ -29,11 +29,13 @@ NEEDS_SOURCE = client.noul(
               "what is already in the conversation or in the user's own files, or a one-line definition of a "
               "general concept"},
 )
-def bot_for() -> Optional[str]:
-    """The research profile, from the ``research=<profile>`` entry of AEGIS_BOTS."""
+
+
+def bot_for(role: str = "research") -> Optional[str]:
+    """The profile that plays ``role``, from the ``role=<profile>`` entries of AEGIS_BOTS."""
     for item in (setting("AEGIS_BOTS", "") or "").split(","):
-        role, _, profile = item.partition("=")
-        if role.strip() == "research" and profile.strip():
+        name, _, profile = item.partition("=")
+        if name.strip() == role and profile.strip():
             return profile.strip()
     return None
 
