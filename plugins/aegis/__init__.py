@@ -17,7 +17,7 @@ import posixpath
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Optional
 
 from .core import limits, switches
 from .fundamentum import terminal as workspace
@@ -210,8 +210,6 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
         unseen = [p for p in moved if not evidence.covers(evidence.seen(session_id, turn_id), "codegraph", p)]
         if unseen:
             audit.write("verify", {"ev": "uncovered_change", "n": len(unseen), "s": session_id, "t": turn_id})
-    if _mode("research") != "off" and research.is_lookup(tool_name, args):
-        _note_lookup(session_id, turn_id)
     if tool_name == "terminal" and isinstance(args, dict) and isinstance(args.get("command"), str):
         _note_bot_use(args["command"], session_id, turn_id)
     elif tool_name == "agent_spawn" and isinstance(args, dict) and isinstance(args.get("bot"), str):
@@ -227,31 +225,6 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
     if _touches_skill(tool_name, args):
         _DIRTY.set()
     return None
-
-
-def _note_lookup(session: str, turn: str) -> None:
-    evidence.record(session, turn, "lookup", "/")
-    _remember_research(session, turn)
-    parent = evidence.parent_of(session)
-    if parent:                      # a subagent's lookup sources the answer of the turn that spawned it
-        evidence.record(parent[0], parent[1], "lookup", "/")
-        _remember_research(*parent)
-
-
-def _remember_research(session: str, turn: str) -> None:
-    """Keep the latest questions this session looked things up for; later turns often reuse them."""
-    with _LOCK:
-        request = _REQUESTS.get((session, turn))
-        if not request:
-            return
-        recent = [q for q in _RESEARCHED.pop(session, []) if q != request]
-        _RESEARCHED[session] = (recent + [request])[-RESEARCHED_PER_SESSION:]
-        while len(_RESEARCHED) > 256:
-            _RESEARCHED.pop(next(iter(_RESEARCHED)))
-
-
-def _looked_up(session: str, turn: str) -> bool:
-    return "lookup:/" in evidence.seen(session, turn, kind="lookup")
 
 
 # Calls that usually belong to a bot. The pre_llm_call ranking sees only the request; the need for a
@@ -513,11 +486,6 @@ def _with_context(text: str, history: Any) -> str:
 
 # -- research: look facts up, do not recall them ----------------------------------------------
 
-_REQUESTS: Dict[tuple, str] = {}   # (session, turn) -> the user's message, for the answer check
-_RESEARCHED: Dict[str, List[str]] = {}   # session -> latest questions answered with a lookup
-RESEARCHED_PER_SESSION = 3
-
-
 def _role() -> str:
     home = switches.home()
     if home.parent.name == "profiles" and home.name == bots.bot_for("research"):
@@ -528,10 +496,6 @@ def _role() -> str:
 def _evaluate_research(text: str, mode: str, session_id: str, turn_id: str) -> Optional[str]:
     if mode == "off":
         return None
-    with _LOCK:
-        _REQUESTS[(session_id, turn_id)] = text
-        while len(_REQUESTS) > 256:
-            _REQUESTS.pop(next(iter(_REQUESTS)))
     allowed, why = limits.admit(shadow=(mode == "shadow"))
     if not allowed:
         audit.write("research-skip", {"why": why, "s": session_id, "t": turn_id})
@@ -562,46 +526,6 @@ def _remind(session: str) -> bool:
         while len(_REMINDED) > 256:
             _REMINDED.pop(next(iter(_REMINDED)))
         return True
-
-
-def transform_llm_output(response_text: str = "", session_id: str = "", turn_id: str = "", **_: Any
-                         ) -> Optional[str]:
-    """Flag a final answer that states specific facts when nothing was looked up in the turn, unless
-    those facts belong to a question the conversation already looked up."""
-    mode = _mode("research")
-    if mode == "off" or not isinstance(response_text, str) or len(response_text.strip()) < 40:
-        return None
-    with _LOCK:
-        request = _REQUESTS.pop((session_id, turn_id), "")
-    if _looked_up(session_id, turn_id):
-        audit.write("research", {"ev": "answer", "sourced": True, "s": session_id, "t": turn_id})
-        return None
-    allowed, why = limits.admit(shadow=(mode == "shadow"))
-    if not allowed:
-        audit.write("research-skip", {"why": why, "s": session_id, "t": turn_id})
-        return None
-
-    with _LOCK:
-        earlier = list(_RESEARCHED.get(session_id, ()))
-
-    def work() -> bool:
-        p, cost = research.states_facts(request, response_text, timeout=RESEARCH_WAIT_SECONDS)
-        limits.charge(cost)
-        if p is None:
-            return False
-        event = {"ev": "answer", "sourced": False, "p": round(p, 3), "s": session_id, "t": turn_id}
-        if p >= research.ANSWER_CUT and earlier:
-            q, cost = research.covered_earlier(earlier, response_text, timeout=RESEARCH_WAIT_SECONDS)
-            limits.charge(cost)
-            if q is not None:
-                event["earlier"] = round(q, 3)
-                if q >= research.EARLIER_CUT:
-                    event["sourced"] = "earlier"
-        audit.write("research", event)
-        return event["sourced"] is False and p >= research.ANSWER_CUT
-
-    flag = _run(work, mode, 2 * RESEARCH_WAIT_SECONDS + 0.5)
-    return response_text + research.FLAG if flag else None
 
 
 # Hermes and agent-mesh deliver their notices as user messages; nobody asked anything.
@@ -735,7 +659,6 @@ def register(ctx: Any) -> None:
     ctx.register_hook("pre_tool_call", pre_tool_call)
     ctx.register_hook("post_tool_call", post_tool_call)
     ctx.register_hook("subagent_start", subagent_start)
-    ctx.register_hook("transform_llm_output", transform_llm_output)
     ctx.register_hook("transform_tool_result", transform_tool_result)
     if hasattr(ctx, "register_command"):
         ctx.register_command("aegis-status", cmd_status, description="Show Aegis switches and brakes status.")
