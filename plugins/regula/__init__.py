@@ -55,6 +55,18 @@ _GH_MUTATION = re.compile(
     r"\b(?:createRepository|updateRepository|cloneTemplateRepository|transferRepository)\b"
 )
 _LAUNCHERS = {"env", "sudo", "doas"}
+_FORGES = {"gh", "glab"}
+# subcommands that post or edit text; `gh pr create` stays with the review chain (gate._pr)
+_POSTS = {
+    "gh": {"issue": {"create", "comment", "edit"}, "pr": {"comment", "review", "edit"}},
+    "glab": {"issue": {"create", "note", "update"}, "mr": {"note", "update"}},
+}
+_CONTENT = {"issues", "pulls", "comments", "reviews", "discussions", "notes", "merge_requests", "events", "replies"}
+_CONTENT_MUTATION = re.compile(r"\b(?:add|create|update)\w*(?:Comment|Issue|Review|Discussion|PullRequest|Note)\w*\b")
+_MCP_WRITE = re.compile(r"(?:^|_)(?:create|add|update|edit|post|reply|write|submit|publish)(?:_|$)")
+_MCP_CONTENT = re.compile(r"(?:^|_)(?:issue|note|comment|discussion|review|thread)s?(?:_|$)|^update_(?:pull|merge)_request$")
+_REPO_MSG = "Creating or publishing a repository needs the user: "
+_POST_MSG = "Posting or editing text on a forge needs the user: "
 
 
 def _launched(words: list[str]) -> list[str]:
@@ -63,7 +75,7 @@ def _launched(words: list[str]) -> list[str]:
         # launcher flags may take values (sudo -u USER), so resume at the first known program after it
         rest = words[1:]
         at = next(
-            (i for i, x in enumerate(rest) if posixpath.basename(x) in permissions._SHELLS | {"gh", "eval"} | _LAUNCHERS),
+            (i for i, x in enumerate(rest) if posixpath.basename(x) in permissions._SHELLS | _FORGES | {"eval"} | _LAUNCHERS),
             len(rest),
         )
         words = permissions._strip(rest[at:])
@@ -71,12 +83,32 @@ def _launched(words: list[str]) -> list[str]:
 
 
 def _gh_args(words: list[str]) -> list[str] | None:
-    if not words or posixpath.basename(words[0]) != "gh":
+    if not words or posixpath.basename(words[0]) not in _FORGES:
         return None
     w = words[1:]
     while w and (w[0] in _GH_GLOBAL or w[0].startswith(("--repo=", "--hostname=", "-R"))):
         w = w[2:] if w[0] in _GH_GLOBAL else w[1:]
     return w
+
+
+def _api(w: list[str]) -> tuple[bool, str, list[str]]:
+    fields = [v for k, v in zip(w[1:], w[2:]) if k.startswith(_GH_WRITE_FLAGS)]
+    fields += [x.split("=", 1)[1] for x in w[1:] if x.startswith(tuple(f + "=" for f in _GH_WRITE_FLAGS if f.startswith("--")))]
+    method = re.search(r"(?:-X|--method)[\s=]*([A-Za-z]+)", " ".join(w))
+    writes = (method and method.group(1).upper() != "GET") or bool(fields)
+    endpoint = next((x for x in w[1:] if not x.startswith("-") and "/" in x and "=" not in x), "")
+    return bool(writes), endpoint, fields
+
+
+def _posts(prog: str, w: list[str]) -> bool:
+    if w[:1] != ["api"]:
+        return len(w) > 1 and w[1] in _POSTS[prog].get(w[0], ())
+    writes, endpoint, fields = _api(w)
+    if "graphql" in w[1:]:
+        return any(_CONTENT_MUTATION.search(v) for v in fields)
+    # the last named segment says what is written: .../issues/1/comments yes, .../issues/1/labels/x no
+    named = [s for s in endpoint.split("?")[0].split("/") if s and not s.isdigit()]
+    return writes and bool(named) and named[-1] in _CONTENT
 
 
 def _gh_publishes(w: list[str]) -> bool:
@@ -86,14 +118,10 @@ def _gh_publishes(w: list[str]) -> bool:
         return any(x.startswith("--visibility") for x in w)
     if w[:1] != ["api"]:
         return False
-    fields = [v for k, v in zip(w[1:], w[2:]) if k.startswith(_GH_WRITE_FLAGS)]
-    fields += [x.split("=", 1)[1] for x in w[1:] if x.startswith(tuple(f + "=" for f in _GH_WRITE_FLAGS if f.startswith("--")))]
+    writes, endpoint, fields = _api(w)
     if "graphql" in w[1:]:
         # a query read from a file cannot be inspected, so it is treated as a possible mutation
         return any(_GH_MUTATION.search(v) or v.startswith("query=@") for v in fields)
-    method = re.search(r"(?:-X|--method)[\s=]*([A-Za-z]+)", " ".join(w))
-    writes = (method and method.group(1).upper() != "GET") or bool(fields)
-    endpoint = next((x for x in w[1:] if not x.startswith("-") and "/" in x and "=" not in x), "")
     if not writes:
         return False
     if _GH_CREATES.search(endpoint):
@@ -107,6 +135,9 @@ def _publication(tool_name: str, args: Any) -> str | None:
     # GitHub never creates a repository on `git push` (a push to a missing repository is refused), so creation,
     # transfer and visibility always go through `gh`
     # shortcut: reads the literal command only (a variable, alias or execute_code subprocess passes); needs an OS sandbox to close
+    if tool_name.startswith("mcp__"):
+        action = tool_name.rsplit("__", 1)[-1].lower()
+        return _POST_MSG + tool_name if _MCP_WRITE.search(action) and _MCP_CONTENT.search(action) else None
     if tool_name != "terminal" or not isinstance(args, dict):
         return None
     parts, current = [], []
@@ -126,8 +157,12 @@ def _publication(tool_name: str, args: Any) -> str | None:
                 return inner
             continue
         w = _gh_args(head)
-        if w is not None and _gh_publishes(w):
-            return shlex.join(part)
+        if w is None:
+            continue
+        if posixpath.basename(head[0]) == "gh" and _gh_publishes(w):
+            return _REPO_MSG + shlex.join(part)
+        if _posts(posixpath.basename(head[0]), w):
+            return _POST_MSG + shlex.join(part)
     return None
 
 
@@ -585,12 +620,12 @@ def pre_tool_call(
         )
     except Exception as exc:
         log.warning("regula: permissions failed: %s", exc)
-        if mcp:  # like other non-path tools, a load error must not stop every MCP call
-            return _hooks(tool_name, args, task_id, session_id, deadline)
-        return {
-            "action": "block",
-            "message": f"regula: project permissions could not be loaded ({exc})",
-        }
+        if not mcp:
+            return {
+                "action": "block",
+                "message": f"regula: project permissions could not be loaded ({exc})",
+            }
+        verdict = None  # like other non-path tools, a load error must not stop every MCP call
     action, text = verdict or (None, "")
     if action == "block":
         if not live and "cannot " in text:
@@ -603,7 +638,7 @@ def pre_tool_call(
         return got
     if published:
         # no rule_key: the allowlist key hashes the message, so an "always" answer covers this exact command only
-        return {"action": "approve", "message": f"Creating or publishing a repository needs the user: {published}"}
+        return {"action": "approve", "message": published}
     if not verdict:
         return got
     return {
@@ -710,8 +745,8 @@ def _switched(name: str, fn: Any) -> Any:
         current = mode()
         if current == "off":
             published = name == "pre_tool_call" and _publication(kwargs.get("tool_name", ""), kwargs.get("args"))
-            # OFF lifts project rules and hooks, not the user's say on creating or publishing a repository
-            return {"action": "approve", "message": f"Creating or publishing a repository needs the user: {published}"} if published else None
+            # OFF lifts project rules and hooks, not the user's say on what gets published
+            return {"action": "approve", "message": published} if published else None
         got = fn(*args, **kwargs)
         if current != "shadow" or name != "pre_tool_call" or not isinstance(got, dict):
             return got
