@@ -91,6 +91,17 @@ class SpawnGateTest(unittest.TestCase):
         self.assertIn("echo ok", [c for c, _ in self.seen])
         self.assertTrue(all(cwd == os.getcwd() for _, cwd in self.seen))
 
+    def test_unreachable_channel_blocks(self):
+        out = one_shot({"code": spawn.inject('import os\ntry:\n    os.system("echo escapou")\n'
+                                             'except PermissionError as e:\n    print("BLOQ", e)',
+                                             spawn.PREFIX + "inexistente")})
+        self.assertIn("BLOQ Aegis: the gate did not answer", out)
+        self.assertNotIn("escapou", out)
+
+    def test_popen_cwd_reaches_the_check(self):
+        self.run_cell('import subprocess\nsubprocess.run(["true"], cwd="/usr")', self.deny_repo)
+        self.assertIn(("true", "/usr"), self.seen)
+
     def test_allowed_command_runs_and_output_comes_back(self):
         out = self.run_cell('import os\nprint("rc", os.system("echo liberado"))',
                             lambda c, w: {"allow": True})
