@@ -1238,3 +1238,95 @@ class SearchLoopBreaker(Env):
             self.assertIsNone(plugin.pre_tool_call("search_files", {"pattern": "p"}, session_id="s1", turn_id="t1"))
         # Novo turno: contador independente
         self.assertIsNone(plugin.pre_tool_call("search_files", {"pattern": "p"}, session_id="s1", turn_id="t2"))
+
+
+class StaleTestClaim(Env):
+    ANSWER = "Rodei os testes e todos passam agora, tudo verde."
+
+    def setUp(self):
+        super().setUp()
+        plugin._CHECKS.clear()
+        self.addCleanup(plugin._CHECKS.clear)
+        self.other = self.dir / "other"
+        self.other.mkdir()
+        (self.other / "m.py").write_text("x = 1\n")
+        git_baseline(self.repo)
+        git_baseline(self.other)
+        self.mode(verify="on")
+        self.asked = mock.Mock(return_value=(0.95, 0.0))
+        for target, new in ((plugin.limits, "admit"), (plugin.verify, "claims_checks_pass")):
+            p = mock.patch.object(target, new, (lambda shadow=False: (True, "ok")) if new == "admit" else self.asked)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def term(self, command, repo=None):
+        args = {"command": command, "workdir": str(repo or self.repo)}
+        plugin.pre_tool_call("terminal", args, "s", "t")
+        plugin.post_tool_call("terminal", args, "s", "t", "ok")
+
+    def write(self, name, repo=None):
+        plugin.post_tool_call("write_file", {"path": str((repo or self.repo) / name), "content": "y"}, "s", "t", "ok")
+
+    def answer(self):
+        return plugin.transform_llm_output(response_text=self.ANSWER, session_id="s", turn_id="t9")
+
+    def test_source_edit_after_a_test_flags_a_passing_claim(self):
+        for runner in ("pytest -q", "go test ./...", "cargo test", "npm test", "make test"):
+            with self.subTest(runner=runner):
+                plugin._CHECKS.clear()
+                self.term(runner)
+                self.write("m.py")
+                self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_doc_edit_after_a_test_is_not_stale(self):
+        self.term("pytest")
+        self.write("README.md")
+        self.assertIsNone(self.answer())
+        self.asked.assert_not_called()
+
+    def test_edit_in_another_repo_is_not_stale(self):
+        self.term("pytest")
+        self.write("m.py", self.other)
+        self.assertIsNone(self.answer())
+
+    def test_running_the_test_again_after_the_edit_clears_it(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.term("pytest")
+        self.assertIsNone(self.answer())
+
+    def test_edit_before_the_test_is_not_stale(self):
+        self.write("m.py")
+        self.term("pytest")
+        self.assertIsNone(self.answer())
+
+    def test_edit_with_no_test_run_is_not_stale(self):
+        self.term("ls")
+        self.write("m.py")
+        self.assertIsNone(self.answer())
+
+    def test_a_shell_write_after_the_test_is_stale(self):
+        self.term("pytest")
+        self.term("sed -i s/1/2/ m.py")
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_a_claim_below_the_cut_is_not_flagged(self):
+        self.asked.return_value = (verify.CLAIM_CUT - 0.01, 0.0)
+        self.term("pytest")
+        self.write("m.py")
+        self.assertIsNone(self.answer())
+        self.asked.assert_called_once()
+
+    def test_verify_off_asks_nothing(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.mode(verify="off")     # state is stale; only the switch keeps the answer clean
+        self.assertIsNone(self.answer())
+        self.asked.assert_not_called()
+
+    def test_is_check_takes_runners_of_several_languages_and_refuses_a_grep(self):
+        for yes in ("pytest -q", "python -m pytest", "go test ./...", "cargo test", "cargo clippy",
+                    "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check ."):
+            self.assertTrue(verify.is_check(yes), yes)
+        for no in ("grep pytest README", "echo pytest", "git commit -m test", "ls", "cat go.mod"):
+            self.assertFalse(verify.is_check(no), no)
