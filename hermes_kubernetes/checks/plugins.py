@@ -117,6 +117,15 @@ assert report.ok, f"{plugin}: " + "; ".join(report.failures)
 """
 
 
+# fundamentum.terminal reaches the terminal through Hermes privates; a bump that renames them must fail here.
+TERMINAL_PROBE = """
+from fundamentum.terminal import Workspace, for_task
+from tools.file_tools import _get_file_ops
+assert isinstance(for_task("fundamentum-contract"), Workspace)
+assert callable(_get_file_ops("fundamentum-contract")._exec), "file ops lost _exec"
+"""
+
+
 def against_source(root, source):
     """Admission checks and each plugin's own tests against the pinned, patched Hermes."""
     source = Path(source).absolute()
@@ -127,6 +136,7 @@ def against_source(root, source):
     env = {**os.environ, "PYTHONPATH": path}
     # The checkout's own dependency environment, as its test runner uses.
     python = ["bash", str(source / "scripts/run-in-hermes-env"), "python3"]
+    subprocess.run([*python, "-c", TERMINAL_PROBE], cwd=root, env=env, check=True)
     for plugin in plugins(root):
         if plugin.name in bundled:
             raise SystemExit(f"plugins/{plugin.name} collides with a bundled Hermes plugin")
