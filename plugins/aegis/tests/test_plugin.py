@@ -45,8 +45,6 @@ class Env(unittest.TestCase):
         plugin._PENDING.clear()
         plugin._GATE_WORKERS.clear()
         plugin._SEARCH_COUNTS.clear()
-        plugin._REQUESTS.clear()
-        plugin._RESEARCHED.clear()
         plugin._REMINDED.clear()
         plugin._LAST.clear()
         plugin._SPAWNED.clear()
@@ -82,16 +80,16 @@ class Registration(unittest.TestCase):
         plugin._MIDDLEWARE.clear()
         self.addCleanup(plugin._MIDDLEWARE.clear)
 
-    def test_the_six_hooks_are_registered_and_nothing_else(self):
+    def test_the_five_hooks_are_registered_and_nothing_else(self):
         seen = {}
         ctx = mock.Mock(register_hook=lambda name, fn: seen.__setitem__(name, fn))
         plugin.register(ctx)
         self.assertEqual(sorted(seen), ["post_tool_call", "pre_llm_call", "pre_tool_call", "subagent_start",
-                                        "transform_llm_output", "transform_tool_result"])
+                                        "transform_tool_result"])
 
     def test_the_manifest_lists_the_same_hooks_and_a_real_entry_point(self):
         text = (ROOT / "plugin.yaml").read_text()
-        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start", "transform_llm_output",
+        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start",
                      "transform_tool_result"):
             self.assertIn(f"- {hook}", text)
 
@@ -117,7 +115,7 @@ class Registration(unittest.TestCase):
         if not source.exists():
             self.skipTest("hermes source not on this machine")
         text = source.read_text()
-        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start", "transform_llm_output"):
+        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start"):
             self.assertIn(f'"{hook}"', text)
 
 
@@ -1059,18 +1057,13 @@ ANSWER = "No Python 3.11, asyncio.TaskGroup cancela as outras tarefas quando uma
 class Research(Env):
     """Facts are looked up, not recalled: remind before, flag an unsourced answer after."""
 
-    def answers(self, need=None, facts=None, earlier=None):
-        return mock.patch.multiple(plugin.research, needs_source=lambda text, **k: (need, 0.0),
-                                   states_facts=lambda request, answer, **k: (facts, 0.0),
-                                   covered_earlier=lambda questions, answer, **k: (earlier, 0.0))
+    def answers(self, need=None):
+        return mock.patch.object(plugin.research, "needs_source", lambda text, **k: (need, 0.0))
 
     def test_off_by_default_asks_nothing_and_changes_nothing(self):
-        with mock.patch.object(plugin.research, "needs_source") as needs, \
-                mock.patch.object(plugin.research, "states_facts") as states:
+        with mock.patch.object(plugin.research, "needs_source") as needs:
             self.assertIsNone(plugin.pre_llm_call(user_message="como uso o TaskGroup?", session_id="s", turn_id="t"))
-            self.assertIsNone(plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t"))
         needs.assert_not_called()
-        states.assert_not_called()
 
     def test_on_reminds_when_the_request_depends_on_facts(self):
         self.mode(research="on")
@@ -1117,97 +1110,6 @@ class Research(Env):
         with self.answers(need=0.97):
             again = plugin.pre_llm_call(user_message="e o cancelamento?", session_id="s", turn_id="t9")
         self.assertIn("Do not answer from memory", again["context"])
-
-    def test_an_unsourced_answer_with_facts_is_flagged(self):
-        self.mode(research="on")
-        with self.answers(need=0.97, facts=0.95):
-            plugin.pre_llm_call(user_message="como uso o TaskGroup?", session_id="s", turn_id="t")
-            out = plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t")
-        self.assertTrue(out.startswith(ANSWER))
-        self.assertIn("with no source consulted", out)
-        self.assertEqual([e["ev"] for e in self.events("research")], ["request", "answer"])
-
-    def test_a_looked_up_answer_and_a_factless_one_pass_untouched(self):
-        self.mode(research="on")
-        plugin.post_tool_call("mcp__context7__query-docs", {"libraryId": "/python/cpython"}, "s", "t", "ok")
-        with self.answers(facts=0.95):
-            self.assertIsNone(plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t"))
-        with self.answers(facts=0.03):
-            self.assertIsNone(plugin.transform_llm_output(response_text="Enviei o email avisando do atraso ao "
-                                                                        "cliente, como combinado.",
-                                                          session_id="s", turn_id="t2"))
-
-    def test_the_flag_needs_p_above_answer_cut(self):
-        # Cobre: ANSWER_CUT=0.7. Derruba: voltar a 0.5 (0.65 passaria a ser sinalizado).
-        self.mode(research="on")
-        with self.answers(facts=0.65):
-            self.assertIsNone(plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t"))
-        with self.answers(facts=0.75):
-            out = plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t2")
-        self.assertTrue(out.endswith(research.FLAG))
-
-    def test_a_subagent_lookup_sources_the_parent_turn(self):
-        self.mode(research="on")
-        plugin.subagent_start(parent_session_id="parent", child_session_id="child", parent_turn_id="t1")
-        plugin.post_tool_call("web_search", {"query": "asyncio TaskGroup"}, "child", "c1", "ok")
-        with self.answers(facts=0.95):
-            self.assertIsNone(plugin.transform_llm_output(response_text=ANSWER, session_id="parent", turn_id="t1"))
-
-    def test_reading_skills_or_files_sources_the_answer(self):
-        self.mode(research="on")
-        for turn, tool, args in (("t1", "skill_view", {"name": "delegate-bot"}),
-                                 ("t2", "read_file", {"path": "/srv/u/notes.md"}),
-                                 ("t3", "session_search", {"query": "release notes"})):
-            plugin.post_tool_call(tool, args, "s", turn, "ok")
-            with self.answers(facts=0.95):
-                self.assertIsNone(plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id=turn))
-
-    def test_an_answer_reusing_an_earlier_lookup_is_not_flagged(self):
-        self.mode(research="on")
-        with self.answers(need=0.99, facts=0.95, earlier=0.9):
-            plugin.pre_llm_call(user_message="o que há de novo no hermes 0.22.1?", session_id="s", turn_id="t1")
-            plugin.post_tool_call("web_search", {"query": "hermes 0.22.1"}, "s", "t1", "ok")
-            plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t1")
-            plugin.pre_llm_call(user_message="quais itens são mais úteis pra mim?", session_id="s", turn_id="t2")
-            self.assertIsNone(plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t2"))
-        self.assertEqual(plugin._RESEARCHED["s"], ["o que há de novo no hermes 0.22.1?"])
-        last = self.events("research")[-1]
-        self.assertEqual((last["sourced"], last["earlier"]), ("earlier", 0.9))
-
-    def test_an_unrelated_answer_after_a_lookup_is_still_flagged(self):
-        self.mode(research="on")
-        with self.answers(need=0.99, facts=0.95, earlier=0.1):
-            plugin.pre_llm_call(user_message="o que há de novo no hermes 0.22.1?", session_id="s", turn_id="t1")
-            plugin.post_tool_call("web_search", {"query": "hermes 0.22.1"}, "s", "t1", "ok")
-            plugin.pre_llm_call(user_message="e o TaskGroup do python?", session_id="s", turn_id="t2")
-            out = plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t2")
-        self.assertIn("with no source consulted", out)
-
-    def test_the_earlier_check_runs_only_when_a_flag_would_fire(self):
-        self.mode(research="on")
-        plugin._RESEARCHED["s"] = ["o que há de novo no hermes 0.22.1?"]
-        with self.answers(facts=0.05), mock.patch.object(plugin.research, "covered_earlier") as covered:
-            self.assertIsNone(plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t"))
-        covered.assert_not_called()
-
-    def test_a_failed_lookup_does_not_count(self):
-        self.mode(research="on")
-        plugin.post_tool_call("web_search", {"query": "x"}, "s", "t", "error")
-        with self.answers(facts=0.95):
-            self.assertIsNotNone(plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t"))
-
-    def test_shadow_records_without_changing_the_answer(self):
-        self.mode(research="shadow")
-        with self.answers(facts=0.95):
-            self.assertIsNone(plugin.transform_llm_output(response_text=ANSWER, session_id="s", turn_id="t"))
-            plugin._drain_shadow()
-        self.assertEqual(self.events("research")[0]["p"], 0.95)
-
-    def test_short_replies_are_not_checked(self):
-        self.mode(research="on")
-        with mock.patch.object(plugin.research, "states_facts") as states:
-            self.assertIsNone(plugin.transform_llm_output(response_text="Feito.", session_id="s", turn_id="t"))
-        states.assert_not_called()
 
     def test_the_reminder_speaks_to_who_is_asking(self):
         self.assertEqual(plugin._role(), "main")

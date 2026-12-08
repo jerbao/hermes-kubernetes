@@ -969,42 +969,6 @@ class RemoteTerminal(Tmp):
 
 
 class LookupCalls(unittest.TestCase):
-    def test_what_counts_as_consulting_a_source(self):
-        yes = [("web_search", {"query": "x"}), ("web_extract", {"urls": ["u"]}), ("browser_navigate", {"url": "u"}),
-               ("mcp__context7__query-docs", {}), ("mcp_context7_resolve-library-id", {}),
-               ("agent_request", {"bot": "research-bot", "question": "q"}), ("agent_spawn", {"bot": "research-bot"}),
-               ("terminal", {"command": "curl -s https://docs.python.org/3.11/library/asyncio.html"}),
-               ("terminal", {"command": "pip show requests"}), ("terminal", {"command": "python3 -m pydoc asyncio"}),
-               ("terminal", {"command": "kubectl logs --help"}), ("terminal", {"command": "npm view react version"}),
-               ("skill_view", {"name": "delegate-bot"}), ("read_file", {"path": "a.py"}),
-               ("search_files", {"pattern": "x"}), ("session_search", {"query": "x"})]
-        no = [("agent_spawn", {"bot": "helper-bot"}), ("terminal", {"command": "pytest -q"}), ("terminal", {"command": "ls"}),
-              ("write_file", {"path": "a"}),
-              ("terminal", {"command": "echo curly"})]
-        for name, args in yes:
-            with self.subTest(name=name, args=args):
-                self.assertTrue(research.is_lookup(name, args))
-        for name, args in no:
-            with self.subTest(name=name, args=args):
-                self.assertFalse(research.is_lookup(name, args))
-
-    def test_terminal_reads_of_the_users_systems_count_and_writes_do_not(self):
-        # Cobre: _READ_COMMANDS, o lookahead de `>` e _REMOTE. Derruba: tirar qualquer um dos três.
-        yes = ["kubectl -n x get pods", "cd x && git log -3", "sudo -u postgres psql -d db -Atc 'select 1'",
-               "python3 hermes.py runtime exec -- sh -c 'cat /opt/data/x'", "tail -f app.log",
-               "git -C repo diff --stat", "docker logs api", "gh pr checks 8", "echo ok\ncat /etc/os-release",
-               "ssh root@10.80.0.2 \"sudo -u postgres psql -d db -Atc 'select 1'\"",
-               "ssh -J j@1.2.3.4 root@h 'df -h /x'"]
-        no = ["pytest -q", "ls", "echo curly", "cat > notes.txt <<EOF\nx\nEOF", "kubectl apply -f a.yml", "git push",
-              "grep foo a.py > out.txt", "kubectl -n x delete pod y", "rm -rf build", "sudo -u x rm -rf /tmp/a",
-              "ssh root@h 'systemctl restart nginx'", "ssh root@h 'mkdir -p /x'"]
-        for command in yes:
-            with self.subTest(yes=command):
-                self.assertTrue(research.is_lookup("terminal", {"command": command}))
-        for command in no:
-            with self.subTest(no=command):
-                self.assertFalse(research.is_lookup("terminal", {"command": command}))
-
     def test_questions_use_the_research_model_and_the_caller_can_override(self):
         # Cobre: setdefault de model/backup_model em _ask. Derruba: removê-lo, ou sobrescrever o do chamador.
         seen = []
@@ -1014,22 +978,18 @@ class LookupCalls(unittest.TestCase):
             return {"answers": {"q": {"type": "noul", "noul": 0.5}}}
 
         research.needs_source("docs do python", ask=ask)
-        research.states_facts("pedido", "resposta", ask=ask)
-        research.covered_earlier(["q"], "resposta", ask=ask)
         for kw in seen:
             self.assertEqual((kw["model"], kw["backup_model"]), (research.MODEL, client.BACKUP_MODEL))
         self.assertEqual(research.MODEL, "microsoft/microsoft-decision-1.1")
         seen.clear()
         research.needs_source("docs do python", ask=ask, model="x/y")
-        research.states_facts("pedido", "resposta", ask=ask, model="x/y", backup_model=None)
         self.assertEqual([(kw["model"], kw["backup_model"]) for kw in seen],
-                         [("x/y", client.BACKUP_MODEL), ("x/y", None)])
+                         [("x/y", client.BACKUP_MODEL)])
 
     def test_models_cuts_and_the_new_question_text_are_accepted(self):
         self.assertEqual(client.PRIMARY_MODEL, "microsoft/microsoft-decision-1")
         self.assertEqual(client.BACKUP_MODEL, "typesafe/jev-1.14")
-        self.assertEqual(research.ANSWER_CUT, 0.7)
-        for q in (research.NEEDS_SOURCE, research.STATES_FACTS, research.COVERED_EARLIER):
+        for q in (research.NEEDS_SOURCE,):
             self.assertIn("q", client.check_questions({"q": q}))
 
     def test_the_questions_send_the_request_and_answer_and_fail_open(self):
@@ -1040,12 +1000,7 @@ class LookupCalls(unittest.TestCase):
             return {"answers": {"q": {"type": "noul", "noul": 0.9}}, "usage": {"cost": 0.00002}}
 
         self.assertEqual(research.needs_source("docs do python 3.11", ask=ask), (0.9, 0.00002))
-        self.assertEqual(research.states_facts("pedido", "resposta com fatos", ask=ask), (0.9, 0.00002))
         self.assertEqual(calls[0][0], {"user_request": "docs do python 3.11"})
-        self.assertEqual(calls[1][0], {"user_request": "pedido", "assistant_answer": "resposta com fatos"})
-        # covered_earlier: lista de perguntas + resposta
-        self.assertEqual(research.covered_earlier(["q1", "q2"], "resp", ask=ask), (0.9, 0.00002))
-        self.assertEqual(calls[2][0], {"earlier_questions": ["q1", "q2"], "assistant_answer": "resp"})
         boom = mock.Mock(side_effect=client.DecisionError("timeout"))
         self.assertEqual(research.needs_source("x", ask=boom), (None, 0.0))
         self.assertEqual(research.needs_source("my password is hunter2", ask=ask), (None, 0.0))
