@@ -47,10 +47,16 @@ class CodeToolsGateTest(unittest.TestCase):
         self.blocked("execute_code", code=f"open({self.m!r}, 'w').write('1')")
 
     def test_execute_code_subprocess_sed_in_repo(self):
-        self.blocked("execute_code", code=f"import subprocess\nsubprocess.run(['sed', '-i', 's/a/b/', {self.m!r}])")
+        self.blocked(
+            "execute_code",
+            code=f"import subprocess\nsubprocess.run(['sed', '-i', 's/a/b/', {self.m!r}])",
+        )
 
     def test_execute_code_subprocess_shell_redirect_in_repo(self):
-        self.blocked("execute_code", code=f"import subprocess\nsubprocess.run('echo 1 > {self.m}', shell=True)")
+        self.blocked(
+            "execute_code",
+            code=f"import subprocess\nsubprocess.run('echo 1 > {self.m}', shell=True)",
+        )
 
     def test_execute_code_dynamic_destination_unresolved(self):
         self.blocked("execute_code", "unresolved", code="p = 'm.py'\nopen(p, 'w').write('1')")
@@ -59,7 +65,9 @@ class CodeToolsGateTest(unittest.TestCase):
         self.blocked("process_manage", action="submit", session_id="s", data=f"echo 1 > {self.m}")
 
     def test_process_manage_write_sed_in_repo(self):
-        self.blocked("process_manage", action="write", session_id="s", data=f"sed -i s/a/b/ {self.m}\n")
+        self.blocked(
+            "process_manage", action="write", session_id="s", data=f"sed -i s/a/b/ {self.m}\n"
+        )
 
     def test_execute_code_print_allowed(self):
         self.allowed("execute_code", code="print(1)")
@@ -71,7 +79,9 @@ class CodeToolsGateTest(unittest.TestCase):
         self.allowed("process_manage", action="poll", session_id="s", data=f"echo 1 > {self.m}")
 
     def test_process_manage_submit_scratch_allowed(self):
-        self.allowed("process_manage", action="submit", session_id="s", data=f"echo 1 > {self.scratch}/m.py")
+        self.allowed(
+            "process_manage", action="submit", session_id="s", data=f"echo 1 > {self.scratch}/m.py"
+        )
 
     def test_terminal_still_blocked(self):
         self.blocked("terminal", command=f"echo 1 > {self.m}")

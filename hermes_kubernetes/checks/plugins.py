@@ -162,8 +162,18 @@ def against_source(root, source):
         if (plugin / "tests").is_dir():
             # pytest also collects unittest cases, and a plugin's conftest needs it.
             subprocess.run(
-                [*python[:-1], "bash", "-c", 'exec "$__HERMES_TEST_PYTHON" "$@"', "pytest",
-                 "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                [
+                    *python[:-1],
+                    "bash",
+                    "-c",
+                    'exec "$__HERMES_TEST_PYTHON" "$@"',
+                    "pytest",
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
+                ],
                 cwd=plugin / "tests",
                 env=env,
                 check=True,

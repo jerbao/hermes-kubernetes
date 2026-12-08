@@ -30,7 +30,10 @@ class ParseVarsTest(unittest.TestCase):
         self.unresolved("A=$NOPE; echo > $A/f")
 
     def test_inline_python_path(self):
-        self.ok(f"B={D}; python3 -c \"from pathlib import Path; Path('$B/f').write_text('1')\"", f"{D}/f")
+        self.ok(
+            f"B={D}; python3 -c \"from pathlib import Path; Path('$B/f').write_text('1')\"",
+            f"{D}/f",
+        )
 
     def test_quoted_value_braced_use(self):
         self.ok(f"B='{D}' && echo > \"${{B}}/f\"", f"{D}/f")
@@ -70,9 +73,11 @@ class GateVarsTest(unittest.TestCase):
             subprocess.run(["git", "init", "-q", repo], check=True)
             open(os.path.join(repo, "m.py"), "w").close()
             with patch.object(gate, "SCRATCH_DIRS", (scratch,)):
+
                 def run(base, name):
                     cmd = f"B={base}; echo x > $B/{name}"
                     return gate._check_shell({"command": cmd, "workdir": tmp}, set())
+
                 self.assertTrue(run(scratch, "m.py").allow)
                 verdict = run(repo, "m.py")
                 self.assertFalse(verdict.allow)

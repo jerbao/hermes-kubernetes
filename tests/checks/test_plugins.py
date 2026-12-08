@@ -68,7 +68,9 @@ class ManifestTests(Base):
         self.assertEqual(self.manifest(GOOD), [])
 
     def test_name_must_match_directory(self):
-        self.assertIn("name must match", self.manifest(GOOD.replace("name: demo-x", "name: other"))[0])
+        self.assertIn(
+            "name must match", self.manifest(GOOD.replace("name: demo-x", "name: other"))[0]
+        )
 
     def test_requires_hermes_missing(self):
         text = GOOD.replace('requires_hermes: ">=1.0"\n', "")
@@ -87,7 +89,9 @@ class ManifestTests(Base):
         problems = self.manifest(GOOD.replace("DEMO_X_LEVEL", "LEVEL"))
         self.assertEqual(len(problems), 1)
         self.assertIn("must start with DEMO_X_", problems[0])
-        self.assertEqual(self.manifest(GOOD.replace("DEMO_X_LEVEL", "DEMO-X_LEVEL"))[0][-7:], "DEMO_X_")
+        self.assertEqual(
+            self.manifest(GOOD.replace("DEMO_X_LEVEL", "DEMO-X_LEVEL"))[0][-7:], "DEMO_X_"
+        )
 
     def test_os_environ_and_getenv_in_plugin_code(self):
         write(self.plugin / "a.py", "import os\nx = os.environ['A']\ny = os.getenv('B')\n")
@@ -121,7 +125,9 @@ class ProjectFilesTests(unittest.TestCase):
         )
 
     def test_ignore_text_unignores_distribution_directories(self):
-        lines = ignore_text({"code_directories": ["fundamentum", "plugins"], "skills": []}).splitlines()
+        lines = ignore_text(
+            {"code_directories": ["fundamentum", "plugins"], "skills": []}
+        ).splitlines()
         self.assertIn("!/plugins/", lines)
         self.assertIn("!/fundamentum/", lines)
 
