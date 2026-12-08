@@ -379,3 +379,27 @@ def test_kinds_acha_o_comando_atras_de_wrappers():
     for cmd in ("sudo -u x bash -c \"git push\"", "timeout 60 git push", "timeout -s KILL 5 git push",
                 "nice git push", "nice -n 5 git push", "xargs -n1 git push", "env -i A=1 git push"):
         assert "push" in gate.kinds(cmd), cmd
+
+
+def _api_endpoints(tmp_path):
+    calls = [json.loads(l) for l in (tmp_path / "gh.log").read_text().splitlines()]
+    return [t for c in calls if c[0] == "api" for t in c if t.startswith("repos/")]
+
+
+def test_pr_create_com_head_de_fork_consulta_status_no_repo_do_fork(tmp_path):
+    for i, head in enumerate(("--head jerbao:x", "--head=jerbao:x")):
+        d = tmp_path / str(i)
+        d.mkdir()
+        root, sha = feature(d, CODE)
+        cmd = f"gh pr create -R Up/repo {head} --fill"
+        assert "missing" in pr(root, cmd)
+        statuses(root, sha, revisor="success", homologador="success")
+        assert pr(root, cmd) is None
+        assert set(_api_endpoints(d)) == {f"repos/jerbao/repo/commits/{sha}/status"}
+
+
+def test_pr_create_com_head_sem_dono_continua_em_repos_do_upstream(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, revisor="success", homologador="success")
+    assert pr(root, "gh pr create -R Up/repo --head x --fill") is None
+    assert set(_api_endpoints(tmp_path)) == {f"repos/Up/repo/commits/{sha}/status"}
