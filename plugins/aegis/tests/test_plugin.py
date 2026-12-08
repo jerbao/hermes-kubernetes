@@ -82,12 +82,12 @@ class Registration(unittest.TestCase):
         plugin._MIDDLEWARE.clear()
         self.addCleanup(plugin._MIDDLEWARE.clear)
 
-    def test_the_six_hooks_are_registered_and_nothing_else(self):
+    def test_the_seven_hooks_are_registered_and_nothing_else(self):
         seen = {}
         ctx = mock.Mock(register_hook=lambda name, fn: seen.__setitem__(name, fn))
         plugin.register(ctx)
-        self.assertEqual(sorted(seen), ["post_tool_call", "pre_llm_call", "pre_tool_call", "subagent_start",
-                                        "transform_llm_output", "transform_tool_result"])
+        self.assertEqual(sorted(seen), ["post_tool_call", "pre_llm_call", "pre_tool_call", "pre_verify",
+                                        "subagent_start", "transform_llm_output", "transform_tool_result"])
 
     def test_the_manifest_lists_the_same_hooks_and_a_real_entry_point(self):
         text = (ROOT / "plugin.yaml").read_text()
