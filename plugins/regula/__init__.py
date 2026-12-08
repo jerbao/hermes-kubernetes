@@ -55,7 +55,6 @@ _GH_MUTATION = re.compile(
     r"\b(?:createRepository|updateRepository|cloneTemplateRepository|transferRepository)\b"
 )
 # options that take a value, per launcher: (short letters, long names)
-# shortcut: an unlisted value-taking option makes its value read as the program, so the gh after it passes; add the option when a launcher version grows one
 _LAUNCHERS = {
     "sudo": ("ughpCDRrtTU", {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type",
                             "--other-user", "--close-from", "--command-timeout"}),
@@ -154,6 +153,12 @@ def _publication(tool_name: str, args: Any) -> str | None:
             continue
         w = _gh_args(head)
         if w is not None and _gh_publishes(w):
+            return shlex.join(part)
+        # an option the launcher table does not know can hide the program, so a publishing gh anywhere after a launcher asks
+        bare = permissions._strip(part)
+        if bare and posixpath.basename(bare[0]) in _LAUNCHERS and any(
+            (g := _gh_args(bare[i:])) is not None and _gh_publishes(g) for i in range(1, len(bare))
+        ):
             return shlex.join(part)
     return None
 
