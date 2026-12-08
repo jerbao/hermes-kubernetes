@@ -279,10 +279,14 @@ def test_sem_regra_til_barra_e_sem_til_nos_args_nao_chama_o_runner_de_home(hooks
 
 # ---- teto das notas no primeiro turno ----
 
+# three files each under its own cap that together nearly fill MAX_CHARS (a single file is cut at CAP)
+BIG_TEXT = {"AGENTS.md": "a" * (context.CAP - 100), "docs/index.md": "i" * 5900, "docs/status.md": "s" * 7900,
+            "CLAUDE.local.md": "l" * 2000}
+
 def test_contexto_de_40k_com_gancho_pendente_mostra_o_trust_e_cabe_no_teto(tmp_path, hooks, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
     hooks.hooks._KNOWN.clear()
-    root = make_repo(tmp_path, {"AGENTS.md": "a" * (context.MAX_CHARS - 1500), ".claude/settings.json": hook_cfg("true")})
+    root = make_repo(tmp_path, {**BIG_TEXT, ".claude/settings.json": hook_cfg("true")})
     hooks.state.cwd = str(root)
     out = call(hooks)["context"]
     item = H.items(project.load(run, str(root)))[0]
@@ -310,7 +314,7 @@ def test_texto_enorme_reserva_so_o_piso_para_as_notas(tmp_path, hooks, monkeypat
     seen = []
     real_section = hooks.hooks.section
     monkeypatch.setattr(hooks.hooks, "section", lambda f, outs, first, room: seen.append(room) or real_section(f, outs, first, room))
-    root = make_repo(tmp_path, {"AGENTS.md": "a" * (context.MAX_CHARS - 1500), ".claude/settings.json": hook_cfg("true")})
+    root = make_repo(tmp_path, {**BIG_TEXT, ".claude/settings.json": hook_cfg("true")})
     hooks.state.cwd = str(root)
     call(hooks)
     assert seen == [hooks.NOTES_FLOOR]

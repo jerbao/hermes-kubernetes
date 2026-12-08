@@ -118,7 +118,7 @@ def test_gate_sem_pasta_manda_criar_na_pasta_propria(tmp_path, monkeypatch):
     root = mkrepo(tmp_path, bare=False, url="git@github.com:jerbao/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit", agent_dir=None)
-    assert msg and ".agentx/PENDENCIAS.md" in msg and ".nyra/PENDENCIAS.md" not in msg
+    assert msg and ".agentx/pending.md" in msg and ".nyra/pending.md" not in msg
 
 
 def test_gate_com_valor_invalido_manda_criar_em_nyra(tmp_path, monkeypatch):
@@ -126,4 +126,4 @@ def test_gate_com_valor_invalido_manda_criar_em_nyra(tmp_path, monkeypatch):
     root = mkrepo(tmp_path, bare=False, url="git@github.com:jerbao/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit", agent_dir=None)
-    assert msg and ".nyra/PENDENCIAS.md" in msg
+    assert msg and ".nyra/pending.md" in msg

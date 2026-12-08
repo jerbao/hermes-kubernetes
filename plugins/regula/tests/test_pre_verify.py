@@ -65,6 +65,11 @@ def test_message_uses_single_ledger_format(hooks):
     assert gate.LEDGER_LINE in got["message"]
 
 
+@pytest.mark.parametrize("p", ["/repo/docs/pending.md", "/repo/.nyra/pending.md"])
+def test_pending_md_in_docs_or_own_dir_counts_as_ledger(hooks, p):
+    assert verify(hooks, "Resta uma pendência.", [p]) is None
+
+
 def test_memory_in_changed_paths_allows(hooks):
     assert verify(hooks, "Resta uma pendência.", ["docs/MEMORIA.md"]) is None
 

@@ -48,6 +48,30 @@ def own_docs() -> tuple[str, str]:
     return f"{name}.md", f"{name}.local.md"
 
 
+DOC_NAMES = ("index.md", "status.md")
+
+
+def doc_roots() -> tuple[str, str]:
+    """Where a project doc resolves, in order: ``docs/<name>``, then ``<own dir>/<name>``."""
+    return "docs", own_dir()
+
+
+def ownership(origin: str | None) -> str:
+    """``work``, ``personal`` or ``third-party`` for an ``origin`` URL, by REGULA_OWNERS.
+
+    REGULA_OWNERS lists ``host/owner`` prefixes (``github.com/jerbao gitlab.example.com``). A
+    match on github.com is personal, on any other host work; no match is third-party. Unset, every
+    repo counts as owned, so nothing is hidden from a team by default.
+    """
+    m = re.search(r"^(?:[\w+.-]+://)?(?:[^@/]+@)?([^/:]+)[:/]+(.*?)(?:\.git)?/?$", (origin or "").strip())
+    host, path = (m.group(1).lower(), m.group(2)) if m else ("", "")
+    owners = (setting("REGULA_OWNERS", "") or "").replace(",", " ").split()
+    here = f"{host}/{path}".lower()
+    if owners and not any(here == o.lower().rstrip("/") or here.startswith(o.lower().rstrip("/") + "/") for o in owners):
+        return "third-party"
+    return "personal" if host == "github.com" else "work"
+
+
 def refs(text: str) -> list[str]:
     out: list[str] = []
     for m in re.findall(IMPORT, re.sub(r"`[^`]*`", "", text)):
@@ -75,6 +99,7 @@ root = top.stdout.strip()
 agent = next((d for d in AGENTS
               if os.path.isdir(os.path.join(root, d))), None)
 names = [".hermes.md", "HERMES.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore"]
+names += [next((d + "/" + n for d in DOC_ROOTS if os.path.isfile(os.path.join(root, d, n))), DOC_ROOTS[0] + "/" + n) for n in DOC_NAMES]
 if agent:
     names += [agent + "/" + n for n in ["CLAUDE.md", OWN_DOCS[0], "CLAUDE.local.md", OWN_DOCS[1],
                                          "settings.json", "settings.local.json"]]
@@ -198,7 +223,7 @@ class Project:
 
 
 def _command(cwd: str) -> str:
-    prelude = f"import re\nAGENTS = {agent_dirs()!r}\nOWN_DOCS = {own_docs()!r}\nMAX_HOPS = {MAX_HOPS}\nMAX_PINS = {MAX_PINS}\nTEXT = {TEXT!r}\nIMPORT = {IMPORT!r}\n" + inspect.getsource(refs)
+    prelude = f"import re\nAGENTS = {agent_dirs()!r}\nOWN_DOCS = {own_docs()!r}\nDOC_ROOTS = {doc_roots()!r}\nDOC_NAMES = {DOC_NAMES!r}\nMAX_HOPS = {MAX_HOPS}\nMAX_PINS = {MAX_PINS}\nTEXT = {TEXT!r}\nIMPORT = {IMPORT!r}\n" + inspect.getsource(refs)
     program = base64.b64encode((prelude + _REMOTE).encode()).decode()
     return (f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
             f"{shlex.quote(cwd)} {MAX_CHARS} {MAX_FILES} {MAX_TOTAL}")
