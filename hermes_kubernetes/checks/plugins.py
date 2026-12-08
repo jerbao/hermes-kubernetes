@@ -77,7 +77,7 @@ def manifest_problems(root, plugin):
         elif not str(entry["name"]).startswith(prefix):
             problems.append(f"{where}: {entry['name']} must start with {prefix}")
     for path in plugin.rglob("*.py"):
-        if path.relative_to(plugin).parts[0] == SOURCE:
+        if path.relative_to(plugin).parts[0] in (SOURCE, "tests"):
             continue
         for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
             # A multiplexed gateway's os.environ may hold another profile's value.
@@ -134,8 +134,13 @@ def against_source(root, source):
             [*python, "-c", PROBE, str(plugin), release], cwd=source, env=env, check=True
         )
         if (plugin / "tests").is_dir():
+            # the checkout's test interpreter has pytest; plain python3 there does not
             subprocess.run(
-                [*python, "-m", "unittest", "discover", "-s", f"{plugin.name}/tests", "-t", "."],
+                [
+                    "bash", str(source / "scripts/run-in-hermes-env"), "sh", "-c",
+                    '"$__HERMES_TEST_PYTHON" -m pytest -q -p no:cacheprovider "$1"', "-",
+                    f"{plugin.name}/tests",
+                ],
                 cwd=plugin.parent,
                 env=env,
                 check=True,

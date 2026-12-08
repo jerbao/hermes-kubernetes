@@ -1,0 +1,530 @@
+from __future__ import annotations
+
+import ast
+import base64
+import fnmatch
+import json
+import posixpath
+import re
+import shlex
+from typing import Any
+
+try:
+    from . import project
+except ImportError:
+    import project
+
+INFRA = "regula: could not evaluate the gate"
+
+
+def signers() -> tuple[str, str]:
+    """Commit status contexts the reviewer and the acceptance tester write on the head commit."""
+    return (
+        project.setting("REGULA_REVIEW_STATUS", "regula/review"),
+        project.setting("REGULA_ACCEPTANCE_STATUS", "regula/acceptance"),
+    )
+
+
+def _signed_rx(prefix: str = "") -> re.Pattern[str]:
+    return re.compile(prefix + "(?:" + "|".join(map(re.escape, signers())) + r")(?![\w/-])")
+
+
+def sign_message() -> str:
+    review, acceptance = signers()
+    return f"regula: only the reviewer and the acceptance tester sign {review} and {acceptance}; ask them for the verdict"
+
+
+MARK = re.compile(r"(?:#|//|/\*)\s?shortcut:\s*(.*)")
+BARE = re.compile(r"^\[t_[0-9a-f]{8}\]\s*(?:\*/)?\s*$")
+# Wording that announces a pending item, in the Hermes UI locales; a PR body or a reply with it
+# must come with a ledger line. Phrases, not single words, so ordinary descriptions do not match.
+_BODY_TERMS = {
+    "en": [r"known (?:limit\w*|issues?)", r"follow[- ]ups?", r"out of scope", r"deferred to (?:later|a later \w+|a follow[- ]?up)", r"left for later"],
+    "pt": [r"pend[êe]ncias?", r"ainda pendente", r"fica(?:m|r)? para depois", r"limita[çc][õo]es conhecidas",
+           r"problemas conhecidos", r"fora do escopo"],
+    "es": [r"limitaciones conocidas", r"problemas conocidos", r"fuera de(?:l)? (?:alcance|ámbito)",
+           r"queda(?:n)? pendientes?", r"tareas pendientes", r"para más adelante"],
+    "fr": [r"limitations connues", r"probl[èe]mes connus", r"hors (?:p[ée]rim[èe]tre|du champ)", r"reste [àa] faire",
+           r"en suspens"],
+    "de": [r"bekannte (?:einschr[äa]nkungen|probleme)", r"au(?:ß|ss)erhalb des umfangs", r"offene punkte", r"noch offen"],
+    "it": [r"limitazioni note", r"problemi noti", r"fuori (?:ambito|perimetro)", r"ancora in sospeso", r"da fare in seguito"],
+    "ru": [r"известные (?:ограничения|проблемы)", r"вне рамок", r"осталось сделать", r"отложено на потом"],
+    "uk": [r"відомі (?:обмеження|проблеми)", r"поза межами", r"залишилося зробити", r"відкладено на потім"],
+    "tr": [r"bilinen (?:sınırlamalar|kısıtlamalar|sorunlar)", r"kapsam dışı", r"sonraya bırakıldı", r"kalan işler"],
+    "hu": [r"ismert (?:korlátozások|korlátok|hibák|problémák)", r"hatókörön kívül", r"későbbre halasztva"],
+    "af": [r"bekende (?:beperkings|probleme)", r"buite (?:die )?omvang", r"nog hangende"],
+    "ga": [r"teorainneacha aitheanta", r"fadhbanna aitheanta", r"lasmuigh den raon"],
+    # Arabic attaches the article and some prepositions to the word, so \b alone misses "القيود" or "بخطر"
+    "ar": [r"(?:ال)?قيود (?:ال)?معروفة", r"(?:ال)?مشكلات (?:ال)?معروفة", r"(?:ال)?مشاكل (?:ال)?معروفة", r"خارج النطاق", r"مؤجل(?:ة)? لاحق(?:ا|اً)", r"أعمال متبقية"],
+}
+# CJK has no word boundaries, so these match as plain substrings
+_BODY_CJK = {
+    "ja": ["既知の制限", "既知の問題", "対象外", "未対応", "今後の課題", "保留中"],
+    "ko": ["알려진 제한", "알려진 문제", "범위 밖", "범위 외", "미해결", "추후 작업", "보류 중"],
+    "zh": ["已知限制", "已知问题", "不在范围内", "超出范围", "待办事项", "遗留问题", "后续工作"],
+    "zh-hant": ["已知限制", "已知問題", "不在範圍內", "超出範圍", "待辦事項", "遺留問題", "後續工作"],
+}
+_REPLY_TERMS = {
+    "en": [r"not (?:yet )?verified", r"unverified", r"caveats?", r"risks?"],
+    "pt": [r"fica(?:m|r)? para", r"ficou para", r"n[ãa]o[- ]verificad[oa]s?", r"riscos?", r"ressalvas?"],
+    "es": [r"no verificad[oa]s?", r"riesgos?", r"salvedad(?:es)?"],
+    "fr": [r"non v[ée]rifi[ée]e?s?", r"risques?", r"r[ée]serves?"],
+    "de": [r"nicht (?:gepr[üu]ft|verifiziert)", r"unverifiziert", r"risik(?:o|en)", r"vorbehalte?"],
+    "it": [r"non verificat[oaie]", r"rischi(?:o)?", r"riserve?"],
+    "ru": [r"не проверено", r"не проверен[аоы]?", r"риск(?:и|а|ов)?", r"оговорк[аи]"],
+    "uk": [r"не перевірено", r"ризик(?:и|у|ів)?", r"застереження"],
+    "tr": [r"doğrulanmadı", r"doğrulanmamış", r"risk(?:ler)?i?", r"çekince"],
+    "hu": [r"nem ellenőrzött", r"ellenőrizetlen", r"kockázat\w*", r"fenntartás\w*"],
+    "af": [r"nie geverifieer nie", r"risiko'?s?", r"voorbehoud"],
+    "ga": [r"gan fíorú", r"riosca\w*"],
+    "ar": [r"لم يتم التحقق", r"غير متحقق", r"(?:ال|ب|و|ل)?مخاطر", r"(?:ال|ب|و|ل)?خطر", r"(?:ال|ب|و|ل)?تحفظ(?:ات)?"],
+}
+_REPLY_CJK = {
+    "ja": ["未検証", "未確認", "リスク", "注意点"],
+    "ko": ["검증되지 않", "미검증", "위험", "주의 사항"],
+    "zh": ["未验证", "未经验证", "风险", "注意事项"],
+    "zh-hant": ["未驗證", "未經驗證", "風險", "注意事項"],
+}
+
+
+def _alt(terms: dict[str, list[str]], cjk: dict[str, list[str]]) -> str:
+    words = sorted({t for ts in terms.values() for t in ts}, key=len, reverse=True)
+    chars = sorted({re.escape(t) for ts in cjk.values() for t in ts}, key=len, reverse=True)
+    return r"(?i:\b(?:" + "|".join(words) + r")\b|" + "|".join(chars) + ")"
+
+
+PENDING_BODY = re.compile(
+    # "limitations" counts only as a heading or label: "fixes the limitations of X" is a description
+    r"(?im:^\s*[#*>-]*\s*(?:limitations?|limitações|limitaciones|einschränkungen|limitazioni|ограничения)\b)"
+    # TODO is matched only in capitals: "todo" is an everyday Portuguese and Spanish word
+    r"|\bTODO\b|\bFIXME\b|" + _alt(_BODY_TERMS, _BODY_CJK)
+)
+LEDGER_LINE = "`- [ ] YYYY-MM-DD <file>:<line>: <pending>. limit: … trigger: … origin: … card: t_x`"
+PENDING_REPLY = re.compile(r"\bshortcut\b|" + _alt(_BODY_TERMS, _BODY_CJK) + "|" + _alt(_REPLY_TERMS, _REPLY_CJK))
+_PREFIX = {"sudo", "env", "command", "exec", "time", "nohup", "xargs", "nice", "ionice", "timeout", "stdbuf", "doas",
+           "then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"}
+# options of those prefixes that take a value (`sudo -u x`, `timeout -s KILL`, `nice -n 5`, `xargs -n1` needs none)
+_PREFIX_ARG = {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-s", "-k", "-n", "-c", "-I", "-L", "-P", "-d", "-E", "-a",
+               "-i", "-o", "-e", "--user", "--group", "--signal", "--kill-after", "--adjustment", "--max-args"}
+_SHELLS = {"bash", "sh", "zsh", "dash"}
+_REPO = ("-R", "--repo")
+_GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+# used only when execute_code is not valid Python
+_LOOSE = (
+    ("pr", re.compile(r"\bgh\W+pr\W+(?:create|merge)\b")),
+    ("commit", re.compile(r"\bgit\W+(?:-C\W+\S+\W+)?(?:hermes-)?commit\b")),
+    ("push", re.compile(r"\bgit\W+(?:-C\W+\S+\W+)?push\b")),
+)
+
+_REMOTE = r'''
+import json, os, subprocess, sys
+a = json.loads(sys.argv[1])
+root = a["root"]
+def run(*c):
+    r = subprocess.run(c, cwd=root, capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    return r.returncode, (r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip()
+def out(**d):
+    print("REGULA-GATE " + json.dumps(d))
+    return 0
+def sh(*c):
+    code, text = run(*c)
+    if code:
+        raise SystemExit(out(error=" ".join(c[:3]) + ": " + text[:200]))
+    return text
+def default_branch():
+    code, text = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
+    if code == 0:
+        return text.removeprefix("origin/")
+    # a clone of an empty repo never gets origin/HEAD; ask the remote
+    head = sh("git", "ls-remote", "--symref", "origin", "HEAD").splitlines()[:1]
+    if not head or not head[0].startswith("ref: refs/heads/"):
+        raise SystemExit(out(error="cannot find the default branch of origin; pass --base"))
+    return head[0].split("\t")[0].removeprefix("ref: refs/heads/")
+if a["mode"] == "pr":
+    repo = ["--repo", a["repo"]] if a["repo"] else []
+    if a["merge"]:
+        v = json.loads(sh("gh", "pr", "view", *([a["number"]] if a["number"] else []), *repo, "--json", "headRefOid,baseRefName"))
+        sha, base, files = v["headRefOid"], v["baseRefName"], None
+        if run("git", "cat-file", "-e", sha + "^{commit}")[0]:
+            sh("git", "fetch", "-q", "origin", sha)
+    else:
+        sha, files = sh("git", "rev-parse", "HEAD"), None
+        base = a["base"] or default_branch()
+    if files is None:
+        files = sh("git", "diff", "--name-only", "origin/" + base + "..." + sha).splitlines()
+    seen = {}
+    for s in json.loads(sh("gh", "api", ("repos/" + a["repo"] if a["repo"] else "repos/{owner}/{repo}") + "/commits/" + sha + "/status")).get("statuses") or []:
+        seen.setdefault(s["context"], s["state"])
+    text = None
+    for d in [a["agent"]] + AGENTS:
+        if d:
+            code, got = run("git", "show", sha + ":" + d + "/homologacao.md")
+            if code == 0:
+                text = got
+                break
+    body = a.get("body")
+    # stdin and the editor give a body this hook cannot see; it is checked as absent.
+    # gh takes -T as a template name: the basename or `name:` of a file in .github/PULL_REQUEST_TEMPLATE
+    tdir = os.path.join(root, ".github", "PULL_REQUEST_TEMPLATE")
+    for f in sorted(os.listdir(tdir)) if a.get("template") and os.path.isdir(tdir) else []:
+        try:
+            with open(os.path.join(tdir, f), encoding="utf-8", errors="replace") as fh:
+                tpl = fh.read()
+        except OSError:
+            continue
+        head = tpl.split("\n---", 1)[0].splitlines()[1:] if tpl.startswith("---") else []
+        named = next((l.split(":", 1)[1].strip().strip("'\"") for l in head if l.startswith("name:")), None)
+        if a["template"] in (f, named):
+            body = (body or "") + "\n" + tpl
+            break
+    for name in [n for n in (a.get("body_file"),) if n and n != "-"]:
+        try:
+            with open(os.path.join(a["cwd"], os.path.expanduser(name)), encoding="utf-8", errors="replace") as fh:
+                body = (body or "") + "\n" + fh.read()
+        except OSError as exc:
+            raise SystemExit(out(error="cannot read " + name + ": " + str(exc)))
+    if a.get("fill"):
+        body = (body or "") + "\n" + sh("git", "log", "--format=%B", "origin/" + base + ".." + sha)
+    ledgers = ["docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
+    booked = [l[1:] for l in sh("git", "diff", "-U0", "--no-color", "origin/" + base + "..." + sha, "--", *ledgers).splitlines()
+              if l.startswith("+- [ ]")]
+    raise SystemExit(out(sha=sha, files=files, statuses=seen, homolog=text, body=body, booked=booked))
+origin = run("git", "remote", "get-url", "origin")
+agent = next((d for d in AGENTS if os.path.isdir(os.path.join(root, d))), None)
+memoria = os.path.isfile(os.path.join(root, "docs/MEMORIA.md"))
+if a["mode"] == "commit":
+    diff = sh("git", "diff", "--cached", "-U0", "--no-color")
+    if a.get("wide"):
+        diff = sh("git", "diff", "HEAD", "-U0", "--no-color") if run("git", "rev-parse", "-q", "--verify", "HEAD")[0] == 0 else diff
+        for f in (sh("git", "ls-files", "--others", "--exclude-standard", "-z").split("\0") if a["wide"] == "add" else []):
+            p = os.path.join(root, f)
+            if f and os.path.isfile(p) and os.path.getsize(p) < 1000000:
+                with open(p, encoding="utf-8", errors="replace") as fh:
+                    diff += "\n+++ b/" + f + "\n" + "".join("+" + l for l in fh.read().splitlines(True))
+else:
+    if origin[0]:
+        raise SystemExit(out(error="no remote named origin to compare the push against"))
+    if run("git", "rev-parse", "-q", "--verify", "HEAD")[0]:
+        # no commit yet: a commit in the same command is checked by the commit gate
+        diff = ""
+    elif run("git", "rev-parse", "--abbrev-ref", "@{upstream}")[0] == 0:
+        diff = sh("git", "diff", "-U0", "--no-color", "@{upstream}..HEAD")
+    else:
+        new = sh("git", "rev-list", "--reverse", "HEAD", "--not", "--remotes=origin").split()
+        parent = run("git", "rev-parse", "-q", "--verify", new[0] + "^")[1] if new else ""
+        # nothing on any remote yet (new repo): diff the whole history against the empty tree
+        base = parent or sh("git", "hash-object", "-t", "tree", "/dev/null")
+        diff = sh("git", "diff", "-U0", "--no-color", base, "HEAD") if new else ""
+out(diff=diff, agent=agent, memoria=memoria, origin="" if origin[0] else origin[1])
+'''
+
+
+def _segments(command: str) -> list[list[str]]:
+    try:
+        # a newline outside quotes ends a command; inside quotes (a multi-line --body) it is kept
+        lex = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars="();<>|&\n")
+        lex.whitespace = " \t\r"
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        toks = command.split()
+    segs, seg = [], []
+    for t in toks + [";"]:
+        if t and set(t) <= set(";&|()\n"):
+            segs.append(seg)
+            seg = []
+        else:
+            seg.append(t)
+    out: list[list[str]] = []
+    for s in segs:
+        bare = _strip(s)
+        if bare[:1] == ["eval"]:
+            out += _segments(" ".join(bare[1:]))
+        elif bare[:1] and posixpath.basename(bare[0]) in _SHELLS and len(bare) > 2 and re.match(r"^-\w*c\w*$", bare[1]):
+            out += _segments(bare[2])
+        elif s:
+            out.append(s)
+    return out
+
+
+def _writes(seg: list[str]) -> bool:
+    return any(
+        t in ("-f", "-F", "--field", "--raw-field", "--input") or re.match(r"^-[fF]\S", t)
+        or t.startswith(("--field=", "--raw-field=", "--input="))
+        or (t in ("-X", "--method") and i + 1 < len(seg) and seg[i + 1].upper() != "GET")
+        or re.match(r"^(?:-X|--method=)(?!GET$)\w+$", t)
+        for i, t in enumerate(seg)
+    )
+
+
+def _gh(seg: list[str]) -> tuple[list[str], str]:
+    """gh with its global -R/--repo removed, and the repo it named."""
+    out, repo, skip = [], "", False
+    for i, t in enumerate(seg):
+        if skip:
+            skip = False
+        elif t in _REPO:
+            repo, skip = (seg[i + 1] if i + 1 < len(seg) else ""), True
+        elif t.startswith("--repo="):
+            repo = t.split("=", 1)[1]
+        else:
+            out.append(t)
+    return out, repo
+
+
+def _strip(seg: list[str]) -> list[str]:
+    while seg and (seg[0] in _PREFIX or re.match(r"^\w+=", seg[0])):
+        head, seg = seg[0], seg[1:]
+        if head not in _PREFIX or head in ("then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"):
+            continue
+        while seg and seg[0].startswith("-") and seg[0] != "--":
+            flag, seg = seg[0], seg[1:]
+            if flag in _PREFIX_ARG and head != "env" and seg:
+                seg = seg[1:]
+        if seg and seg[0] == "--":
+            seg = seg[1:]
+        if head == "timeout" and seg and re.match(r"^\d+(?:\.\d+)?[smhd]?$", seg[0]):
+            seg = seg[1:]
+    return seg
+
+
+def _one(seg: list[str]) -> str | None:
+    seg = _strip(seg)
+    if len(seg) < 2:
+        return None
+    if seg[0] == "gh":
+        seg = _gh(seg)[0]
+        if len(seg) < 2:
+            return None
+        if seg[1] == "pr" and len(seg) > 2 and seg[2] in ("create", "merge"):
+            return "pr"
+        if seg[1] == "api" and any("/statuses/" in t for t in seg) and _writes(seg):
+            return "status"
+        return None
+    if seg[0] != "git":
+        return None
+    i = 1
+    while i < len(seg) and seg[i].startswith("-"):
+        i += 2 if seg[i] in _GIT_ARG else 1
+    sub = seg[i] if i < len(seg) else ""
+    return "commit" if sub in ("commit", "hermes-commit") else "push" if sub == "push" else None
+
+
+def kinds(command: str, loose: bool = False) -> list[str]:
+    if loose:
+        loose_rx = (_LOOSE[0], ("status", _signed_rx(r"/statuses/.*")), *_LOOSE[1:])
+        return [k for k, rx in loose_rx if rx.search(command)]
+    out: list[str] = []
+    for seg in _segments(command):
+        k = _one(seg)
+        if k and k not in out:
+            out.append(k)
+    return out
+
+
+def code_kinds(code: str) -> list[str]:
+    """Shell commands inside Python: each string literal, and each list of string literals joined, parsed as shell."""
+    # shortcut: a command built from variables or concatenation is not seen; upgrade by gating the subprocess layer
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        return kinds(code, loose=True)
+    texts = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            texts.append(node.value)
+        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts and all(
+            isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts
+        ):
+            texts.append(shlex.join(e.value for e in node.elts))
+    out: list[str] = []
+    for t in texts:
+        for k in kinds(t):
+            if k not in out:
+                out.append(k)
+    return out
+
+
+def kind(command: str) -> str | None:
+    got = kinds(command)
+    return got[0] if got else None
+
+
+def where(command: str, cwd: str, kind: str) -> str:
+    """The directory the gated part of a shell command runs in: `cd` before it, then `git -C`."""
+    here = cwd
+    for seg in _segments(command):
+        seg = _strip(seg)
+        if seg[:1] in (["cd"], ["pushd"]) and len(seg) > 1:
+            here = _join(here, seg[1])
+        elif _one(seg) == kind:
+            if seg[0] == "git" and "-C" in seg[:-1]:
+                return _join(here, seg[seg.index("-C") + 1])
+            return here
+    return here
+
+
+def _join(here: str, path: str) -> str:
+    # `~` is the terminal home, not a folder under `here`; the caller resolves it on the terminal
+    return posixpath.normpath(path if path == "~" or path.startswith("~/") else posixpath.join(here, path))
+
+
+def signed(text: Any) -> str | None:
+    return sign_message() if isinstance(text, str) and _signed_rx().search(text) else None
+
+
+def _pr_args(command: str) -> dict[str, Any]:
+    for seg in _segments(command):
+        if _one(seg) != "pr":
+            continue
+        seg, repo = _gh(_strip(seg))
+        rest = seg[3:]
+        base, number, body, body_file, template, fill = "", "", None, None, None, False
+        for i, t in enumerate(rest):
+            nxt = rest[i + 1] if i + 1 < len(rest) else None
+            if t in ("--base", "-B") and nxt is not None:
+                base = nxt
+            elif t.startswith("--base="):
+                base = t.split("=", 1)[1]
+            elif t in ("--body", "-b") and nxt is not None:
+                body = nxt
+            elif t.startswith("--body="):
+                body = t.split("=", 1)[1]
+            elif t in ("--body-file", "-F") and nxt is not None:
+                body_file = nxt
+            elif t.startswith("--body-file="):
+                body_file = t.split("=", 1)[1]
+            elif t in ("--template", "-T") and nxt is not None:
+                template = nxt
+            elif t.startswith("--template="):
+                template = t.split("=", 1)[1]
+            elif t in ("--fill", "-f", "--fill-first", "--fill-verbose"):
+                fill = True
+            elif not number and not t.startswith("-") and (i == 0 or not rest[i - 1].startswith("-")):
+                number = t
+        if seg[2] == "merge":  # the merge commit body is not where a PR announces its pending items
+            body, body_file, template, fill = None, None, None, False
+        return {"merge": seg[2] == "merge", "base": base, "number": number, "repo": repo,
+                "body": body, "body_file": body_file, "template": template, "fill": fill}
+    return {"merge": "merge" in command, "base": "", "number": "", "repo": "", "body": None, "body_file": None,
+            "template": None, "fill": False}
+
+
+_VALUED = {"-m", "-F", "-C", "-c", "-t", "--message", "--file", "--author", "--date", "--template", "--fixup",
+           "--squash", "--cleanup", "--trailer", "--reuse-message", "--reedit-message", "-S", "--gpg-sign"}
+
+
+def _wide(command: str) -> str:
+    """`git add` before the commit, or `commit -a`, stages after this hook runs: read the working tree too."""
+    for seg in _segments(command):
+        seg = _strip(seg)
+        if seg[:1] == ["git"] and "add" in seg:
+            return "add"
+        if _one(seg) == "commit":
+            rest = seg[next(i for i, t in enumerate(seg) if t in ("commit", "hermes-commit")) + 1:]
+            if any(t in ("-a", "--all") or re.match(r"^-[a-zA-Z]*a[a-zA-Z]*$", t) for t in rest):
+                return "all"
+            # a pathspec commits those files from the working tree, staged or not
+            return "all" if any(
+                t == "--" or (not t.startswith("-") and (i == 0 or rest[i - 1] not in _VALUED))
+                for i, t in enumerate(rest)
+            ) else ""
+    return ""
+
+
+def _remote(run: project.Runner, found: project.Project, mode: str, command: str, cwd: str | None = None) -> dict[str, Any]:
+    extra = _pr_args(command) if mode == "pr" else {"wide": _wide(command)} if mode == "commit" else {}
+    args = {"root": found.root, "mode": mode, "agent": found.agent_dir, "cwd": cwd or found.root, **extra}
+    program = base64.b64encode((f"AGENTS = {list(project.agent_dirs())!r}\n" + _REMOTE).encode()).decode()
+    code, out = run(
+        f"cd {shlex.quote(found.root)} && python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+        f"{shlex.quote(json.dumps(args))}",
+        project.TIMEOUT,
+    )
+    if code:
+        raise project.ProjectError(f"exit code {code}: {(out or '').strip()[:200]}")
+    line = next(l for l in (out or "").splitlines() if l.startswith("REGULA-GATE "))
+    return json.loads(line[len("REGULA-GATE "):])
+
+
+def _doc(path: str) -> bool:
+    return path.endswith((".md", ".mdx", ".rst"))
+
+
+def _globs(text: str | None) -> list[str]:
+    return [g for m in re.finditer(r"(?m)^\s*`?gate:\s*(.+?)`?\s*$", text or "") for g in m.group(1).split()]
+
+
+def _pr(data: dict[str, Any]) -> str | None:
+    files, sha, seen = data["files"], data["sha"], data["statuses"]
+    said = PENDING_BODY.search(data.get("body") or "")
+    if said and not data.get("booked"):
+        return (
+            f"regula: PR blocked: the body names a pending item ({said.group(0)!r}) and this PR adds no "
+            f"{LEDGER_LINE} line to the ledger (<agent dir>/PENDENCIAS.md or docs/MEMORIA.md). Record it with "
+            "its card first, or drop the wording if nothing is pending."
+        )
+    if all(_doc(f) for f in files):
+        return None
+    review, acceptance = signers()
+    need = [review]
+    globs = _globs(data.get("homolog"))
+    if not globs or any(fnmatch.fnmatch(f, g) for f in files for g in globs):
+        need.append(acceptance)
+    missing = [f"{c} ({seen.get(c, 'missing')})" for c in need if seen.get(c) != "success"]
+    if not missing:
+        return None
+    return (
+        f"regula: PR blocked: commit {sha[:7]} lacks {', '.join(missing)}. The reviewer and the "
+        "acceptance tester sign the head commit; a new commit needs new verdicts."
+    )
+
+
+def _added(diff: str) -> dict[str, list[str]]:
+    files: dict[str, list[str]] = {}
+    current = None
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            current = line[6:] if line.startswith("+++ b/") else None
+        elif current and line.startswith("+"):
+            files.setdefault(current, []).append(line[1:])
+    return files
+
+
+def _ledger(mode: str, data: dict[str, Any]) -> str | None:
+    added = _added(data["diff"])
+    ledger = "docs/MEMORIA.md" if data["memoria"] else f"{data['agent']}/PENDENCIAS.md" if data["agent"] else None
+    marks = [(f, m.group(1)) for f, lines in added.items() if f != ledger for l in lines if (m := MARK.search(l))]
+    if not marks:
+        return None
+    if ledger is None:
+        host = re.search(r"(?:@|//)([^/:@]+)", data["origin"] or "")
+        if host and host.group(1) == "github.com":
+            return (f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; "
+                    f"create {project.own_dir()}/PENDENCIAS.md with the line in the same commit")
+        return (f"regula: {mode} blocked: a shortcut needs a ledger line and this work repo has no ledger; "
+                "ask the user before creating one")
+    lines = added.get(ledger, [])
+    loose = sorted({f for f, _ in marks if not any(re.search(rf"(?<![\w/.]){re.escape(f)}:", l) for l in lines)})
+    if loose:
+        return (f"regula: {mode} blocked: shortcut in {', '.join(loose)} has no line in {ledger}; add "
+                f"{LEDGER_LINE} in the same commit")
+    bare = sorted({f for f, text in marks if BARE.match(text.strip())})
+    if mode == "push" and bare:
+        return (f"regula: push blocked: {', '.join(bare)} has only `shortcut: [t_…]`; write "
+                "`shortcut: <limit>, <trigger>` before pushing")
+    return None
+
+
+def check(kind: str, command: str, run: project.Runner, found: project.Project, cwd: str | None = None) -> str | None:
+    if kind == "status":
+        # a context read from a file (--input, -F context=@f) cannot be checked here
+        unread = re.search(r"--input\b|\bcontext=['\"]?[@$`]", command) or not re.search(r"context=", command)
+        return sign_message() if unread or _signed_rx(r"context=['\"]?").search(command) else None
+    try:
+        data = _remote(run, found, kind, command, cwd)
+    except Exception as exc:
+        return f"{INFRA} ({type(exc).__name__}: {exc})"
+    if "error" in data:
+        return f"{INFRA} ({data['error']})"
+    return _pr(data) if kind == "pr" else _ledger(kind, data)
