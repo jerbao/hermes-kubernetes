@@ -15,7 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 import aegis as plugin  # noqa: E402
 from aegis.core import client, switches  # noqa: E402
-from aegis.gates import audit, bots, evidence, followup, research, verify
+from aegis.gates import audit, evidence, research, verify
 from aegis.fundamentum import terminal as workspace  # noqa: E402
 from .test_gates import fake_ask, git_baseline  # noqa: E402
 
@@ -48,10 +48,6 @@ class Env(unittest.TestCase):
         plugin._REQUESTS.clear()
         plugin._RESEARCHED.clear()
         plugin._REMINDED.clear()
-        plugin._LAST.clear()
-        plugin._SPAWNED.clear()
-        plugin._TOOL_RECS.clear()
-        plugin._TOOL_HINTS.clear()
         # _MIDDLEWARE is global: a test that calls register() on a Mock leaves it set for the next one
         plugin._MIDDLEWARE.clear()
         self.addCleanup(plugin._MIDDLEWARE.clear)
@@ -87,12 +83,11 @@ class Registration(unittest.TestCase):
         ctx = mock.Mock(register_hook=lambda name, fn: seen.__setitem__(name, fn))
         plugin.register(ctx)
         self.assertEqual(sorted(seen), ["post_tool_call", "pre_llm_call", "pre_tool_call", "subagent_start",
-                                        "transform_llm_output", "transform_tool_result"])
+                                        "transform_llm_output"])
 
     def test_the_manifest_lists_the_same_hooks_and_a_real_entry_point(self):
         text = (ROOT / "plugin.yaml").read_text()
-        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start", "transform_llm_output",
-                     "transform_tool_result"):
+        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start", "transform_llm_output"):
             self.assertIn(f"- {hook}", text)
 
     def test_nothing_in_the_repo_installs_itself(self):
@@ -100,14 +95,6 @@ class Registration(unittest.TestCase):
             src = path.read_text()
             for forbidden in ("plugins/jev", "shutil.copy", "os.symlink", ".hermes/plugins"):
                 self.assertNotIn(forbidden, src, f"{path.name}: {forbidden}")
-            # config.yaml may only be READ, and only inside bots._members_from_config
-            body = ""
-            if path.name == "bots.py":
-                body = src.split("def _members_from_config")[1].split("\ndef ")[0]
-                src = src.replace(body, "")
-            self.assertNotIn("config.yaml", src, f"{path.name}: config.yaml outside _members_from_config")
-            import re
-            self.assertIsNone(re.search(r"write_|open\([^)]*['\"][wa]|dump\(|replace\(|unlink|rename", body), body)
 
     def test_every_hook_name_exists_in_this_hermes_when_its_source_is_around(self):
         import importlib.util
@@ -338,252 +325,6 @@ class VerifyHook(Env):
         self.assertLessEqual(len(plugin._PENDING), 256)
 
 
-class BotAdvice(Env):
-    def run_hook(self, probs, **kw):
-        real = bots.rank
-        with mock.patch.object(plugin.bots, "rank", lambda text, **k: real(text, ask=fake_ask(probs), **k)):
-            out = plugin.pre_llm_call(user_message=kw.get("text", "please review this diff"),
-                                      session_id="s", turn_id="t")
-            plugin._drain_shadow()
-            return out
-
-    def test_off_by_default_and_nothing_is_sent(self):
-        with mock.patch.object(plugin.bots, "rank") as rank:
-            self.assertIsNone(plugin.pre_llm_call(user_message="hi", session_id="s", turn_id="t"))
-        rank.assert_not_called()
-
-    def test_shadow_records_the_ranking_but_adds_nothing_to_the_prompt(self):
-        self.mode(bots="shadow")
-        self.assertIsNone(self.run_hook({"reviewer-bot": 0.9}))
-        rec = [e for e in self.events("bots") if e["ev"] == "rec"]
-        self.assertEqual(rec[0]["picks"]["reviewer-bot"], 0.9)
-
-    def test_on_injects_a_recommendation_that_says_it_is_one(self):
-        self.mode(bots="on")
-        out = self.run_hook({"reviewer-bot": 0.9})
-        self.assertIn("reviewer-bot", out["context"])
-        self.assertIn("not a requirement", out["context"])
-
-    def test_on_with_nothing_above_the_bar_injects_nothing(self):
-        self.mode(bots="on")
-        self.assertIsNone(self.run_hook({}))
-
-    def test_using_a_recommended_bot_is_counted(self):
-        self.mode(bots="on", gates="off")
-        self.run_hook({"reviewer-bot": 0.9})
-        plugin.post_tool_call("terminal", {"command": "hermes -p reviewer-bot chat -Q --query-file /tmp/x"}, "s", "t", "ok")
-        plugin.post_tool_call("terminal", {"command": "hermes -p unknown chat"}, "s", "t", "ok")
-        self.assertEqual(followup.report()["reviewer-bot"], {"recommended": 1, "followed": 1, "unprompted": 0, "follow_rate": 1.0, "brier_score": 0.01, "ece": 0.1})
-
-    def test_a_failure_of_the_model_never_reaches_the_turn(self):
-        self.mode(bots="on")
-        real = bots.rank
-        def boom(text, **k):
-            return real(text, ask=mock.Mock(side_effect=client.DecisionError("timeout")), **k)
-        with mock.patch.object(plugin.bots, "rank", boom):
-            self.assertIsNone(plugin.pre_llm_call(user_message="review", session_id="s", turn_id="t"))
-
-    def test_a_slow_model_cannot_hold_the_turn_past_its_wait(self):
-        self.mode(bots="on")
-        real = bots.rank
-        def slow(text, **k):
-            time.sleep(1.0)
-            return real(text, ask=fake_ask({"reviewer-bot": 0.9}), **k)
-        with mock.patch.object(plugin, "BOT_WAIT_SECONDS", 0.05), mock.patch.object(plugin.bots, "rank", slow):
-            t0 = time.monotonic()
-            self.assertIsNone(plugin.pre_llm_call(user_message="review", session_id="s", turn_id="t"))
-        self.assertLess(time.monotonic() - t0, 0.9)
-
-    def test_the_brakes_stop_the_call_and_say_why(self):
-        self.mode(bots="on")
-        limits_dir = switches.state_dir(True)
-        limits_dir.mkdir(parents=True, exist_ok=True)
-        (limits_dir / "limits.json").write_text('{"rpm": 0}')
-        with mock.patch.object(plugin.bots, "rank") as rank:
-            self.assertIsNone(plugin.pre_llm_call(user_message="review", session_id="s", turn_id="t"))
-        rank.assert_not_called()
-        self.assertEqual(self.events("bots-skip")[0]["why"], "skipped_rate")
-
-    def test_content_blocks_are_read_and_empty_messages_are_ignored(self):
-        self.assertEqual(plugin._text([{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]), "a b")
-        self.assertEqual(plugin._text(None), "")
-        self.mode(bots="on")
-        with mock.patch.object(plugin.bots, "rank") as rank:
-            self.assertIsNone(plugin.pre_llm_call(user_message="   ", session_id="s", turn_id="t"))
-        rank.assert_not_called()
-
-
-class SkillSelectionPluginHook(Env):
-    def setUp(self):
-        super().setUp()
-        self.skills = [
-            {"name": "hunting-dcsync", "category": "security/active-directory", "description": "hunt dcsync"},
-            {"name": "test-driven-development", "category": "dev/testing", "description": "write tests"},
-        ]
-        plugin._SKILLS_OVERRIDE = self.skills
-
-    def tearDown(self):
-        plugin._SKILLS_OVERRIDE = None
-        super().tearDown()
-
-    def test_skills_off_by_default(self):
-        with mock.patch.object(plugin.skills_tree, "traverse_beam_search") as trav:
-            out = plugin.pre_llm_call(user_message="audit AD", session_id="s", turn_id="t")
-        trav.assert_not_called()
-        self.assertIsNone(out)
-
-    def test_skills_shadow_records_without_injecting_to_context(self):
-        self.mode(skills="shadow")
-        fake_res = plugin.skills_tree.TreeSelectionResult(
-            selected=[plugin.skills_tree.SelectedSkill("hunting-dcsync", "hunting-dcsync", "hunt dcsync", 0.95, [], {})],
-            separation=2.0, total_calls=2, catalog_hash="dummy", latency_ms=10, cost=0.00001, ok=True
-        )
-        with mock.patch.object(plugin.skills_tree, "traverse_beam_search", return_value=fake_res):
-            out = plugin.pre_llm_call(user_message="audit AD", session_id="s", turn_id="t")
-            plugin._drain_shadow()
-        self.assertIsNone(out)
-        events = self.events("skills")
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0]["selected"], ["hunting-dcsync"])
-
-    def test_skills_on_injects_recommendations_into_context(self):
-        self.mode(skills="on")
-        fake_res = plugin.skills_tree.TreeSelectionResult(
-            selected=[plugin.skills_tree.SelectedSkill("hunting-dcsync", "hunting-dcsync", "hunt dcsync", 0.95, [], {})],
-            separation=2.0, total_calls=2, catalog_hash="dummy", latency_ms=10, cost=0.00001, ok=True
-        )
-        with mock.patch.object(plugin.skills_tree, "traverse_beam_search", return_value=fake_res):
-            out = plugin.pre_llm_call(user_message="audit AD", session_id="s", turn_id="t")
-        self.assertIsNotNone(out)
-        self.assertIn("hunting-dcsync (score=0.95)", out["context"])
-        self.assertIn("Aegis - skills recommended by beam search:", out["context"])
-
-    def test_both_bots_and_skills_combine_in_context_when_both_on(self):
-        self.mode(bots="on", skills="on")
-        fake_ranking = plugin.bots.Ranking(
-            picks=[plugin.bots.Pick("reviewer-bot", 0.95, "code review")],
-            ok=True, latency_ms=10, cost=0.00001, review_depth="medium"
-        )
-        fake_skill_res = plugin.skills_tree.TreeSelectionResult(
-            selected=[plugin.skills_tree.SelectedSkill("hunting-dcsync", "hunting-dcsync", "hunt dcsync", 0.95, [], {})],
-            separation=2.0, total_calls=2, catalog_hash="dummy", latency_ms=10, cost=0.00001, ok=True
-        )
-        with mock.patch.object(plugin.bots, "rank", return_value=fake_ranking), \
-             mock.patch.object(plugin.skills_tree, "traverse_beam_search", return_value=fake_skill_res):
-            out = plugin.pre_llm_call(user_message="audit AD", session_id="s", turn_id="t")
-        self.assertIn("reviewer-bot", out["context"])
-        self.assertIn("hunting-dcsync", out["context"])
-
-
-class SkillTreeOffTurnPath(Env):
-    """The catalog walk (6-65s on CephFS) never blocks a turn and only runs when something moved."""
-
-    def setUp(self):
-        super().setUp()
-        plugin._SKILLS_OVERRIDE = None
-        plugin._TREE = None
-        plugin._DIRTY.clear()
-        plugin._CHECKING["running"] = False
-        self.skills_dir = Path(os.environ["HERMES_HOME"]) / "skills"
-        (self.skills_dir / "a").mkdir(parents=True)
-        (self.skills_dir / "a" / "SKILL.md").write_text("---\nname: a\ndescription: x\n---\n")
-
-    def tearDown(self):
-        plugin._TREE = None
-        plugin._DIRTY.clear()
-        super().tearDown()
-
-    def settle(self):
-        for _ in range(250):
-            if not plugin._CHECKING["running"]:
-                return
-            time.sleep(0.02)
-        self.fail("background check never finished")
-
-    def turn(self):
-        tree = plugin._current_tree()
-        self.settle()
-        return tree
-
-    def walks(self, before):
-        walk = mock.patch.object(plugin.skills_tree, "discover_skills", wraps=plugin.skills_tree.discover_skills)
-        with walk as spy:
-            before()
-            self.turn()
-        return spy.call_count
-
-    def test_turn_uses_stale_manifest_and_walks_in_background(self):
-        old = plugin.skills_tree.build_tree_from_skills([{"name": "old-skill", "description": "x"}])
-        plugin.skills_tree.save_manifest(old)  # dirs_sig="" -> stale
-        gate = threading.Event()
-
-        def slow_walk(*_a, **_k):
-            gate.wait(5)
-            return [{"name": "new-skill", "description": "y"}]
-
-        with mock.patch.object(plugin.skills_tree, "discover_skills", side_effect=slow_walk):
-            box = {}
-            turn = threading.Thread(target=lambda: box.update(t=plugin._current_tree()), daemon=True)
-            turn.start()
-            turn.join(0.5)
-            self.assertFalse(turn.is_alive(), "turn blocked on the catalog walk")
-            self.assertEqual(box["t"].catalog_hash, old.catalog_hash)
-            gate.set()
-            self.settle()
-        self.assertNotEqual(plugin._current_tree().catalog_hash, old.catalog_hash)
-
-    def test_unchanged_catalog_is_never_walked_again(self):
-        self.turn()  # first walk builds the manifest with its folder signature
-        self.assertIsNotNone(plugin._TREE)
-        self.assertEqual(self.walks(lambda: None), 0)
-        self.assertEqual(self.walks(lambda: None), 0)
-
-    def test_added_skill_folder_triggers_one_walk(self):
-        self.turn()
-        def add():
-            (self.skills_dir / "b").mkdir()
-            (self.skills_dir / "b" / "SKILL.md").write_text("---\nname: b\ndescription: y\n---\n")
-            st = os.stat(self.skills_dir)  # some filesystems keep ns-coarse mtimes: force a move
-            os.utime(self.skills_dir, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-        self.assertEqual(self.walks(add), 1)
-        self.assertEqual(plugin._TREE.total_skills, 2)
-        self.assertEqual(self.walks(lambda: None), 0)
-
-    def test_usage_file_rewrite_triggers_no_walk(self):
-        self.turn()
-        def bump_usage():  # Hermes rewrites skills/.usage.json by rename on every skill_view
-            tmp = self.skills_dir / ".usage.json.tmp"
-            tmp.write_text("{}")
-            os.replace(tmp, self.skills_dir / ".usage.json")
-            st = os.stat(self.skills_dir)
-            os.utime(self.skills_dir, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-        self.assertEqual(self.walks(bump_usage), 0)
-
-    def test_reading_a_skill_marks_nothing(self):
-        self.turn()
-        def read():
-            plugin.post_tool_call(tool_name="skill_view", args={"name": "a", "file_path": "SKILL.md"},
-                                  session_id="s", turn_id="t", status="ok")
-            plugin.post_tool_call(tool_name="read_file", args={"path": str(self.skills_dir / "a" / "SKILL.md")},
-                                  session_id="s", turn_id="t", status="ok")
-        self.assertEqual(self.walks(read), 0)
-
-    def test_agent_skill_edit_marks_dirty(self):
-        self.turn()
-        def edit():
-            plugin.post_tool_call(tool_name="patch", args={"path": str(self.skills_dir / "a" / "SKILL.md")},
-                                  session_id="s", turn_id="t", status="ok")
-        self.assertEqual(self.walks(edit), 1)
-
-    def test_first_run_without_manifest_skips_turn(self):
-        self.mode(skills="on")
-        with mock.patch.object(plugin.skills_tree, "discover_skills", return_value=[]), \
-             mock.patch.object(plugin.skills_tree, "traverse_beam_search") as trav:
-            self.assertIsNone(plugin.pre_llm_call(user_message="audit AD", session_id="s", turn_id="t"))
-            self.settle()
-        trav.assert_not_called()
-
-
 class SlashCommands(Env):
     def test_commands_registered_with_context(self):
         cmds = {}
@@ -592,15 +333,14 @@ class SlashCommands(Env):
             register_command=lambda name, fn, **kw: cmds.__setitem__(name, fn),
         )
         plugin.register(ctx)
-        self.assertEqual(sorted(cmds), ["aegis-report", "aegis-reset", "aegis-shadow-off", "aegis-shadow-on",
+        self.assertEqual(sorted(cmds), ["aegis-reset", "aegis-shadow-off", "aegis-shadow-on",
                                         "aegis-status"])
 
     def test_cmd_status_outputs_features_and_limits(self):
         text = plugin.cmd_status()
         self.assertIn("Aegis status:", text)
         self.assertIn("gates", text)
-        self.assertIn("bots", text)
-        self.assertIn("skills", text)
+        self.assertIn("research", text)
         self.assertIn("verify", text)
         self.assertIn("Limits:", text)
 
@@ -608,8 +348,6 @@ class SlashCommands(Env):
         out_on = plugin.cmd_shadow_on()
         self.assertIn("shadow mode on", out_on)
         self.assertEqual(switches.mode("gates"), "shadow")
-        self.assertEqual(switches.mode("bots"), "shadow")
-        self.assertEqual(switches.mode("skills"), "shadow")
         self.assertEqual(switches.mode("verify"), "on")
 
         out_off = plugin.cmd_shadow_off()
@@ -617,237 +355,12 @@ class SlashCommands(Env):
         for f in plugin.FEATURES:
             self.assertEqual(switches.mode(f), "off")
 
-    def test_cmd_report_formats_metrics_or_empty_notice(self):
-        self.assertIn("no recommendation recorded", plugin.cmd_report())
-        followup.recommended("s", "t1", {"helper-bot": 0.9})
-        followup.used("s", "t1", "helper-bot")
-        rep = plugin.cmd_report()
-        self.assertIn("Aegis report", rep)
-        self.assertIn("helper-bot", rep)
-        self.assertIn("brier", rep)
-
 class Isolation(unittest.TestCase):
     def test_importing_the_plugin_touches_no_file_outside_the_repo(self):
         home = Path.home() / ".hermes" / "aegis"
         before = home.exists()
         __import__("importlib").reload(plugin)
         self.assertEqual(home.exists(), before)
-
-
-class CarryOver(Env):
-    """A request too short to rank ("feito?") keeps the session's last ranking, without a model call."""
-
-    def turn(self, text, session="s", turn="t", history=None, probs=None):
-        real = bots.rank
-        self.calls = getattr(self, "calls", [])
-        fake = fake_ask(probs if probs is not None else {"reviewer-bot": 0.9}, self.calls)
-        with mock.patch.object(plugin.bots, "rank", lambda t, **k: real(t, ask=fake, **k)):
-            out = plugin.pre_llm_call(user_message=text, session_id=session, turn_id=turn,
-                                      conversation_history=history)
-            plugin._drain_shadow()
-        return out
-
-    def recs(self, turn):
-        return [e["picks"] for e in self.events("bots") if e.get("ev") == "rec" and e["t"] == turn]
-
-    def test_a_short_request_reuses_the_last_ranking_without_calling_the_model(self):
-        # Cobre: "feito?" regrava o rec do turno anterior. Derruba: classificar (e pagar) todo "sim"/"feito?".
-        self.mode(bots="shadow")
-        self.turn("please review this diff", turn="t1")
-        n = len(self.calls)
-        self.turn("feito?", turn="t2")
-        self.assertEqual(len(self.calls), n)
-        self.assertEqual(self.recs("t2"), self.recs("t1"))
-        self.assertEqual(self.recs("t2")[0]["reviewer-bot"], 0.9)
-
-    def test_on_gives_the_same_advice_again(self):
-        self.mode(bots="on")
-        first = self.turn("please review this diff", turn="t1")
-        self.assertIn("reviewer-bot", first["context"])
-        self.assertEqual(self.turn("feito?", turn="t2"), first)
-
-    def test_the_advice_comes_back_once_and_the_second_short_request_gets_none(self):
-        # Derruba: remover `if last.get("repeated"): return []` (o aviso repetido a cada "feito?").
-        self.mode(bots="on")
-        self.turn("please review this diff", turn="t1")
-        n = len(self.calls)
-        self.assertIn("reviewer-bot", self.turn("feito?", turn="t2")["context"])
-        self.assertIsNone(self.turn("feito?", turn="t3"))
-        self.assertEqual(len(self.calls), n)
-
-    def test_carried_recs_stay_out_of_the_signal(self):
-        # Derruba: signal() contando o rec carried (n=2 em vez de 1).
-        self.mode(bots="shadow")
-        self.turn("please review this diff", turn="t1")
-        self.turn("feito?", turn="t2")
-        self.assertEqual(len([e for e in self.events("bots") if e.get("ev") == "rec"]), 2)
-        self.assertEqual(followup.signal()["bots"]["n"], 1)
-
-    def test_a_bot_started_on_a_carried_turn_is_not_unprompted(self):
-        # Derruba: tirar `+ carried` do unprompted_bot_uses (o spawn recomendado contaria como espontâneo).
-        self.mode(bots="shadow")
-        self.turn("please review this diff", turn="t1")
-        self.turn("feito?", turn="t2")
-        plugin.post_tool_call("agent_spawn", {"bot": "reviewer-bot"}, "s", "t2", "ok")
-        sig = followup.signal()
-        self.assertEqual(sig["unprompted_bot_uses"], 0)
-        self.assertEqual(sig["bots"]["n"], 1)
-
-    def test_a_new_session_has_nothing_to_carry_so_the_short_request_is_ranked(self):
-        # Derruba: devolver advice vazio/None quando a sessão não tem classificação (o guard de _carry_over).
-        self.mode(bots="shadow")
-        self.turn("please review this diff", session="s1")
-        n = len(self.calls)
-        self.turn("feito?", session="s2")
-        self.assertEqual(len(self.calls), n + 1)
-        self.assertEqual([e["s"] for e in self.events("bots") if e.get("ev") == "rec"], ["s1", "s2"])
-
-    def test_a_session_with_only_a_failed_ranking_is_still_ranked(self):
-        # Cobre: _LAST existe mas sem picks/selected -> None. Derruba: remover o `if not (picks or selected)`.
-        self.mode(bots="shadow")
-        plugin._remember("s", unrelated=1)
-        self.turn("feito?")
-        self.assertEqual(len(self.calls), 1)
-
-
-class ContextForRanking(CarryOver):
-    HISTORY = [{"role": "user", "content": "u"},
-               {"role": "assistant", "content": "START" + "a" * 600 + "END-MARK"}]
-
-    def test_bots_see_the_end_of_the_last_reply_and_research_does_not(self):
-        # Cobre: _with_context só para bots/skills. Derruba: passar `ranked` também ao research.
-        self.mode(bots="shadow", research="on")
-        seen = []
-        with mock.patch.object(plugin.research, "needs_source",
-                               side_effect=lambda t, **k: (seen.append(t), (0.0, 0.0))[1]):
-            self.turn("please review this diff", history=self.HISTORY)
-        sent = self.calls[0][0]
-        self.assertIn("Assistant's previous reply (end):", sent)
-        self.assertIn("END-MARK", sent)
-        self.assertNotIn("START", sent)         # only the last CONTEXT_CHARS
-        self.assertEqual(seen, ["please review this diff"])
-
-
-class DefaultSpecs(Env):
-    def test_tester_bot_bg_has_its_own_question(self):
-        active = bots.get_active_bots()
-        self.assertIn("tester-bg-bot", active)
-        self.assertNotIn("specifically require or benefit", active["tester-bg-bot"]["when"])
-        self.assertNotEqual(active["tester-bg-bot"]["when"], active["tester-bot"]["when"])
-
-
-class FollowSignal(Env):
-    def test_signal_counts_bot_tool_and_skill_follows_and_unprompted_uses(self):
-        followup.recommended("s", "t1", {"reviewer-bot": 0.8, "research-bot": 0.3})   # followed; 0.3 is under the bar
-        plugin.post_tool_call("agent_spawn", {"bot": "reviewer-bot"}, "s", "t1", "ok")
-        followup.recommended("s", "t5", {"reviewer-bot": 0.9})                    # ignored
-        followup.tool_recommended("s", "t2", "tester-bot", "patch")           # followed
-        plugin.post_tool_call("agent_spawn", {"bot": "tester-bot"}, "s", "t2", "ok")
-        audit.write("skills", {"ev": "selection", "s": "s", "t": "t3", "why": "x", "selected": ["nome"]})
-        plugin.post_tool_call("skill_view", {"name": "categoria/nome"}, "s", "t3", "ok")
-        plugin.post_tool_call("agent_spawn", {"bot": "research-bot"}, "s", "t4", "ok")   # nobody asked
-        sig = followup.signal()
-        self.assertEqual(sig["bots"], {"n": 2, "followed": 1, "rate": 0.5})
-        self.assertEqual(sig["tool"], {"n": 1, "followed": 1, "rate": 1.0})
-        self.assertEqual(sig["skills"], {"n": 1, "followed": 1, "rate": 1.0})
-        self.assertEqual(sig["unprompted_bot_uses"], 1)
-
-
-class SkillSignal(Env):
-    def selection(self, turn, **extra):
-        audit.write("skills", {"ev": "selection", "s": "s", "t": turn, "why": "x", "selected": ["nome"], **extra})
-
-    def test_a_carried_selection_is_not_counted(self):
-        self.selection("t1")
-        self.selection("t2", carried=True)
-        self.assertEqual(followup.signal()["skills"]["n"], 1)
-
-    def test_a_selection_older_than_the_window_is_not_counted_but_one_without_ts_is(self):
-        now = time.time()
-        self.selection("t1", ts=now - 10 * 86400)
-        self.selection("t2")                      # no ts: inside the window
-        self.selection("t3", ts=now - 86400)
-        self.assertEqual(followup.signal(days=7, now=now)["skills"]["n"], 2)
-
-
-class ToolRecommendation(Env):
-    def call(self, tool, args, turn="t", cid="c1"):
-        plugin.post_tool_call(tool, args, "s", turn, "ok", tool_call_id=cid)
-        return plugin.transform_tool_result(result="out", session_id="s", turn_id=turn, tool_call_id=cid)
-
-    def tool_recs(self):
-        return [(e["bot"], e["tool"]) for e in self.events("bots") if e.get("ev") == "tool_rec"]
-
-    def test_shadow_records_but_never_touches_the_result(self):
-        self.mode(bots="shadow")
-        self.assertIsNone(self.call("patch", {"path": "tests/test_x.py"}))
-        self.assertEqual(self.tool_recs(), [("tester-bot", "patch")])
-
-    def test_on_appends_the_hint_to_that_calls_result(self):
-        self.mode(bots="on")
-        out = self.call("patch", {"path": "tests/test_x.py"})
-        self.assertTrue(out.startswith("out"))
-        self.assertIn("tester-bot", out[3:])
-        self.assertIsNone(plugin.transform_tool_result(result="out", session_id="s", turn_id="t",
-                                                       tool_call_id="other"))
-
-    def test_one_recommendation_per_bot_per_turn(self):
-        self.mode(bots="on")
-        self.call("patch", {"path": "tests/test_x.py"}, cid="c1")
-        self.assertIsNone(self.call("write_file", {"path": "tests/test_y.py"}, cid="c2"))
-        self.assertEqual(len(self.tool_recs()), 1)
-
-    def test_a_bot_already_started_this_turn_is_not_recommended(self):
-        # Derruba: remover o filtro _SPAWNED.
-        self.mode(bots="on")
-        plugin.post_tool_call("agent_spawn", {"bot": "tester-bot"}, "s", "t", "ok")
-        self.assertIsNone(self.call("patch", {"path": "tests/test_x.py"}))
-        self.assertEqual(self.tool_recs(), [])
-
-    def test_a_pull_request_command_goes_to_the_reviewer_bot(self):
-        self.mode(bots="shadow")
-        self.call("terminal", {"command": "gh pr create --fill"})
-        self.assertEqual(self.tool_recs(), [("reviewer-bot", "terminal")])
-
-    def test_which_calls_belong_to_which_bot(self):
-        # Derruba: regex sem âncora de segmento, sem lookahead de --help, nem filtro de .md.
-        cases = [("terminal", {"command": "gh pr create --fill"}, "reviewer-bot"),
-                 ("terminal", {"command": "cd x && gh pr merge 8"}, "reviewer-bot"),
-                 ("terminal", {"command": "gh pr create --help"}, None),
-                 ("terminal", {"command": "echo gh pr create"}, None),
-                 ("terminal", {"command": "npm i -D lodash"}, "security-bot"),
-                 ("terminal", {"command": "cd a\nuv add x"}, "security-bot"),
-                 ("terminal", {"command": "echo ok\ngh pr create --fill"}, "reviewer-bot"),
-                 ("terminal", {"command": 'grep "uv add" README.md'}, None),
-                 ("terminal", {"command": "npm install"}, None),
-                 ("patch", {"path": "src/foo.test.ts"}, "tester-bot"),
-                 ("patch", {"path": "docs/tests/README.md"}, None)]
-        for tool, args, bot in cases:
-            with self.subTest(tool=tool, args=args):
-                self.assertEqual(plugin._bot_for_tool(tool, args), bot)
-
-    def test_spawned_is_pruned_at_256(self):
-        # Derruba: remover a poda no próprio post_tool_call do agent_spawn.
-        for i in range(300):
-            plugin.post_tool_call("agent_spawn", {"bot": "reviewer-bot"}, "s", f"t{i}", "ok")
-        self.assertLessEqual(len(plugin._SPAWNED), 256)
-
-    def test_on_without_a_call_id_records_but_keeps_no_hint(self):
-        # Derruba: remover `and tool_call_id` (a dica ficaria na chave "" e iria para outro resultado).
-        self.mode(bots="on")
-        self.assertIsNone(self.call("patch", {"path": "tests/test_x.py"}, cid=""))
-        self.assertEqual(plugin._TOOL_HINTS, {})
-        self.assertEqual(self.tool_recs(), [("tester-bot", "patch")])
-
-    def test_off_and_non_matching_calls_record_nothing(self):
-        self.call("patch", {"path": "tests/test_x.py"})
-        self.mode(bots="shadow")
-        self.call("patch", {"path": "src/app.py"})
-        self.assertEqual(self.tool_recs(), [])
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class TerminalHost(Env):
@@ -944,55 +457,6 @@ class RemoteRunSkipsFileSync(Env):
         self.assertEqual(log, [("exec", "ls", 7)])
 
 
-class AgentMeshAndTiming(Env):
-    def test_a_bot_started_through_agent_mesh_is_counted(self):
-        plugin.post_tool_call("agent_spawn", {"bot": "reviewer-bot", "task": "review"}, "s", "t", "ok")
-        plugin.post_tool_call("agent_spawn", {"bot": "nobody", "task": "x"}, "s", "t", "ok")
-        self.assertEqual([(e["ev"], e["bot"]) for e in self.events("bots")], [("use", "reviewer-bot")])
-
-    @unittest.skipUnless(__import__("importlib").util.find_spec("ruamel"), "ruamel.yaml not installed")
-    def test_a_bot_the_mesh_would_refuse_is_not_counted_by_hermes_p(self):
-        cfg = self.dir / "hermes" / "config.yaml"
-        cfg.parent.mkdir(parents=True, exist_ok=True)
-        cfg.write_text("plugins:\n  entries:\n    agent-mesh:\n      settings:\n        members: [reviewer-bot]\n")
-        bots._CONFIG_CACHE.clear()
-        self.addCleanup(bots._CONFIG_CACHE.clear)
-        for bot in ("tester-bot", "reviewer-bot"):
-            plugin.post_tool_call("terminal", {"command": f"hermes -p {bot} chat -Q"}, "s", "t", "ok")
-        self.assertEqual([e["bot"] for e in self.events("bots") if e["ev"] == "use"], ["reviewer-bot"])
-
-    def test_shadow_does_not_hold_the_turn(self):
-        self.mode(bots="shadow")
-        real = bots.rank
-
-        def slow(text, **k):
-            time.sleep(0.5)
-            return real(text, ask=fake_ask({"reviewer-bot": 0.9}), **k)
-
-        with mock.patch.object(plugin.bots, "rank", slow):
-            started = time.monotonic()
-            self.assertIsNone(plugin.pre_llm_call(user_message="review", session_id="s", turn_id="t"))
-            self.assertLess(time.monotonic() - started, 0.3)
-            plugin._drain_shadow()
-        self.assertEqual([e["ev"] for e in self.events("bots")], ["rec"])
-
-    def test_bots_and_skills_are_asked_together_not_one_after_the_other(self):
-        self.mode(bots="on", skills="on")
-
-        def slow(answer):
-            def evaluate(text, mode, session_id, turn_id):
-                time.sleep(0.5)
-                return answer
-            return evaluate
-
-        with mock.patch.object(plugin, "_evaluate_bots", slow("bots")), \
-                mock.patch.object(plugin, "_evaluate_skills", slow("skills")):
-            started = time.monotonic()
-            out = plugin.pre_llm_call(user_message="review this", session_id="s", turn_id="t")
-        self.assertLess(time.monotonic() - started, 0.9)
-        self.assertEqual(out["context"], "bots\n\nskills")
-
-
 class ProfileConfig(Env):
     def test_register_reads_the_modes_from_the_profile_config(self):
         ctx = mock.Mock(get_config=lambda key, default=None: {"gates": "on"} if key == "modes" else default)
@@ -1008,14 +472,6 @@ class ProfileConfig(Env):
         self.assertIsNone(self.edit())
         self.assertIn("Aegis: modes set by command dropped", plugin.cmd_reset())
         self.assertEqual(self.edit()["action"], "block")
-
-    def test_the_skills_manifest_belongs_to_the_profile(self):
-        root = Path(os.environ["HERMES_HOME"])
-        with mock.patch.dict(os.environ, {"HERMES_HOME": str(root / "profiles" / "helper-bot")}):
-            self.assertEqual(plugin.skills_tree._manifest_path(),
-                             root / "profiles" / "helper-bot" / "aegis" / "skills_manifest.json")
-        self.assertEqual(plugin.skills_tree._manifest_path(), root / "aegis" / "skills_manifest.json")
-
 
 class Snapshot(unittest.TestCase):
     """Hermes loads a plugin by path as a package of its own; a copy must run from its own files."""
@@ -1084,19 +540,17 @@ class Research(Env):
 
     def test_runtime_notices_are_not_user_requests(self):
         # Cobre: avisos do Hermes/mesh entram como mensagem de usuário, mas ninguém perguntou nada.
-        self.mode(research="on", bots="on", skills="on")
+        self.mode(research="on")
         notices = ("[IMPORTANT: Background process proc_1 exited (exit code 0).]",
                    "[agent-mesh] helper-bot (helper-bot-1) done after 3m, 1 run(s).",
                    "[ASYNC DELEGATION RESULT] ok",
                    "[System: The active model for this chat has changed to x]",
                    "  [STILL IN PROGRESS] still running")
-        with mock.patch.object(plugin.research, "needs_source") as needs, \
-                mock.patch.object(plugin.bots, "rank") as rank:
+        with mock.patch.object(plugin.research, "needs_source") as needs:
             for i, text in enumerate(notices):
                 with self.subTest(text=text):
                     self.assertIsNone(plugin.pre_llm_call(user_message=text, session_id="s", turn_id=f"t{i}"))
         needs.assert_not_called()
-        rank.assert_not_called()
 
     def test_the_reminder_is_not_repeated_on_consecutive_turns(self):
         # Cobre: o mesmo lembrete a cada turno vira ruído; volta após uma pausa de turnos.
@@ -1238,3 +692,18 @@ class SearchLoopBreaker(Env):
             self.assertIsNone(plugin.pre_tool_call("search_files", {"pattern": "p"}, session_id="s1", turn_id="t1"))
         # Novo turno: contador independente
         self.assertIsNone(plugin.pre_tool_call("search_files", {"pattern": "p"}, session_id="s1", turn_id="t2"))
+
+
+class ResearchBot(Env):
+    def test_bot_for_reads_only_the_research_entry_of_aegis_bots(self):
+        for value, want in (("", None), ("reviewer=r-bot", None), ("reviewer=r-bot, research=res-bot", "res-bot"),
+                            ("research=", None)):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {"AEGIS_BOTS": value}):
+                self.assertEqual(research.bot_for(), want)
+
+    def test_guidance_points_at_the_research_bot_when_there_is_one(self):
+        with mock.patch.dict(os.environ, {"AEGIS_BOTS": "research=res-bot"}):
+            self.assertIn('agent_spawn(bot="res-bot"', research.guidance("main"))
+            self.assertIn('agent_request(bot="res-bot"', research.guidance("bot"))
+        with mock.patch.dict(os.environ, {"AEGIS_BOTS": ""}):
+            self.assertNotIn("agent_", research.guidance("main"))
