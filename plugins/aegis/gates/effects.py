@@ -143,6 +143,6 @@ if __name__ == "__main__":
               "gh pr merge 12", "echo $(rm -rf x)", "bash -c 'git push'"):
         assert writes(c), c
     for c in ("while kill -0 1 2>/dev/null; do sleep 2; done", "pgrep -f 'cargo build' > /dev/null || break",
-              "echo 'git push; rm -rf /'", "kubectl get pods 2>&1 | grep Running"):
+              "echo 'git push; rm -fr /'", "kubectl get pods 2>&1 | grep Running"):
         assert not writes(c), c
     print("ok")

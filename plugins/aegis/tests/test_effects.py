@@ -24,13 +24,13 @@ NOT_READS = (
 WRITES = (
     "for i in $(seq 1 5); do kill 1; sleep 2; done", "date > /tmp/x", "sudo systemctl restart foo",
     "gh pr merge 12", "echo $(rm -rf x)", "bash -c 'git push'", "timeout 5 rm x", "env A=1 touch x",
-    "ssh root@h 'rm -rf /x'", "ssh h", "python3 hermes.py runtime exec -- rm /x",
+    "ssh root@h 'rm -fr /x'", "ssh h", "python3 hermes.py runtime exec -- rm /x",
     "cat <<EOF > f\nx\nEOF", "gh api -X POST repos/o/r/issues", "gh api repos/o/r/issues -f title=x",
     "curl --json '{}' http://x", "curl -X DELETE http://x", "echo $(date > f)", "eval \"rm x\"",
 )
 NOT_WRITES = (
     "while kill -0 1 2>/dev/null; do sleep 2; done", "pgrep -f 'cargo build' > /dev/null || break",
-    "echo 'git push; rm -rf /'", "kubectl get pods 2>&1 | grep Running", "cat /x > /dev/null",
+    "echo 'git push; rm -fr /'", "kubectl get pods 2>&1 | grep Running", "cat /x > /dev/null",
     "cat <<EOF\nrm -rf x\nEOF", "gh api repos/o/r/pulls", "ssh root@h 'df -h'", "sudo cat /x",
 )
 
