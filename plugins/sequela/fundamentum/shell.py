@@ -1,0 +1,976 @@
+"""What a shell command would write, and whether we can tell.
+
+``parse`` reads the command line only, never the disk: the paths a command writes whether they
+exist or not (redirects, ``tee``, ``sed -i``, inline scripts), the arguments a tool rewrites if
+they exist (formatters, ``rm``, editors), and copy destinations. It follows ``cd`` and subshells.
+``unresolved`` means some write goes somewhere we could not work out; a gate must treat it as
+risky, never as safe.
+
+``resolve`` turns that plan into real paths with facts from ``probe``, gathered on the machine
+where the command runs. ``scan`` does both against the local disk.
+"""
+from __future__ import annotations
+
+import posixpath
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
+
+MAX_DEPTH = 3
+
+
+# -- tokens ---------------------------------------------------------------------------------
+
+class Tok(NamedTuple):
+    text: str
+    op: bool = False
+
+
+_OPERATORS = sorted(("&>>", "<<<", "<<-", ">>", ">|", "&>", "<<", "<>", ">&", "<&", "&&", "||", "|&",
+                     ";;", ">", "<", "|", "&", ";", "(", ")", "\n"), key=len, reverse=True)
+_OP_CHARS = set(";&|()<>\n")
+_SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&", "\n", "(", ")"}
+_OUT = {">", ">>", ">|", "&>", "&>>", "<>"}
+_ANSI = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"', "a": "\a", "b": "\b",
+         "e": "\x1b", "f": "\f", "v": "\v", "0": "\0"}
+
+
+def _balanced(text: str, i: int, open_: str, close: str) -> int:
+    """Index just past the ``close`` matching the ``open_`` at ``text[i]``; quotes are skipped."""
+    depth, quote = 0, ""
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote == '"':
+                i += 1
+            elif ch == quote:
+                quote = ""
+        elif ch == "\\":
+            i += 1
+        elif ch in "'\"":
+            quote = ch
+        elif ch == open_:
+            depth += 1
+        elif ch == close:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    raise ValueError("unbalanced " + open_)
+
+
+def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
+    """Shell words and operators, plus the text of every ``$(...)``, backquote and ``<(...)``.
+
+    Quotes are removed from words, and an operator inside quotes stays a word: ``echo '>' a``
+    writes nothing. Raises ValueError on unbalanced quoting.
+    """
+    toks: List[Tok] = []
+    subs: List[str] = []
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if ch in " \t\r":
+            i += 1
+            continue
+        if ch == "\\" and command.startswith("\\\n", i):
+            i += 2
+            continue
+        if ch == "#":
+            while i < n and command[i] != "\n":
+                i += 1
+            continue
+        if ch in "<>" and command.startswith("(", i + 1):             # process substitution
+            end = _balanced(command, i + 1, "(", ")")
+            subs.append(command[i + 2:end - 1])
+            toks.append(Tok(command[i:end]))
+            i = end
+            continue
+        if command.startswith("((", i) and (not toks or (toks[-1].op and toks[-1].text in _SEPARATORS)):
+            end = command.find("))", i)                                # arithmetic, not two subshells
+            if end < 0:
+                raise ValueError("unbalanced ((")
+            toks.append(Tok(command[i:end + 2]))
+            i = end + 2
+            continue
+        fd = re.match(r"\d+(?=[<>])", command[i:])
+        if fd:                                                         # 2> 2>> 2>&1: the fd is not a word
+            i += fd.end()
+            ch = command[i]
+        if ch in _OP_CHARS:
+            op = next(o for o in _OPERATORS if command.startswith(o, i))
+            toks.append(Tok(op, True))
+            i += len(op)
+            continue
+        word, i = _word(command, i, subs)
+        toks.append(Tok(word))
+    return toks, subs
+
+
+def _word(command: str, i: int, subs: List[str]) -> Tuple[str, int]:
+    out: List[str] = []
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if ch in " \t\r" or ch in _OP_CHARS:
+            break
+        if ch == "\\":
+            if command.startswith("\\\n", i):
+                i += 2
+                continue
+            out.append(command[i + 1:i + 2])
+            i += 2
+        elif ch == "'":
+            end = command.find("'", i + 1)
+            if end < 0:
+                raise ValueError("unbalanced '")
+            out.append(command[i + 1:end])
+            i = end + 1
+        elif command.startswith("$'", i):
+            j = i + 2
+            while j < n and command[j] != "'":
+                if command[j] == "\\" and j + 1 < n:
+                    out.append(_ANSI.get(command[j + 1], command[j + 1]))
+                    j += 2
+                else:
+                    out.append(command[j])
+                    j += 1
+            if j >= n:
+                raise ValueError("unbalanced $'")
+            i = j + 1
+        elif ch == '"':
+            j = i + 1
+            while j < n and command[j] != '"':
+                if command[j] == "\\" and j + 1 < n and command[j + 1] in '"\\$`\n':
+                    out.append("" if command[j + 1] == "\n" else command[j + 1])
+                    j += 2
+                elif command.startswith("$(", j):
+                    end = _balanced(command, j + 1, "(", ")")
+                    subs.append(command[j + 2:end - 1])
+                    out.append(command[j:end])
+                    j = end
+                elif command[j] == "`":
+                    end = command.find("`", j + 1)
+                    if end < 0:
+                        raise ValueError("unbalanced `")
+                    subs.append(command[j + 1:end])
+                    out.append(command[j:end + 1])
+                    j = end + 1
+                else:
+                    out.append(command[j])
+                    j += 1
+            if j >= n:
+                raise ValueError('unbalanced "')
+            i = j + 1
+        elif command.startswith("$(", i):
+            end = _balanced(command, i + 1, "(", ")")
+            subs.append(command[i + 2:end - 1])
+            out.append(command[i:end])
+            i = end
+        elif command.startswith("${", i):
+            end = command.find("}", i)
+            if end < 0:
+                raise ValueError("unbalanced ${")
+            out.append(command[i:end + 1])
+            i = end + 1
+        elif ch == "`":
+            end = command.find("`", i + 1)
+            if end < 0:
+                raise ValueError("unbalanced `")
+            subs.append(command[i + 1:end])
+            out.append(command[i:end + 1])
+            i = end + 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out), i
+
+
+# -- the plan -------------------------------------------------------------------------------
+
+@dataclass
+class Args:
+    """Arguments a tool rewrites if they exist (each may be a file or a directory)."""
+    paths: List[str]
+    recursive: bool = True    # a directory means every file under it
+    required: bool = True     # none of them exists: the tool's target is unknown
+
+
+@dataclass
+class Plan:
+    files: List[str] = field(default_factory=list)                 # written, existing or not
+    args: List[Args] = field(default_factory=list)
+    copies: List[Tuple[str, List[str]]] = field(default_factory=list)   # (destination, sources)
+    unresolved: bool = False
+
+    def empty(self) -> bool:
+        return not (self.files or self.args or self.copies or self.unresolved)
+
+    def file(self, raw: str, cwd: Optional[str]) -> None:
+        path = _path(raw, cwd)
+        if path is None:
+            self.unresolved = True
+        elif path not in self.files:
+            self.files.append(path)
+
+    def tool(self, raws: List[str], cwd: Optional[str], recursive: bool = True, required: bool = True) -> None:
+        paths = []
+        for raw in raws:
+            path = _path(raw, cwd)
+            if path is None:
+                self.unresolved = True
+            else:
+                paths.append(path)
+        if paths:
+            self.args.append(Args(paths, recursive, required))
+        elif required:
+            self.unresolved = True
+
+    def copy(self, dest: str, sources: List[str], cwd: Optional[str]) -> None:
+        path = _path(dest, cwd)
+        if path is None or _glob(path):
+            self.unresolved = True
+        else:
+            self.copies.append((path, sources))
+
+    def merge(self, other: "Plan") -> None:
+        for path in other.files:
+            if path not in self.files:
+                self.files.append(path)
+        self.args += other.args
+        self.copies += other.copies
+        self.unresolved = self.unresolved or other.unresolved
+
+    def request(self) -> Dict[str, List[str]]:
+        """The ``probe`` request whose answer ``resolve`` needs."""
+        wanted = list(self.files)
+        for group in self.args:
+            wanted += group.paths
+        for dest, sources in self.copies:
+            wanted.append(dest)
+            wanted += [posixpath.join(dest, posixpath.basename(s.rstrip("/"))) for s in sources]
+        paths, globs = [], []
+        for path in wanted:
+            bucket = globs if _glob(path) else paths
+            if path not in bucket:
+                bucket.append(path)
+        return {"paths": paths, "globs": globs}
+
+
+def _glob(path: str) -> bool:
+    return any(ch in path for ch in "*?[")
+
+
+def _path(raw: str, cwd: Optional[str]) -> Optional[str]:
+    """Absolute (or ``~/``) path, or None when it depends on something only the shell knows."""
+    path = raw
+    for home in ("${HOME}", "$HOME"):
+        if path == home or path.startswith(home + "/"):
+            path = "~" + path[len(home):]
+    if not path or "$" in path or "`" in path or (path.startswith("~") and not (path == "~" or path.startswith("~/"))):
+        return None
+    if path.startswith("~"):
+        return posixpath.normpath(path)
+    if posixpath.isabs(path):
+        return posixpath.normpath(path)
+    if cwd is None:
+        return None
+    return posixpath.normpath(posixpath.join(cwd, path))
+
+
+# -- commands -------------------------------------------------------------------------------
+
+_SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "fish"}
+_INTERPRETERS = re.compile(r"^(?:python[0-9.]*|pypy3?|perl|ruby|node|nodejs|deno|bun|php|lua[0-9.]*|Rscript|go|"
+                           r"julia|dart|elixir|groovy|kotlinc?|scala|ghci?|runghc|swift|jshell|rust-script)$")
+# options that take a value, per wrapper: `sudo -u nyra tee f` must skip both words
+_WRAPPERS: Dict[str, Set[str]] = {
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"}, "doas": {"-u", "-C"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir"}, "nice": {"-n"}, "nohup": set(), "time": set(),
+    "command": set(), "exec": {"-a"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a", "--max-args", "--max-procs", "--delimiter",
+              "--arg-file", "--replace"},
+    "stdbuf": {"-i", "-o", "-e"}, "ionice": {"-c", "-n", "-p"}, "chronic": set(), "caffeinate": set(),
+    "npx": {"-p", "--package", "-c", "--call"}, "bunx": {"-p", "--package"}, "pnpx": set(),
+    "uvx": {"--from", "--with", "--python", "-p", "--index", "--with-requirements"},
+    "pipx": {"--spec", "--python"},
+}
+# `uv run`, `poetry run`, `pnpm exec`... : the second word starts the real command
+_RUNNERS: Dict[Tuple[str, str], Set[str]] = {
+    ("uv", "run"): {"--with", "--python", "-p", "--project", "--package", "--extra", "--group", "--env-file",
+                    "--index", "--with-requirements", "--with-editable"},
+    ("poetry", "run"): set(), ("pipenv", "run"): set(), ("hatch", "run"): set(), ("pdm", "run"): set(),
+    ("rye", "run"): set(), ("pipx", "run"): {"--spec", "--python"}, ("conda", "run"): {"-n", "-p", "--name", "--prefix"},
+    ("mamba", "run"): {"-n", "-p"}, ("micromamba", "run"): {"-n", "-p"}, ("bundle", "exec"): set(),
+    ("pnpm", "exec"): set(), ("pnpm", "dlx"): set(), ("yarn", "exec"): set(), ("yarn", "dlx"): set(),
+    ("npm", "exec"): {"-p", "--package"}, ("npm", "x"): {"-p", "--package"}, ("bun", "x"): set(),
+    ("bun", "run"): set(), ("yarn", "run"): set(),
+    # `go run pkg@version` runs that package's tool; `go run .` runs the project itself (opaque)
+    ("go", "run"): {"-tags", "-ldflags", "-gcflags", "-mod", "-C", "-exec", "-o", "-p"},
+    ("stack", "exec"): set(), ("cabal", "exec"): set(), ("composer", "exec"): set(),
+}
+
+# tools that rewrite the files they are handed; the flag is what turns "print" into "rewrite"
+_INPLACE_FLAG: Dict[str, Optional[Tuple[str, ...]]] = {
+    "gofmt": ("-w",), "goimports": ("-w",), "prettier": ("--write", "-w"), "eslint": ("--fix",),
+    "biome": ("--write", "--apply", "--fix"), "autopep8": ("-i", "--in-place"), "yapf": ("-i", "--in-place"),
+    "clang-format": ("-i",), "shfmt": ("-w", "--write"), "rubocop": ("-a", "-A", "--autocorrect",
+                                                                     "--autocorrect-all"),
+    "ktlint": ("-F", "--format"), "autoflake": ("-i", "--in-place"), "docformatter": ("-i", "--in-place"),
+    "standardrb": ("--fix",), "black": None, "isort": None, "rustfmt": None, "ruff": None,
+    "pyupgrade": None, "stylua": None, "swiftformat": None,
+    # Go, JS, Ruby
+    "gofumpt": ("-w",), "golines": ("-w",), "standard": ("--fix",), "rufo": None,
+    # PHP, Java, Kotlin, Scala, C/C++, C#, F#
+    "phpcbf": None, "google-java-format": ("-i", "--replace"), "ktfmt": None, "scalafmt": None,
+    "astyle": None, "uncrustify": ("--replace", "--no-backup"), "clang-tidy": ("--fix", "--fix-errors"),
+    "csharpier": None, "fantomas": None,
+    # Haskell, OCaml, Erlang, Elm, Nim, Swift, Perl, Lua, SQL, shell, CMake
+    "ormolu": ("-i", "inplace", "--mode=inplace"), "fourmolu": ("-i", "inplace", "--mode=inplace"),
+    "stylish-haskell": ("-i", "--inplace"), "ocamlformat": ("-i", "--inplace"), "erlfmt": ("-w", "--write"),
+    "elm-format": None, "nimpretty": None, "swift-format": ("-i", "--in-place"),
+    "perltidy": ("-b", "--backup-and-modify-in-place"), "lua-format": ("-i",), "sqlfmt": None,
+    "pg_format": ("-i", "--inplace"), "shellharden": ("--replace",), "cmake-format": ("-i", "--in-place"),
+}
+_CHECK_ONLY = ("--check", "--diff", "--check-only", "--dry-run", "-check", "--list-different", "--test",
+               "--list", "--validate", "--set-exit-if-changed")
+# subcommands that rewrite the paths they are handed: (flags that make them write, or None; no path = cwd)
+_SUB_FORMATTERS: Dict[Tuple[str, str], Tuple[Optional[Tuple[str, ...]], bool]] = {
+    ("php-cs-fixer", "fix"): (None, True), ("deno", "fmt"): (None, True), ("dprint", "fmt"): (None, True),
+    ("zig", "fmt"): (None, False), ("sqlfluff", "fix"): (None, False), ("sqlfluff", "format"): (None, False),
+    ("dotnet", "csharpier"): (None, False), ("swift", "format"): (("-i", "--in-place"), False),
+    ("cljfmt", "fix"): (None, True), ("cljstyle", "fix"): (None, True), ("crystal", "tool"): (None, True),
+}
+# tools that rewrite the whole tree and name no file
+_TREE_REWRITERS = {("cargo", "fmt"), ("cargo", "fix"), ("go", "fmt"), ("go", "fix"), ("go", "mod"),
+                   ("dotnet", "format"), ("mix", "format"), ("terraform", "fmt"), ("dart", "format"),
+                   ("rebar3", "fmt")}
+# build tools whose formatting tasks rewrite the tree: `./gradlew :app:spotlessApply`, `mvn spotless:apply`
+_BUILD_FORMAT_TASKS = {
+    "gradle": ("spotlessApply", "spotlessJavaApply", "spotlessKotlinApply", "ktlintFormat", "formatKotlin",
+               "googleJavaFormat"),
+    "mvn": ("spotless:apply", "fmt:format", "formatter:format"),
+    "sbt": ("scalafmt", "scalafmtAll", "scalafmtSbt", "scalafix", "scalafixAll"),
+    "lein": ("cljfmt",),
+}
+_BUILD_FORMAT_TASKS["gradlew"] = _BUILD_FORMAT_TASKS["gradle"]
+_BUILD_FORMAT_TASKS["mvnw"] = _BUILD_FORMAT_TASKS["mvn"]
+# formatters that run on the working directory when given no path
+_CWD_DEFAULT = {"ruff", "biome", "stylua", "swiftformat", "scalafmt", "phpcbf", "rufo"}
+_EDITORS = {"ed", "ex", "vi", "vim", "nvim"}
+_VIM_VALUE_OPTS = {"-c", "--cmd", "-S", "-u", "-U", "-i", "-T", "-w", "-W", "-s", "-t"}
+
+
+def _options(args: List[str], valued: Set[str]) -> Tuple[List[str], Dict[str, List[str]]]:
+    """Positional words and option values; ``--`` ends options."""
+    plain: List[str] = []
+    values: Dict[str, List[str]] = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            plain += args[i + 1:]
+            break
+        if a.startswith("--") and "=" in a:
+            name, _, value = a.partition("=")
+            values.setdefault(name, []).append(value)
+        elif a in valued and i + 1 < len(args):
+            values.setdefault(a, []).append(args[i + 1])
+            i += 1
+        elif a.startswith("-") and a != "-":
+            values.setdefault(a, [])
+        else:
+            plain.append(a)
+        i += 1
+    return plain, values
+
+
+# words that open a compound command: `do sed -i ...` runs sed
+_KEYWORDS = {"if", "then", "else", "elif", "while", "until", "do", "!", "{", "}"}
+
+
+def _name(word: str) -> str:
+    """The tool a word runs: ``/usr/bin/black`` and ``prettier@3`` (npx, uvx) are black and prettier."""
+    name = posixpath.basename(word)
+    return re.sub(r"(?<=.)@[^/]*$", "", name)
+
+
+def _skip_wrappers(words: List[str]) -> Tuple[List[str], bool]:
+    """The command under ``sudo``/``env``/``npx``/``uv run``/..., and whether ``xargs`` feeds it."""
+    via_xargs = False
+    while words:
+        name = posixpath.basename(words[0])
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[0]) or words[0] in _KEYWORDS:
+            words = words[1:]
+            continue
+        runner = _RUNNERS.get((name, words[1] if len(words) > 1 else ""))
+        if name == "dotnet" and words[1:3] == ["tool", "run"]:
+            valued, words = set(), words[3:]
+        elif runner is not None:
+            valued, words = runner, words[2:]
+        elif name in _WRAPPERS:
+            if name == "command" and any(w in ("-v", "-V") for w in words[1:2]):
+                return [], via_xargs        # a lookup, not a run
+            valued, words = _WRAPPERS[name], words[1:]
+            via_xargs = via_xargs or name == "xargs"
+        else:
+            break
+        while words and words[0].startswith("-") and words[0] != "-":
+            words = words[2:] if words[0] in valued else words[1:]
+        if name == "timeout" and words and re.fullmatch(r"[0-9.]+[smhd]?", words[0]):
+            words = words[1:]
+    return words, via_xargs
+
+
+def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:
+    """Add what one simple command writes; return the working directory after it."""
+    words, via_xargs = _skip_wrappers(words)
+    if not words:
+        return cwd
+    cmd, args = _name(words[0]), words[1:]
+    if cmd in ("cd", "pushd"):
+        plain = [a for a in args if not a.startswith("-") or a == "-"]
+        if not plain:
+            return "~" if cmd == "cd" else None
+        return _path(plain[0], cwd) if plain[0] != "-" else None
+    if cmd == "popd":
+        return None
+    if _writes(cmd, args, cwd, plan, depth) and via_xargs:
+        plan.unresolved = True            # xargs appends the real file names
+    return cwd
+
+
+def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> bool:
+    """True if ``cmd`` writes files named by its arguments (so xargs could feed it more)."""
+    if cmd in _SHELLS or cmd == "eval":
+        script = " ".join(args) if cmd == "eval" else _shell_script(args)
+        if script is not None:
+            if depth >= MAX_DEPTH:
+                plan.unresolved = True
+            else:
+                plan.merge(parse(script, cwd, depth + 1))
+        return False
+    if cmd == "tee":
+        plain, _ = _options(args, {"--output-error"})
+        for a in plain:
+            plan.file(a, cwd)
+        return True
+    if cmd == "sponge":
+        plain, _ = _options(args, set())
+        for a in plain[:1]:
+            plan.file(a, cwd)
+        return True
+    if cmd == "sed":
+        return _sed(args, cwd, plan)
+    if cmd in ("awk", "gawk"):
+        return _awk(args, cwd, plan)
+    if cmd in ("cp", "mv", "install", "ln", "rsync"):
+        _copy(cmd, args, cwd, plan)
+        return True
+    if cmd in ("rm", "unlink", "shred"):
+        plain, opts = _options(args, {"-n", "--iterations", "-s", "--size"})
+        recursive = any(o in ("-r", "-R", "--recursive") or (o[:2] != "--" and ("r" in o or "R" in o))
+                        for o in opts)
+        plan.tool(plain, cwd, recursive=recursive, required=False)
+        return True
+    if cmd == "truncate":
+        plain, _ = _options(args, {"-s", "--size", "-r", "--reference"})
+        for a in plain:
+            plan.file(a, cwd)
+        return True
+    if cmd == "dd":
+        for a in args:
+            if a.startswith("of="):
+                plan.file(a[3:], cwd)
+        return False
+    if cmd in ("curl", "wget"):
+        _download(cmd, args, cwd, plan)
+        return False
+    if cmd in _EDITORS:
+        plain, _ = _options(args, {"-p"} if cmd == "ed" else _VIM_VALUE_OPTS)
+        plan.tool([a for a in plain if not a.startswith("+")], cwd, recursive=False, required=False)
+        return True
+    if cmd == "git":
+        _git(args, cwd, plan)
+        return False
+    if cmd == "patch":
+        _patch(args, cwd, plan)
+        return False
+    if cmd == "find":
+        _find(args, cwd, plan, depth)
+        return False
+    if _rewriter(cmd, args, cwd, plan):
+        return True
+    if _INTERPRETERS.match(cmd):
+        return _script_writes(cmd, args, cwd, plan)
+    return False
+
+
+def _shell_script(args: List[str]) -> Optional[str]:
+    """The ``-c`` script of ``bash -lc '...'`` / ``sh -euc '...'``; None for a script file or a REPL."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-o", "+o", "-O", "+O"):
+            i += 2
+            continue
+        if a.startswith("-") and not a.startswith("--") and "c" in a[1:]:
+            return args[i + 1] if i + 1 < len(args) else None
+        if not a.startswith(("-", "+")):
+            return None
+        i += 1
+    return None
+
+
+def _sed(args: List[str], cwd: Optional[str], plan: Plan) -> bool:
+    in_place, has_script, plain = False, False, []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-e", "--expression", "-f", "--file", "-l", "--line-length"):
+            has_script = has_script or a in ("-e", "--expression", "-f", "--file")
+            i += 2
+            continue
+        if a.startswith(("--expression=", "--file=")):
+            has_script = True
+        elif a.startswith("--in-place"):
+            in_place = True
+        elif a == "--":
+            plain += args[i + 1:]
+            break
+        elif a.startswith("-") and not a.startswith("--") and len(a) > 1:
+            flags = a[1:]
+            if flags[0] in "ef":                           # -e'script' / -fscript attached
+                has_script = True
+            elif "i" in flags:                             # -i, -i.bak, -Ei, -ni (the rest is a suffix)
+                in_place = True
+        elif not a.startswith("-"):
+            plain.append(a)
+        i += 1
+    if not in_place:
+        return False
+    files = plain if has_script else plain[1:]
+    if not files:
+        plan.unresolved = True
+    for a in files:
+        plan.file(a, cwd)
+    return True
+
+
+def _awk(args: List[str], cwd: Optional[str], plan: Plan) -> bool:
+    in_place, has_program, plain = False, False, []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in ("-i", "--include"):
+            in_place = in_place or (i + 1 < len(args) and args[i + 1] in ("inplace", "inplace.awk"))
+            i += 2
+            continue
+        if a in ("-f", "--file", "-e", "--source"):
+            has_program = True
+            i += 2
+            continue
+        if a in ("-F", "-v", "--assign", "--field-separator"):
+            i += 2
+            continue
+        if a in ("-iinplace", "--include=inplace"):
+            in_place = True
+        elif a.startswith(("-f", "--file=", "--source=")):
+            has_program = True
+        elif not a.startswith("-"):
+            plain.append(a)
+        i += 1
+    if not in_place:
+        return False
+    files = [a for a in (plain if has_program else plain[1:]) if "=" not in a]
+    if not files:
+        plan.unresolved = True
+    for a in files:
+        plan.file(a, cwd)
+    return True
+
+
+def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
+    valued = {"-t", "--target-directory", "-S", "--suffix"}
+    if cmd == "install":
+        valued |= {"-m", "--mode", "-o", "--owner", "-g", "--group"}
+    elif cmd == "rsync":
+        valued |= {"-e", "--rsh", "--exclude", "--include", "--filter", "-f", "--chown", "--chmod", "--backup-dir",
+                   "--exclude-from", "--include-from", "--files-from", "--password-file", "--log-file"}
+    plain, opts = _options(args, valued)
+    if cmd == "rsync":
+        plain = [a for a in plain if not re.match(r"^[^/]*:", a)]   # host:path is not here
+    target = (opts.get("-t") or opts.get("--target-directory") or [None])[-1]
+    if target is not None:
+        dest, sources = target, plain
+    elif len(plain) >= 2:
+        dest, sources = plain[-1], plain[:-1]
+    else:
+        return
+    plan.copy(dest, sources, cwd)
+    if cmd == "mv":                                    # the sources go away too
+        plan.tool(sources, cwd, recursive=True, required=False)
+
+
+def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
+    out_flag, out_long = ("o", "--output") if cmd == "curl" else ("O", "--output-document")
+    named = False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == out_long and i + 1 < len(args):
+            value, i = args[i + 1], i + 1
+        elif a.startswith(out_long + "="):
+            value = a.partition("=")[2]
+        elif re.fullmatch(r"-[a-zA-Z#]*", a) and a.endswith(out_flag) and i + 1 < len(args):
+            value, i = args[i + 1], i + 1              # -o f, -so f, -qO f
+        elif a.startswith("-" + out_flag) and len(a) > 2 and not a.startswith("--"):
+            value = a[2:]                               # -ofile
+        else:
+            i += 1
+            continue
+        named = True
+        if value != "-":
+            plan.file(value, cwd)
+        i += 1
+    remote_name = cmd == "wget" or any(a in ("-O", "--remote-name", "--remote-name-all") for a in args)
+    if not named and remote_name:
+        for url in (a for a in args if re.match(r"^[a-z]+://", a)):
+            name = posixpath.basename(url.split("?", 1)[0].rstrip("/"))
+            if name:
+                plan.file(name, cwd)
+
+
+def _git(args: List[str], cwd: Optional[str], plan: Plan) -> None:
+    i = 0
+    while i < len(args) and args[i].startswith("-"):     # global options before the subcommand
+        if args[i] == "-C" and i + 1 < len(args):
+            cwd = _path(args[i + 1], cwd)
+            i += 2
+        elif args[i] in ("-c", "--git-dir", "--work-tree", "--namespace") and i + 1 < len(args):
+            if args[i] == "--work-tree":
+                cwd = _path(args[i + 1], cwd)
+            i += 2
+        else:
+            if args[i].startswith("--work-tree="):
+                cwd = _path(args[i].partition("=")[2], cwd)
+            i += 1
+    sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
+    if sub in ("apply", "am"):
+        if not any(a in ("--check", "--stat", "--numstat", "--summary", "--cached") for a in rest):
+            plan.unresolved = True                        # the patch decides which files change
+    elif sub == "restore":
+        plain, opts = _options(rest, {"-s", "--source"})
+        if ("--staged" in opts or "-S" in opts) and not ("--worktree" in opts or "-W" in opts):
+            return                                        # index only
+        plan.tool(plain, cwd, recursive=True, required=False)
+    elif sub == "checkout":
+        if "--" in rest:
+            plan.tool(rest[rest.index("--") + 1:], cwd, recursive=True, required=False)
+        else:                                             # names that exist as paths are paths, the rest branches
+            plain, _ = _options(rest, {"-b", "-B", "--orphan", "--conflict"})
+            plan.tool(plain, cwd, recursive=True, required=False)
+
+
+def _patch(args: List[str], cwd: Optional[str], plan: Plan) -> None:
+    valued = {"-p", "-i", "--input", "-d", "--directory", "-o", "--output", "-r", "--reject-file", "-B",
+              "--prefix", "-z", "--suffix", "-F", "--fuzz", "-D", "--ifdef", "-V", "-Y", "-g"}
+    plain, opts = _options(args, valued)
+    if "--dry-run" in opts or "-C" in opts:
+        return
+    for d in (opts.get("-d") or opts.get("--directory") or [])[-1:]:
+        cwd = _path(d, cwd)
+    for out in (opts.get("-o") or []) + (opts.get("--output") or []):
+        plan.file(out, cwd)
+    if plain:
+        plan.tool(plain[:1], cwd, recursive=False, required=True)
+    else:
+        plan.unresolved = True                            # the patch decides which files change
+
+
+def _find(args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> None:
+    if "-delete" in args:
+        plan.unresolved = True
+    i = 0
+    while i < len(args):
+        if args[i] in ("-exec", "-execdir", "-ok", "-okdir"):
+            j = i + 1
+            while j < len(args) and args[j] not in (";", "+"):
+                j += 1
+            inner = Plan()
+            writes = _writes(_name(args[i + 1]), args[i + 2:j], cwd, inner, depth) \
+                if i + 1 < j else False
+            if writes or not inner.empty():
+                plan.unresolved = True                    # it writes to whatever find matched
+            i = j
+        i += 1
+
+
+def _rewriter(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool:
+    """True if ``cmd`` is a formatter or tree rewriter (and ``plan`` now has its targets)."""
+    if cmd in _INPLACE_FLAG:
+        flags = _INPLACE_FLAG[cmd]
+        if any(a in args for a in _CHECK_ONLY):
+            return True
+        if cmd == "ruff" and not ("--fix" in args or "format" in args):
+            return True
+        if flags is not None and not any(f in args for f in flags):
+            return True                   # without its write flag it prints, it does not rewrite
+        plain = [a for a in args if not a.startswith("-") and not (cmd == "ruff" and a in ("format", "check"))]
+        if not plain and cmd in _CWD_DEFAULT:
+            plain = ["."]
+        plan.tool(plain, cwd, recursive=True, required=True)
+        return True
+    sub = next((a for a in args if not a.startswith("-")), None)
+    if (cmd, sub) in _SUB_FORMATTERS:
+        flags, cwd_default = _SUB_FORMATTERS[(cmd, sub)]
+        rest = args[args.index(sub) + 1:]
+        if cmd == "crystal":                              # crystal tool format [paths]
+            if rest[:1] != ["format"]:
+                return False
+            rest = rest[1:]
+        if any(a in rest for a in _CHECK_ONLY) or (flags is not None and not any(f in rest for f in flags)):
+            return True
+        plain = [a for a in rest if not a.startswith("-")] or (["."] if cwd_default else [])
+        plan.tool(plain, cwd, recursive=True, required=True)
+        return True
+    if (cmd, sub) in _TREE_REWRITERS or (cmd == "cargo" and sub == "clippy" and "--fix" in args):
+        if not any(a in args for a in _CHECK_ONLY):
+            plan.unresolved = True
+        return True
+    tasks = _BUILD_FORMAT_TASKS.get(cmd)
+    if tasks and any(a == t or a.endswith((":" + t, "/" + t)) for a in args for t in tasks):
+        if cmd != "lein" or "fix" in args:               # lein cljfmt check only reads
+            plan.unresolved = True
+        return True
+    return False
+
+
+# -- inline scripts -------------------------------------------------------------------------
+
+_Q = r"""['"`]([^'"`]+)['"`]"""
+_SCRIPT_WRITES = tuple(re.compile(p) for p in (
+    r"\bopen\(\s*" + _Q + r"""\s*,\s*['"][wax][bt+]*['"]""",                         # python open(f,'w')
+    r"\bPath\(\s*" + _Q + r"\s*\)\s*\.\s*write_(?:text|bytes)\(",                      # pathlib
+    r"\b(?:writeFileSync|appendFileSync|writeFile|appendFile|file_put_contents|writeTextFile|"
+    r"WriteFile|WriteString|write_file|writeTextFileSync|IO\.write|File\.write|File\.binwrite|"
+    r"Files\.write|Files\.writeString|fs\.write)\(\s*" + _Q,   # node/php/go/ruby/java
+    r"\bos\.(?:WriteFile|Create|OpenFile)\(\s*" + _Q,                                   # go
+    r"\b(?:writeLines|write\.csv|write\.table|saveRDS|cat)\([^)]*?,\s*(?:file\s*=\s*)?" + _Q + r"\s*\)",  # r: path last
+    r"\bFile\.open\(\s*" + _Q + r"""\s*,\s*['"][wa]""",                               # ruby
+    r"\bio\.open\(\s*" + _Q + r"""\s*,\s*['"][wa]""",                                 # lua
+    r"\bfopen\(\s*" + _Q + r"""\s*,\s*['"][wa]""",                                     # php/c
+    r"""\bopen\(\s*\w+\s*,\s*['"]>>?\s*([^'"\s]+)['"]""",                              # perl open(F, ">f")
+    # Dart, Groovy, Kotlin, Java: File("f").writeText(...), new File('f').text = ..., new File('f') << ...
+    r"\bFile\(\s*" + _Q + r"\s*\)\s*(?:\.\s*(?:writeAsStringSync|writeAsString|writeAsBytesSync|writeAsBytes|"
+    r"openWrite|writeText|writeBytes|appendText|appendBytes|printWriter|bufferedWriter|outputStream|write|append|"
+    r"setText|withWriter|withPrintWriter)\(|\.\s*text\s*=|<<)",
+    r"\bnew\s+(?:FileWriter|PrintWriter|FileOutputStream|PrintStream)\(\s*" + _Q,          # java writers
+    r"\bFiles\.(?:write|writeString|newBufferedWriter|newOutputStream)\(\s*(?:[\w.]*\.)?(?:Path\.of|Paths\.get)\(\s*" + _Q,
+    r"(?<![\w.])write\(\s*" + _Q + r"\s*,",                                               # julia write("f", x)
+    r"\bFile\.write!\(\s*" + _Q,                                                         # elixir
+    r"\bFile\.open!?\(\s*" + _Q + r"\s*,\s*\[[^\]]*:(?:write|append)",
+    r"\b(?:writeFile|appendFile)\s+" + _Q,                                                 # haskell
+    r"\bwrite\(\s*(?:toFile:\s*|to:\s*URL\(\s*fileURLWithPath:\s*)" + _Q,                  # swift
+    r"\bcreateFile\(\s*atPath:\s*" + _Q,
+    r"\b(?:fs::write|File::create)\(\s*" + _Q,                                              # rust
+))
+# a write we could see but whose path we could not read: the destination is computed
+_DYNAMIC_SCRIPT = re.compile(
+    r"\.write_(?:text|bytes)\(|\b(?:writeFileSync|appendFileSync|writeFile|appendFile|file_put_contents|"
+    r"WriteFile|os\.Create|os\.OpenFile|File\.write!?|File\.binwrite|Files\.write|Files\.writeString|fs\.write|"
+    r"fs::write|File::create)\(|"
+    r"""\b(?:open|fopen|io\.open|File\.open)\([^)]*,\s*['"][wax>][bt+]*|"""
+    r"\.(?:writeAsStringSync|writeAsString|writeAsBytesSync|writeAsBytes|openWrite|writeText|writeBytes|"
+    r"appendText|appendBytes)\(|\bnew\s+(?:FileWriter|PrintWriter|FileOutputStream)\(|\b(?:writeFile|appendFile)\s+\w|"
+    r"\bwrite\(\s*toFile:")
+# formatters run as `python -m black`
+_PYTHON_MODULES = {"black", "isort", "autopep8", "yapf", "ruff", "autoflake", "docformatter", "pyupgrade"}
+
+
+def _script_writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool:
+    """``python -c '...'``, ``perl -pi -e '...' f``: look at the code the interpreter was handed."""
+    if cmd.startswith("python") and "-m" in args and args.index("-m") + 1 < len(args):
+        module = args[args.index("-m") + 1]
+        if module in _PYTHON_MODULES:
+            return _rewriter(module, args[args.index("-m") + 2:], cwd, plan)
+        return False
+    code, code_at = "", -1
+    for i, a in enumerate(args):
+        takes_code = a in ("-c", "-e", "-r", "--eval", "-p", "--print", "eval") if cmd not in ("perl", "ruby") \
+            else bool(re.fullmatch(r"-[0-9a-zA-Z.]*[eE]", a))
+        if takes_code and i + 1 < len(args):
+            code, code_at = args[i + 1], i + 1
+            break
+    # perl/ruby -i (also -pi, -0pi, -i.bak): every file argument is rewritten. python -i is a REPL.
+    if cmd in ("perl", "ruby") and any(re.fullmatch(r"-[0-9]*[a-zA-Z]*i\S*", a)
+                                       and not a.startswith(("-M", "-m", "-I", "-x", "-C", "-F", "-d", "-D"))
+                                       for a in args):
+        files = [a for i, a in enumerate(args) if i != code_at and not a.startswith("-")]
+        if not files:
+            plan.unresolved = True
+        for a in files:
+            plan.file(a, cwd)
+        return True
+    _read_script(code, cwd, plan)
+    return False
+
+
+def _read_script(code: str, cwd: Optional[str], plan: Plan) -> None:
+    named = [path for rx in _SCRIPT_WRITES for path in rx.findall(code)]
+    for path in named:
+        plan.file(path, cwd)
+    if _DYNAMIC_SCRIPT.search(code) and not named:
+        plan.unresolved = True
+
+
+# -- parse ----------------------------------------------------------------------------------
+
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
+_INTERPRETER_HEREDOC = re.compile(
+    r"\b(?:python[0-9.]*|pypy3?|perl|ruby|node|nodejs|deno|bun|php|lua[0-9.]*|Rscript|go|julia|dart|elixir|groovy|"
+    r"kotlinc?|scala|ghci?|runghc|swift|jshell)\b[^\n;|&]*<<")
+_SHELL_HEREDOC = re.compile(r"\b(?:bash|sh|zsh|dash|ksh)\b[^\n;|&]*<<")
+
+
+def _strip_heredocs(command: str):
+    """The command without here-doc bodies (they are data, not shell), and the bodies."""
+    bodies = []
+
+    def cut(m: "re.Match[str]") -> str:
+        bodies.append(m.group(3))
+        return m.group(0)[: m.start(3) - m.start(0)].rstrip("\n")
+
+    return _HEREDOC.sub(cut, command), bodies
+
+
+def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
+    """What ``command`` writes, read from the command line alone. ``cwd`` must be absolute."""
+    plan = Plan()
+    command, bodies = _strip_heredocs(command)
+    # ponytail: a body is read as code only if some interpreter is on the command line;
+    # a body fed to an interpreter through a variable or a wrapper script is not seen.
+    if _INTERPRETER_HEREDOC.search(command):
+        for body in bodies:
+            _read_script(body, cwd, plan)
+    if _SHELL_HEREDOC.search(command):
+        for body in bodies:
+            if depth >= MAX_DEPTH:
+                plan.unresolved = True
+            else:
+                plan.merge(parse(body, cwd, depth + 1))
+    try:
+        tokens, subs = tokenize(command)
+    except ValueError:
+        plan.unresolved = True
+        return plan
+    for sub in subs:
+        if depth >= MAX_DEPTH:
+            plan.unresolved = True
+        else:
+            plan.merge(parse(sub, cwd, depth + 1))
+    saved: List[Optional[str]] = []
+    current = cwd
+    segment: List[Tok] = []
+    for tok in tokens + [Tok("\n", True)]:
+        if tok.op and tok.text in _SEPARATORS:
+            if segment:
+                current = _segment(segment, current, plan, depth)
+            segment = []
+            if tok.text == "(":
+                saved.append(current)
+            elif tok.text == ")" and saved:
+                current = saved.pop()
+        else:
+            segment.append(tok)
+    return plan
+
+
+def _segment(seg: List[Tok], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:
+    testing = not seg[0].op and seg[0].text == "[["      # `[[ a > b ]]` compares, it does not redirect
+    words: List[str] = []
+    i = 0
+    while i < len(seg):
+        tok = seg[i]
+        if not tok.op:
+            words.append(tok.text)
+            i += 1
+            continue
+        operand = seg[i + 1] if i + 1 < len(seg) and not seg[i + 1].op else None
+        if not testing:
+            if tok.text in _OUT:
+                if operand is None:
+                    plan.unresolved = True
+                else:
+                    plan.file(operand.text, cwd)
+            elif tok.text == ">&" and operand is not None and not re.fullmatch(r"\d+-?|-", operand.text):
+                plan.file(operand.text, cwd)              # `>& file` sends both streams to a file
+        i += 2 if operand is not None else 1             # an input redirect's operand is not an argument
+    return cwd if testing else _command(words, cwd, plan, depth)
+
+
+# -- resolve --------------------------------------------------------------------------------
+
+@dataclass
+class Writes:
+    targets: List[str] = field(default_factory=list)   # files written, realpaths; may not exist yet
+    trees: List[str] = field(default_factory=list)     # existing directories rewritten, that hold source
+    existing: Set[str] = field(default_factory=set)    # the targets that exist now
+    unresolved: bool = False
+
+    def add(self, path: str, exists: bool) -> None:
+        if path not in self.targets:
+            self.targets.append(path)
+        if exists:
+            self.existing.add(path)
+
+
+def resolve(plan: Plan, facts: Mapping[str, Any]) -> Writes:
+    """Concrete paths for ``plan``, from a ``probe`` answer to ``plan.request()``."""
+    paths, globs = facts.get("paths") or {}, facts.get("globs") or {}
+    writes = Writes(unresolved=plan.unresolved)
+
+    def place(path: str, recursive: bool, files_only: bool) -> bool:
+        """Record what ``path`` names; True if something exists there."""
+        if _glob(path):
+            hits = globs.get(path) or []
+            for hit in hits:
+                info = paths.get(hit) or {}
+                if not info.get("dir"):
+                    writes.add(hit, True)
+            return bool(hits)
+        info = paths.get(path) or {}
+        real = info.get("real") or path
+        if info.get("dir"):
+            if recursive and not files_only and info.get("has_source") and real not in writes.trees:
+                writes.trees.append(real)
+            return True
+        if files_only or info.get("exists"):
+            writes.add(real, bool(info.get("exists")))
+        return bool(info.get("exists"))
+
+    for path in plan.files:
+        if not place(path, False, True) and _glob(path):
+            writes.unresolved = True
+    for group in plan.args:
+        found = [place(p, group.recursive, False) for p in group.paths]
+        if group.required and not any(found):
+            writes.unresolved = True
+    for dest, sources in plan.copies:
+        info = paths.get(dest) or {}
+        if info.get("dir"):
+            for source in sources:
+                place(posixpath.join(dest, posixpath.basename(source.rstrip("/"))), True, False)
+        else:
+            place(dest, False, True)
+    return writes
+
+
+def scan(command: str, cwd: str = ".", suffixes=(), names=()) -> Writes:
+    """``parse`` and ``resolve`` against the local disk; *suffixes*/*names* say what counts as source."""
+    import os
+    from . import probe
+    cwd = os.path.abspath(cwd)
+    plan = parse(command, cwd)
+    facts = probe.inspect({"cwd": cwd, **plan.request(), "suffixes": sorted(suffixes), "names": sorted(names)})
+    return resolve(plan, facts)
