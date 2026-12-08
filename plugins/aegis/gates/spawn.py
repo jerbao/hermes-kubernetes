@@ -1,0 +1,88 @@
+"""execute_code: check the final argv of each process the script starts, when it starts.
+
+The static read of the script (``shell.parse_code``) sees only string literals. Here the cell gets a
+one-line prelude (``spawn_hook``) and, for the cell's lifetime, a private folder on the terminal host
+that this module polls: each request is the command and cwd the script is about to run, each answer
+the gate's verdict. Nothing in Hermes' core is involved; the channel goes through the terminal runner.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import shlex
+import threading
+from pathlib import Path
+from typing import Any, Callable, Dict, Tuple
+
+Runner = Callable[[str, int], Tuple[int, str]]
+Check = Callable[[str, str], Dict[str, Any]]
+PREFIX = "/tmp/aegis-spawn."
+TIMEOUT = 15
+_SOURCE = base64.b64encode((Path(__file__).with_name("spawn_hook.py").read_text(encoding="utf-8")).encode()).decode()
+FAILED = {"allow": False, "reason": "Aegis: the subprocess gate failed; command blocked."}
+
+
+def prelude(channel: str) -> str:
+    # shortcut: a cell starting with `from __future__` stops compiling under this line; move the
+    # prelude past those imports if a script ever needs them.
+    tail = f"\ninstall({channel!r})"
+    return (f"__import__('builtins').exec(__import__('base64').b64decode({_SOURCE!r}).decode() "
+            f"+ {tail!r}, {{'__name__': 'aegis_spawn'}})\n")
+
+
+def answer(lines: str, check: Check) -> Dict[str, Dict[str, Any]]:
+    """``res_*`` name -> verdict, for each ``req_* <base64 json>`` line of a poll."""
+    out = {}
+    for line in lines.splitlines():
+        name, _, body = line.partition(" ")
+        if not name.startswith("req_") or name.endswith(".tmp"):
+            continue
+        try:
+            req = json.loads(base64.b64decode(body))
+            verdict = check(req["command"], req["cwd"])
+        except Exception:
+            verdict = FAILED
+        out["res_" + name[4:]] = verdict
+    return out
+
+
+def serve(channel: str, run: Runner, check: Check, stop: threading.Event) -> None:
+    q = shlex.quote(channel)
+    poll = (f"cd {q} && for f in req_*; do case $f in *.tmp) continue;; esac; [ -f \"$f\" ] || continue; "
+            f"printf '%s ' \"$f\"; base64 -w0 \"$f\"; echo; rm -f \"$f\"; done")
+    while not stop.wait(0.1):
+        try:
+            _, out = run(poll, TIMEOUT)
+            for res, verdict in answer(out, check).items():
+                data = base64.b64encode(json.dumps(verdict).encode()).decode()
+                run(f"cd {q} && printf %s {data} | base64 -d > {res}.tmp && mv -f {res}.tmp {res}", TIMEOUT)
+        except Exception:
+            continue    # the script side times out and refuses: fail-closed
+
+
+def run(args: Any, next_call: Callable[[Any], Any], run: Runner, check: Check, on: bool = True) -> Any:
+    code = args.get("code") if isinstance(args, dict) else None
+    if not isinstance(code, str) or not code.strip():
+        return next_call(args)
+    if not on:    # a kernel that took the hook in an earlier cell keeps it: point it at nothing
+        return next_call({**args, "code": prelude(None) + code})
+    try:
+        rc, out = run(f"umask 077 && mktemp -d {PREFIX}XXXXXXXXXX", TIMEOUT)
+        channel = (out or "").strip().splitlines()[-1] if (out or "").strip() else ""
+    except Exception:
+        rc, channel = 1, ""
+    if rc or not channel.startswith(PREFIX):
+        return json.dumps({"error": "Aegis: could not open the subprocess gate on the terminal host; "
+                                    "execute_code blocked."})
+    stop = threading.Event()
+    worker = threading.Thread(target=serve, args=(channel, run, check, stop), daemon=True)
+    worker.start()
+    try:
+        return next_call({**args, "code": prelude(channel) + code})
+    finally:
+        stop.set()
+        worker.join(TIMEOUT)
+        try:
+            run(f"rm -rf {shlex.quote(channel)}", TIMEOUT)
+        except Exception:
+            pass
