@@ -1033,10 +1033,10 @@ index 00000000..9e8c827a
 +    assert secret not in env.argv_log.read_text() and "TOKEN" not in env.argv_log.read_text()
 diff --git a/tests/hermes_cli/test_web_git_ssh_routes.py b/tests/hermes_cli/test_web_git_ssh_routes.py
 new file mode 100644
-index 00000000..b73699a7
+index 00000000..eeb3bf56
 --- /dev/null
 +++ b/tests/hermes_cli/test_web_git_ssh_routes.py
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,114 @@
 +"""/api/git/review/{list,commit} with an ssh-backed profile run on the host, not on the gateway."""
 +import subprocess
 +
@@ -1128,3 +1128,26 @@ index 00000000..b73699a7
 +    assert done.status_code == 200, done.text
 +    assert _git(local, "log", "-1", "--format=%s").strip() == "local"
 +    assert not ssh_profile.argv_log.exists()
++
++
++@pytest.fixture
++def local_repo_with_key(tmp_path):
++    root = tmp_path / "local"
++    (root / ".ssh").mkdir(parents=True)
++    _git(root, "init", "-q")
++    (root / "a.txt").write_text("one\n", encoding="utf-8")
++    (root / ".ssh" / "id_ed25519").write_text("PRIVATE-KEY-MATERIAL\n", encoding="utf-8")
++    return root
++
++
++@pytest.mark.parametrize("route", ["/api/git/review/diff", "/api/git/file-diff"])
++def test_local_diff_routes_refuse_a_credential_path(client, local_repo_with_key, route):
++    r = client.get(route, params={"path": str(local_repo_with_key), "file": str(local_repo_with_key / ".ssh" / "id_ed25519")})
++    assert r.status_code == 403
++    assert "PRIVATE-KEY-MATERIAL" not in r.text
++
++
++@pytest.mark.parametrize("route", ["/api/git/review/diff", "/api/git/file-diff"])
++def test_local_diff_routes_still_serve_an_ordinary_file(client, local_repo_with_key, route):
++    r = client.get(route, params={"path": str(local_repo_with_key), "file": str(local_repo_with_key / "a.txt")})
++    assert r.status_code == 200, r.text
