@@ -11,7 +11,7 @@ import re
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from ..core import client, privacy
-from .bots import bot_for
+from ..fundamentum.config import setting
 
 MAX_TEXT = 2500
 # A needless reminder costs one line of context; a needless flag misleads whoever reads the answer.
@@ -84,6 +84,15 @@ _BOT_TOOLS = ("agent_spawn", "agent_request", "agent_send", "message_agent")
 _READ_TOOLS = frozenset({"skill_view", "read_file", "search_files", "session_search"})
 
 
+def bot_for() -> Optional[str]:
+    """The research profile, from the ``research=<profile>`` entry of AEGIS_BOTS."""
+    for item in (setting("AEGIS_BOTS", "") or "").split(","):
+        role, _, profile = item.partition("=")
+        if role.strip() == "research" and profile.strip():
+            return profile.strip()
+    return None
+
+
 def is_lookup(tool_name: str, args: Any) -> bool:
     """Whether this tool call consulted a source."""
     if not isinstance(tool_name, str):
@@ -93,7 +102,7 @@ def is_lookup(tool_name: str, args: Any) -> bool:
     if not isinstance(args, dict):
         return False
     if tool_name in _BOT_TOOLS:
-        researcher = bot_for("research")
+        researcher = bot_for()
         return bool(researcher) and researcher in (args.get("bot"), args.get("to"))
     if tool_name == "terminal" and isinstance(args.get("command"), str):
         command = args["command"]
@@ -148,7 +157,7 @@ def covered_earlier(earlier: Sequence[str], answer: str, *, ask: Callable[..., D
 def guidance(role: str) -> str:
     """What to tell the agent before it answers, by who it is: ``research`` (the research bot itself),
     ``bot`` (another bot) or ``main``."""
-    researcher = bot_for("research")
+    researcher = bot_for()
     how = "check each one in a source (documentation, web search) and cite it"
     if researcher and role == "bot":
         how = (f"check them in a source (documentation, web search) or ask {researcher} with "
