@@ -254,11 +254,37 @@ class McpRoutingTests(unittest.TestCase):
         self.assertEqual(sibling, "api")
 
     def test_unknown_stdio_defaults_to_api_and_catalog_map_has_typed_identities(self):
+        # v1.0.0 ships an empty catalog, so the typed entries come from an explicit fixture.
+        catalog = {
+            **self.catalog,
+            "catalog": {
+                "remote-docs": {
+                    "transport": "http",
+                    "identity": {"url": "https://docs.example.com/mcp"},
+                    "executor": "api",
+                },
+                "repo-reader": {
+                    "transport": "stdio",
+                    "identity": {"command": "npx", "package": "@example/repo-reader"},
+                    "executor": "workspace",
+                },
+            },
+        }
         executor, _, _ = resolve_executor(
-            "custom", {"command": "python", "args": ["server.py"]}, {}, self.catalog
+            "custom", {"command": "python", "args": ["server.py"]}, {}, catalog
         )
         self.assertEqual(executor, "api")
-        for name, entry in self.catalog["catalog"].items():
+        self.assertEqual(
+            {entry["transport"] for entry in catalog["catalog"].values()}, {"http", "stdio"}
+        )
+        self.assertEqual(
+            resolve_executor("repo-reader", {"command": "npx", "args": ["@example/repo-reader"]}, {}, catalog)[0],
+            "workspace",
+        )
+        self.assertEqual(
+            resolve_executor("remote-docs", {"url": "https://docs.example.com/mcp"}, {}, catalog)[0], "api"
+        )
+        for name, entry in catalog["catalog"].items():
             self.assertIn(entry["transport"], {"http", "stdio"}, name)
             self.assertIsInstance(entry["identity"], dict, name)
             if entry.get("executor") is not None:
