@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import tempfile
 import sys
 import unittest
@@ -621,6 +622,21 @@ class ManifestDiskCache(unittest.TestCase):
                 for expected_hash in (tree.catalog_hash, None):
                     with self.subTest(version=version, expected_hash=expected_hash):
                         self.assertIsNone(skills_tree.load_manifest(expected_hash, target))
+
+class DirsSignature(unittest.TestCase):
+    def test_changes_on_in_place_edit_and_is_stable_without_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = Path(d) / "alpha" / "SKILL.md"
+            md.parent.mkdir()
+            md.write_text("v1", encoding="utf-8")
+            tree = skills_tree.build_tree_from_skills(
+                [{"name": "alpha", "description": "d", "path": str(md)}])
+            before = skills_tree.dirs_signature(tree)
+            self.assertEqual(skills_tree.dirs_signature(tree), before)
+            st = md.stat()  # same name, same folder listing: only the mtime moves
+            os.utime(md, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+            self.assertNotEqual(skills_tree.dirs_signature(tree), before)
+
 
 if __name__ == "__main__":
     unittest.main()
