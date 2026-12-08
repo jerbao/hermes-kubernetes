@@ -202,6 +202,7 @@ class Plan:
     args: List[Args] = field(default_factory=list)
     copies: List[Tuple[str, List[str]]] = field(default_factory=list)   # (destination, sources)
     unresolved: bool = False
+    pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
 
     def empty(self) -> bool:
         return not (self.files or self.args or self.copies or self.unresolved)
@@ -240,6 +241,7 @@ class Plan:
         self.args += other.args
         self.copies += other.copies
         self.unresolved = self.unresolved or other.unresolved
+        self.pending += [p for p in other.pending if p not in self.pending]
 
     def request(self) -> Dict[str, List[str]]:
         """The ``probe`` request whose answer ``resolve`` needs."""
@@ -874,7 +876,9 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     # a body fed to an interpreter through a variable or a wrapper script is not seen.
     if _INTERPRETER_HEREDOC.search(command):
         for body in bodies:
-            _read_script(body, cwd, plan)
+            part = Plan()
+            _read_script(body, cwd, part)
+            _keep(plan, part, body)
     if _SHELL_HEREDOC.search(command):
         for body in bodies:
             if depth >= MAX_DEPTH:
@@ -885,6 +889,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         tokens, subs = tokenize(command)
     except ValueError:
         plan.unresolved = True
+        plan.pending.append(command)
         return plan
     for sub in subs:
         if depth >= MAX_DEPTH:
@@ -902,7 +907,9 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         if tok.op and tok.text in _SEPARATORS:
             if segment:
                 segment = _assign(segment, known, twice)
-                current = _segment(segment, current, plan, depth)
+                part = Plan()
+                current = _segment(segment, current, part, depth)
+                _keep(plan, part, " ".join(t.text for t in segment))
             segment = []
             if tok.text == "(":
                 saved.append(current)
@@ -911,6 +918,13 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         else:
             segment.append(tok)
     return plan
+
+
+def _keep(plan: Plan, part: Plan, text: str) -> None:
+    """Merge ``part`` into ``plan``; if ``part`` is unresolved with no finer piece, ``text`` is the piece."""
+    if part.unresolved and not part.pending:
+        part.pending.append(text)
+    plan.merge(part)
 
 
 _DECL = {"export", "declare", "local", "readonly", "typeset"}

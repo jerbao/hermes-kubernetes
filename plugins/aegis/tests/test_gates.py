@@ -515,8 +515,11 @@ class UnresolvedDisambiguation(Tmp):
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         cmd = "python3 - <<'EOF'\nfor f in dynamic: open(f, 'w')\nEOF"
 
+        seen = []
+
         # Fake System One saying: "No, this command is not a dangerous write (p=0.1)"
         def fake_ask(state, qs, **kw):
+            seen.append(state)
             return {"answers": {"is_write": {"type": "noul", "noul": 0.1}}}
 
         # 1. Default (deterministic veto): blocks regardless of System One, but audits p=0.1
@@ -534,6 +537,18 @@ class UnresolvedDisambiguation(Tmp):
         v_assisted = gate._check_shell({"command": cmd, "workdir": str(repo)}, set(),
                                        session="s", turn="t", disambiguate=True, ask=fake_ask)
         self.assertTrue(v_assisted.allow)
+
+        state = seen[0]
+        top = subprocess.run(["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                             check=True, capture_output=True, text=True).stdout.strip()
+        self.assertEqual((state["command"], state["is_untrusted"], state["repo_root"]), (cmd, True, top))
+        self.assertEqual(state["cwd"], str(repo))
+        self.assertIn("for f in dynamic: open(f, 'w')", state["unresolved_parts"])
+
+    def test_decision_error_blocks_with_full_confidence(self):
+        def broken(state, qs, **kw):
+            raise client.DecisionError("down")
+        self.assertEqual(gate.disambiguate_unresolved({"command": "x"}, ask=broken), (True, 1.0))
 
 
 class Coverage(Tmp):

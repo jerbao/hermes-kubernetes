@@ -202,6 +202,7 @@ class Plan:
     args: List[Args] = field(default_factory=list)
     copies: List[Tuple[str, List[str]]] = field(default_factory=list)   # (destination, sources)
     unresolved: bool = False
+    pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
 
     def empty(self) -> bool:
         return not (self.files or self.args or self.copies or self.unresolved)
@@ -240,6 +241,7 @@ class Plan:
         self.args += other.args
         self.copies += other.copies
         self.unresolved = self.unresolved or other.unresolved
+        self.pending += [p for p in other.pending if p not in self.pending]
 
     def request(self) -> Dict[str, List[str]]:
         """The ``probe`` request whose answer ``resolve`` needs."""
@@ -824,6 +826,28 @@ def _read_script(code: str, cwd: Optional[str], plan: Plan) -> None:
         plan.unresolved = True
 
 
+def parse_code(code: str, cwd: Optional[str] = ".") -> Plan:
+    """What Python ``code`` writes: its own file writes, plus each string literal (and each list of
+    string literals, joined) read as a shell command, the way ``subprocess`` would get it."""
+    # shortcut: a command built from variables or concatenation is not seen; upgrade by gating the subprocess layer
+    import ast
+    import shlex
+    plan = Plan()
+    _read_script(code, cwd, plan)
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError):
+        plan.merge(parse(code, cwd))
+        return plan
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            plan.merge(parse(node.value, cwd, 1))
+        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts and all(
+                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
+            plan.merge(parse(shlex.join(e.value for e in node.elts), cwd, 1))
+    return plan
+
+
 # -- parse ----------------------------------------------------------------------------------
 
 _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
@@ -852,7 +876,9 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     # a body fed to an interpreter through a variable or a wrapper script is not seen.
     if _INTERPRETER_HEREDOC.search(command):
         for body in bodies:
-            _read_script(body, cwd, plan)
+            part = Plan()
+            _read_script(body, cwd, part)
+            _keep(plan, part, body)
     if _SHELL_HEREDOC.search(command):
         for body in bodies:
             if depth >= MAX_DEPTH:
@@ -863,6 +889,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         tokens, subs = tokenize(command)
     except ValueError:
         plan.unresolved = True
+        plan.pending.append(command)
         return plan
     for sub in subs:
         if depth >= MAX_DEPTH:
@@ -872,10 +899,17 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     saved: List[Optional[str]] = []
     current = cwd
     segment: List[Tok] = []
+    known: Dict[str, str] = {}
+    # a name assigned twice anywhere (a nested script, a perl `$B=`) may not hold the value we saw
+    names = re.findall(r"\b([A-Za-z_]\w*)=", command)
+    twice = {n for n in names if names.count(n) > 1}
     for tok in tokens + [Tok("\n", True)]:
         if tok.op and tok.text in _SEPARATORS:
             if segment:
-                current = _segment(segment, current, plan, depth)
+                segment = _assign(segment, known, twice)
+                part = Plan()
+                current = _segment(segment, current, part, depth)
+                _keep(plan, part, " ".join(t.text for t in segment))
             segment = []
             if tok.text == "(":
                 saved.append(current)
@@ -884,6 +918,40 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         else:
             segment.append(tok)
     return plan
+
+
+def _keep(plan: Plan, part: Plan, text: str) -> None:
+    """Merge ``part`` into ``plan``; if ``part`` is unresolved with no finer piece, ``text`` is the piece."""
+    if part.unresolved and not part.pending:
+        part.pending.append(text)
+    plan.merge(part)
+
+
+_DECL = {"export", "declare", "local", "readonly", "typeset"}
+_VAR = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+_ASSIGN = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
+
+
+def _assign(seg: List[Tok], known: Dict[str, str], twice: Set[str]) -> List[Tok]:
+    """Learn ``VAR=literal`` from an assignment-only segment; expand the variables known so far.
+
+    A value that still holds ``$`` or a backquote (``$(...)``, an unknown variable) forgets the
+    variable, so a later ``$VAR`` stays unresolved.
+    """
+    sub = lambda s: _VAR.sub(lambda v: known.get(v[1] or v[2], v[0]), s)
+    words = [t.text for t in seg if not t.op]
+    if words and len(words) == len(seg) and all(w in _DECL or w.startswith("-") or _ASSIGN.fullmatch(w)
+                                                for w in words):
+        for m in filter(None, map(_ASSIGN.fullmatch, words)):
+            value = sub(m[2])
+            if "$" in value or "`" in value or m[1] in twice:
+                known.pop(m[1], None)
+            else:
+                known[m[1]] = value
+        return seg
+    # shortcut: quotes are gone by now, so '$B' in single quotes (not expanded by the shell) is
+    # expanded here too, and `( B=x )` leaks out of its subshell; upgrade with a quote-aware tokenizer.
+    return [Tok(sub(t.text), t.op) for t in seg]
 
 
 def _segment(seg: List[Tok], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:

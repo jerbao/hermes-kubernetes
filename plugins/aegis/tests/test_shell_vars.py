@@ -1,0 +1,162 @@
+"""Variables assigned in the same command: shell.parse expands the literals, keeps the rest unresolved."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from aegis.fundamentum.shell import Plan, parse
+from aegis.gates import gate
+
+D = "/tmp/scr"
+
+
+class ParseVarsTest(unittest.TestCase):
+    def ok(self, cmd, *files):
+        plan = parse(cmd, "/tmp")
+        self.assertEqual((plan.files, plan.unresolved), (list(files), False), cmd)
+
+    def unresolved(self, cmd):
+        plan = parse(cmd, "/tmp")
+        self.assertTrue(plan.unresolved, cmd)
+        self.assertNotIn(f"{D}/f", plan.files, cmd)
+        self.assertNotIn("/srv/repo/f", plan.files, cmd)
+
+    def test_name_assigned_twice_stays_unresolved(self):
+        self.unresolved(f"B={D}; B=/srv/repo; echo > $B/f")
+
+    def test_value_from_unknown_variable(self):
+        self.unresolved("A=$NOPE; echo > $A/f")
+
+    def test_inline_python_path(self):
+        self.ok(f"B={D}; python3 -c \"from pathlib import Path; Path('$B/f').write_text('1')\"", f"{D}/f")
+
+    def test_quoted_value_braced_use(self):
+        self.ok(f"B='{D}' && echo > \"${{B}}/f\"", f"{D}/f")
+
+    def test_export(self):
+        self.ok(f"export B={D}; tee $B/f", f"{D}/f")
+
+    def test_chained_variables(self):
+        self.ok(f"A={D}; B=$A/sub; echo > $B/f", f"{D}/sub/f")
+
+    def test_command_substitution(self):
+        self.unresolved("B=$(mktemp -d); echo > $B/f")
+
+    def test_reassigned_to_substitution(self):
+        self.unresolved(f"B={D}; B=$(pwd); echo > $B/f")
+
+    def test_use_before_assignment(self):
+        self.unresolved(f"echo > $B/f; B={D}")
+
+    def test_unknown_environment_variable(self):
+        self.unresolved("echo > $HOME_UNKNOWN_X/f")
+
+    def test_prefix_assignment_not_for_own_command(self):
+        self.unresolved(f"B={D} tee $B/f")
+
+    def test_same_variable_pointing_at_repo(self):
+        self.ok("B=/srv/repo; echo > $B/f", "/srv/repo/f")
+
+
+    def test_cd_and_subshell_still_apply(self):
+        self.ok("cd /srv/a; echo > f", "/srv/a/f")
+        self.ok("B=/srv/r; (cd /srv/a; echo > f); echo > $B/g", "/srv/a/f", "/srv/r/g")
+
+    def test_assignment_inside_script_twice_stays_unresolved(self):
+        self.unresolved(f"B={D}; python3 -c \"B='/srv/repo'\"; echo > $B/f")
+
+
+class PendingTest(unittest.TestCase):
+    def pending(self, cmd):
+        return parse(cmd, "/tmp").pending
+
+    def test_names_the_segment_not_the_whole_command(self):
+        self.assertEqual(self.pending("ls; echo > $UNK/f; pwd"), ["echo > $UNK/f"])
+
+    def test_empty_when_everything_resolves(self):
+        plan = parse("B=/srv/r; echo > $B/f", "/tmp")
+        self.assertEqual((plan.unresolved, plan.pending), (False, []))
+
+    def test_interpreter_heredoc_body(self):
+        self.assertEqual(self.pending("python3 - <<'E'\nfor f in dyn: open(f, 'w')\nE"),
+                         ["for f in dyn: open(f, 'w')"])
+
+    def test_whole_command_when_tokenizing_fails(self):
+        cmd = "echo 'unterminated > f"
+        plan = parse(cmd, "/tmp")
+        self.assertEqual((plan.unresolved, plan.pending), (True, [cmd]))
+
+    def test_one_entry_per_unresolved_segment(self):
+        self.assertEqual(self.pending("echo > $A/f; echo > $A/g"), ["echo > $A/f", "echo > $A/g"])
+
+    def test_merge_does_not_duplicate(self):
+        a, b = Plan(unresolved=True, pending=["x"]), Plan(unresolved=True, pending=["x", "y"])
+        a.merge(b)
+        self.assertEqual(a.pending, ["x", "y"])
+
+
+class UnresolvedStateTest(unittest.TestCase):
+    def state(self, command, **kw):
+        args = dict(cwd="/srv/repo", top="/srv/repo", scratch=["/tmp/s"], targets=["/srv/repo/a"],
+                    pending=["echo > $X"])
+        return gate.unresolved_state(command, **{**args, **kw})
+
+    def test_fields(self):
+        self.assertEqual(self.state("echo > $X", cwd="/srv/repo/sub"), {
+            "command": "echo > $X", "is_untrusted": True, "cwd": "/srv/repo/sub", "repo_root": "/srv/repo",
+            "scratch_dirs": ["/tmp/s"], "resolved_targets": ["/srv/repo/a"],
+            "unresolved_parts": ["echo > $X"]})
+
+    def test_long_command_arrives_whole(self):
+        cmd = "echo > $X; " + "ab " * 700
+        self.assertGreater(len(cmd), 2000)
+        self.assertEqual(self.state(cmd)["command"], cmd)
+
+    def test_command_cut_only_above_max(self):
+        cmd = "x" * 3 + " " + "ab " * gate.MAX_COMMAND
+        self.assertLess(len(self.state(cmd)["command"]), len(cmd))
+
+    def test_secret_is_masked_in_command_and_parts(self):
+        token = "sk-" + "A1b2C3d4" * 5
+        s = self.state(f"curl -H 'Authorization: {token}' > $X", pending=[f"curl {token} > $X"])
+        self.assertNotIn(token, s["command"])
+        self.assertNotIn(token, s["unresolved_parts"][0])
+        self.assertIn("[secret]", s["command"])
+
+
+class QuestionTest(unittest.TestCase):
+    q = gate.UNRESOLVED_QUESTION
+
+    def test_noul_with_true_false_criteria(self):
+        self.assertEqual(self.q["type"], "noul")
+        self.assertEqual(set(self.q["criteria"]), {"true", "false"})
+
+    def test_text_excludes_git_add_commit_scratch_and_outside(self):
+        text = self.q["instructions"]
+        self.assertIn("git add and git commit do not count", text)
+        self.assertIn("Writing under one of `scratch_dirs` or outside `repo_root` does not count", text)
+
+
+class GateVarsTest(unittest.TestCase):
+    def test_scratch_allowed_repo_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            scratch, repo = os.path.join(tmp, "scratch"), os.path.join(tmp, "repo")
+            os.makedirs(scratch)
+            os.makedirs(repo)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            open(os.path.join(repo, "m.py"), "w").close()
+            with patch.object(gate, "SCRATCH_DIRS", (scratch,)):
+                def run(base, name):
+                    cmd = f"B={base}; echo x > $B/{name}"
+                    return gate._check_shell({"command": cmd, "workdir": tmp}, set())
+                self.assertTrue(run(scratch, "m.py").allow)
+                verdict = run(repo, "m.py")
+                self.assertFalse(verdict.allow)
+                self.assertEqual(verdict.reason, "uncovered")
+
+
+if __name__ == "__main__":
+    unittest.main()
