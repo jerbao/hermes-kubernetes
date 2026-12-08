@@ -1,0 +1,27 @@
+name: regula
+version: 0.1.0
+description: "Project rules from the terminal host: loads the repo's agent folder (.claude, .agents, ...), enforces its permissions and hooks, and gates commit, push and PR on the pending ledger and the review/acceptance statuses."
+author: jerbao
+kind: standalone
+requires_hermes: ">=0.23.6"
+optional_env:
+  - name: REGULA_AGENT_DIR
+    description: "Agent folder regula reads alongside .claude/.agents/... and creates when a repo has none; its <NAME>.md counts like CLAUDE.md."
+    default: ".nyra"
+  - name: REGULA_REVIEW_STATUS
+    description: "Commit status context the reviewer sets; gh pr create/merge needs it green on the head commit."
+    default: "regula/review"
+  - name: REGULA_ACCEPTANCE_STATUS
+    description: "Commit status context the acceptance tester sets; required unless the agent folder's homologacao.md gate: globs exclude every changed file."
+    default: "regula/acceptance"
+  - name: REGULA_BOARD_NOTIFIER_PROFILE
+    description: "Profile whose session is subscribed to every root Kanban card (wake mode); the board description holds `<profile>: <session id>`. Empty turns the hook off."
+    default: ""
+provides_hooks:
+  - pre_llm_call
+  - post_tool_call
+  - pre_tool_call
+  - transform_tool_result
+  - post_llm_call
+  - on_session_finalize
+  - pre_verify

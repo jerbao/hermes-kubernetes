@@ -1,0 +1,168 @@
+"""Facts about files on the machine where the agent's commands run, gathered in one pass.
+
+With the local terminal backend this runs in-process. With a remote one (ssh, docker, ...) the
+gateway's disk is not where the files are, so ``terminal`` sends this module's source to the
+terminal host and runs it there with ``python3``. Standard library only, no package imports, and
+every input arrives in one JSON request.
+
+Request keys (all optional):
+  cwd        directory that relative paths are joined to
+  paths      file or directory paths: realpath, exists, dir, and for a directory whether it
+             holds existing source (tracked source inside a repo)
+  globs      patterns to expand; each hit is also described under ``paths``
+  repos      directories whose git top level is wanted
+  roots      paths where the agent looked: is the path a CodeGraph root, and which enclosing
+             git repo without an index does it belong to
+  scratch    scratch directories, returned as realpaths
+  snapshot   a directory: fingerprints of the modified and untracked source files of its repo
+  suffixes, names, max_files, max_hash_bytes, max_globs   what counts as source, and the bounds
+"""
+import glob
+import hashlib
+import json
+import os
+import subprocess
+
+GIT_TIMEOUT = 5.0
+
+
+def _git(cwd, *args):
+    try:
+        # '*' because git only trusts the exact directory named, and cwd is often a subfolder.
+        # Read-only commands in this one process; nothing is written to any config.
+        run = subprocess.run(["git", "-c", "safe.directory=*", "-C", cwd, *args],
+                             capture_output=True, timeout=GIT_TIMEOUT, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return run.stdout if run.returncode == 0 else None
+
+
+def _toplevel(directory):
+    out = _git(directory, "rev-parse", "--show-toplevel") if os.path.isdir(directory) else None
+    return os.path.realpath(out.decode("utf-8", "replace").strip()) if out else None
+
+
+def _is_source(path, suffixes, names):
+    return os.path.splitext(path)[1].lower() in suffixes or os.path.basename(path) in names
+
+
+def _under(path, dirs):
+    return any(path == d or path.startswith(d.rstrip("/") + "/") for d in dirs)
+
+
+def _fingerprint(path, max_bytes):
+    try:
+        stat = os.stat(path)
+        if stat.st_size > max_bytes:
+            return "big:%d:%d" % (stat.st_size, stat.st_mtime_ns)
+        with open(path, "rb") as fh:
+            return hashlib.sha1(fh.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def _snapshot(directory, suffixes, names, scratch, max_files, max_bytes):
+    top = _toplevel(directory)
+    if not top:
+        return None
+    listed = _git(top, "ls-files", "-m", "-o", "--exclude-standard", "-z")
+    if listed is None:
+        return None
+    out = {}
+    for raw in listed.split(b"\0"):
+        if not raw:
+            continue
+        path = os.path.join(top, os.fsdecode(raw))
+        if _is_source(path, suffixes, names) and not _under(path, scratch):
+            out[path] = _fingerprint(path, max_bytes)
+            if len(out) > max_files:
+                return None          # too big to fingerprint in time: say nothing rather than guess
+    return out
+
+
+def _has_source(directory, suffixes, names, max_dirs=500):
+    """Whether rewriting everything under ``directory`` would touch code that already exists."""
+    listed = _git(directory, "ls-files", "-z", "--", ".")
+    if listed is not None:      # in a repo only tracked files count: untracked ones are new work
+        return any(raw and _is_source(os.fsdecode(raw), suffixes, names) for raw in listed.split(b"\0"))
+    for seen, (_, dirs, files) in enumerate(os.walk(directory)):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
+        if any(_is_source(f, suffixes, names) for f in files) or seen >= max_dirs:
+            return True         # too big to tell: assume it holds code
+    return False
+
+
+def _codegraph_root(path):
+    """The index CodeGraph finds walking up from projectPath, within the path's own git repo:
+    an index above a nested repo does not hold that repo's code."""
+    for parent in [path, *_parents(path)]:
+        if os.path.isdir(os.path.join(parent, ".codegraph")):
+            return parent
+        if os.path.exists(os.path.join(parent, ".git")):
+            return None
+    return None
+
+
+def _search_root(path):
+    """The nearest enclosing git repo that has no CodeGraph index (searching it counts as looking)."""
+    for parent in [path, *_parents(path)]:
+        if not os.path.isdir(os.path.join(parent, ".codegraph")) and os.path.exists(os.path.join(parent, ".git")):
+            return parent
+    return None
+
+
+def _parents(path):
+    while True:
+        parent = os.path.dirname(path)
+        if parent == path:
+            return
+        yield parent
+        path = parent
+
+
+def inspect(request):
+    home = os.path.expanduser("~")
+    cwd = request.get("cwd") or os.getcwd()
+    suffixes = set(request.get("suffixes") or ())
+    names = set(request.get("names") or ())
+    scratch = [os.path.realpath(d) for d in request.get("scratch") or ()]
+
+    def absolute(path):
+        if path == "~" or path.startswith("~/"):
+            path = home + path[1:]
+        return os.path.normpath(os.path.join(cwd, path))
+
+    def describe(real):
+        info = {"real": real, "exists": os.path.exists(real), "dir": os.path.isdir(real)}
+        if info["dir"]:
+            info["has_source"] = _has_source(real, suffixes, names)
+        return info
+
+    paths = {path: describe(os.path.realpath(absolute(path))) for path in request.get("paths") or ()}
+    limit = int(request.get("max_globs") or 1000)
+    globs = {}
+    for pattern in request.get("globs") or ():
+        globs[pattern] = sorted(os.path.realpath(hit) for hit in glob.glob(absolute(pattern)))[:limit]
+        for hit in globs[pattern]:
+            paths.setdefault(hit, describe(hit))
+    roots = {}
+    for path in request.get("roots") or ():
+        real = os.path.realpath(absolute(path))
+        roots[path] = {"codegraph": _codegraph_root(real), "search": _search_root(real)}
+    snapshot = request.get("snapshot")
+    return {
+        "home": home,
+        "cwd": os.path.realpath(cwd),
+        "paths": paths,
+        "globs": globs,
+        "repos": {d: _toplevel(absolute(d)) for d in request.get("repos") or ()},
+        "roots": roots,
+        "scratch": scratch,
+        "snapshot": _snapshot(absolute(snapshot), suffixes, names, scratch, int(request.get("max_files") or 3000),
+                              int(request.get("max_hash_bytes") or 2_000_000)) if snapshot else None,
+    }
+
+
+def main(encoded):
+    import base64
+    print("FUNDAMENTUM-PROBE " + json.dumps(inspect(json.loads(base64.b64decode(encoded).decode("utf-8")))))
