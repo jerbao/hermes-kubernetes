@@ -24,12 +24,37 @@ concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # Packed on Linux by the cluster runner (patch 0036 + osxcross + rcodesign); the Apple SDK lives
+  # only in the private toolchain image. Public pull requests never reach the self-hosted runner.
+  macos:
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, hermes-kubernetes-ci]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: harbor.jerb.net
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_PASSWORD }}
+      - run: docker buildx create --name ci --driver remote tcp://buildkitd.buildkit:1234 --use
+      - id: package
+        run: |
+          name="hermes-desktop-macos-arm64-${GITHUB_SHA::7}"
+          docker buildx build -f containers/desktop-macos.Dockerfile --target artifact \
+            --build-arg TOOLCHAIN=harbor.jerb.net/apps/desktop-macos-toolchain:26.5 \
+            --build-arg NAME="$name" -o type=local,dest=out .
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: out/${{ steps.package.outputs.name }}.zip
+          if-no-files-found: error
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-latest, target: macos-arm64}
           - {os: ubuntu-latest, target: linux-x64}
           - {os: windows-latest, target: windows-x64}
     runs-on: ${{ matrix.os }}
@@ -58,10 +83,6 @@ jobs:
           name="hermes-desktop-${{ matrix.target }}-${GITHUB_SHA::7}"
           release=hermes-agent/apps/desktop/release
           case "${{ runner.os }}" in
-            macOS)
-              python -m hermes_kubernetes.source.desktop --sign-app "$(echo $release/mac*/Hermes.app)"
-              ditto -c -k --keepParent $release/mac*/Hermes.app "$name.zip"
-              file="$name.zip" ;;
             Linux)
               tar -czf "$name.tar.gz" -C $release linux-unpacked
               file="$name.tar.gz" ;;

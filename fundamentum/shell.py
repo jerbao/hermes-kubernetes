@@ -829,7 +829,7 @@ def _read_script(code: str, cwd: Optional[str], plan: Plan) -> None:
 def parse_code(code: str, cwd: Optional[str] = ".") -> Plan:
     """What Python ``code`` writes: its own file writes, plus each string literal (and each list of
     string literals, joined) read as a shell command, the way ``subprocess`` would get it."""
-    # shortcut: a command built from variables or concatenation is not seen; upgrade by gating the subprocess layer
+    # a command built from variables is not seen here; gates/spawn checks it when the process starts
     import ast
     import shlex
     plan = Plan()
