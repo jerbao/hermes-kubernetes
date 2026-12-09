@@ -24,7 +24,7 @@ concurrency:
   group: desktop-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  # Packed on Linux by the cluster runner (patch 0033 + osxcross + rcodesign); the Apple SDK lives
+  # Packed on Linux by the cluster runner (patch 0036 + osxcross + rcodesign); the Apple SDK lives
   # only in the private toolchain image. Public pull requests never reach the self-hosted runner.
   macos:
     if: github.event_name != 'pull_request'

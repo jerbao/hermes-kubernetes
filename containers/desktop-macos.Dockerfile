@@ -1,4 +1,4 @@
-# The macOS desktop packed on Linux (patch 0033): osxcross compiles the Objective-C helpers
+# The macOS desktop packed on Linux (patch 0036): osxcross compiles the Objective-C helpers
 # against the SDK, electron-builder packs darwin-arm64 and rcodesign signs ad hoc.
 # The toolchain stage carries the Apple SDK, so its image stays private in Harbor
 # (docs/development/macos-sdk.md); CI builds only the artifact stage from it.

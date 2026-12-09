@@ -26,7 +26,7 @@ to compile them.
 ## Packing on Linux
 
 `containers/desktop-macos.Dockerfile` packs and ad-hoc signs the macOS app on
-Linux (patch 0033, osxcross, rcodesign). Build the toolchain once from a
+Linux (patch 0036, osxcross, rcodesign). Build the toolchain once from a
 directory holding `MacOSX26.5.sdk.tar.xz` and push it to the private Harbor
 project; the SDK must never reach a public registry:
 
