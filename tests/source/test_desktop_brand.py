@@ -1,8 +1,12 @@
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from hermes_kubernetes.source.desktop import ICONS, brand
+from hermes_kubernetes.source import desktop
+from hermes_kubernetes.source.desktop import ICONS, brand, unbrand
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,6 +51,55 @@ class BrandTests(unittest.TestCase):
             self.skipTest(f"{upstream} ausente: checkout do upstream fixado não foi feito")
         for rel in icons():
             self.assertTrue((upstream / rel).is_file(), f"upstream não tem {rel}")
+
+
+def git(source, *args):
+    return subprocess.run(
+        ["git", "-C", str(source), *args], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def committed_checkout(folder):
+    fake_checkout(folder)
+    git(folder, "init", "-q")
+    git(folder, "add", "-A")
+    git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "upstream")
+
+
+class UnbrandTests(unittest.TestCase):
+    def test_brand_dirties_nine_files_and_unbrand_restores_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            committed_checkout(source)
+            brand(source)
+            self.assertEqual(len(git(source, "status", "--porcelain").splitlines()), 9)
+            unbrand(source)
+            self.assertEqual(git(source, "status", "--porcelain"), "")
+            for rel in icons():
+                self.assertEqual((source / rel).read_bytes(), b"upstream-art", rel)
+
+    def test_unbrand_with_missing_destination_restores_the_rest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            committed_checkout(source)
+            brand(source)
+            gone = icons()[0]
+            (source / gone).unlink()
+            unbrand(source)
+            for rel in icons()[1:]:
+                self.assertEqual((source / rel).read_bytes(), b"upstream-art", rel)
+            self.assertFalse((source / gone).exists())
+
+
+class MainTests(unittest.TestCase):
+    def test_failing_build_still_unbrands(self):
+        argv = ["desktop", "--build", "--source", "/nonexistent"]
+        with patch.object(sys, "argv", argv), patch.object(desktop, "ensure"), patch.object(
+            desktop, "build", side_effect=RuntimeError("boom")
+        ), patch.object(desktop, "unbrand") as unbrand_mock:
+            with self.assertRaises(RuntimeError):
+                desktop.main()
+        unbrand_mock.assert_called_once()
 
 
 if __name__ == "__main__":
