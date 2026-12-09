@@ -10,9 +10,11 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -41,7 +43,8 @@ class _VenvHost(Host):
         cli = str(venv) if venv.is_file() else super().hermes_cli()
         if not Path(cli).is_file():
             pytest.skip("no hermes CLI: neither the venv entry point nor the checkout's .hermes/bin/hermes exists")
-        with tempfile.TemporaryDirectory() as home:
+        # The CLI may still write cache/ failure markers as it exits; the probe only reads the exit code.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
             probe = subprocess.run([cli, "status"], capture_output=True, text=True, timeout=120,
                                    env={**os.environ, "HERMES_HOME": home})
         if probe.returncode != 0:
@@ -78,7 +81,25 @@ def install_plugin(profile_home: Path) -> Path:
     return dest
 
 
-def test_agent_runs_real_hermes_turn_with_plugin_in_bot_mode(tmp_path, monkeypatch):
+@pytest.fixture
+def stop_gateway(tmp_path):
+    """The bot turn leaves a ``gateway run --idle-exit`` of this test's home alive for 600 s; stop only that one."""
+    yield
+    try:
+        pid = json.loads((tmp_path / "home" / "gateway_state.json").read_text())["pid"]
+        os.kill(pid, signal.SIGTERM)
+    except (OSError, ValueError, KeyError, TypeError):
+        return  # no gateway was started, or it already exited
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return
+        time.sleep(0.1)
+    os.kill(pid, signal.SIGKILL)
+
+
+def test_agent_runs_real_hermes_turn_with_plugin_in_bot_mode(tmp_path, monkeypatch, stop_gateway):
     root = tmp_path / "home"
     script = [
         # Default config defers plugin tools behind the tool_search bridge.

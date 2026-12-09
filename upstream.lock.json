@@ -12,7 +12,7 @@
   "patches": [
     {
       "path": "patches/0001-runtime-almalinux.patch",
-      "sha256": "4823e15f2953a749e5793cedbb7b12167e0dc104ee62b0e57fd9fb92a96bba2c",
+      "sha256": "79af091560c703e8728a1179f49cade3138a179136a435a17eedcd4a26c0aaa6",
       "description": "AlmaLinux x86-64-v2 image and runtime dependencies",
       "native_tests": []
     },
@@ -245,6 +245,33 @@
         "tests/gateway/test_session_policy_remote_cwd.py",
         "tests/hermes_cli/test_web_server_git.py"
       ]
+    },
+    {
+      "path": "patches/0033-create-if-missing-launch-flags.patch",
+      "sha256": "1b7120ef5d11d1d495cba6d7cd9a1c9c9c1e73fce713f97b2a346c1938226dfc",
+      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused",
+      "native_tests": [
+        "tests/hermes_cli/test_chat_c_fail_loudly.py",
+        "tests/hermes_cli/test_gateway_session_store.py"
+      ]
+    },
+    {
+      "path": "patches/0034-desktop-nyra-name.patch",
+      "sha256": "c1177070a493607f569b7492a336991ef3b3c67ad3ca764f4c48eea2d88a1567",
+      "description": "Show the Desktop app as Nyra (windows, menu, About, HUD, browser tab, Windows exe description); file names, app id and userData stay Hermes",
+      "native_tests": []
+    },
+    {
+      "path": "patches/0035-dashboard-nyra-favicon.patch",
+      "sha256": "a7766153712fe2caebe5b955c0976c4308ded8de3fa6518bcde59b229bf91251",
+      "description": "Show the Nyra art as the web dashboard favicon in the image",
+      "native_tests": []
+    },
+    {
+      "path": "patches/0036-desktop-darwin-pack-on-linux.patch",
+      "sha256": "81ba0fd8d809134f1a9136d86df59f159b2e883b928237fd4fb6b3298f3f2d4a",
+      "description": "Pack the darwin desktop on Linux: darwin targets pass packaging preparation, the darwin Electron runtime is downloaded and the HUD helper compiles through osxcross; signing happens after packing",
+      "native_tests": []
     }
   ],
   "native_tests": [
@@ -291,6 +318,8 @@
     "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
     "tests/hermes_cli/test_web_git_ssh_routes.py",
     "tests/gateway/test_session_policy_remote_cwd.py",
-    "tests/hermes_cli/test_web_server_git.py"
+    "tests/hermes_cli/test_web_server_git.py",
+    "tests/hermes_cli/test_chat_c_fail_loudly.py",
+    "tests/hermes_cli/test_gateway_session_store.py"
   ]
 }

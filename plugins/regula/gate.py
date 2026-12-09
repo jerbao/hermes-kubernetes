@@ -161,7 +161,10 @@ if a["mode"] == "pr":
     if files is None:
         files = sh("git", "diff", "--name-only", "origin/" + base + "..." + sha).splitlines()
     seen = {}
-    for s in json.loads(sh("gh", "api", ("repos/" + a["repo"] if a["repo"] else "repos/{owner}/{repo}") + "/commits/" + sha + "/status")).get("statuses") or []:
+    status_repo = a["repo"] or "{owner}/{repo}"
+    if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
+        status_repo = a["head"].split(":", 1)[0] + "/" + status_repo.rsplit("/", 1)[-1]
+    for s in json.loads(sh("gh", "api", "repos/" + status_repo + "/commits/" + sha + "/status")).get("statuses") or []:
         seen.setdefault(s["context"], s["state"])
     text = None
     for d in [a["agent"]] + AGENTS:
@@ -392,13 +395,17 @@ def _pr_args(command: str) -> dict[str, Any]:
             continue
         seg, repo = _gh(_strip(seg))
         rest = seg[3:]
-        base, number, body, body_file, template, fill = "", "", None, None, None, False
+        base, head, number, body, body_file, template, fill = "", "", "", None, None, None, False
         for i, t in enumerate(rest):
             nxt = rest[i + 1] if i + 1 < len(rest) else None
             if t in ("--base", "-B") and nxt is not None:
                 base = nxt
             elif t.startswith("--base="):
                 base = t.split("=", 1)[1]
+            elif t in ("--head", "-H") and nxt is not None:
+                head = nxt
+            elif t.startswith("--head="):
+                head = t.split("=", 1)[1]
             elif t in ("--body", "-b") and nxt is not None:
                 body = nxt
             elif t.startswith("--body="):
@@ -417,9 +424,9 @@ def _pr_args(command: str) -> dict[str, Any]:
                 number = t
         if seg[2] == "merge":  # the merge commit body is not where a PR announces its pending items
             body, body_file, template, fill = None, None, None, False
-        return {"merge": seg[2] == "merge", "base": base, "number": number, "repo": repo,
+        return {"merge": seg[2] == "merge", "base": base, "head": head, "number": number, "repo": repo,
                 "body": body, "body_file": body_file, "template": template, "fill": fill}
-    return {"merge": "merge" in command, "base": "", "number": "", "repo": "", "body": None, "body_file": None,
+    return {"merge": "merge" in command, "base": "", "head": "", "number": "", "repo": "", "body": None, "body_file": None,
             "template": None, "fill": False}
 
 

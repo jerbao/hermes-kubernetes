@@ -400,6 +400,52 @@
         "tests/gateway/test_session_policy_remote_cwd.py",
         "tests/hermes_cli/test_web_server_git.py"
       ]
+    },
+    {
+      "path": "patches/0033-create-if-missing-launch-flags.patch",
+      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused",
+      "files": [
+        "hermes_cli/gateway_session_store.py",
+        "hermes_cli/main.py",
+        "tests/hermes_cli/test_chat_c_fail_loudly.py",
+        "tests/hermes_cli/test_gateway_session_store.py"
+      ],
+      "native_tests": [
+        "tests/hermes_cli/test_chat_c_fail_loudly.py",
+        "tests/hermes_cli/test_gateway_session_store.py"
+      ]
+    },
+    {
+      "path": "patches/0034-desktop-nyra-name.patch",
+      "description": "Show the Desktop app as Nyra (windows, menu, About, HUD, browser tab, Windows exe description); file names, app id and userData stay Hermes",
+      "files": [
+        "apps/desktop/electron/main.ts",
+        "apps/desktop/index.html",
+        "apps/desktop/src/main.tsx",
+        "apps/desktop/src/store/browser-tab-title.ts",
+        "apps/desktop/scripts/set-exe-identity.mjs",
+        "apps/desktop/src/store/browser-tab-title.test.ts",
+        "apps/desktop/scripts/set-exe-identity.test.mjs",
+        "apps/desktop/electron/hud-hyprland.test.ts"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0035-dashboard-nyra-favicon.patch",
+      "description": "Show the Nyra art as the web dashboard favicon in the image",
+      "files": [
+        "web/public/favicon.ico"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0036-desktop-darwin-pack-on-linux.patch",
+      "description": "Pack the darwin desktop on Linux: darwin targets pass packaging preparation, the darwin Electron runtime is downloaded and the HUD helper compiles through osxcross; signing happens after packing",
+      "files": [
+        "apps/desktop/scripts/build-hud-modifier-monitor.mjs",
+        "apps/desktop/scripts/prepare-packaging-tools.mjs"
+      ],
+      "native_tests": []
     }
   ]
 }
