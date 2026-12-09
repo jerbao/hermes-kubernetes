@@ -19,6 +19,7 @@ from .agent_mesh.acl import normalize as _normalize_acl
 from .agent_mesh.core import PARENT_SECTION_MAX_CHARS, Mesh, parent_guidance
 from .agent_mesh.host import Host
 from .agent_mesh.store import mesh_root
+from .fundamentum import audit
 from .fundamentum.config import setting
 
 SKILLS_DIR = Path(__file__).resolve().parent / "skills"
@@ -193,7 +194,17 @@ def register(ctx: Any) -> None:
             return mesh.bot_transform_tool_result(session_id=session_id, **kwargs)
         return None
 
+    tools = {"agent_spawn", "agent_send", "agent_wait", "agent_list", "agent_close", "agent_integrate",
+             "agent_inbox", "agent_request"}
+
+    def post_tool_call(tool_name: str = "", status: str | None = None, session_id: str = "",
+                       tool_call_id: str = "", **_: Any) -> None:
+        # the error text can carry git output, so it stays in state.db, never in the line
+        if tool_name in tools and status == "error":
+            audit.refusal("concilium", "error", tool_name, "tool_error", session=session_id, call=tool_call_id)
+
     ctx.register_hook("pre_llm_call", pre_llm_call)
+    ctx.register_hook("post_tool_call", post_tool_call)
     ctx.register_hook("transform_tool_result", transform_tool_result)
     ctx.register_hook("on_session_finalize", mesh.on_session_finalize)
     ctx.register_hook("on_session_reset", mesh.on_session_reset)

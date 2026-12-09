@@ -8,3 +8,5 @@ provides_tools:
   - checkpoint_list
   - checkpoint_diff
   - checkpoint_restore
+provides_hooks:
+  - post_tool_call
