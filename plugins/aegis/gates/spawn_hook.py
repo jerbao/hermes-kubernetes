@@ -13,7 +13,7 @@ import threading
 import time
 
 WAIT = 60.0
-EVENTS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn")
+EVENTS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn")  # shortcut: ctypes, multiprocessing spawn/forkserver and edits to sys._aegis_spawn get past this hook; upgrade if execute_code must hold against hostile scripts
 
 
 def _argv(event, args):
