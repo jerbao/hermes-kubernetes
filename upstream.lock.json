@@ -266,6 +266,12 @@
       "sha256": "a7766153712fe2caebe5b955c0976c4308ded8de3fa6518bcde59b229bf91251",
       "description": "Show the Nyra art as the web dashboard favicon in the image",
       "native_tests": []
+    },
+    {
+      "path": "patches/0036-desktop-darwin-pack-on-linux.patch",
+      "sha256": "81ba0fd8d809134f1a9136d86df59f159b2e883b928237fd4fb6b3298f3f2d4a",
+      "description": "Pack the darwin desktop on Linux: darwin targets pass packaging preparation, the darwin Electron runtime is downloaded and the HUD helper compiles through osxcross; signing happens after packing",
+      "native_tests": []
     }
   ],
   "native_tests": [

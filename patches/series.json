@@ -437,6 +437,15 @@
         "web/public/favicon.ico"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0036-desktop-darwin-pack-on-linux.patch",
+      "description": "Pack the darwin desktop on Linux: darwin targets pass packaging preparation, the darwin Electron runtime is downloaded and the HUD helper compiles through osxcross; signing happens after packing",
+      "files": [
+        "apps/desktop/scripts/build-hud-modifier-monitor.mjs",
+        "apps/desktop/scripts/prepare-packaging-tools.mjs"
+      ],
+      "native_tests": []
     }
   ]
 }
