@@ -414,6 +414,21 @@
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
         "tests/hermes_cli/test_gateway_session_store.py"
       ]
+    },
+    {
+      "path": "patches/0034-desktop-nyra-name.patch",
+      "description": "Show the Desktop app as Nyra (windows, menu, About, HUD, browser tab, Windows exe description); file names, app id and userData stay Hermes",
+      "files": [
+        "apps/desktop/electron/main.ts",
+        "apps/desktop/index.html",
+        "apps/desktop/src/main.tsx",
+        "apps/desktop/src/store/browser-tab-title.ts",
+        "apps/desktop/scripts/set-exe-identity.mjs",
+        "apps/desktop/src/store/browser-tab-title.test.ts",
+        "apps/desktop/scripts/set-exe-identity.test.mjs",
+        "apps/desktop/electron/hud-hyprland.test.ts"
+      ],
+      "native_tests": []
     }
   ]
 }
