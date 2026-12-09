@@ -273,6 +273,55 @@ def test_bot_protocol_tells_it_to_look_up_a_single_fact_itself(mesh, host):
             "for you they are the bots you may ask for.") in protocol
 
 
+LIMITS_TAIL = "If one stops you, the main assistant can raise it and resume you.\n"
+
+
+def _protocol_with_budget(mesh, budget):
+    """Spawns lima, sets its record's budget (key removed when None) and returns its protocol."""
+    from conftest import team_of
+    from test_mesh import _spawn
+    _spawn(mesh, "lima", "@work 1")
+    team = team_of(mesh)
+    with team.update() as state:
+        if budget is None:
+            state["agents"]["lima"].pop("budget", None)
+        else:
+            state["agents"]["lima"]["budget"] = budget
+    return mesh._protocol("lima", team)
+
+
+def test_bot_protocol_lists_all_three_limits(mesh, host):
+    """Covers: the Limits line carries max_runs, max_turns and max_minutes. Breaks if one is dropped."""
+    protocol = _protocol_with_budget(mesh, {"max_runs": 3, "max_turns": 40, "max_minutes": 15})
+    assert ("- Limits the harness enforces on this task: max_runs=3, max_turns=40, max_minutes=15. "
+            + LIMITS_TAIL) in protocol
+
+
+def test_bot_protocol_lists_only_the_limit_that_is_set(mesh, host):
+    """Covers: unset limits (absent or None) are not named. Breaks if they print as =None."""
+    protocol = _protocol_with_budget(mesh, {"max_turns": 40, "max_runs": None})
+    assert ("- Limits the harness enforces on this task: max_turns=40. " + LIMITS_TAIL) in protocol
+    assert "max_runs" not in protocol and "max_minutes" not in protocol
+
+
+@pytest.mark.parametrize("budget", [None, {}, {"max_runs": None, "max_turns": None, "max_minutes": None}])
+def test_bot_protocol_has_no_limits_line_without_limits(mesh, host, budget):
+    """Covers: no budget, empty budget or all-None budget -> no Limits line. Breaks if it always prints."""
+    assert "Limits the harness" not in _protocol_with_budget(mesh, budget)
+
+
+def test_bot_protocol_limits_line_precedes_bridge_note_and_rest_is_unchanged(mesh, host):
+    """Covers: the Limits line sits right before BRIDGE_NOTE and removing it gives the no-budget protocol."""
+    from agent_mesh.core import BRIDGE_NOTE
+    from conftest import team_of
+    line = "- Limits the harness enforces on this task: max_runs=3. " + LIMITS_TAIL
+    with_limits = _protocol_with_budget(mesh, {"max_runs": 3})
+    assert with_limits.endswith(line + BRIDGE_NOTE)
+    with team_of(mesh).update() as state:
+        state["agents"]["lima"]["budget"] = {}
+    assert mesh._protocol("lima", team_of(mesh)) == with_limits.replace(line, "")
+
+
 def test_profile_description_reads_profile_yaml(tmp_path, monkeypatch):
     """Covers: description comes from profile.yaml; empty when missing. Needs ruamel (Hermes' venv)."""
     pytest.importorskip("ruamel.yaml")
