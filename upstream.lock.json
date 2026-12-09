@@ -248,8 +248,8 @@
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "sha256": "1b7120ef5d11d1d495cba6d7cd9a1c9c9c1e73fce713f97b2a346c1938226dfc",
-      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused",
+      "sha256": "9819baed487c5155006be99c7cc3727579bba15b75a011e207b0e219e04fc505",
+      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0037) instead of refusing them",
       "native_tests": [
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
         "tests/hermes_cli/test_gateway_session_store.py"
@@ -272,6 +272,17 @@
       "sha256": "81ba0fd8d809134f1a9136d86df59f159b2e883b928237fd4fb6b3298f3f2d4a",
       "description": "Pack the darwin desktop on Linux: darwin targets pass packaging preparation, the darwin Electron runtime is downloaded and the HUD helper compiles through osxcross; signing happens after packing",
       "native_tests": []
+    },
+    {
+      "path": "patches/0037-session-limits-mutation.patch",
+      "sha256": "2352b24111df79bf0dc2fb7662a30de7e678b95955daecd25e5cb569150899cb",
+      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
+      "native_tests": [
+        "tests/contracts/authority/test_mutation_commands_contract.py",
+        "tests/hermes_cli/test_resume_quiet_stderr.py",
+        "tests/hermes_cli/test_gateway_session_store.py",
+        "tests/hermes_cli/test_chat_c_fail_loudly.py"
+      ]
     }
   ],
   "native_tests": [
@@ -320,6 +331,8 @@
     "tests/gateway/test_session_policy_remote_cwd.py",
     "tests/hermes_cli/test_web_server_git.py",
     "tests/hermes_cli/test_chat_c_fail_loudly.py",
-    "tests/hermes_cli/test_gateway_session_store.py"
+    "tests/hermes_cli/test_gateway_session_store.py",
+    "tests/contracts/authority/test_mutation_commands_contract.py",
+    "tests/hermes_cli/test_resume_quiet_stderr.py"
   ]
 }
