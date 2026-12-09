@@ -429,6 +429,14 @@
         "apps/desktop/electron/hud-hyprland.test.ts"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0035-dashboard-nyra-favicon.patch",
+      "description": "Show the Nyra art as the web dashboard favicon in the image",
+      "files": [
+        "web/public/favicon.ico"
+      ],
+      "native_tests": []
     }
   ]
 }
