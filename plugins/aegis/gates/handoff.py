@@ -30,9 +30,10 @@ HANDS_OFF = client.noul(
 # shortcut: fixed patterns for "looked for access"; a lookup not listed is missed, which only makes the
 # shadow log count fewer lookups. Extend when the log shows a real lookup counted as none.
 _LOOKUP = re.compile(
-    r"kubectl\s+(?:\S+\s+)*?(?:auth\s+can-i|get\s+secrets?\b|get\s+secret/)"
+    r"kubectl\s+(?:[^\s;&|]+\s+)*?(?:auth\s+can-i|(?:get|describe)\s+secrets?\b|(?:get|describe)\s+secret/)"
     r"|\bgh\s+(?:auth\s+status|secret\s+list)"
-    r"|(?:^|[\s/'\"])\.env(?:\.\w+)?\b"
+    r"|\bprintenv\b"
+    r"|(?:^|[\s/'\"])\.env\w*(?:\.\w+)?\b"
     r"|infra-kubernetes/scripts")
 _PATH_TOOLS = ("read_file", "search_files")
 

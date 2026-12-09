@@ -377,14 +377,14 @@ _LOOKED: set = set()   # sessions that looked for access since the last user req
 def _shadow_handoff(session: str, response_text: Any) -> None:
     if _mode("handoff") != "shadow" or not isinstance(response_text, str) or not response_text.strip():
         return
-    allowed, why = limits.admit(shadow=True)
-    if not allowed:
-        audit.write("handoff-skip", {"why": why, "s": session})
-        return
     with _LOCK:
         looked = session in _LOOKED
 
     def work() -> None:
+        allowed, why = limits.admit(shadow=True)   # takes a file lock: kept off the answer's path
+        if not allowed:
+            audit.write("handoff-skip", {"why": why, "s": session})
+            return
         p, cost = handoff.hands_off(response_text, timeout=RESEARCH_WAIT_SECONDS)
         limits.charge(cost)
         if p is not None:

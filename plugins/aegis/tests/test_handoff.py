@@ -23,6 +23,9 @@ class LooksForAccess(unittest.TestCase):
                 ("terminal", {"command": "kubectl auth can-i get pods"}),
                 ("terminal", {"command": "kubectl -n prod get secret db-pass -o yaml"}),
                 ("terminal", {"command": "kubectl get secrets"}),
+                ("terminal", {"command": "kubectl describe secret x"}),
+                ("terminal", {"command": "printenv | grep HARBOR"}),
+                ("terminal", {"command": "ls .envrc"}),
                 ("read_file", {"path": "/home/nyra/code-repos/app/.env"}),
                 ("search_files", {"pattern": "*", "path": "/home/nyra/code-repos/infra-kubernetes/scripts"}),
                 ("browser_vault", {"action": "list"}),
@@ -37,6 +40,8 @@ class LooksForAccess(unittest.TestCase):
     def test_ordinary_calls_and_junk_do_not(self):
         for name, args in (
                 ("terminal", {"command": "kubectl get pods"}),
+                ("terminal", {"command": "kubectl get pods; echo get secret"}),
+                ("terminal", {"command": "kubectl -n harbor get secretproviderclass"}),
                 ("read_file", {"path": "/r/README.envoy"}),
                 ("read_file", {"path": "/r/src/environment.py"}),
                 ("search_files", {"pattern": "def main", "path": "/r/src"}),
@@ -107,6 +112,13 @@ class Shadow(Env):
         self.assertIsNone(self.finish())
         self.assertEqual(len(self.calls), 1)
         self.assertEqual([(e["p"], e["looked"], e["s"]) for e in self.events("handoff")], [(0.9, False, "s")])
+
+    def test_a_denied_brake_logs_a_skip_and_asks_nothing_but_the_answer_is_untouched(self):
+        self.mode(handoff="shadow")
+        with mock.patch.object(plugin.limits, "admit", return_value=(False, "x")):
+            self.assertIsNone(self.finish())
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.events("handoff-skip"), [{"why": "x", "s": "s"}])
 
     def test_a_lookup_in_the_session_sets_looked(self):
         self.mode(handoff="shadow")
