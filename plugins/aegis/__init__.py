@@ -340,10 +340,15 @@ def _remind(session: str) -> bool:
 
 def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any) -> Optional[str]:
     """Flag a final answer that says checks pass when code changed after the last run."""
-    if _mode("verify") == "on" and isinstance(response_text, str) and response_text.strip() \
-            and _run(lambda: _stale_claim(session_id, response_text), "on", RESEARCH_WAIT_SECONDS + 0.5):
-        return response_text + verify.FLAG
-    return None
+    if not isinstance(response_text, str):
+        return None
+    # the model echoes the flag it saw on earlier answers; only Aegis may add it
+    clean = response_text.replace(verify.FLAG.strip(), "").rstrip() if verify.FLAG.strip() in response_text \
+        else response_text
+    if _mode("verify") == "on" and clean.strip() \
+            and _run(lambda: _stale_claim(session_id, clean), "on", RESEARCH_WAIT_SECONDS + 0.5):
+        return clean + verify.FLAG
+    return clean if clean != response_text else None
 
 
 # Hermes and agent-mesh deliver their notices as user messages; nobody asked anything.
