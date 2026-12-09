@@ -193,3 +193,37 @@ index 82a5ea0d..83e560ee 100644
  
  
  _RECEIPTS = "FROM state_meta WHERE key GLOB 'gateway.mutation.v1.*' AND json_valid(value) "
+diff --git a/tests/contracts/authority/test_mutation_commands_contract.py b/tests/contracts/authority/test_mutation_commands_contract.py
+index 094a4c30..d9461517 100644
+--- a/tests/contracts/authority/test_mutation_commands_contract.py
++++ b/tests/contracts/authority/test_mutation_commands_contract.py
+@@ -18,6 +18,9 @@ VALID = [
+     ("workspace", {"cwd": "/w"}, rt.Workspace("/w")),
+     ("editor_mcp", {"mcp_servers": {"fingerprint": "f"}}, rt.EditorMcp("f")),
+     ("edit_policy", {"policy": "session"}, rt.EditPolicy("session")),
++    ("limits", {"max_turns": 6}, rt.Limits(max_turns=6)),
++    ("limits", {"run_budget": 30.5}, rt.Limits(run_budget=30.5)),
++    ("limits", {"max_turns": 6, "run_budget": 30}, rt.Limits(6, 30)),
+     ("compress", {"focus": "x", "partial": True, "keep_last": 2}, rt.Compress(focus="x", partial=True, keep_last=2)),
+     ("delete", {}, rt.Delete()),
+     ("delete", {"keep_pinned": True}, rt.Delete(keep_pinned=True)),
+@@ -33,6 +36,8 @@ INVALID = [
+     ("model", {"model": " "}), ("model", {"model": "m", "reasoning": "hgih"}), ("model", {"model": "m", "extra": "x"}),
+     ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}),
+     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),
++    ("limits", {}), ("limits", {"max_turns": 6, "x": 1}), ("limits", {"max_turns": "6"}), ("limits", {"max_turns": True}),
++    ("limits", {"run_budget": "30"}),
+     ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
+     ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
+ ]
+@@ -50,8 +55,8 @@ def test_parse_mutation_refuses_what_validate_action_refuses(operation, payload)
+         rt.parse_mutation(operation, payload)
+ 
+ 
+-def test_the_union_is_closed_over_fourteen_operations():
+-    assert len({command.operation for _op, _payload, command in VALID}) == 14
++def test_the_union_is_closed_over_fifteen_operations():
++    assert len({command.operation for _op, _payload, command in VALID}) == 15
+     assert {cls.operation for cls in rt.MutationCommand.__args__} == {command.operation for _op, _payload, command in VALID}
+ 
+ 

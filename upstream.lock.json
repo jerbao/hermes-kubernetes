@@ -248,7 +248,7 @@
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "sha256": "14b89e11bf09a15df641aaad84ed67944c1cb298f8534dffb3f2a055d9ef326f",
+      "sha256": "9819baed487c5155006be99c7cc3727579bba15b75a011e207b0e219e04fc505",
       "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0034) instead of refusing them",
       "native_tests": [
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
@@ -275,7 +275,7 @@
     },
     {
       "path": "patches/0037-session-limits-mutation.patch",
-      "sha256": "d13c839a6ce125d5730dbcbc0e85bea33d8069187b0430fe5aeddb429abc443b",
+      "sha256": "2352b24111df79bf0dc2fb7662a30de7e678b95955daecd25e5cb569150899cb",
       "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
       "native_tests": [
         "tests/contracts/authority/test_mutation_commands_contract.py",

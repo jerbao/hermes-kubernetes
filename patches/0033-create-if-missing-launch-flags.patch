@@ -105,7 +105,7 @@ index af96fddf..225eb62f 100644
          "ignore_rules": getattr(args, "ignore_rules", False) or safe_mode,
          "ignore_user_config": getattr(args, "ignore_user_config", False) or safe_mode,
 diff --git a/tests/hermes_cli/test_chat_c_fail_loudly.py b/tests/hermes_cli/test_chat_c_fail_loudly.py
-index 1ea78d04..37b5930d 100644
+index 1ea78d04..8b614b00 100644
 --- a/tests/hermes_cli/test_chat_c_fail_loudly.py
 +++ b/tests/hermes_cli/test_chat_c_fail_loudly.py
 @@ -15,6 +15,8 @@ Two behaviors are fixed here:
@@ -156,7 +156,7 @@ index 1ea78d04..37b5930d 100644
          assert not (isolated_home / "state.db").exists(), "the CLI must not write the titled row itself"
  
      def test_tui_create_if_missing_keeps_the_local_titled_row(self, isolated_home):
-@@ -176,3 +175,55 @@ class TestChatCFailLoudlyOnStderr:
+@@ -176,3 +175,93 @@ class TestChatCFailLoudlyOnStderr:
  
          with open_persistence(profile_scope()) as store:
              assert store.sessions.get_title(args.resume) == "Bot Chat"
@@ -212,8 +212,46 @@ index 1ea78d04..37b5930d 100644
 +            subprocess.run([sys.executable, "-m", "hermes_cli.main", "gateway", "stop"], cwd=root,
 +                           env=env, capture_output=True, timeout=60)
 +    assert [p.returncode for p in runs] == [0, 0], [p.stderr[-1500:] for p in runs]
++
++
++def test_resume_takes_a_new_max_turns_only_with_update_limits(tmp_path):
++    """End to end (real ``hermes chat`` + fake model): created with --max-turns 2, a resume repeating the
++    session's value is fine, a different one is refused (exit 2) unless --update-limits makes it the session's."""
++    import os
++    import subprocess
++    import sys
++    from pathlib import Path
++
++    from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
++
++    root = Path(__file__).parents[2]
++    home = tmp_path / "hermes"
++    query = tmp_path / "q.md"
++    query.write_text("hi", encoding="utf-8")
++    with FakeLLMServer(default_text="ok") as srv:
++        write_hermes_home(
++            home, srv.base_url,
++            extra_config="updates:\n  check: false\nmodels_dev:\n  url: http://127.0.0.1:9/api.json\n",
++        )
++        env = {**os.environ, "HERMES_HOME": str(home), "PYTHONUTF8": "1",
++               "PYTHONPATH": str(root) + os.pathsep + os.environ.get("PYTHONPATH", "")}
++        for name in ("HERMES_DESKTOP", "HERMES_DASHBOARD_SESSION_TOKEN"):
++            env.pop(name, None)
++        base = [sys.executable, "-m", "hermes_cli.main", "chat", "-Q", "--query-file", str(query),
++                "-c", "T", "--create-if-missing"]
++        try:
++            runs = [subprocess.run(base + flags, cwd=root, env=env, stdin=subprocess.DEVNULL,
++                                   capture_output=True, text=True, encoding="utf-8", timeout=240)
++                    for flags in (["--max-turns", "2"],
++                                  ["--max-turns", "6", "--update-limits"],
++                                  ["--max-turns", "6"],
++                                  ["--max-turns", "2"])]
++        finally:
++            subprocess.run([sys.executable, "-m", "hermes_cli.main", "gateway", "stop"], cwd=root,
++                           env=env, capture_output=True, timeout=60)
++    assert [p.returncode for p in runs] == [0, 0, 0, 2], [p.stderr[-1500:] for p in runs]
 diff --git a/tests/hermes_cli/test_gateway_session_store.py b/tests/hermes_cli/test_gateway_session_store.py
-index b4620a1b..58fc8b69 100644
+index b4620a1b..fe5710be 100644
 --- a/tests/hermes_cli/test_gateway_session_store.py
 +++ b/tests/hermes_cli/test_gateway_session_store.py
 @@ -467,6 +467,18 @@ def test_create_if_missing_titles_a_gateway_created_session(store, monkeypatch):
@@ -235,3 +273,55 @@ index b4620a1b..58fc8b69 100644
  def test_bare_continue_finds_the_last_session_the_cli_created(tmp_path, monkeypatch):
      """Bare ``-c`` (main.py ``_resolve_last_session``) reads main's labels too: a gateway row labelled
      ``local`` that the CLI created is CLI history."""
+@@ -934,3 +946,51 @@ def test_clear_banner_shows_the_new_gateway_sessions_tools_and_short_label(store
+     assert banner["session_id"] == "ab12cd34"
+     assert sorted(t["function"]["name"] for t in banner["tools"]) == ["mcp__zeta__ro_probe", "read_file"]
+     assert banner["get_toolset_for_tool"]("mcp__zeta__ro_probe") == "mcp-zeta"
++
++
++def _frozen_limits(client, launch_request):
++    """``_frozen_launch`` whose launch_request takes a ``limits`` mutation, as the owner records it."""
++    frozen = dict(launch_request)
++    _frozen_launch(client, frozen)
++    base = client.rpc
++
++    async def rpc(method, *, _timeout=None, **params):
++        result = await base(method, _timeout=_timeout, **params)
++        if method == "session.mutate" and params["operation"] == "limits":
++            frozen.update(params["payload"])
++        return result
++    client.rpc = rpc
++
++
++def _mutations(client):
++    return [p for m, p in client.calls if m == "session.mutate"]
++
++
++def test_update_limits_on_resume_sends_session_mutate_limits_instead_of_refusing(store):
++    db, client = store
++    _frozen_limits(client, {"max_turns": 5, "run_budget": 60.0})
++    host = cli("local-old", resumed=True)
++    host._update_limits = True
++    assert db.open_session(host, {"max_turns": 9, "run_budget": 30}) == "local-old"
++    (mutate,) = _mutations(client)
++    assert mutate["operation"] == "limits" and mutate["payload"] == {"max_turns": 9, "run_budget": 30.0}
++    assert mutate["expected_generation"] == 0 and mutate["expected_revision"] == 3
++
++
++def test_update_limits_sends_only_the_values_that_differ_and_nothing_when_equal(store):
++    db, client = store
++    _frozen_limits(client, {"max_turns": 5, "run_budget": 60.0})
++    host = cli("local-old", resumed=True)
++    host._update_limits = True
++    assert db.open_session(host, {"max_turns": 5, "run_budget": 60}) == "local-old"
++    assert _mutations(client) == []
++    assert db.open_session(host, {"max_turns": 5, "run_budget": 90}) == "local-old"
++    assert [m["payload"] for m in _mutations(client)] == [{"run_budget": 90.0}]
++
++
++def test_resume_without_update_limits_still_refuses_a_different_max_turns(store):
++    db, client = store
++    _frozen_launch(client, {"max_turns": 5})
++    with pytest.raises(GatewayClientError, match="Resume retains gateway session policy"):
++        db.open_session(cli("local-old", resumed=True), {"max_turns": 9})
++    assert _mutations(client) == []
