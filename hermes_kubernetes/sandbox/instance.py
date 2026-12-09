@@ -231,7 +231,11 @@ def down(root, sandbox):
             text = path.read_text()
             kept = drop_key(text, sandbox)
             if kept != text:
-                path.write_text(kept)
+                # sshd may read mid-write: swap whole file; a fixed tmp name is safe under the lock
+                tmp = path.with_name(path.name + ".tmp")
+                tmp.write_text(kept)
+                shutil.copymode(path, tmp)
+                os.replace(tmp, path)
 
 
 def resolve(root, sandbox):
