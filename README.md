@@ -258,6 +258,7 @@ are not committed. [Directory guide](docs/structure.md).
 - [Installation and environment settings](docs/installation/environment.md)
 - [Private instances, credentials and update permissions](docs/installation/private-instances.md)
 - [Release publication and skill conflict handling](docs/development/updates.md)
+- [macOS SDK for the desktop build](docs/development/macos-sdk.md)
 - [Optional MCP executor deployment](deploy/kubernetes/executors/README.md)
 - [Repository directories and versioned files](docs/structure.md)
 

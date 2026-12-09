@@ -89,18 +89,18 @@ def test_push_sem_remote_bloqueia_com_o_motivo(tmp_path):
     assert msg and "remote" in msg.lower()
 
 
-def test_sem_pasta_de_agente_e_sem_memoria_manda_criar_pendencias_quando_origin_e_github(tmp_path):
+def test_sem_pasta_de_agente_e_sem_memoria_pergunta_uma_vez_quando_origin_e_github(tmp_path):
     root = mkrepo(tmp_path, bare=False, url="git@github.com:jerbao/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
-    assert msg and ".nyra/PENDENCIAS.md" in msg and "ask the user" not in msg
+    assert msg and "ask the user once" in msg and "docs/pending.md" in msg and ".nyra/pending.md" in msg
 
 
 def test_sem_pasta_de_agente_e_sem_memoria_pede_ao_usuario_quando_origin_e_outro_host(tmp_path):
     root = mkrepo(tmp_path, bare=False, url="git@gitlab.example.com:team/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
-    assert msg and "ask the user before creating one" in msg and ".nyra/PENDENCIAS.md" not in msg
+    assert msg and "ask the user before creating docs/pending.md" in msg and ".nyra/pending.md" not in msg
 
 
 def test_comentarios_slash_slash_e_slash_estrela_tambem_contam(tmp_path):

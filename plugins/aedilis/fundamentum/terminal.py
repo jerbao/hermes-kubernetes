@@ -1,0 +1,140 @@
+"""Where the agent's files are: the machine its terminal commands run on.
+
+Hermes may run the terminal over ssh or in a container while the plugin runs in the gateway, so
+"does this file exist" has to be asked on the terminal host. Both kinds of workspace answer the
+same ``probe`` request; the remote one ships ``probe.py`` there and runs it with ``python3``.
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Tuple
+
+from . import probe
+
+MARKER = "FUNDAMENTUM-PROBE "
+TIMEOUT = 15
+# runs a shell command on the terminal host: (command, timeout) -> (exit code, output)
+Runner = Callable[[str, int], Tuple[int, str]]
+
+
+class ProbeError(RuntimeError):
+    """The terminal host could not be inspected."""
+
+
+class Workspace:
+    remote = False
+
+    def __init__(self, cwd: Optional[str] = None) -> None:
+        self._cwd = cwd
+
+    @property
+    def cwd(self) -> str:
+        return self._cwd or os.getcwd()
+
+    def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        raise NotImplementedError
+
+
+class LocalWorkspace(Workspace):
+    def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            return probe.inspect({**request, "cwd": request.get("cwd") or self.cwd})
+        except Exception as exc:   # an unreadable path or a broken git: same contract as remote
+            raise ProbeError(f"local probe failed: {type(exc).__name__}") from None
+
+
+_SOURCE: Optional[str] = None
+
+
+def _snippet(request: Dict[str, Any]) -> str:
+    global _SOURCE
+    if _SOURCE is None:
+        _SOURCE = Path(probe.__file__).read_text(encoding="utf-8")
+    payload = base64.b64encode(json.dumps(request).encode("utf-8")).decode("ascii")
+    program = f"{_SOURCE}\nmain({payload!r})\n"
+    encoded = base64.b64encode(program.encode("utf-8")).decode("ascii")
+    # base64 survives every quoting layer between here and the remote shell
+    return f"python3 -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
+
+
+class RemoteWorkspace(Workspace):
+    remote = True
+
+    def __init__(self, cwd: Optional[str], run: Runner) -> None:
+        super().__init__(cwd)
+        self._run = run
+
+    @property
+    def cwd(self) -> str:
+        if not self._cwd:
+            raise ProbeError("terminal working directory unknown")
+        return self._cwd
+
+    def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            code, output = self._run(_snippet({**request, "cwd": request.get("cwd") or self.cwd}), TIMEOUT)
+        except ProbeError:
+            raise
+        except Exception as exc:
+            raise ProbeError(f"terminal unavailable: {type(exc).__name__}") from None
+        for line in reversed((output or "").splitlines()):
+            if line.startswith(MARKER):
+                try:
+                    return json.loads(line[len(MARKER):])
+                except ValueError:
+                    break
+        tail = (output or "").strip().splitlines()[-1:] or [""]
+        raise ProbeError(f"probe exited {code}: {tail[0][:120]}")
+
+
+class Lazy:
+    """A workspace built on first use: most tool calls never need one."""
+
+    def __init__(self, factory: Callable[[], Workspace]) -> None:
+        self._factory = factory
+        self._made: Optional[Workspace] = None
+
+    def get(self) -> Workspace:
+        if self._made is None:
+            try:
+                self._made = self._factory()
+            except ProbeError:
+                raise
+            except Exception as exc:
+                raise ProbeError(f"terminal unavailable: {type(exc).__name__}") from None
+        return self._made
+
+
+def for_task(task_id: str) -> Workspace:
+    """The terminal host as Hermes' own file tools reach it: local, or over ssh/docker/kubernetes.
+    The backend comes from Hermes' terminal config, never from a plugin setting."""
+    from tools.approval import get_current_session_key
+    from tools.file_tools import _get_file_ops
+    from tools.terminal_tool import _get_env_config, get_session_cwd
+
+    ops = _get_file_ops(task_id or "default")
+    # where a command without workdir runs: this session's own cwd record, else the environment's
+    cwd = get_session_cwd(get_current_session_key(default="") or task_id or "") or getattr(ops.env, "cwd", None)
+    if (_get_env_config().get("env_type") or "local") == "local":
+        return LocalWorkspace(cwd)
+
+    def run(command: str, timeout: int) -> Tuple[int, str]:
+        # No cwd argument: the environment adopts the cwd a command ends in, and this must not move it.
+        # The probe reads only the repo, never the synced ~/.hermes tree, so it skips the pre-command sync.
+        with _without_file_sync():
+            result = ops._exec(command, timeout=timeout)
+        return result.exit_code, result.stdout
+
+    return RemoteWorkspace(cwd, run)
+
+
+def _without_file_sync():
+    try:
+        from tools.environments.file_sync import without_file_sync
+    except ImportError:     # a Hermes without the opt-out still syncs, as before
+        return contextlib.nullcontext()
+    return without_file_sync()

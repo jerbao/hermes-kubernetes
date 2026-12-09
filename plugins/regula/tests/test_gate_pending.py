@@ -16,7 +16,7 @@ from test_gate_pr import CODE, INFRA, Run, commit, feature, found, git, mkrepo, 
 def test_body_with_known_limit_blocks_naming_the_term(tmp_path):
     root, _ = feature(tmp_path, CODE)
     msg = pr(root, "gh pr create --body 'Known limit: no GPU in the sandbox'")
-    assert msg and "Known limit" in msg and "PENDENCIAS.md" in msg and not msg.startswith(INFRA)
+    assert msg and "Known limit" in msg and "pending.md" in msg and not msg.startswith(INFRA)
 
 
 def test_body_in_repo_relative_file_blocks(tmp_path):

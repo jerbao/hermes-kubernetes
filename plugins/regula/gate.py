@@ -131,6 +131,14 @@ def sh(*c):
     if code:
         raise SystemExit(out(error=" ".join(c[:3]) + ": " + text[:200]))
     return text
+LEDGERS = ["docs/pending.md", OWN + "/pending.md", "docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
+def ledger():
+    return next((n for n in LEDGERS if os.path.isfile(os.path.join(root, n))), None)
+def ignored(name):
+    return run("git", "check-ignore", "-q", name)[0] == 0
+def disk(name):
+    with open(os.path.join(root, name), encoding="utf-8", errors="replace") as fh:
+        return fh.read(1000000)
 def default_branch():
     code, text = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     if code == 0:
@@ -188,13 +196,18 @@ if a["mode"] == "pr":
             raise SystemExit(out(error="cannot read " + name + ": " + str(exc)))
     if a.get("fill"):
         body = (body or "") + "\n" + sh("git", "log", "--format=%B", "origin/" + base + ".." + sha)
-    ledgers = ["docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
-    booked = [l[1:] for l in sh("git", "diff", "-U0", "--no-color", "origin/" + base + "..." + sha, "--", *ledgers).splitlines()
+    booked = [l[1:] for l in sh("git", "diff", "-U0", "--no-color", "origin/" + base + "..." + sha, "--", *LEDGERS).splitlines()
               if l.startswith("+- [ ]")]
+    book = ledger()
+    if book and ignored(book):
+        booked += [l for l in disk(book).splitlines() if l.startswith("- [ ]")]
     raise SystemExit(out(sha=sha, files=files, statuses=seen, homolog=text, body=body, booked=booked))
 origin = run("git", "remote", "get-url", "origin")
 agent = next((d for d in AGENTS if os.path.isdir(os.path.join(root, d))), None)
-memoria = os.path.isfile(os.path.join(root, "docs/MEMORIA.md"))
+# a repo with an agent folder but no ledger yet books into that folder's pending.md
+book = ledger() or (agent and agent + "/pending.md")
+# an excluded ledger never shows in a diff, so the gate reads the file itself
+text = disk(book) if book and os.path.isfile(os.path.join(root, book)) and ignored(book) else None
 if a["mode"] == "commit":
     diff = sh("git", "diff", "--cached", "-U0", "--no-color")
     if a.get("wide"):
@@ -218,7 +231,7 @@ else:
         # nothing on any remote yet (new repo): diff the whole history against the empty tree
         base = parent or sh("git", "hash-object", "-t", "tree", "/dev/null")
         diff = sh("git", "diff", "-U0", "--no-color", base, "HEAD") if new else ""
-out(diff=diff, agent=agent, memoria=memoria, origin="" if origin[0] else origin[1])
+out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0] else origin[1])
 '''
 
 
@@ -442,7 +455,7 @@ def _wide(command: str) -> str:
 def _remote(run: project.Runner, found: project.Project, mode: str, command: str, cwd: str | None = None) -> dict[str, Any]:
     extra = _pr_args(command) if mode == "pr" else {"wide": _wide(command)} if mode == "commit" else {}
     args = {"root": found.root, "mode": mode, "agent": found.agent_dir, "cwd": cwd or found.root, **extra}
-    program = base64.b64encode((f"AGENTS = {list(project.agent_dirs())!r}\n" + _REMOTE).encode()).decode()
+    program = base64.b64encode((f"AGENTS = {list(project.agent_dirs())!r}\nOWN = {project.own_dir()!r}\n" + _REMOTE).encode()).decode()
     code, out = run(
         f"cd {shlex.quote(found.root)} && python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(json.dumps(args))}",
@@ -468,7 +481,7 @@ def _pr(data: dict[str, Any]) -> str | None:
     if said and not data.get("booked"):
         return (
             f"regula: PR blocked: the body names a pending item ({said.group(0)!r}) and this PR adds no "
-            f"{LEDGER_LINE} line to the ledger (<agent dir>/PENDENCIAS.md or docs/MEMORIA.md). Record it with "
+            f"{LEDGER_LINE} line to the ledger (pending.md in docs/ or the agent folder). Record it with "
             "its card first, or drop the wording if nothing is pending."
         )
     if all(_doc(f) for f in files):
@@ -500,18 +513,23 @@ def _added(diff: str) -> dict[str, list[str]]:
 
 def _ledger(mode: str, data: dict[str, Any]) -> str | None:
     added = _added(data["diff"])
-    ledger = "docs/MEMORIA.md" if data["memoria"] else f"{data['agent']}/PENDENCIAS.md" if data["agent"] else None
+    ledger = data.get("ledger")
     marks = [(f, m.group(1)) for f, lines in added.items() if f != ledger for l in lines if (m := MARK.search(l))]
     if not marks:
         return None
     if ledger is None:
-        host = re.search(r"(?:@|//)([^/:@]+)", data["origin"] or "")
-        if host and host.group(1) == "github.com":
-            return (f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; "
-                    f"create {project.own_dir()}/PENDENCIAS.md with the line in the same commit")
+        own = project.own_dir()
+        kind = project.ownership(data["origin"])
+        if kind == "third-party":
+            return (f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; create "
+                    f"{own}/pending.md with the line and add {own}/ to .git/info/exclude (never .gitignore)")
+        if kind == "personal":
+            return (f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; ask the user "
+                    f"once whether docs/pending.md or {own}/pending.md, then create it with the line")
         return (f"regula: {mode} blocked: a shortcut needs a ledger line and this work repo has no ledger; "
-                "ask the user before creating one")
-    lines = added.get(ledger, [])
+                "ask the user before creating docs/pending.md")
+    text = data.get("ledger_text")
+    lines = text.splitlines() if text is not None else added.get(ledger, [])
     loose = sorted({f for f, _ in marks if not any(re.search(rf"(?<![\w/.]){re.escape(f)}:", l) for l in lines)})
     if loose:
         return (f"regula: {mode} blocked: shortcut in {', '.join(loose)} has no line in {ledger}; add "

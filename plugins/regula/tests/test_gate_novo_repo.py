@@ -43,7 +43,7 @@ def test_gate_resolve_til_do_cd_no_terminal(hooks, monkeypatch, tmp_path):  # HO
     hooks._runner = runner
     monkeypatch.setattr(hooks, "_live", lambda task_id: True)
     got = pre(hooks, "terminal", command="cd ~/repo && git commit -m x")
-    assert got and got["action"] == "block" and LEDGER in got["message"], got
+    assert got and got["action"] == "block" and ".nyra/pending.md" in got["message"], got
 
 
 def remote(tmp_path, root):

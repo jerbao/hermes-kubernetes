@@ -1,0 +1,36 @@
+name: aegis
+version: "0.1.0"
+description: "Block edits to existing source the agent has not looked at (CodeGraph or search first); tell the agent to look facts up; flag an answer that says checks pass when code changed after they last ran. Decisions go to a System One model on OpenRouter."
+author: jerb
+kind: standalone
+requires_hermes: ">=0.23.6"
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call
+  - post_tool_call
+  - subagent_start
+  - transform_llm_output
+  - pre_verify
+provides_middleware:
+  - tool_execution
+provides_commands:
+  - aegis-status
+  - aegis-shadow-on
+  - aegis-shadow-off
+  - aegis-reset
+optional_env:
+  - name: AEGIS_SCRATCH_DIRS
+    description: "Scratch folders on the terminal host, separated by ':'. Writes there skip the gate; nothing else counts as scratch, /tmp included."
+    default: ""
+  - name: AEGIS_BOTS
+    description: "role=profile pairs separated by ','; read roles: research (the research reminder points to that bot), tester and tester-background (a turn that dispatched one of them has no test gap)."
+    default: ""
+  - name: AEGIS_MODEL
+    description: "Decision model asked first."
+    default: "microsoft/microsoft-decision-1"
+  - name: AEGIS_BACKUP_MODEL
+    description: "Decision model asked when the first one fails."
+    default: "typesafe/jev-1.14"
+  - name: AEGIS_LIMITS
+    description: "Set to off to disable the per-minute and per-day spending brakes."
+    default: ""

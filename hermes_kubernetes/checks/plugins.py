@@ -19,6 +19,8 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = "fundamentum"
+# Marks a read of a variable Hermes or a test sets for the process, which no profile configures.
+PROCESS_ENV = "# process env"
 
 
 def plugins(root):
@@ -77,14 +79,18 @@ def manifest_problems(root, plugin):
         elif not str(entry["name"]).startswith(prefix):
             problems.append(f"{where}: {entry['name']} must start with {prefix}")
     for path in plugin.rglob("*.py"):
-        if path.relative_to(plugin).parts[0] in (SOURCE, "tests"):
+        # tests feed settings through os.environ on purpose
+        if path.relative_to(plugin).parts[0] in {SOURCE, "tests"}:
             continue
-        for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+        text = path.read_text()
+        lines = text.splitlines()
+        for node in ast.walk(ast.parse(text, filename=str(path))):
             # A multiplexed gateway's os.environ may hold another profile's value.
             if (
                 isinstance(node, ast.Attribute)
                 and node.attr in {"getenv", "environ"}
                 and getattr(node.value, "id", "") == "os"
+                and PROCESS_ENV not in lines[node.lineno - 1]
             ):
                 problems.append(
                     f"{path.relative_to(root)}:{node.lineno}: "
@@ -117,6 +123,25 @@ assert report.ok, f"{plugin}: " + "; ".join(report.failures)
 """
 
 
+# fundamentum.terminal reaches the terminal through Hermes privates; a bump that renames them must fail here.
+TERMINAL_PROBE = """
+from fundamentum.terminal import Workspace, for_task
+from tools.file_tools import _get_file_ops
+assert isinstance(for_task("fundamentum-contract"), Workspace)
+assert callable(_get_file_ops("fundamentum-contract")._exec), "file ops lost _exec"
+
+# The remote branch without a real ssh: the real file ops, but Hermes' terminal config says ssh.
+import tools.file_tools as file_tools, tools.terminal_tool as terminal_tool
+ops, config = _get_file_ops("fundamentum-contract"), terminal_tool._get_env_config
+file_tools._get_file_ops = lambda task_id="default": ops
+terminal_tool._get_env_config = lambda: {**config(), "env_type": "ssh"}
+remote = for_task("fundamentum-contract")
+assert remote.remote, "for_task ignored the ssh env_type"
+code, out = remote._run("echo fundamentum-ok", 5)
+assert (code, out.strip()) == (0, "fundamentum-ok"), "ops._exec contract changed"
+"""
+
+
 def against_source(root, source):
     """Admission checks and each plugin's own tests against the pinned, patched Hermes."""
     source = Path(source).absolute()
@@ -127,6 +152,7 @@ def against_source(root, source):
     env = {**os.environ, "PYTHONPATH": path}
     # The checkout's own dependency environment, as its test runner uses.
     python = ["bash", str(source / "scripts/run-in-hermes-env"), "python3"]
+    subprocess.run([*python, "-c", TERMINAL_PROBE], cwd=root, env=env, check=True)
     for plugin in plugins(root):
         if plugin.name in bundled:
             raise SystemExit(f"plugins/{plugin.name} collides with a bundled Hermes plugin")
@@ -134,14 +160,30 @@ def against_source(root, source):
             [*python, "-c", PROBE, str(plugin), release], cwd=source, env=env, check=True
         )
         if (plugin / "tests").is_dir():
-            # the checkout's test interpreter has pytest; plain python3 there does not
+            deps = (yaml.safe_load((plugin / "plugin.yaml").read_text()) or {}).get(
+                "python_dependencies"
+            ) or []
+            if deps:
+                # The Hermes test environment gets what the plugin declares, as PM gives the pod.
+                install = 'exec uv pip install -q --python "$__HERMES_TEST_PYTHON" "$@"'
+                subprocess.run(
+                    [*python[:-1], "bash", "-c", install, "uv", *deps], env=env, check=True
+                )
+            # pytest also collects unittest cases, and a plugin's conftest needs it.
             subprocess.run(
                 [
-                    "bash", str(source / "scripts/run-in-hermes-env"), "sh", "-c",
-                    '"$__HERMES_TEST_PYTHON" -m pytest -q -p no:cacheprovider "$1"', "-",
-                    f"{plugin.name}/tests",
+                    *python[:-1],
+                    "bash",
+                    "-c",
+                    'exec "$__HERMES_TEST_PYTHON" "$@"',
+                    "pytest",
+                    "-m",
+                    "pytest",
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
                 ],
-                cwd=plugin.parent,
+                cwd=plugin / "tests",
                 env=env,
                 check=True,
             )
