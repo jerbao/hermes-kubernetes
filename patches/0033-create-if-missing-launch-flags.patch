@@ -1,0 +1,189 @@
+diff --git a/hermes_cli/gateway_session_store.py b/hermes_cli/gateway_session_store.py
+index 77e2b237..e7ecad21 100644
+--- a/hermes_cli/gateway_session_store.py
++++ b/hermes_cli/gateway_session_store.py
+@@ -717,13 +717,14 @@ def session_store():
+     return GatewaySessionStore()
+ 
+ 
+-def create_titled_session(title):
++def create_titled_session(title, launch=None):
+     """``chat -c <title> --create-if-missing`` for the classic CLI: the gateway's ``session.create``
+     with ``title`` (it resolves-or-creates under one owner lock), so this process writes no row.
+     Main's ``_create_titled_session`` minted the id and wrote the row itself, with no cwd stamp
+-    (``row_cwd`` ""). Returns the id, or None when the gateway refused (the caller prints main's
+-    "could not be created" copy)."""
+-    params = _creation_policy({})
++    (``row_cwd`` ""). ``launch``: the command line's creation flags, frozen here because the run
++    then resumes this session and may only repeat them. Returns the id, or None when the gateway
++    refused (the caller prints main's "could not be created" copy)."""
++    params = _creation_policy(launch or {})
+     params["cwd"] = _launch_cwd()
+     params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.main._create_titled_session)
+     params["row_cwd"] = ""
+diff --git a/hermes_cli/main.py b/hermes_cli/main.py
+index af96fddf..cd3a08aa 100644
+--- a/hermes_cli/main.py
++++ b/hermes_cli/main.py
+@@ -1213,7 +1213,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
+     return None
+ 
+ 
+-def _create_titled_session(title: str) -> Optional[str]:
++def _create_titled_session(title: str, launch: Optional[dict] = None) -> Optional[str]:
+     """Create a fresh titled session (``chat -c <title> --create-if-missing``).
+ 
+     The gateway is the single writer: it creates the session and records the title with user
+@@ -1225,7 +1225,7 @@ def _create_titled_session(title: str) -> Optional[str]:
+     """
+     try:
+         from hermes_cli.gateway_session_store import create_titled_session
+-        return create_titled_session(title)
++        return create_titled_session(title, launch)
+     except Exception:
+         # Programmatic callers rely on --create-if-missing being deterministic;
+         # swallow the failure but log the cause so it lands in errors.log
+@@ -1258,10 +1258,10 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
+                 # and proceed. See #86794. The classic CLI's gateway writes it (the single writer);
+                 # the TUI keeps main's local row.
+                 if use_tui:
+-                    new_sid = _create_titled_session(continue_val)
++                    new_sid = _create_titled_session(continue_val, vars(args))
+                 else:
+                     from hermes_cli.gateway_session_store import create_titled_session
+-                    new_sid = create_titled_session(continue_val)
++                    new_sid = create_titled_session(continue_val, vars(args))
+                 if new_sid:
+                     args.resume = new_sid
+                 else:
+diff --git a/tests/hermes_cli/test_chat_c_fail_loudly.py b/tests/hermes_cli/test_chat_c_fail_loudly.py
+index 1ea78d04..37b5930d 100644
+--- a/tests/hermes_cli/test_chat_c_fail_loudly.py
++++ b/tests/hermes_cli/test_chat_c_fail_loudly.py
+@@ -15,6 +15,8 @@ Two behaviors are fixed here:
+    deterministic "send to this named thread, making it if needed" primitive.
+ """
+ 
++import types
++
+ import pytest
+ 
+ 
+@@ -27,7 +29,7 @@ def isolated_home(tmp_path, monkeypatch):
+     monkeypatch.setenv("HERMES_HOME", str(home))
+     from hermes_cli import gateway_session_store
+ 
+-    def create_titled(title):
++    def create_titled(title, launch=None):
+         from persistence_assembly import open_persistence, profile_scope
+         from tests.fixtures.storage_seed import seed_session
+         with open_persistence(profile_scope()) as store:
+@@ -147,21 +149,18 @@ class TestChatCFailLoudlyOnStderr:
+ 
+         created = []
+         monkeypatch.setattr(store_mod, "create_titled_session",
+-                            lambda title: created.append(title) or "local-" + "a" * 64, raising=False)
+-        args = type(
+-            "Args",
+-            (),
+-            {
+-                "continue_last": "Bot Chat",
+-                "resume": None,
+-                "create_if_missing": True,
+-            },
+-        )()
++                            lambda title, launch=None: created.append((title, launch)) or "local-" + "a" * 64,
++                            raising=False)
++        args = types.SimpleNamespace(
++            continue_last="Bot Chat", resume=None, create_if_missing=True, max_turns=7, run_budget=600,
++        )
+ 
+         main_mod._resolve_continue_arg(args, use_tui=False)
+ 
+         assert args.resume == "local-" + "a" * 64, "resume should be set to the new session id"
+-        assert created == ["Bot Chat"]
++        [(title, launch)] = created
++        assert title == "Bot Chat"
++        assert (launch["max_turns"], launch["run_budget"]) == (7, 600)
+         assert not (isolated_home / "state.db").exists(), "the CLI must not write the titled row itself"
+ 
+     def test_tui_create_if_missing_keeps_the_local_titled_row(self, isolated_home):
+@@ -176,3 +175,55 @@ class TestChatCFailLoudlyOnStderr:
+ 
+         with open_persistence(profile_scope()) as store:
+             assert store.sessions.get_title(args.resume) == "Bot Chat"
++
++    def test_tui_create_if_missing_hands_launch_flags_to_the_store(self, isolated_home, monkeypatch):
++        import hermes_cli.main as main_mod
++        import hermes_cli.gateway_session_store as store_mod
++
++        created = []
++        monkeypatch.setattr(store_mod, "create_titled_session",
++                            lambda title, launch=None: created.append((title, launch)) or "local-" + "a" * 64)
++        args = types.SimpleNamespace(
++            continue_last="Bot Chat", resume=None, create_if_missing=True, max_turns=7, run_budget=600,
++        )
++
++        main_mod._resolve_continue_arg(args, use_tui=True)
++
++        [(title, launch)] = created
++        assert title == "Bot Chat"
++        assert (launch["max_turns"], launch["run_budget"]) == (7, 600)
++
++
++def test_create_if_missing_first_run_keeps_max_turns_and_run_budget(tmp_path):
++    """End to end (real ``hermes chat`` + fake model): the first run creates the titled session and
++    resumes it with the same flags; the resume of a known session carries none."""
++    import os
++    import subprocess
++    import sys
++    from pathlib import Path
++
++    from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
++
++    root = Path(__file__).parents[2]
++    home = tmp_path / "hermes"
++    query = tmp_path / "q.md"
++    query.write_text("hi", encoding="utf-8")
++    with FakeLLMServer(default_text="ok") as srv:
++        write_hermes_home(
++            home, srv.base_url,
++            extra_config="updates:\n  check: false\nmodels_dev:\n  url: http://127.0.0.1:9/api.json\n",
++        )
++        env = {**os.environ, "HERMES_HOME": str(home), "PYTHONUTF8": "1",
++               "PYTHONPATH": str(root) + os.pathsep + os.environ.get("PYTHONPATH", "")}
++        for name in ("HERMES_DESKTOP", "HERMES_DASHBOARD_SESSION_TOKEN"):
++            env.pop(name, None)
++        base = [sys.executable, "-m", "hermes_cli.main", "chat", "-Q", "--query-file", str(query),
++                "-c", "T", "--create-if-missing"]
++        try:
++            runs = [subprocess.run(base + flags, cwd=root, env=env, stdin=subprocess.DEVNULL,
++                                   capture_output=True, text=True, encoding="utf-8", timeout=240)
++                    for flags in (["--max-turns", "7", "--run-budget", "600"], [])]
++        finally:
++            subprocess.run([sys.executable, "-m", "hermes_cli.main", "gateway", "stop"], cwd=root,
++                           env=env, capture_output=True, timeout=60)
++    assert [p.returncode for p in runs] == [0, 0], [p.stderr[-1500:] for p in runs]
+diff --git a/tests/hermes_cli/test_gateway_session_store.py b/tests/hermes_cli/test_gateway_session_store.py
+index b4620a1b..58fc8b69 100644
+--- a/tests/hermes_cli/test_gateway_session_store.py
++++ b/tests/hermes_cli/test_gateway_session_store.py
+@@ -467,6 +467,18 @@ def test_create_if_missing_titles_a_gateway_created_session(store, monkeypatch):
+     assert params["title"] == "Fresh Named" and params["source"] and params["cwd"]
+ 
+ 
++def test_create_if_missing_freezes_the_launch_flags_on_session_create(store, monkeypatch):
++    """The run resumes the session it just created and a resume may only repeat the creation flags,
++    so ``session.create`` must already carry ``--max-turns``/``--run-budget``."""
++    db, client = store
++    from hermes_cli import gateway_session_store as gss
++    monkeypatch.setattr(gss, "session_store", lambda: db)
++    assert gss.create_titled_session("T", {"max_turns": 7, "run_budget": 600}) == "local-new"
++    _method, params = [c for c in client.calls if c[0] == "session.create"][-1]
++    assert (params["max_turns"], params["run_budget"]) == (7, 600.0)
++    assert isinstance(params["run_budget"], float)
++
++
+ def test_bare_continue_finds_the_last_session_the_cli_created(tmp_path, monkeypatch):
+     """Bare ``-c`` (main.py ``_resolve_last_session``) reads main's labels too: a gateway row labelled
+     ``local`` that the CLI created is CLI history."""

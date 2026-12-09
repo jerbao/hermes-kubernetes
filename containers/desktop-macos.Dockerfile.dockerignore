@@ -1,0 +1,6 @@
+*
+!hermes_kubernetes/
+!patches/
+!upstream.lock.json
+!pyproject.toml
+!project-files.json
