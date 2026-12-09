@@ -273,7 +273,8 @@ def test_bot_protocol_tells_it_to_look_up_a_single_fact_itself(mesh, host):
             "for you they are the bots you may ask for.") in protocol
 
 
-LIMITS_TAIL = "If one stops you, the main assistant can raise it and resume you.\n"
+LIMITS_TAIL = ("If one stops you, the main assistant can raise it and resume you; "
+               "a raise reaches you as a message with the new values.\n")
 
 
 def _protocol_with_budget(mesh, budget):
@@ -290,18 +291,19 @@ def _protocol_with_budget(mesh, budget):
     return mesh._protocol("lima", team)
 
 
-def test_bot_protocol_lists_all_three_limits(mesh, host):
-    """Covers: the Limits line carries max_runs, max_turns and max_minutes. Breaks if one is dropped."""
-    protocol = _protocol_with_budget(mesh, {"max_runs": 3, "max_turns": 40, "max_minutes": 15})
-    assert ("- Limits the harness enforces on this task: max_runs=3, max_turns=40, max_minutes=15. "
-            + LIMITS_TAIL) in protocol
+def test_bot_protocol_lists_all_four_limits_in_order_with_scopes(mesh, host):
+    """Covers: max_messages is listed; order runs, messages, turns, minutes; turns/minutes carry their
+    scope suffix. Breaks if one is dropped, reordered or loses its suffix."""
+    protocol = _protocol_with_budget(mesh, {"max_runs": 3, "max_messages": 7, "max_turns": 40, "max_minutes": 15})
+    assert ("- Limits the harness enforces on this task: max_runs=3, max_messages=7, max_turns=40 per run, "
+            "max_minutes=15 in total since your first run. " + LIMITS_TAIL) in protocol
 
 
 def test_bot_protocol_lists_only_the_limit_that_is_set(mesh, host):
     """Covers: unset limits (absent or None) are not named. Breaks if they print as =None."""
     protocol = _protocol_with_budget(mesh, {"max_turns": 40, "max_runs": None})
-    assert ("- Limits the harness enforces on this task: max_turns=40. " + LIMITS_TAIL) in protocol
-    assert "max_runs" not in protocol and "max_minutes" not in protocol
+    assert ("- Limits the harness enforces on this task: max_turns=40 per run. " + LIMITS_TAIL) in protocol
+    assert "max_runs" not in protocol and "max_minutes" not in protocol and "max_messages" not in protocol
 
 
 @pytest.mark.parametrize("budget", [None, {}, {"max_runs": None, "max_turns": None, "max_minutes": None}])
@@ -320,6 +322,55 @@ def test_bot_protocol_limits_line_precedes_bridge_note_and_rest_is_unchanged(mes
     with team_of(mesh).update() as state:
         state["agents"]["lima"]["budget"] = {}
     assert mesh._protocol("lima", team_of(mesh)) == with_limits.replace(line, "")
+
+
+def _bodies_for(mesh, agent):
+    from conftest import team_of
+    return [m["body"] for m in team_of(mesh).messages(to=agent) if m["from"] == "parent"]
+
+
+def _spawn_with_budget(mesh, budget):
+    """Spawn sets default limits (max_runs=30); overwrite the record so the merge is exact."""
+    from conftest import team_of
+    from test_mesh import _spawn
+    agent = _spawn(mesh, "lima", "@work 1")
+    with team_of(mesh).update() as state:
+        state["agents"][agent]["budget"] = {"max_runs": None, "max_messages": None, "max_turns": None,
+                                            "max_minutes": None, **budget}
+    return agent
+
+
+def test_send_with_budget_tells_the_bot_its_merged_limits(mesh, host):
+    """Covers: the delivered body ends with the limits after merging the raise into the old budget."""
+    agent = _spawn_with_budget(mesh, {"max_runs": 2, "max_turns": 9})
+    mesh.send({"to": agent, "message": "go on", "budget": {"max_runs": 5, "max_minutes": 30}}, session_id="s1")
+    assert _bodies_for(mesh, agent)[-1] == (
+        "go on\n[agent-mesh] Your limits now: max_runs=5, max_turns=9 per run, "
+        "max_minutes=30.0 in total since your first run.")
+
+
+def test_send_without_budget_leaves_the_body_untouched(mesh, host):
+    """Covers: no budget argument -> no limits note, even when the agent has limits."""
+    agent = _spawn_with_budget(mesh, {"max_runs": 2})
+    mesh.send({"to": agent, "message": "go on"}, session_id="s1")
+    assert _bodies_for(mesh, agent)[-1] == "go on"
+
+
+def test_send_with_budget_that_clears_every_limit_says_none(mesh, host):
+    """Covers: null/zero removes limits; with none left the note reads 'none'."""
+    agent = _spawn_with_budget(mesh, {"max_runs": 2, "max_turns": 9})
+    mesh.send({"to": agent, "message": "lift it", "budget": {"max_runs": None, "max_turns": 0}}, session_id="s1")
+    assert _bodies_for(mesh, agent)[-1] == "lift it\n[agent-mesh] Your limits now: none."
+
+
+def test_send_to_all_with_budget_gives_each_bot_its_own_limits(mesh, host):
+    """Covers: the note is built per recipient from its own merged budget, not shared."""
+    a = _spawn_with_budget(mesh, {"max_runs": 2})
+    b = _spawn_with_budget(mesh, {"max_turns": 9})
+    assert a != b
+    mesh.send({"to": "all", "message": "raise", "budget": {"max_messages": 4}}, session_id="s1")
+    assert _bodies_for(mesh, a)[-1] == "raise\n[agent-mesh] Your limits now: max_runs=2, max_messages=4."
+    assert _bodies_for(mesh, b)[-1] == "raise\n[agent-mesh] Your limits now: max_messages=4, max_turns=9 per run."
 
 
 def test_profile_description_reads_profile_yaml(tmp_path, monkeypatch):
