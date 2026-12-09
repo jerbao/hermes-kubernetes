@@ -284,7 +284,7 @@ class SpawnGateTest(unittest.TestCase):
 
 class PluginSpawnGateTest(unittest.TestCase):
     def setUp(self):
-        for p in (patch.object(aegis.audit, "write"),):
+        for p in (patch.object(aegis.audit, "write"), patch.object(aegis.refusals, "refusal")):
             p.start()
             self.addCleanup(p.stop)
 
@@ -318,7 +318,22 @@ class PluginSpawnGateTest(unittest.TestCase):
     def test_mode_shadow_logs_and_lets_the_process_run(self):
         out = self.cell("shadow", allow=False)
         self.assertNotIn("BLOQ", out)
-        self.assertEqual(aegis.audit.write.call_args[0][1]["ev"], "would_block")
+        args, kw = aegis.refusals.refusal.call_args
+        self.assertEqual(args, ("aegis", "would_block", "execute_code.spawn", "no repo"))
+        self.assertEqual(kw["mode"], "shadow")
+        for call in aegis.audit.write.call_args_list:
+            self.assertNotIn(call[0][1].get("ev"), ("block", "would_block"))
+
+    def test_mode_on_refusal_is_recorded_as_a_block_of_the_spawn(self):
+        self.cell("on", allow=False)
+        args, kw = aegis.refusals.refusal.call_args
+        self.assertEqual(args, ("aegis", "block", "execute_code.spawn", "no repo"))
+        self.assertEqual(kw["mode"], "on")
+        aegis.refusals.refusal.assert_called_once()
+
+    def test_an_allowed_spawn_records_nothing(self):
+        self.cell("on", allow=True)
+        aegis.refusals.refusal.assert_not_called()
 
     def test_mode_off_never_asks(self):
         self.cell("off", allow=False)

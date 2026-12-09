@@ -1,6 +1,8 @@
 """The Hermes adapter: hooks registered, modes respected, nothing leaves the repo, nothing installed."""
 from __future__ import annotations
 
+import datetime
+import json
 import os
 import shutil
 import subprocess
@@ -16,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 import aegis as plugin  # noqa: E402
 from aegis.core import client, switches  # noqa: E402
 from aegis.gates import audit, evidence, research, verify
-from aegis.fundamentum import terminal as workspace  # noqa: E402
+from aegis.fundamentum import audit as shared, terminal as workspace  # noqa: E402
 from .test_gates import fake_ask, git_baseline  # noqa: E402
 
 
@@ -64,6 +66,10 @@ class Env(unittest.TestCase):
 
     def events(self, prefix):
         return list(audit.read(prefix))
+
+    def refusals(self):
+        # the shared log (<root>/audit/refusals-*.jsonl); HERMES_HOME of this test is its root
+        return list(shared.read(datetime.date.min, datetime.date.max))
 
     def edit(self):
         return plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py"), "content": "y"}, "s", "t")
@@ -113,19 +119,63 @@ class Gates(Env):
     def test_shadow_allows_but_records_what_it_would_have_blocked(self):
         self.mode(gates="shadow")
         self.assertIsNone(self.edit())
-        self.assertEqual([e["ev"] for e in self.events("gates")], ["would_block"])
+        (line,) = self.refusals()
+        self.assertEqual((line["plugin"], line["ev"], line["mode"], line["reason"]),
+                         ("aegis", "would_block", "shadow", "uncovered"))
+        self.assertEqual([e for e in self.events("gates") if e["ev"] in ("block", "would_block")], [])
 
     def test_on_blocks_with_the_hook_shape_and_records_it(self):
         self.mode(gates="on")
-        out = self.edit()
+        out = plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py"), "content": "y"}, "s", "t",
+                                   tool_call_id="call-1")
         self.assertEqual(out["action"], "block")
         self.assertIn("CodeGraph", out["message"])
-        self.assertEqual([e["ev"] for e in self.events("gates")], ["block"])
+        (line,) = self.refusals()
+        self.assertEqual((line["plugin"], line["ev"], line["mode"], line["tool"], line["reason"]),
+                         ("aegis", "block", "on", "write_file", "uncovered"))
+        self.assertEqual((line["s"], line["call"]), ("s", "call-1"))
+        self.assertEqual([e for e in self.events("gates") if e["ev"] in ("block", "would_block")], [])
 
     def test_the_audit_line_holds_no_path_and_no_command(self):
         self.mode(gates="on")
         self.edit()
-        self.assertEqual(set(self.events("gates")[0]), {"ev", "tool", "reason", "s", "t"})
+        (line,) = self.refusals()
+        self.assertEqual(set(line), {"ts", "profile", "plugin", "ev", "mode", "tool", "reason", "detail", "s", "call",
+                                     "card"})
+        self.assertNotIn(str(self.repo), json.dumps(line))
+
+    def test_the_wrapper_registered_for_pre_tool_call_still_returns_the_block(self):
+        seen = {}
+        plugin.register(mock.Mock(register_hook=lambda name, fn: seen.__setitem__(name, fn)))
+        # the timed wrapper, not the bare hook: the slow line is only written by the one Hermes calls
+        self.assertIs(seen["pre_tool_call"], plugin._timed)
+        self.mode(gates="on")
+        out = seen["pre_tool_call"](tool_name="write_file", args={"path": str(self.repo / "m.py"), "content": "y"},
+                                    session_id="s", turn_id="t", tool_call_id="c")
+        self.assertEqual(out["action"], "block")
+        self.assertEqual([r["ev"] for r in self.refusals()], ["block"])
+
+    def test_a_hook_that_takes_the_limit_leaves_a_slow_line(self):
+        ticks = iter([100.0, 100.0 + shared.HOOK_LIMIT])
+        with mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)):
+            self.assertIsNone(plugin._timed(tool_name="read_file", args={}, session_id="s", tool_call_id="c"))
+        (line,) = self.refusals()
+        self.assertEqual((line["plugin"], line["ev"], line["reason"], line["tool"], line["call"]),
+                         ("aegis", "slow", "over_hook_limit", "read_file", "c"))
+
+    def test_a_hook_under_the_limit_leaves_nothing(self):
+        ticks = iter([100.0, 100.0 + shared.HOOK_LIMIT - 0.1])
+        with mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)):
+            plugin._timed(tool_name="read_file", args={}, session_id="s", tool_call_id="c")
+        self.assertEqual(self.refusals(), [])
+
+    def test_a_slow_hook_that_raises_still_leaves_the_slow_line_and_the_error_surfaces(self):
+        ticks = iter([100.0, 200.0])
+        with mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)), \
+                mock.patch.object(plugin, "pre_tool_call", side_effect=RuntimeError("x")):
+            with self.assertRaises(RuntimeError):
+                plugin._timed(tool_name="terminal", session_id="s")
+        self.assertEqual([r["ev"] for r in self.refusals()], ["slow"])
 
     def test_codegraph_evidence_persists_across_recent_turns_in_same_session(self):
         self.mode(gates="on")
@@ -590,7 +640,9 @@ class SearchLoopBreaker(Env):
         self.assertIsNotNone(blocked)
         self.assertEqual(blocked["action"], "block")
         self.assertIn("Aegis loop breaker", blocked["message"])
-        self.assertEqual([(e["ev"], e["reason"]) for e in self.events("gates")], [("block", "search_loop")])
+        self.assertEqual([(e["plugin"], e["ev"], e["reason"], e["tool"]) for e in self.refusals()],
+                         [("aegis", "block", "search_loop", "search_files")])
+        self.assertEqual([e for e in self.events("gates") if e["ev"] == "block"], [])
 
     def test_search_files_count_is_scoped_per_turn(self):
         for _ in range(plugin.MAX_SEARCHES_PER_TURN):
