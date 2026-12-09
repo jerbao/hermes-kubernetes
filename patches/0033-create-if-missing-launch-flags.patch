@@ -1,0 +1,36 @@
+diff --git a/hermes_cli/gateway_session_store.py b/hermes_cli/gateway_session_store.py
+index 77e2b237..e7ecad21 100644
+--- a/hermes_cli/gateway_session_store.py
++++ b/hermes_cli/gateway_session_store.py
+@@ -717,13 +717,14 @@ def session_store():
+     return GatewaySessionStore()
+ 
+ 
+-def create_titled_session(title):
++def create_titled_session(title, launch=None):
+     """``chat -c <title> --create-if-missing`` for the classic CLI: the gateway's ``session.create``
+     with ``title`` (it resolves-or-creates under one owner lock), so this process writes no row.
+     Main's ``_create_titled_session`` minted the id and wrote the row itself, with no cwd stamp
+-    (``row_cwd`` ""). Returns the id, or None when the gateway refused (the caller prints main's
+-    "could not be created" copy)."""
+-    params = _creation_policy({})
++    (``row_cwd`` ""). ``launch``: the command line's creation flags, frozen here because the run
++    then resumes this session and may only repeat them. Returns the id, or None when the gateway
++    refused (the caller prints main's "could not be created" copy)."""
++    params = _creation_policy(launch or {})
+     params["cwd"] = _launch_cwd()
+     params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.main._create_titled_session)
+     params["row_cwd"] = ""
+diff --git a/hermes_cli/main.py b/hermes_cli/main.py
+index af96fddf..d952aa2c 100644
+--- a/hermes_cli/main.py
++++ b/hermes_cli/main.py
+@@ -1261,7 +1261,7 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
+                     new_sid = _create_titled_session(continue_val)
+                 else:
+                     from hermes_cli.gateway_session_store import create_titled_session
+-                    new_sid = create_titled_session(continue_val)
++                    new_sid = create_titled_session(continue_val, vars(args))
+                 if new_sid:
+                     args.resume = new_sid
+                 else:
