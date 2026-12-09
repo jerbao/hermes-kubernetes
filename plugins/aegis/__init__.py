@@ -17,10 +17,11 @@ import posixpath
 import re
 import subprocess
 import threading
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from .core import limits, switches
-from .fundamentum import shell, terminal as workspace
+from .fundamentum import audit as refusals, shell, terminal as workspace
 from .fundamentum.config import setting
 from .gates import audit, evidence, gaps, gate, polling, research, spawn, verify, waiting
 
@@ -68,8 +69,8 @@ def _gate_call(tool_name: str, args: Any, session_id: str, turn_id: str, task_id
     if mode != "off":
         verdict = gate.check(tool_name, args, session_id, turn_id, workspace=space)
         if not verdict.allow:
-            audit.write("gates", {"ev": "block" if mode == "on" else "would_block", "tool": tool_name,
-                                  "reason": verdict.reason, "s": session_id, "t": turn_id})
+            refusals.refusal("aegis", "block" if mode == "on" else "would_block", tool_name, verdict.reason,
+                             mode=mode, session=session_id, call=tool_call_id)
         if mode == "on" and not verdict.allow:
             return verdict.as_hook()
     if watch:
@@ -99,14 +100,14 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
         if cnt > MAX_SEARCHES_PER_TURN:
             msg = ("Aegis loop breaker: too many granular searches (search_files) in this turn. "
                    "If the file is already found, read its context at once with read_file, or use codegraph_explore.")
-            audit.write("gates", {"ev": "block", "tool": tool_name, "reason": "search_loop", "s": session_id, "t": turn_id})
+            refusals.refusal("aegis", "block", tool_name, "search_loop", session=session_id, call=tool_call_id)
             return {"action": "block", "message": msg}
     if tool_name == "terminal" and _mode("polling") == "on":
         # the waiting middleware (below) takes `sleep N; check` itself, so refusing it here would defeat it
         takes = _MIDDLEWARE.is_set() and _mode("waiting") == "on" and waiting.plan(args) is not None
         refusal = None if takes else polling.check(args)    # regex only: no worker, no terminal host
         if refusal:
-            audit.write("gates", {"ev": "block", "tool": tool_name, "reason": "polling", "s": session_id, "t": turn_id})
+            refusals.refusal("aegis", "block", tool_name, "polling", session=session_id, call=tool_call_id)
             return {"action": "block", "message": refusal}
     mode = _mode("gates")
     watch = tool_name == "terminal" and isinstance(args, dict) and _mode("verify") == "on"
@@ -459,8 +460,8 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
         verdict = gate.check("terminal", {"command": command, "workdir": cwd}, session, turn, workspace=space)
         if verdict.allow:
             return {"allow": True}
-        audit.write("gates", {"ev": "block" if mode == "on" else "would_block", "tool": "execute_code.spawn",
-                              "reason": verdict.reason, "s": session, "t": turn})
+        refusals.refusal("aegis", "block" if mode == "on" else "would_block", "execute_code.spawn", verdict.reason,
+                         mode=mode, session=session, call=kw.get("tool_call_id") or "")
         return {"allow": mode != "on", "reason": verdict.reason}
 
     def run(command: str, timeout: int):
@@ -491,6 +492,16 @@ def tool_execution(**kw: Any) -> Any:
     return waiting.run(taken[0], taken[1], args, next_call, again, kw.get("session_id") or "", kw.get("turn_id") or "")
 
 
+def _timed(**kw: Any) -> Optional[Dict[str, str]]:
+    start = time.monotonic()
+    try:
+        return pre_tool_call(**kw)
+    finally:
+        if time.monotonic() - start >= refusals.HOOK_LIMIT:
+            refusals.refusal("aegis", "slow", kw.get("tool_name") or "", "over_hook_limit", mode=_mode("gates"),
+                             session=kw.get("session_id") or "", call=kw.get("tool_call_id") or "")
+
+
 def register(ctx: Any) -> None:
     global _WORKSPACE
     try:
@@ -506,7 +517,7 @@ def register(ctx: Any) -> None:
     else:
         _MIDDLEWARE.clear()
     ctx.register_hook("pre_llm_call", pre_llm_call)
-    ctx.register_hook("pre_tool_call", pre_tool_call)
+    ctx.register_hook("pre_tool_call", _timed)
     ctx.register_hook("post_tool_call", post_tool_call)
     ctx.register_hook("subagent_start", subagent_start)
     ctx.register_hook("transform_llm_output", transform_llm_output)
