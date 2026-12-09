@@ -19,9 +19,9 @@ TESTS = [
     "src/components/provider-status-chip.test.tsx",
     "src/lib/provider-limit.test.ts",
     "src/app/shell/model-menu-panel.test.tsx",
+    "src/store/browser-tab-title.test.ts",
 ]
-# Packaged icons only. icon-dark.*, icon-mac.png (unpackaged Dock), MSIX logos and the
-# bootstrap installer are unused by the packaged app and keep upstream art.
+# The MSIX logos (assets/appx) keep upstream art: this build packs no MSIX.
 ICONS = Path(__file__).with_name("desktop-icons")
 
 
@@ -154,7 +154,12 @@ def main():
             if args.pack:
                 # The builder refuses to download Electron itself; prepare the locked runtime first.
                 subprocess.run(
-                    ["node", str(source / "scripts/build/electron-runtime.mjs"), "--source", str(source)],
+                    [
+                        "node",
+                        str(source / "scripts/build/electron-runtime.mjs"),
+                        "--source",
+                        str(source),
+                    ],
                     check=True,
                 )
                 subprocess.run(

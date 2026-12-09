@@ -23,8 +23,8 @@ def fake_checkout(folder):
 
 
 class BrandTests(unittest.TestCase):
-    def test_nine_icons_ship(self):
-        self.assertEqual(len(icons()), 9)
+    def test_thirteen_icons_ship(self):
+        self.assertEqual(len(icons()), 13)
 
     def test_brand_overwrites_every_destination_byte_for_byte(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -67,12 +67,12 @@ def committed_checkout(folder):
 
 
 class UnbrandTests(unittest.TestCase):
-    def test_brand_dirties_nine_files_and_unbrand_restores_them(self):
+    def test_brand_dirties_thirteen_files_and_unbrand_restores_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp)
             committed_checkout(source)
             brand(source)
-            self.assertEqual(len(git(source, "status", "--porcelain").splitlines()), 9)
+            self.assertEqual(len(git(source, "status", "--porcelain").splitlines()), 13)
             unbrand(source)
             self.assertEqual(git(source, "status", "--porcelain"), "")
             for rel in icons():
@@ -94,9 +94,12 @@ class UnbrandTests(unittest.TestCase):
 class MainTests(unittest.TestCase):
     def test_failing_build_still_unbrands(self):
         argv = ["desktop", "--build", "--source", "/nonexistent"]
-        with patch.object(sys, "argv", argv), patch.object(desktop, "ensure"), patch.object(
-            desktop, "build", side_effect=RuntimeError("boom")
-        ), patch.object(desktop, "unbrand") as unbrand_mock:
+        with (
+            patch.object(sys, "argv", argv),
+            patch.object(desktop, "ensure"),
+            patch.object(desktop, "build", side_effect=RuntimeError("boom")),
+            patch.object(desktop, "unbrand") as unbrand_mock,
+        ):
             with self.assertRaises(RuntimeError):
                 desktop.main()
         unbrand_mock.assert_called_once()
