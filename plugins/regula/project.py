@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import base64
+import inspect
+import json
+import hashlib
+import re
+import shlex
+from dataclasses import dataclass, field
+from typing import Callable
+
+try:
+    from .fundamentum.config import setting
+except ImportError:
+    from fundamentum.config import setting
+
+Runner = Callable[[str, int], tuple[int, str]]
+
+MARKER = "REGULA-PROJECT "
+MAX_CHARS = 40000
+MAX_FILES = 200
+MAX_TOTAL = 500000
+TIMEOUT = 20
+MAX_HOPS = 5
+MAX_PINS = 50
+TEXT = (".md", ".mdx", ".txt", ".rst")
+IMPORT = r"(?<!\S)@([^\s`]+)"
+
+
+KNOWN_AGENT_DIRS = (".claude", ".agents", ".gemini", ".codex", ".cursor")
+_DIR_NAME = re.compile(r"\.[A-Za-z0-9_-]+")
+
+
+def own_dir() -> str:
+    """The agent folder regula creates when a repo has none (REGULA_AGENT_DIR)."""
+    value = setting("REGULA_AGENT_DIR", ".nyra")
+    # the name reaches shell commands and remote code; anything but one dot-folder falls back
+    return value if _DIR_NAME.fullmatch(value) else ".nyra"
+
+
+def agent_dirs() -> tuple[str, ...]:
+    return tuple(dict.fromkeys((*KNOWN_AGENT_DIRS, own_dir())))
+
+
+def own_docs() -> tuple[str, str]:
+    """``.nyra`` -> (NYRA.md, NYRA.local.md): the own folder's counterpart of CLAUDE.md."""
+    name = own_dir()[1:].upper()
+    return f"{name}.md", f"{name}.local.md"
+
+
+DOC_NAMES = ("index.md", "status.md")
+
+
+def doc_roots() -> tuple[str, str]:
+    """Where a project doc resolves, in order: ``docs/<name>``, then ``<own dir>/<name>``."""
+    return "docs", own_dir()
+
+
+def ownership(origin: str | None) -> str:
+    """``work``, ``personal`` or ``third-party`` for an ``origin`` URL, by REGULA_OWNERS.
+
+    REGULA_OWNERS lists ``host/owner`` prefixes (``github.com/jerbao gitlab.example.com``). A
+    match on github.com is personal, on any other host work; no match is third-party. Unset, every
+    repo counts as owned, so nothing is hidden from a team by default.
+    """
+    m = re.search(r"^(?:[\w+.-]+://)?(?:[^@/]+@)?([^/:]+)[:/]+(.*?)(?:\.git)?/?$", (origin or "").strip())
+    host, path = (m.group(1).lower(), m.group(2)) if m else ("", "")
+    owners = (setting("REGULA_OWNERS", "") or "").replace(",", " ").split()
+    here = f"{host}/{path}".lower()
+    if owners and not any(here == o.lower().rstrip("/") or here.startswith(o.lower().rstrip("/") + "/") for o in owners):
+        return "third-party"
+    return "personal" if host == "github.com" else "work"
+
+
+def refs(text: str) -> list[str]:
+    out: list[str] = []
+    for m in re.findall(IMPORT, re.sub(r"`[^`]*`", "", text)):
+        r = m.rstrip(".,;:)")
+        if ("/" in r or "." in r) and r not in out:
+            out.append(r)
+    return out
+
+
+_REMOTE = r'''
+import hashlib, json, os, shlex, subprocess, sys
+cwd, cap, max_files, max_total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+if not os.path.isdir(cwd):
+    sys.exit(3)
+def git(*a, cwd=cwd):
+    return subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+top = git("rev-parse", "--show-toplevel")
+if top.returncode != 0:
+    # git exits 128 "fatal: not a git repository" outside a repo and "must be run in a work tree" inside a bare repo; dubious ownership and other failures use different fatal texts (git-rev-parse(1), setup.c)
+    if "not a git repository" in top.stderr or "must be run in a work tree" in top.stderr:
+        sys.exit(3)
+    print(top.stderr.strip()[:300])
+    sys.exit(4)
+root = top.stdout.strip()
+agent = next((d for d in AGENTS
+              if os.path.isdir(os.path.join(root, d))), None)
+names = [".hermes.md", "HERMES.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore"]
+names += [next((d + "/" + n for d in DOC_ROOTS if os.path.isfile(os.path.join(root, d, n))), DOC_ROOTS[0] + "/" + n) for n in DOC_NAMES]
+if agent:
+    names += [agent + "/" + n for n in ["CLAUDE.md", OWN_DOCS[0], "CLAUDE.local.md", OWN_DOCS[1],
+                                         "settings.json", "settings.local.json"]]
+    for base, dirs, fs in os.walk(os.path.join(root, agent, "rules"), followlinks=False):
+        dirs.sort()
+        names += [os.path.relpath(os.path.join(base, f), root) for f in sorted(fs) if f.endswith(".md")]
+files, imports, total, truncated, real = {}, {}, 0, False, os.path.realpath(root) + os.sep
+def read(n):
+    p = os.path.join(root, n)
+    if not (os.path.isfile(p) and os.path.realpath(p).startswith(real)):
+        return None
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return f.read(cap)
+    except OSError:
+        return None
+for n in names:
+    text = read(n)
+    if text is None:
+        continue
+    if len(files) >= max_files or total + len(text) > max_total:
+        truncated = True
+        break
+    files[n] = text
+    total += len(text)
+queue = [(n, 0) for n in files if n.endswith(".md")]
+while queue and not truncated:
+    src, hop = queue.pop(0)
+    if hop >= MAX_HOPS:
+        continue
+    for ref in refs(files[src] if src in files else imports[src]):
+        t = os.path.normpath(os.path.join(os.path.dirname(src), ref))
+        if ref[0] in "/~" or t.startswith("..") or t in files or t in imports or ".git" in t.split("/") or not t.lower().endswith(TEXT):
+            continue
+        if os.path.relpath(os.path.realpath(os.path.join(root, t)), real[:-1]) != t:
+            continue
+        text = read(t)
+        if text is None:
+            continue
+        if len(files) + len(imports) >= max_files or total + len(text) > max_total:
+            truncated = True
+            break
+        imports[t] = text
+        total += len(text)
+        queue.append((t, hop + 1))
+ignored = bool(agent) and git("check-ignore", "-q", agent + "/PENDENCIAS.md", cwd=root).returncode == 0
+def commands():
+    for n in ("settings.json", "settings.local.json"):
+        try:
+            hk = json.loads(files.get(f"{agent}/{n}") or "{}").get("hooks")
+        except Exception:
+            continue
+        for gs in hk.values() if isinstance(hk, dict) else []:
+            for g in gs if isinstance(gs, list) else []:
+                for h in g.get("hooks") if isinstance(g, dict) and isinstance(g.get("hooks"), list) else []:
+                    if isinstance(h, dict) and isinstance(h.get("command"), str):
+                        yield h["command"]
+def pieces(cmd):
+    cmd = cmd.replace("${CLAUDE_PROJECT_DIR}", root).replace("$CLAUDE_PROJECT_DIR", root)
+    try:
+        lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+        lex.whitespace_split = True
+        toks = list(lex)
+    except ValueError:
+        toks = cmd.split()
+    for t in toks:
+        yield from {t, *t.split(), t.split("=", 1)[-1]}
+scripts = {}
+def pin(p, hit):
+    # a newline or backslash would break the sha256sum -c line format, so such a script stays unpinned
+    if "\n" in p or "\\" in p or "%" in p or not os.path.isfile(p) or not os.path.realpath(p).startswith(real):
+        return
+    try:
+        with open(p, "rb") as f:
+            hit[p] = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        pass
+hookdir = os.path.join(root, agent, "hooks") if agent else None
+for cmd in commands():
+    hit = {}
+    for t in pieces(cmd):
+        pin(os.path.normpath(t if os.path.isabs(t) else os.path.join(root, t)), hit)
+    if hit:
+        # a hook script often calls helpers beside it or in the agent hooks folder; pin those too (never the repo root, or any README edit would revoke the trust)
+        near = {os.path.join(d, f) for d in {os.path.dirname(p) for p in hit} if os.path.realpath(d) + os.sep != real for f in sorted(os.listdir(d))}
+        if hookdir and os.path.isdir(hookdir) and os.path.realpath(hookdir).startswith(real):
+            near |= {os.path.join(b, f) for b, _, fs in os.walk(hookdir) for f in fs}
+        for p in sorted(near)[:MAX_PINS]:
+            pin(p, hit)
+        if len(near) > MAX_PINS:
+            # an unpinned helper could change without revoking the trust, so hooks.py refuses to run this hook
+            hit["*"] = "too many helper files"
+        scripts[cmd] = hit
+print("REGULA-PROJECT " + json.dumps({"root": root, "agent_dir": agent, "ignored": ignored, "files": files, "imports": imports, "truncated": truncated, "scripts": scripts}))
+'''
+
+_GLOB = r'''
+import glob, json, os, sys
+wd, pat = sys.argv[1], sys.argv[2]
+r = glob.glob(pat, root_dir=wd)
+if len(r) > MAX_GLOB:
+    sys.exit(5)
+print("REGULA-GLOB " + json.dumps(sorted(os.path.normpath(os.path.join(wd, p)) for p in r)))
+'''
+MAX_GLOB = 1000
+
+
+class ProjectError(Exception):
+    pass
+
+
+@dataclass
+class Project:
+    root: str
+    agent_dir: str | None
+    files: dict[str, str]
+    agent_dir_ignored: bool
+    truncated: bool = False
+    imports: dict[str, str] = field(default_factory=dict)
+    scripts: dict[str, dict[str, str]] = field(default_factory=dict)
+
+
+def _command(cwd: str) -> str:
+    prelude = f"import re\nAGENTS = {agent_dirs()!r}\nOWN_DOCS = {own_docs()!r}\nDOC_ROOTS = {doc_roots()!r}\nDOC_NAMES = {DOC_NAMES!r}\nMAX_HOPS = {MAX_HOPS}\nMAX_PINS = {MAX_PINS}\nTEXT = {TEXT!r}\nIMPORT = {IMPORT!r}\n" + inspect.getsource(refs)
+    program = base64.b64encode((prelude + _REMOTE).encode()).decode()
+    return (f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+            f"{shlex.quote(cwd)} {MAX_CHARS} {MAX_FILES} {MAX_TOTAL}")
+
+
+def glob_command(wd: str, pattern: str) -> str:
+    program = base64.b64encode((f"MAX_GLOB = {MAX_GLOB}\n" + _GLOB).encode()).decode()
+    return (
+        f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+        f"{shlex.quote(wd)} {shlex.quote(pattern)}"
+    )
+
+
+def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
+    try:
+        code, out = run(_command(cwd), timeout)
+        if code == 3:
+            return None
+        if code != 0:
+            raise ProjectError(f"exit code {code}: {(out or '').strip()[:300]}")
+        line = next(l for l in (out or "").splitlines() if l.startswith(MARKER))
+        data = json.loads(line[len(MARKER):])
+        return Project(data["root"], data["agent_dir"], data["files"], bool(data["ignored"]), bool(data.get("truncated", False)), data.get("imports", {}), data.get("scripts", {}))
+    except ProjectError:
+        raise
+    except Exception as exc:
+        raise ProjectError(f"{type(exc).__name__}: {exc}") from exc

@@ -1,0 +1,45 @@
+diff --git a/apps/desktop/scripts/build-hud-modifier-monitor.mjs b/apps/desktop/scripts/build-hud-modifier-monitor.mjs
+index db316ea2..7d2d199a 100644
+--- a/apps/desktop/scripts/build-hud-modifier-monitor.mjs
++++ b/apps/desktop/scripts/build-hud-modifier-monitor.mjs
+@@ -32,7 +32,8 @@ export function buildHudModifierMonitor({
+ } = {}) {
+   // Cross-packaging must not ship a host binary under the target's name. The
+   // capability stays unavailable unless that target was built on its own host.
+-  if (platform !== process.platform || (platform === 'linux' && arch !== process.arch)) {
++  const osxcross = platform === 'darwin' && process.platform === 'linux'
++  if ((platform !== process.platform && !osxcross) || (platform === 'linux' && arch !== process.arch)) {
+     if (platform === 'win32') throw new Error('Build Windows packages on Windows so the HUD helper is included.')
+     console.warn(`[hud-modifier] ${platform}-${arch} needs a native build; modifier tap unavailable for this target`)
+     return null
+diff --git a/apps/desktop/scripts/prepare-packaging-tools.mjs b/apps/desktop/scripts/prepare-packaging-tools.mjs
+index 116fbf95..342ed7fb 100644
+--- a/apps/desktop/scripts/prepare-packaging-tools.mjs
++++ b/apps/desktop/scripts/prepare-packaging-tools.mjs
+@@ -34,9 +34,11 @@ export function pinnedPackageRoot(source, name) {
+ 
+ /** @param {string} target @returns {'x64' | 'arm64'} */
+ export function packagingTargetArch(target) {
+-  if (target === `${process.platform}-x64`) return 'x64'
+-  if (target === `${process.platform}-arm64`) return 'arm64'
+-  throw new Error(`Packaging preparation requires a same-OS x64/arm64 target, got ${target}`)
++  // Linux also packs darwin: osxcross builds the native helpers and the bundle is signed afterwards.
++  const os = process.platform === 'linux' && target.startsWith('darwin-') ? 'darwin' : process.platform
++  if (target === `${os}-x64`) return 'x64'
++  if (target === `${os}-arm64`) return 'arm64'
++  throw new Error(`Packaging preparation requires a same-OS (or darwin from Linux) x64/arm64 target, got ${target}`)
+ }
+ 
+ /**
+@@ -120,9 +122,9 @@ async function acquirePackagingTools({ source, out, cache, target, formats, buil
+   // through), and on the host arch it can use the lock-verified runtime install.js already unpacked.
+   // Fetching those GitHub release assets anyway failed `--dir` whenever one of them 504'd.
+   const unpackedOnly = formats.every(format => format === 'dir')
+-  const hostRuntime = unpackedOnly && packagingTargetArch(target) === process.arch
++  const hostRuntime = unpackedOnly && target === `${process.platform}-${process.arch}`
+   const [archive, archiveTool, iconTools] = await Promise.all([
+-    hostRuntime ? null : electronGet.downloadElectronArtifactZip({ version: config.electronVersion, platformName: process.platform,
++    hostRuntime ? null : electronGet.downloadElectronArtifactZip({ version: config.electronVersion, platformName: target.split('-')[0],
+       arch: packagingTargetArch(target), artifactName: 'electron', cacheDir: path.join(cache, 'electron') }),
+     unpackedOnly ? null : sevenZip.getPath7za(),
+     unpackedOnly ? null : icons.getIconsToolsetPath(config.toolsets?.icons, resourcesDir),

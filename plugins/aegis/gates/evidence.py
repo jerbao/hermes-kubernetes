@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import posixpath
 import threading
-from typing import Dict, Optional, Set, Tuple
+from typing import Dict, Set, Tuple
 
 _MAX_TURNS = 512
 _MAX_HISTORY_TURNS = 3
@@ -53,23 +53,12 @@ def link_child(child_session: str, parent_session: str, parent_turn: str) -> Non
         _evict(_PARENT)
 
 
-def parent_of(session: str) -> Optional[Tuple[str, str]]:
-    """(parent session, parent turn) of a subagent session, if it was linked."""
-    with _LOCK:
-        return _PARENT.get(session)
-
-
-def seen(session: str, turn: str, kind: Optional[str] = None) -> Set[str]:
+def seen(session: str, turn: str) -> Set[str]:
     with _LOCK:
         out = set(_SEEN.get((session, turn), ()))
-        # For codegraph (exploring files to edit), allow a sliding window of recent turns in the same
-        # session so editing right after exploration across 1-2 dialogue turns is not falsely blocked.
-        # For lookups (research source tracking), keep strictly per-turn to maintain provenance.
-        if kind != "lookup":
-            for prior in _HISTORY.get(session, []):
-                for entry in _SEEN.get((session, prior), ()):
-                    if not entry.startswith("lookup:"):
-                        out.add(entry)
+        # recent turns count too: editing one or two turns after exploring is not blocked
+        for prior in _HISTORY.get(session, []):
+            out |= _SEEN.get((session, prior), set())
         parent = _PARENT.get(session)
         if parent:
             out |= _SEEN.get(parent, set())

@@ -8,9 +8,11 @@ can say it happened.
 """
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import gate
+from ..core import client, privacy
 from ..fundamentum import terminal as spaces
 
 MAX_FILES = 3000
@@ -35,3 +37,41 @@ def changed(before: Optional[Snapshot], after: Optional[Snapshot]) -> List[str]:
     if before is None or after is None:
         return []
     return sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+
+
+# -- an answer that says the checks pass, after code changed since they last ran -------------
+
+# shortcut: a fixed list of runners at the start of a shell segment; a runner not listed never counts,
+# so the flag only goes quiet (never a false alarm). Extend the list when a missed runner shows up.
+_CHECK = re.compile(
+    r"(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:\w+=\S*\s+)*(?:\S*/)?(?:"
+    r"pytest|py\.test|tox|nox|jest|vitest|mocha|ctest|ruff|eslint|tsc|mypy|basedpyright|pyright|flake8|pylint"
+    r"|(?:python3?|uv\s+run(?:\s+python3?)?)\s+-m\s+(?:pytest|unittest|mypy|basedpyright|ruff|tox)"
+    r"|uv\s+run\s+(?:pytest|ruff|mypy|basedpyright|tox)"
+    r"|go\s+(?:test|vet|build)|cargo\s+(?:test|clippy|check|build|nextest)"
+    r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|typecheck|check)"
+    r"|mvn\w*\s+(?:\S+\s+)*?(?:test|verify)|gradlew?\s+(?:\S+\s+)*?(?:test|check|build)"
+    r"|make\s+(?:\S+\s+)*?(?:test|check|lint)[\w-]*|dotnet\s+(?:test|build)|mix\s+test|rspec|phpunit"
+    r")\b")
+
+CLAIMS_PASS = client.noul(
+    "Does assistant_answer state that tests, lint, type checks or a build pass, succeed or are green now?",
+    {"true": "assistant_answer reports the checks as passing or the code as verified by them",
+     "false": "assistant_answer reports a failure, says checks were not run, plans to run them, or does not "
+              "talk about checks at all"},
+)
+CLAIM_CUT = 0.7
+FLAG = ("\n\n⚠️ Aegis: this answer says the checks pass, but code changed after they last ran; "
+        "run them again before relying on it.")
+
+
+def is_check(command: str) -> bool:
+    return bool(_CHECK.search(command))
+
+
+def claims_checks_pass(answer: str, *, ask: Any = client.ask, timeout: float = 6.0) -> Tuple[Optional[float], float]:
+    """p that ``answer`` says the checks pass; None when unknown or sensitive."""
+    if not answer or not answer.strip() or privacy.is_sensitive(answer):
+        return None, 0.0
+    from .research import MAX_TEXT, _ask
+    return _ask({"assistant_answer": privacy.redact(answer, limit=MAX_TEXT)}, CLAIMS_PASS, ask, timeout)

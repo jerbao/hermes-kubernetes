@@ -8,6 +8,7 @@ validate:
 	$(PYTHON) hermes_kubernetes/project/validation.py
 	$(PYTHON) -m hermes_kubernetes.checks.structure
 	$(PYTHON) -m hermes_kubernetes.checks.plugins
+	PYTHONPATH=plugins $(PYTHON) -m sequela check
 test:
 	$(PYTHON) hermes_kubernetes/source/prepare.py --checkout --output "$(SOURCE)" --allow-local-edits
 	$(PYTHON) -m hermes_kubernetes.checks.plugins --source "$(SOURCE)"

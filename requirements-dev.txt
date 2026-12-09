@@ -1,6 +1,8 @@
 PyYAML==6.0.3
 ruamel.yaml==0.18.16
 ruff==0.14.0
+# sequela's size rule counts tokens with cl100k_base
+tiktoken==0.14.0
 # The pinned upstream's agent.secret_scope.load_env_file delegates to hermes_cli.env_loader, which imports dotenv.
 python-dotenv==1.2.4
 -r dependencies/mcp/requirements.txt
