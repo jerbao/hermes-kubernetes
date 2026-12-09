@@ -235,7 +235,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "aa8d2531c36b97072865d0d04c2f23f31600abfe9707971f15dd302a5e8414b8",
+      "sha256": "bddaeba68cf952b5eaaa76590a16db3ae85d2b58f49bfd129b37b5b918ac3067",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",

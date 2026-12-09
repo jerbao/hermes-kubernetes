@@ -474,7 +474,7 @@ index bd1b99fc57..20887cbb51 100644
  
  
 diff --git a/hermes_cli/web_routers/git.py b/hermes_cli/web_routers/git.py
-index 60fbcad83a..103f2ac2a9 100644
+index 60fbcad83a..b614262df9 100644
 --- a/hermes_cli/web_routers/git.py
 +++ b/hermes_cli/web_routers/git.py
 @@ -7,20 +7,26 @@ wrappers (git/gh can block).
@@ -560,7 +560,7 @@ index 60fbcad83a..103f2ac2a9 100644
  
  
  # Cached `gh auth status` for the desktop composer's GitHub suggestion pill. The gh-CLI
-@@ -151,114 +182,180 @@ async def github_pr_preview_route(
+@@ -151,114 +182,181 @@ async def github_pr_preview_route(
  
  
  @router.get("/api/git/worktrees")
@@ -597,8 +597,8 @@ index 60fbcad83a..103f2ac2a9 100644
 +    return await _git_op(_web_git.review_list, _git_path(path, remote), scope, base, remote=remote)
 +
 +
-+def _within(target: str, root: str) -> bool:
-+    return target == root or target.startswith(root.rstrip("/") + "/")
++def _within(target: Path, root: Path) -> bool:
++    return Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root))
 +
 +
 +# One host round trip: the repo root (cwd off a repo), the file and the home credential stores,
@@ -617,8 +617,8 @@ index 60fbcad83a..103f2ac2a9 100644
 +        _hosted_fs_read_guard(target, request)
 +        if _is_local_sensitive_path(target):
 +            raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
-+        root = str(Path(_web_git.repo_root(cwd) or cwd).resolve())
-+        if not _within(os.path.normcase(target), os.path.normcase(root)):
++        root = Path(_web_git.repo_root(cwd) or cwd).resolve()
++        if not _within(target, root):
 +            raise HTTPException(status_code=403, detail="Path is outside the repository")
 +        return str(target)
 +    target = _git_path(file, remote, cwd=cwd)
@@ -630,9 +630,10 @@ index 60fbcad83a..103f2ac2a9 100644
 +    root, real, store_paths = resolved[0], resolved[1], resolved[2:]
 +    for path in (file, target, real):
 +        _remote_read_guard(path)
-+    if any(_within(real, store) for store in store_paths):
++    # Host paths are POSIX whatever the gateway OS; realpath already normalized them.
++    if any(PurePosixPath(real).is_relative_to(store) for store in store_paths):
 +        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
-+    if not _within(real, root):
++    if not PurePosixPath(real).is_relative_to(root):
 +        raise HTTPException(status_code=403, detail="Path is outside the repository")
 +    # The resolved path, like _fs_path locally: git's own root is physical, so the pathspec matches.
 +    return real
