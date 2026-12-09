@@ -27,8 +27,11 @@ def build_argv(target):
             patch.object(desktop.subprocess, "run", run),
             patch.object(desktop, "specification", lambda root: {"revision": "up"}),
             patch.object(desktop, "project_revision", lambda root: "rev"),
+            patch.object(desktop, "brand", lambda source: None),
         ):
-            desktop.build(Path(folder), source, target) if target else desktop.build(Path(folder), source)
+            desktop.build(Path(folder), source, target) if target else desktop.build(
+                Path(folder), source
+            )
         return [a for a, _ in run.calls], source
 
 
@@ -48,11 +51,18 @@ class BuildTarget(unittest.TestCase):
         self.assertEqual(
             by_script(calls, "scripts/build/desktop.mjs"),
             [
-                "node", str(source / "scripts/build/desktop.mjs"),
-                "--source", str(source), "--icons", str(source),
-                "--stamp", str(app / "build/install-stamp.json"),
-                "--native-deps", str(app / "build/native-deps"),
-                "--out", str(app / "dist"),
+                "node",
+                str(source / "scripts/build/desktop.mjs"),
+                "--source",
+                str(source),
+                "--icons",
+                str(source),
+                "--stamp",
+                str(app / "build/install-stamp.json"),
+                "--native-deps",
+                str(app / "build/native-deps"),
+                "--out",
+                str(app / "dist"),
             ],
         )
 
@@ -60,8 +70,14 @@ class BuildTarget(unittest.TestCase):
         calls, source = build_argv("darwin-arm64")
         self.assertEqual(
             by_script(calls, "stage-native-deps.mjs"),
-            ["node", str(source / "apps/desktop/scripts/stage-native-deps.mjs"),
-             "--platform", "darwin", "--arch", "arm64"],
+            [
+                "node",
+                str(source / "apps/desktop/scripts/stage-native-deps.mjs"),
+                "--platform",
+                "darwin",
+                "--arch",
+                "arm64",
+            ],
         )
 
     def test_darwin_arm64_passes_only_platform_to_desktop_build(self):
@@ -74,7 +90,10 @@ class BuildTarget(unittest.TestCase):
 class SignApp(unittest.TestCase):
     def sign(self, platform):
         run = Recorder()
-        with patch.object(desktop.sys, "platform", platform), patch.object(desktop.subprocess, "run", run):
+        with (
+            patch.object(desktop.sys, "platform", platform),
+            patch.object(desktop.subprocess, "run", run),
+        ):
             desktop.sign_app(Path("/s"), Path("/a/Hermes.app"))
         return run.calls
 
@@ -82,19 +101,31 @@ class SignApp(unittest.TestCase):
         calls = self.sign("linux")
         self.assertEqual(
             calls,
-            [(
-                ["rcodesign", "sign", "--code-signature-flags", "runtime",
-                 "--entitlements-xml-file", "/s/apps/desktop/electron/entitlements.mac.plist",
-                 "/a/Hermes.app"],
-                {"check": True},
-            )],
+            [
+                (
+                    [
+                        "rcodesign",
+                        "sign",
+                        "--code-signature-flags",
+                        "runtime",
+                        "--entitlements-xml-file",
+                        "/s/apps/desktop/electron/entitlements.mac.plist",
+                        "/a/Hermes.app",
+                    ],
+                    {"check": True},
+                )
+            ],
         )
 
     def test_darwin_uses_codesign_not_rcodesign(self):
         calls = self.sign("darwin")
         self.assertEqual([c[0][0] for c in calls], ["codesign", "codesign"])
-        self.assertEqual(calls[0][0][:6], ["codesign", "--force", "--deep", "--sign", "-", "--options"])
-        self.assertEqual(calls[1][0], ["codesign", "--verify", "--deep", "--strict", "/a/Hermes.app"])
+        self.assertEqual(
+            calls[0][0][:6], ["codesign", "--force", "--deep", "--sign", "-", "--options"]
+        )
+        self.assertEqual(
+            calls[1][0], ["codesign", "--verify", "--deep", "--strict", "/a/Hermes.app"]
+        )
 
 
 class PackFlags(unittest.TestCase):
