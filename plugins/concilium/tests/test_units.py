@@ -137,3 +137,26 @@ def test_keep_result_never_lets_an_empty_reply_erase_the_stored_result(tmp_path)
     team.write_result("a", previous)
     runner._keep_result("")
     assert previous in team.read_result("a")
+
+
+def _argv_of(tmp_path, **record) -> list[str]:
+    _, runner = _runner_with_team(tmp_path)
+    base = {"bot": "b", "session_title": "T", "session_id": None,
+            "budget": {"max_turns": 7, "max_minutes": 10}}
+    return runner._argv({**base, **record}, tmp_path / "q.md")
+
+
+def test_argv_first_run_freezes_the_whole_budget(tmp_path):
+    argv = _argv_of(tmp_path)
+    assert argv[argv.index("--max-turns") + 1] == "7"
+    assert argv[argv.index("--run-budget") + 1] == "600"
+
+
+def test_argv_first_run_budget_ignores_elapsed_time(tmp_path):
+    argv = _argv_of(tmp_path, started_at=1.0)
+    assert argv[argv.index("--run-budget") + 1] == "600"
+
+
+def test_argv_known_session_sends_no_limits(tmp_path):
+    argv = _argv_of(tmp_path, session_id="sid")
+    assert "--max-turns" not in argv and "--run-budget" not in argv

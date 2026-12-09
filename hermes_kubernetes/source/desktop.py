@@ -19,12 +19,37 @@ TESTS = [
     "src/components/provider-status-chip.test.tsx",
     "src/lib/provider-limit.test.ts",
     "src/app/shell/model-menu-panel.test.tsx",
+    "src/store/browser-tab-title.test.ts",
 ]
+# The MSIX logos (assets/appx) keep upstream art: this build packs no MSIX.
+ICONS = Path(__file__).with_name("desktop-icons")
 
 
-def build(root, source):
+def icon_paths():
+    return [icon.relative_to(ICONS) for icon in ICONS.rglob("*") if icon.is_file()]
+
+
+def brand(source):
+    """Overwrite upstream's packaged icon files with the distribution's art."""
+    for icon in icon_paths():
+        target = source / icon
+        if not target.is_file():
+            raise FileNotFoundError(f"Upstream no longer ships icon {target}")
+        shutil.copyfile(ICONS / icon, target)
+
+
+def unbrand(source):
+    """Restore upstream's icons: a dirty checkout blocks later source updates."""
+    present = [str(icon) for icon in icon_paths() if (source / icon).is_file()]
+    if present:
+        subprocess.run(["git", "-C", str(source), "checkout", "--", *present], check=True)
+
+
+def build(root, source, target=None):
     """Prepare the native build with a resolvable upstream bootstrap identity."""
     app = source / "apps/desktop"
+    # A darwin target on Linux compiles its helpers with osxcross (patch 0036).
+    platform, _, arch = (target or "").partition("-")
 
     def run(path, *args):
         subprocess.run(["node", str(source / path), *map(str, args)], cwd=app, check=True)
@@ -41,7 +66,11 @@ def build(root, source):
         platformRevision=project_revision(root),
     )
     stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
-    run("apps/desktop/scripts/stage-native-deps.mjs")
+    brand(source)
+    run(
+        "apps/desktop/scripts/stage-native-deps.mjs",
+        *(["--platform", platform, "--arch", arch] if target else []),
+    )
     run(
         "scripts/build/desktop.mjs",
         "--source",
@@ -54,12 +83,21 @@ def build(root, source):
         app / "build/native-deps",
         "--out",
         app / "dist",
+        *(["--platform", platform] if target else []),
     )
 
 
 def sign_app(source, app):
     """Seal a locally built bundle with an ad-hoc signature and upstream's Electron entitlements."""
     entitlements = source / "apps/desktop/electron/entitlements.mac.plist"
+    if sys.platform != "darwin":
+        # rcodesign signs nested code before the bundle, as codesign --deep does.
+        subprocess.run(
+            ["rcodesign", "sign", "--code-signature-flags", "runtime"]
+            + ["--entitlements-xml-file", str(entitlements), str(app)],
+            check=True,
+        )
+        return
     subprocess.run(
         ["codesign", "--force", "--deep", "--sign", "-", "--options", "runtime"]
         + ["--entitlements", str(entitlements), str(app)],
@@ -100,6 +138,7 @@ def main():
     parser.add_argument("--test", action="store_true")
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--pack", action="store_true", help="Create a native unpacked application")
+    parser.add_argument("--target", choices=["darwin-arm64"], help="Pack for macOS from Linux")
     parser.add_argument("--sign-app", type=Path, help="Ad-hoc sign a macOS .app in place")
     parser.add_argument("--install-app", type=Path, help="Install a packed .app and reopen it")
     args = parser.parse_args()
@@ -125,18 +164,27 @@ def main():
     if args.test:
         subprocess.run([PNPM, "run", "test:ui", *TESTS], cwd=app, check=True)
     if args.build or args.pack:
-        build(root, source)
-    if args.pack:
-        # The builder refuses to download Electron itself; prepare the locked runtime first.
-        subprocess.run(
-            ["node", str(source / "scripts/build/electron-runtime.mjs"), "--source", str(source)],
-            check=True,
-        )
-        subprocess.run(
-            [PNPM, "run", "builder", "--dir", "--publish", "never"],
-            cwd=app,
-            check=True,
-        )
+        try:
+            build(root, source, args.target)
+            if args.pack:
+                # The builder refuses to download Electron itself; prepare the locked runtime first.
+                subprocess.run(
+                    [
+                        "node",
+                        str(source / "scripts/build/electron-runtime.mjs"),
+                        "--source",
+                        str(source),
+                    ],
+                    check=True,
+                )
+                subprocess.run(
+                    [PNPM, "run", "builder", "--dir", "--publish", "never"]
+                    + (["--mac", "--arm64"] if args.target else []),
+                    cwd=app,
+                    check=True,
+                )
+        finally:
+            unbrand(source)
     if args.sign_app:
         sign_app(source, args.sign_app.resolve())
     if args.install_app:
