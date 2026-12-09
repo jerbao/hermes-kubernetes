@@ -16,7 +16,9 @@ def sh(command, timeout):
 
 
 def one_shot(args):
-    p = subprocess.run([sys.executable, "-c", args["code"]], capture_output=True, text=True, timeout=60)
+    p = subprocess.run(
+        [sys.executable, "-c", args["code"]], capture_output=True, text=True, timeout=60
+    )
     return p.returncode, p.stdout.strip(), p.stderr
 
 
@@ -47,7 +49,9 @@ class InjectTest(unittest.TestCase):
     def test_future_with_import_on_the_same_line(self):
         code = "from __future__ import annotations; import os\nos.system('true'); print('RAN')"
         final = self.assert_hooked(code, "RAN")
-        self.assertTrue(final.startswith("from __future__ import annotations\n" + MARK + "import os\n"))
+        self.assertTrue(
+            final.startswith("from __future__ import annotations\n" + MARK + "import os\n")
+        )
 
     def test_two_futures_are_both_before_the_prelude(self):
         code = "from __future__ import annotations\nfrom __future__ import division\nimport os; os.system('true'); print(1/2)"
@@ -60,8 +64,10 @@ class InjectTest(unittest.TestCase):
         self.assertTrue(final.startswith('"""doc"""\nfrom __future__ import annotations\n' + MARK))
 
     def test_multiline_docstring_then_multiline_future(self):
-        code = ('"""one\ntwo é\n"""\nfrom __future__ import (\n    annotations,\n    division,\n)\n'
-                "import os; os.system('true'); print('RAN')")
+        code = (
+            '"""one\ntwo é\n"""\nfrom __future__ import (\n    annotations,\n    division,\n)\n'
+            "import os; os.system('true'); print('RAN')"
+        )
         self.assert_hooked(code, "RAN")
 
     def test_docstring_only(self):
@@ -69,7 +75,10 @@ class InjectTest(unittest.TestCase):
         self.assertTrue(final.startswith('"""doc"""\n' + MARK))
 
     def test_crlf(self):
-        self.assert_hooked("from __future__ import annotations\r\nimport os\r\nos.system('true')\r\nprint('RAN')\r\n", "RAN")
+        self.assert_hooked(
+            "from __future__ import annotations\r\nimport os\r\nos.system('true')\r\nprint('RAN')\r\n",
+            "RAN",
+        )
 
     def test_non_ascii_in_the_last_skipped_line(self):
         final = self.assert_hooked('"""é"""; import os; os.system("true"); print("RAN")', "RAN")
@@ -78,7 +87,9 @@ class InjectTest(unittest.TestCase):
     def test_string_after_a_future_is_not_a_docstring(self):
         code = "from __future__ import annotations\n'''x'''\nimport os; os.system('true'); print('RAN')"
         final = self.assert_hooked(code, "RAN")
-        self.assertTrue(final.startswith("from __future__ import annotations\n" + MARK + "\n'''x'''"))
+        self.assertTrue(
+            final.startswith("from __future__ import annotations\n" + MARK + "\n'''x'''")
+        )
 
     def test_neither_prefixes_the_cell(self):
         code = "x: int = 1\nimport os; os.system('true'); print('PLAIN')"
@@ -94,9 +105,20 @@ class InjectTest(unittest.TestCase):
         self.assertEqual(spawn.inject(code, CHANNEL), MARK + code)
 
     def test_refusal_still_blocks_after_the_future(self):
-        code = "from __future__ import annotations\nimport os; os.system('rm -f /nonexistent-aegis-x')"
-        (rc, out, err), _ = (lambda s: (spawn.run({"code": code}, one_shot, sh,
-                                                   lambda c, d: s.append(c) or {"allow": False, "reason": "no"}), s))([])
+        code = (
+            "from __future__ import annotations\nimport os; os.system('rm -f /nonexistent-aegis-x')"
+        )
+        (rc, out, err), _ = (
+            lambda s: (
+                spawn.run(
+                    {"code": code},
+                    one_shot,
+                    sh,
+                    lambda c, d: s.append(c) or {"allow": False, "reason": "no"},
+                ),
+                s,
+            )
+        )([])
         self.assertNotEqual(rc, 0)
         self.assertIn("PermissionError", err)
 
