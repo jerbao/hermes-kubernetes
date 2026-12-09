@@ -343,6 +343,8 @@ def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any
     if not isinstance(response_text, str):
         return None
     # the model echoes the flag it saw on earlier answers; only Aegis may add it
+    # shortcut: only the exact flag is stripped, and a flag-only answer becomes "" (no rewrite in Hermes);
+    # match the "⚠️ Aegis:" prefix if a paraphrased or lone copy shows up in state.db.
     clean = response_text.replace(verify.FLAG.strip(), "").rstrip() if verify.FLAG.strip() in response_text \
         else response_text
     if _mode("verify") == "on" and clean.strip() \
