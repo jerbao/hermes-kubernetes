@@ -41,7 +41,8 @@ class _VenvHost(Host):
         cli = str(venv) if venv.is_file() else super().hermes_cli()
         if not Path(cli).is_file():
             pytest.skip("no hermes CLI: neither the venv entry point nor the checkout's .hermes/bin/hermes exists")
-        with tempfile.TemporaryDirectory() as home:
+        # The CLI may still write cache/ failure markers as it exits; the probe only reads the exit code.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as home:
             probe = subprocess.run([cli, "status"], capture_output=True, text=True, timeout=120,
                                    env={**os.environ, "HERMES_HOME": home})
         if probe.returncode != 0:
