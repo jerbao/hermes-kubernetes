@@ -235,7 +235,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "5830dacfed48d4ba9804f407375edca23e33dc2ea7d3c7aebba76c782bfa42c1",
+      "sha256": "b1f768e1cd484fba71803a6f64567af30d8f44eb07ffbed062e331fb198e0a0d",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
