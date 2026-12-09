@@ -411,7 +411,9 @@ class DownAtomicKeysTest(unittest.TestCase):
         (self.tmp / ".ssh").mkdir()
         self.keys = self.tmp / ".ssh/authorized_keys"
         self.user = "".join(f"ssh-rsa KEY{i} user{i}\n" for i in range(self.USERS))
-        self.keys.write_text(self.user + "".join(f"ssh-rsa S {instance.MARKER}{i}\n" for i in self.IDS))
+        self.keys.write_text(
+            self.user + "".join(f"ssh-rsa S {instance.MARKER}{i}\n" for i in self.IDS)
+        )
         self.keys.chmod(0o600)
         env = patch.dict(os.environ, {"HOME": str(self.tmp)})
         env.start()
