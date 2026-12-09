@@ -19,7 +19,30 @@ TESTS = [
     "src/components/provider-status-chip.test.tsx",
     "src/lib/provider-limit.test.ts",
     "src/app/shell/model-menu-panel.test.tsx",
+    "src/store/browser-tab-title.test.ts",
 ]
+# The MSIX logos (assets/appx) keep upstream art: this build packs no MSIX.
+ICONS = Path(__file__).with_name("desktop-icons")
+
+
+def icon_paths():
+    return [icon.relative_to(ICONS) for icon in ICONS.rglob("*") if icon.is_file()]
+
+
+def brand(source):
+    """Overwrite upstream's packaged icon files with the distribution's art."""
+    for icon in icon_paths():
+        target = source / icon
+        if not target.is_file():
+            raise FileNotFoundError(f"Upstream no longer ships icon {target}")
+        shutil.copyfile(ICONS / icon, target)
+
+
+def unbrand(source):
+    """Restore upstream's icons: a dirty checkout blocks later source updates."""
+    present = [str(icon) for icon in icon_paths() if (source / icon).is_file()]
+    if present:
+        subprocess.run(["git", "-C", str(source), "checkout", "--", *present], check=True)
 
 
 def build(root, source):
@@ -41,6 +64,7 @@ def build(root, source):
         platformRevision=project_revision(root),
     )
     stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
+    brand(source)
     run("apps/desktop/scripts/stage-native-deps.mjs")
     run(
         "scripts/build/desktop.mjs",
@@ -125,18 +149,26 @@ def main():
     if args.test:
         subprocess.run([PNPM, "run", "test:ui", *TESTS], cwd=app, check=True)
     if args.build or args.pack:
-        build(root, source)
-    if args.pack:
-        # The builder refuses to download Electron itself; prepare the locked runtime first.
-        subprocess.run(
-            ["node", str(source / "scripts/build/electron-runtime.mjs"), "--source", str(source)],
-            check=True,
-        )
-        subprocess.run(
-            [PNPM, "run", "builder", "--dir", "--publish", "never"],
-            cwd=app,
-            check=True,
-        )
+        try:
+            build(root, source)
+            if args.pack:
+                # The builder refuses to download Electron itself; prepare the locked runtime first.
+                subprocess.run(
+                    [
+                        "node",
+                        str(source / "scripts/build/electron-runtime.mjs"),
+                        "--source",
+                        str(source),
+                    ],
+                    check=True,
+                )
+                subprocess.run(
+                    [PNPM, "run", "builder", "--dir", "--publish", "never"],
+                    cwd=app,
+                    check=True,
+                )
+        finally:
+            unbrand(source)
     if args.sign_app:
         sign_app(source, args.sign_app.resolve())
     if args.install_app:

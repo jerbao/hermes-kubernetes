@@ -12,7 +12,7 @@
   "patches": [
     {
       "path": "patches/0001-runtime-almalinux.patch",
-      "sha256": "4823e15f2953a749e5793cedbb7b12167e0dc104ee62b0e57fd9fb92a96bba2c",
+      "sha256": "79af091560c703e8728a1179f49cade3138a179136a435a17eedcd4a26c0aaa6",
       "description": "AlmaLinux x86-64-v2 image and runtime dependencies",
       "native_tests": []
     },
@@ -254,6 +254,18 @@
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
         "tests/hermes_cli/test_gateway_session_store.py"
       ]
+    },
+    {
+      "path": "patches/0034-desktop-nyra-name.patch",
+      "sha256": "c1177070a493607f569b7492a336991ef3b3c67ad3ca764f4c48eea2d88a1567",
+      "description": "Show the Desktop app as Nyra (windows, menu, About, HUD, browser tab, Windows exe description); file names, app id and userData stay Hermes",
+      "native_tests": []
+    },
+    {
+      "path": "patches/0035-dashboard-nyra-favicon.patch",
+      "sha256": "a7766153712fe2caebe5b955c0976c4308ded8de3fa6518bcde59b229bf91251",
+      "description": "Show the Nyra art as the web dashboard favicon in the image",
+      "native_tests": []
     }
   ],
   "native_tests": [
