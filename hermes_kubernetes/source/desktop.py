@@ -20,6 +20,18 @@ TESTS = [
     "src/lib/provider-limit.test.ts",
     "src/app/shell/model-menu-panel.test.tsx",
 ]
+# Packaged icons only: MSIX logos, the dev-run Dock icon and the bootstrap installer keep upstream art.
+ICONS = Path(__file__).with_name("desktop-icons")
+
+
+def brand(source):
+    """Overwrite upstream's packaged icon files with the distribution's art."""
+    for icon in ICONS.rglob("*"):
+        if icon.is_file():
+            target = source / icon.relative_to(ICONS)
+            if not target.is_file():
+                raise FileNotFoundError(f"Upstream no longer ships icon {target}")
+            shutil.copyfile(icon, target)
 
 
 def build(root, source):
@@ -41,6 +53,7 @@ def build(root, source):
         platformRevision=project_revision(root),
     )
     stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
+    brand(source)
     run("apps/desktop/scripts/stage-native-deps.mjs")
     run(
         "scripts/build/desktop.mjs",
