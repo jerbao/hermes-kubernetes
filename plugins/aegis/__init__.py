@@ -455,13 +455,17 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
     session, turn, mode = kw.get("session_id") or "", kw.get("turn_id") or "", _mode("gates")
     space = _space(kw.get("task_id") or "")
 
-    def check(command: str, cwd: str) -> Dict[str, Any]:
-        verdict = gate.check("terminal", {"command": command, "workdir": cwd}, session, turn, workspace=space)
-        if verdict.allow:
-            return {"allow": True}
+    def check(command: str, cwd: str, refuse: bool = False) -> Dict[str, Any]:
+        if refuse:  # ctypes reaching a libc spawn: there is no argv to judge
+            reason = f"Aegis: {command} through ctypes is blocked; use subprocess."
+        else:
+            verdict = gate.check("terminal", {"command": command, "workdir": cwd}, session, turn, workspace=space)
+            if verdict.allow:
+                return {"allow": True}
+            reason = verdict.reason
         audit.write("gates", {"ev": "block" if mode == "on" else "would_block", "tool": "execute_code.spawn",
-                              "reason": verdict.reason, "s": session, "t": turn})
-        return {"allow": mode != "on", "reason": verdict.reason}
+                              "reason": reason, "s": session, "t": turn})
+        return {"allow": mode != "on", "reason": reason}
 
     def run(command: str, timeout: int):
         host = space.get()

@@ -15,6 +15,8 @@ import threading
 import time
 
 WAIT = 60.0
+# this file's own source, base64: spawn.prelude passes it in; imported as a file, read it back
+_SRC = globals().get("_SRC") or __import__("base64").b64encode(open(__file__, "rb").read()).decode()
 EVENTS = (
     "subprocess.Popen",
     "os.system",
@@ -48,8 +50,26 @@ def _argv(event, args):
     return command, os.fsdecode(cwd) if cwd else os.getcwd()
 
 
+def _inherit(old, new):
+    """Point PYTHONPATH at ``new``, whose sitecustomize puts the same hook in every Python child."""
+    path = os.environ.get("PYTHONPATH", "")  # process env: the script's own children read it
+    parts = [p for p in path.split(os.pathsep) if p and p != old]
+    if new:
+        tail = f"\ninstall({new!r})"
+        # multiprocessing workers are fresh interpreters
+        with open(f"{new}/sitecustomize.py", "w") as f:
+            f.write(
+                f"__import__('builtins').exec(__import__('base64').b64decode({_SRC!r}).decode()"
+                f" + {tail!r}, {{'__name__': 'aegis_spawn', '_SRC': {_SRC!r}}})\n"
+            )
+        parts.insert(0, new)
+    os.environ["PYTHONPATH"] = os.pathsep.join(parts)  # process env
+
+
 def install(channel):
     state = getattr(sys, "_aegis_spawn", None)
+    if state is not None or channel is not None:
+        _inherit(state and state["dir"], channel)
     if (
         state is not None
     ):  # the kernel lives across cells; the hook cannot be removed, only re-pointed
@@ -62,11 +82,13 @@ def install(channel):
     local = threading.local()
     refused = "Aegis: the gate did not answer; command blocked."
 
-    def ask(command, cwd):
+    def ask(command, cwd, refuse):
         d = state["dir"]
         name = f"req_{os.getpid()}_{threading.get_ident()}_{next(seq)}"
-        with open(f"{d}/{name}.tmp", "w") as f:
-            json.dump({"command": command, "cwd": cwd}, f)
+        with open(
+            f"{d}/{name}.tmp", "w"
+        ) as f:  # refuse: the host blocks it without a gate check, and audits
+            json.dump({"command": command, "cwd": cwd, "refuse": refuse}, f)
         os.rename(f"{d}/{name}.tmp", f"{d}/{name}")
         res = f"{d}/res_{name[4:]}"
         end = time.monotonic() + WAIT
@@ -87,13 +109,16 @@ def install(channel):
     def hook(event, args):
         if state["dir"] is None:
             return
-        if event == "ctypes.dlsym" and isinstance(args[1], str) and LIBC_SPAWN.fullmatch(args[1]):
-            raise AttributeError(  # what ctypes raises for a missing symbol, so hasattr() reads False
-                f"Aegis: ctypes access to {args[1]}() is blocked; use subprocess."
-            )
-        if event not in EVENTS or getattr(local, "busy", False):
+        if getattr(local, "busy", False):
             return
-        command, cwd = _argv(event, args)
+        libc = (
+            event == "ctypes.dlsym"
+            and isinstance(args[1], str)
+            and bool(LIBC_SPAWN.fullmatch(args[1]))
+        )
+        if not libc and event not in EVENTS:
+            return
+        command, cwd = (f"ctypes {args[1]}()", os.getcwd()) if libc else _argv(event, args)
         last = getattr(local, "last", None)
         if last and last[:2] == (
             state["cell"],
@@ -103,14 +128,17 @@ def install(channel):
         else:
             local.busy = True
             try:
-                verdict = ask(command, cwd)
+                verdict = ask(command, cwd, libc)
             except Exception:
                 verdict = {"allow": False, "reason": refused}
             finally:
                 local.busy = False
             local.last = (state["cell"], command, verdict)
         if not verdict.get("allow"):
-            raise PermissionError(verdict.get("reason") or refused)
+            reason = verdict.get("reason") or refused
+            raise (
+                AttributeError(reason) if libc else PermissionError(reason)
+            )  # hasattr() reads a refused symbol as missing
 
     sys.addaudithook(hook)
     sys._aegis_spawn = state

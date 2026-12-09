@@ -27,6 +27,16 @@ for line in sys.stdin:
 """
 
 
+def refusing(command, cwd, refuse=False):
+    """Allows every argv; refuses a ctypes request as the real check does."""
+    if refuse:
+        return {
+            "allow": False,
+            "reason": f"Aegis: {command} through ctypes is blocked; use subprocess.",
+        }
+    return {"allow": True}
+
+
 def sh(command, timeout):
     done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
     return done.returncode, done.stdout
@@ -73,7 +83,7 @@ class SpawnGateTest(unittest.TestCase):
 
         return spawn.run({"code": code}, child, tracked, check, on=on)
 
-    def deny_repo(self, command, cwd):
+    def deny_repo(self, command, cwd, refuse=False):
         self.seen.append((command, cwd))
         return {"allow": "repo" not in command, "reason": "barrado: " + command}
 
@@ -118,14 +128,14 @@ class SpawnGateTest(unittest.TestCase):
 
     def test_multiprocessing_spawn_is_refused_when_the_gate_denies(self):
         self.tmp = self.enterContext(TemporaryDirectory())
-        out, marker = self.mp_cell(lambda c, w: {"allow": False, "reason": "barrado"})
+        out, marker = self.mp_cell(lambda c, w, r=False: {"allow": False, "reason": "barrado"})
         self.assertIn("BLOQ barrado", out)
         self.assertNotIn("RODOU", out)
         self.assertFalse(os.path.exists(marker))
 
     def test_multiprocessing_spawn_runs_when_the_gate_allows(self):
         self.tmp = self.enterContext(TemporaryDirectory())
-        out, marker = self.mp_cell(lambda c, w: self.seen.append(c) or {"allow": True})
+        out, marker = self.mp_cell(lambda c, w, r=False: self.seen.append(c) or {"allow": True})
         self.assertIn("RODOU 0", out)
         self.assertTrue(os.path.isdir(marker))
         self.assertTrue(self.seen)
@@ -139,16 +149,14 @@ class SpawnGateTest(unittest.TestCase):
             "except AttributeError as e:\n"
             '    print("BLOQ", e)\n'
             'print("PID", libc.getpid() == os.getpid())\n',
-            lambda c, w: {"allow": True},
+            refusing,
         )
-        self.assertIn("BLOQ Aegis: ctypes access to system() is blocked; use subprocess.", out)
+        self.assertIn("BLOQ Aegis: ctypes system() through ctypes is blocked; use subprocess.", out)
         self.assertNotIn("PASSOU", out)
         self.assertIn("PID True", out)
 
     def libc_cell(self, body):
-        return self.run_cell(
-            "import ctypes\nlibc = ctypes.CDLL(None)\n" + body, lambda c, w: {"allow": True}
-        )
+        return self.run_cell("import ctypes\nlibc = ctypes.CDLL(None)\n" + body, refusing)
 
     def test_ctypes_refuses_every_libc_spawn_variant(self):
         for name in ("syscall", "__libc_system", "execveat", "__libc_fork", "_Fork"):
@@ -160,7 +168,7 @@ class SpawnGateTest(unittest.TestCase):
                     '    print("BLOQ", e)\n'
                 )
                 self.assertNotIn("PASSOU", out)
-                self.assertIn(f"BLOQ Aegis: ctypes access to {name}() is blocked", out)
+                self.assertIn(f"BLOQ Aegis: ctypes {name}() through ctypes is blocked", out)
 
     def test_ctypes_blocked_symbol_reads_as_missing_to_hasattr(self):
         out = self.libc_cell(
@@ -200,8 +208,9 @@ class SpawnGateTest(unittest.TestCase):
                 )
             }
         )
-        self.assertIn("BLOQ Aegis: the gate did not answer", out)
-        self.assertNotIn("escapou", out)
+        self.assertNotIn("BLOQ", out)
+        self.assertNotIn("escapou", out)  # the cell dies in the prelude, before any of its code
+        self.assertIn("FileNotFoundError", out)
 
     def test_popen_cwd_reaches_the_check(self):
         self.run_cell('import subprocess\nsubprocess.run(["true"], cwd="/usr")', self.deny_repo)
@@ -209,7 +218,8 @@ class SpawnGateTest(unittest.TestCase):
 
     def test_allowed_command_runs_and_output_comes_back(self):
         out = self.run_cell(
-            'import os\nprint("rc", os.system("echo liberado"))', lambda c, w: {"allow": True}
+            'import os\nprint("rc", os.system("echo liberado"))',
+            lambda c, w, r=False: {"allow": True},
         )
         self.assertIn("liberado", out)
         self.assertIn("rc 0", out)
@@ -218,7 +228,7 @@ class SpawnGateTest(unittest.TestCase):
         out = self.run_cell(
             'import os\ntry:\n    os.system("echo escapou")\nexcept PermissionError as e:\n'
             '    print("BLOQ", e)',
-            lambda c, w: 1 / 0,
+            lambda c, w, r=False: 1 / 0,
         )
         self.assertIn("BLOQ Aegis: the subprocess gate failed", out)
         self.assertNotIn("escapou\n", out.replace("BLOQ", ""))
@@ -239,7 +249,7 @@ class SpawnGateTest(unittest.TestCase):
             out = self.run_cell(
                 'import os\ntry:\n    os.system("echo escapou")\nexcept PermissionError as e:\n'
                 '    print("BLOQ", e)',
-                lambda c, w: {"allow": True},
+                lambda c, w, r=False: {"allow": True},
                 run=deaf,
             )
         self.assertIn("BLOQ Aegis: the gate did not answer", out)
@@ -256,7 +266,7 @@ class SpawnGateTest(unittest.TestCase):
             {"code": "print(1)"},
             lambda a: sent.append(a) or "ok",
             run,
-            lambda c, w: calls.append("check"),
+            lambda c, w, r=False: calls.append("check"),
             on=False,
         )
         self.assertEqual((res, calls), ("ok", []))
@@ -274,7 +284,7 @@ class SpawnGateTest(unittest.TestCase):
         verdicts = iter([True, False])
         asked = []
 
-        def check(command, cwd):
+        def check(command, cwd, refuse=False):
             asked.append(command)
             return {"allow": next(verdicts), "reason": "barrado"}
 
@@ -287,7 +297,7 @@ class SpawnGateTest(unittest.TestCase):
         # one hook only: the second install re-pointed the first
         count = self.run_cell(
             'import sys\nprint("N", len(sys._aegis_spawn), sys._aegis_spawn["cell"])',
-            lambda c, w: {"allow": True},
+            lambda c, w, r=False: {"allow": True},
             child=kernel,
         )
         self.assertIn("N 2 2", count)
@@ -295,7 +305,7 @@ class SpawnGateTest(unittest.TestCase):
     def test_kernel_cell_after_mode_off_is_not_gated(self):
         kernel = Kernel()
         self.addCleanup(kernel.close)
-        self.run_cell("print(1)", lambda c, w: {"allow": True}, child=kernel)
+        self.run_cell("print(1)", lambda c, w, r=False: {"allow": True}, child=kernel)
         out = self.run_cell(
             'import os\nprint("rc", os.system("echo repo >/dev/null"))',
             self.deny_repo,
@@ -322,7 +332,7 @@ class SpawnGateTest(unittest.TestCase):
     def test_mode_off_after_on_keeps_the_hook_pointed_at_none(self):
         kernel = Kernel()
         self.addCleanup(kernel.close)
-        self.run_cell("print(1)", lambda c, w: {"allow": True}, child=kernel)
+        self.run_cell("print(1)", lambda c, w, r=False: {"allow": True}, child=kernel)
         out = self.run_cell(
             'import os, sys\nprint("S", sys._aegis_spawn["dir"], sys._aegis_spawn["cell"])\n'
             'print("rc", os.system("echo repo >/dev/null"))',
@@ -336,7 +346,7 @@ class SpawnGateTest(unittest.TestCase):
 
     def test_channel_dir_is_removed_at_the_end(self):
         before = set(glob.glob(spawn.PREFIX + "*"))
-        self.run_cell('import os\nos.system("true")', lambda c, w: {"allow": True})
+        self.run_cell('import os\nos.system("true")', lambda c, w, r=False: {"allow": True})
         self.assertEqual(len(self.channels), 1)
         self.assertTrue(self.channels[0].startswith(spawn.PREFIX))
         self.assertFalse(os.path.exists(self.channels[0]))
@@ -347,7 +357,7 @@ class SpawnGateTest(unittest.TestCase):
             raise RuntimeError("kernel caiu")
 
         with self.assertRaises(RuntimeError):
-            self.run_cell("print(1)", lambda c, w: {"allow": True}, child=boom)
+            self.run_cell("print(1)", lambda c, w, r=False: {"allow": True}, child=boom)
         self.assertFalse(os.path.exists(self.channels[0]))
 
     def test_mktemp_failing_blocks_without_running(self):
@@ -359,7 +369,10 @@ class SpawnGateTest(unittest.TestCase):
             lambda c, t: (1, spawn.PREFIX + "XXXXXXXXXX"),
         ):
             res = spawn.run(
-                {"code": "print(1)"}, lambda a: ran.append(a), run, lambda c, w: {"allow": True}
+                {"code": "print(1)"},
+                lambda a: ran.append(a),
+                run,
+                lambda c, w, r=False: {"allow": True},
             )
             self.assertIn("execute_code blocked", json.loads(res)["error"])
         self.assertEqual(ran, [])
@@ -367,8 +380,71 @@ class SpawnGateTest(unittest.TestCase):
     def test_calls_without_code_go_straight_down(self):
         for args in ({}, {"code": "  "}, {"code": 3}, None):
             self.assertEqual(
-                spawn.run(args, lambda a: "down", lambda c, t: 1 / 0, lambda c, w: 1 / 0), "down"
+                spawn.run(args, lambda a: "down", lambda c, t: 1 / 0, lambda c, w, r=False: 1 / 0),
+                "down",
             )
+
+    def test_spawn_child_cannot_edit_the_repo_with_sed_through_os_system(self):
+        self.tmp = self.enterContext(TemporaryDirectory())
+        alvo = os.path.join(self.tmp, "arquivo")
+        with open(alvo, "w") as f:
+            f.write("x=1\n")
+
+        def no_sed(command, cwd, refuse=False):
+            self.seen.append(command)
+            return {"allow": "sed" not in command, "reason": "barrado: sed"}
+
+        out = self.run_cell(
+            "import multiprocessing, os\n"
+            'p = multiprocessing.get_context("spawn").Process(target=os.system, args=(%r,))\n'
+            "p.start(); p.join(60)\n"
+            'print("EXIT", p.exitcode)\n' % f"sed -i s/1/2/ {alvo}",
+            no_sed,
+        )
+        self.assertIn("EXIT 1", out)
+        self.assertIn("PermissionError: barrado: sed", out)
+        with open(alvo) as f:
+            self.assertEqual(f.read(), "x=1\n")
+        self.assertTrue(any(c.startswith("sed -i") for c in self.seen), self.seen)
+        # the interpreter's own argv was allowed: the child did start
+        self.assertTrue(any("multiprocessing" in c for c in self.seen), self.seen)
+
+    def test_off_cell_takes_the_old_channel_out_of_pythonpath(self):
+        kernel = Kernel()
+        self.addCleanup(kernel.close)
+        show = 'import os\nprint("PP", os.environ.get("PYTHONPATH", ""))'
+        on = self.run_cell(show, lambda c, w, r=False: {"allow": True}, child=kernel)
+        self.assertIn("PP " + self.channels[0], on)
+        off = self.run_cell(show, self.deny_repo, child=kernel, on=False)
+        self.assertNotIn(self.channels[0], off)
+        self.assertNotIn(spawn.PREFIX, off)
+
+    def test_new_cell_channel_replaces_the_previous_one_in_pythonpath(self):
+        kernel = Kernel()
+        self.addCleanup(kernel.close)
+        show = 'import os\nprint("PP", os.environ.get("PYTHONPATH", ""))'
+        self.run_cell(show, lambda c, w, r=False: {"allow": True}, child=kernel)
+        out = self.run_cell(show, lambda c, w, r=False: {"allow": True}, child=kernel)
+        self.assertIn("PP " + self.channels[1], out)
+        self.assertNotIn(self.channels[0], out)
+
+    def test_answer_passes_refuse_as_a_bool_to_the_check(self):
+        import base64
+
+        def line(name, **req):
+            return f"req_{name} " + base64.b64encode(json.dumps(req).encode()).decode()
+
+        got = []
+        spawn.answer(
+            "\n".join(
+                (
+                    line("a", command="ctypes system()", cwd="/", refuse=True),
+                    line("b", command="true", cwd="/"),
+                )
+            ),
+            lambda c, w, r: got.append((c, r)) or {"allow": True},
+        )
+        self.assertEqual(got, [("ctypes system()", True), ("true", False)])
 
 
 class PluginSpawnGateTest(unittest.TestCase):
@@ -412,6 +488,31 @@ class PluginSpawnGateTest(unittest.TestCase):
     def test_mode_off_never_asks(self):
         self.cell("off", allow=False)
         self.assertEqual(self.checked, [])
+
+    CTYPES = 'import ctypes\nprint("rc", ctypes.CDLL(None).system(b"true"))'
+
+    def ctypes_cell(self, mode):
+        with (
+            patch.object(aegis, "_mode", return_value=mode),
+            patch.object(aegis.gate, "check", side_effect=AssertionError("gate consulted")),
+        ):
+            out = aegis.tool_execution(
+                tool_name="execute_code", args={"code": self.CTYPES}, next_call=one_shot
+            )
+        return out, [c.args[1] for c in aegis.audit.write.call_args_list]
+
+    def test_shadow_ctypes_system_runs_and_audits_would_block_without_the_gate(self):
+        out, events = self.ctypes_cell("shadow")
+        self.assertIn("rc 0", out)
+        self.assertEqual([e["ev"] for e in events], ["would_block"])
+        self.assertEqual(events[0]["tool"], "execute_code.spawn")
+        self.assertIn("ctypes system()", events[0]["reason"])
+
+    def test_on_ctypes_system_is_blocked_and_audits_block_without_the_gate(self):
+        out, events = self.ctypes_cell("on")
+        self.assertNotIn("rc 0", out)
+        self.assertIn("AttributeError", out)
+        self.assertEqual([e["ev"] for e in events], ["block"])
 
     def test_other_tools_skip_the_spawn_gate(self):
         with patch.object(aegis, "_spawn_gate", side_effect=AssertionError):
