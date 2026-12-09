@@ -134,10 +134,10 @@ class McpRoutingTests(unittest.TestCase):
         configured = fixture["servers"]
         catalog_names = set(self.catalog["catalog"])
         configured_names = {entry["name"] for entry in configured}
-        self.assertEqual(len(catalog_names), 66)  # upstream v0.22.5 catalog adds rentahuman
+        self.assertEqual(len(catalog_names), 0)  # upstream v1.0.0 dropped optional-mcps/ (66 -> 0)
         self.assertEqual(len(configured_names), 10)
-        self.assertEqual(catalog_names & configured_names, {"aws-knowledge", "context7", "gitlab"})
-        self.assertEqual(len(catalog_names | configured_names), 73)
+        self.assertEqual(catalog_names & configured_names, set())
+        self.assertEqual(catalog_names | configured_names, configured_names)
 
         for entry in configured:
             if entry["transport"] == "http":
@@ -254,11 +254,42 @@ class McpRoutingTests(unittest.TestCase):
         self.assertEqual(sibling, "api")
 
     def test_unknown_stdio_defaults_to_api_and_catalog_map_has_typed_identities(self):
+        # v1.0.0 ships an empty catalog, so the typed entries come from an explicit fixture.
+        catalog = {
+            **self.catalog,
+            "catalog": {
+                "remote-docs": {
+                    "transport": "http",
+                    "identity": {"url": "https://docs.example.com/mcp"},
+                    "executor": "api",
+                },
+                "repo-reader": {
+                    "transport": "stdio",
+                    "identity": {"command": "npx", "package": "@example/repo-reader"},
+                    "executor": "workspace",
+                },
+            },
+        }
         executor, _, _ = resolve_executor(
-            "custom", {"command": "python", "args": ["server.py"]}, {}, self.catalog
+            "custom", {"command": "python", "args": ["server.py"]}, {}, catalog
         )
         self.assertEqual(executor, "api")
-        for name, entry in self.catalog["catalog"].items():
+        self.assertEqual(
+            {entry["transport"] for entry in catalog["catalog"].values()}, {"http", "stdio"}
+        )
+        self.assertEqual(
+            resolve_executor(
+                "repo-reader", {"command": "npx", "args": ["@example/repo-reader"]}, {}, catalog
+            )[0],
+            "workspace",
+        )
+        self.assertEqual(
+            resolve_executor("remote-docs", {"url": "https://docs.example.com/mcp"}, {}, catalog)[
+                0
+            ],
+            "api",
+        )
+        for name, entry in catalog["catalog"].items():
             self.assertIn(entry["transport"], {"http", "stdio"}, name)
             self.assertIsInstance(entry["identity"], dict, name)
             if entry.get("executor") is not None:
@@ -271,6 +302,20 @@ class McpRoutingTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(RoutingError, "local loopback endpoint"):
             restore_mcp({"mcp_servers": {"unreal-engine": {"url": "http://127.0.0.1:8000/mcp"}}})
+
+    def test_loopback_refusal_is_driven_by_catalog_local_only_safety(self):
+        fixture = {
+            "catalog": {
+                "my-editor": {"safety": "local-only", "reason": "editor binds to its own host"},
+                "my-api": {"safety": "public"},
+            }
+        }
+        server = {"url": "http://localhost:9000/mcp"}
+        with self.assertRaisesRegex(RoutingError, "local loopback endpoint.*editor binds"):
+            validate_http_server("my-editor", server, fixture)
+        validate_http_server("my-api", server, fixture)
+        validate_http_server("unlisted", server, fixture)
+        validate_http_server("my-editor", {"url": "https://example.com/mcp"}, fixture)
 
     def test_vm_route_needs_its_own_target_and_mcp_ssh_material(self):
         with self.assertRaisesRegex(RoutingError, "mcp.executor_targets.vm"):

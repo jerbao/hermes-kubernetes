@@ -1,5 +1,5 @@
 diff --git a/hermes_cli/gateway_launchd.py b/hermes_cli/gateway_launchd.py
-index e18ce69f..8acf8721 100644
+index 6f2f902f..c3b11320 100644
 --- a/hermes_cli/gateway_launchd.py
 +++ b/hermes_cli/gateway_launchd.py
 @@ -295,6 +295,10 @@ def _spawn_detached_gateway() -> bool:
@@ -36,10 +36,10 @@ index 41d9304e..dc5bd449 100644
  
  def restartable(exc) -> bool:
 diff --git a/hermes_cli/gateway_runtime.py b/hermes_cli/gateway_runtime.py
-index c1ae6c86..2716d43a 100644
+index 5610712b..93ce63fa 100644
 --- a/hermes_cli/gateway_runtime.py
 +++ b/hermes_cli/gateway_runtime.py
-@@ -457,6 +457,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -507,6 +507,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
      deadline = runway.deadline
      home = _overlay_owner_home(Path(_canonical_home(profile_home)))
      requested = False
@@ -47,7 +47,7 @@ index c1ae6c86..2716d43a 100644
      child = None
      child_home, child_offset = home, 0
      waiting: dict[Path, None] = {}  # the homes whose pending start this call awaits: their owners are sampled
-@@ -488,7 +489,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -539,7 +540,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
              if observed.reason_code == "control_timeout":
                  continue  # the probe used its whole budget; the next one raises unless extended
              if observed.state == "draining" and observed.reason_code in _RETIRING:
@@ -56,7 +56,7 @@ index c1ae6c86..2716d43a 100644
                  waiting.clear()
                  time.sleep(min(0.1, remaining(deadline)))
                  continue
-@@ -505,6 +506,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -556,6 +557,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
                                          detail=startup_failure_report(child_home, child_offset, status, child.pid))
              if observed.state == "starting" and not retiring:
                  requested = True
@@ -64,13 +64,14 @@ index c1ae6c86..2716d43a 100644
                  waiting[home] = None
              if observed.state == "absent":
                  retiring = False
-@@ -538,9 +540,17 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -589,10 +591,18 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
                  if service is not None:
                      start_existing_gateway_service(service, deadline=deadline)
                  else:
 -                    from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway, stdio_log_size
 -                    child_home, child_offset = target, stdio_log_size(target)
--                    child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit)
+-                    child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit,
+-                                                    **_spawn_mode(sessions_only))
 +                    from hermes_cli.gateway_runtime_start import (
 +                        is_supervised_gateway_home, spawn_unmanaged_gateway, stdio_log_size,
 +                        unmanaged_gateway_disabled,
@@ -81,11 +82,12 @@ index c1ae6c86..2716d43a 100644
 +                        awaiting_supervisor = True
 +                    else:
 +                        child_home, child_offset = target, stdio_log_size(target)
-+                        child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit)
++                        child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit,
++                                                        **_spawn_mode(sessions_only))
                  requested = True
                  waiting[target] = None
              # Never raises: an exhausted budget gets one more sample (top of loop) before its verdict.
-@@ -549,6 +559,10 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -601,6 +611,10 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
              # within ~50 ms instead of up to 250 ms later on every cold start.
              delay = min(delay * 1.5, 0.05)
      except TimeoutError:
@@ -97,10 +99,10 @@ index c1ae6c86..2716d43a 100644
      except RuntimeStartError as exc:
          return GatewayDiscovery(exc.state, reason_code=exc.reason, detail=exc.detail)
 diff --git a/hermes_cli/gateway_runtime_start.py b/hermes_cli/gateway_runtime_start.py
-index 76333b10..cdf3acbb 100644
+index bf819943..459f44dc 100644
 --- a/hermes_cli/gateway_runtime_start.py
 +++ b/hermes_cli/gateway_runtime_start.py
-@@ -67,6 +67,38 @@ CLIENT_ELEVATED_REMEDY = (
+@@ -83,6 +83,38 @@ CLIENT_ELEVATED_REMEDY = (
      "Hermes is running as administrator, and a gateway it started would run as administrator too, "
      "which locks every normal Hermes window out of it. Start Hermes from a normal (non-administrator) window")
  
@@ -137,11 +139,11 @@ index 76333b10..cdf3acbb 100644
 +    return "inaccessible"
 +
  
- def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
-                             force: bool = False) -> subprocess.Popen | GatewayJob:
-@@ -79,6 +111,15 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
-     ``force``: a ``gateway restart --force --detach`` replacement keeps the ``--force`` its old owner
-     needed (a named profile under a multiplexer), or it exits on the run-side guard.
+ def _daemon_python(root: Path, home: Path) -> str:
+     """The interpreter an auto-started daemon of *home* runs on.
+@@ -149,6 +181,15 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
+     ``sessions_only``: with ``idle_exit``, the daemon starts no messaging platform and no cron ticker
+     (the dashboard's session relay; ``gateway.run_sessions_only``).
      """
 +    # A container whose gateway is its own supervised process must never grow a second, unsupervised one.
 +    # "starting" for a supervised (or undeclared) home so restart-aware clients wait for the owner;
@@ -157,12 +159,13 @@ index 76333b10..cdf3acbb 100644
      # Administrator) every window of this user is elevated and attaches to this gateway.
 diff --git a/tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py b/tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py
 new file mode 100644
-index 00000000..27bf56f6
+index 00000000..bad071ba
 --- /dev/null
 +++ b/tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,246 @@
 +"""A supervised container never grows a second, unmanaged gateway (HERMES_UNMANAGED_GATEWAY_DISABLED=1)."""
 +import time
++from types import SimpleNamespace
 +
 +import pytest
 +
@@ -176,10 +179,11 @@ index 00000000..27bf56f6
 +    from hermes_cli import _subprocess_compat as compat, gateway_runtime_start as start
 +
 +    calls = []
++    child = lambda: SimpleNamespace(pid=1, wait=lambda *a, **k: 0)  # reap_in_background waits on it
 +    monkeypatch.setattr(hermes_dir_acl, "process_is_elevated", lambda: False)
 +    monkeypatch.setattr(start, "start_gateway_job", lambda *a, **k: calls.append(("job", a)) or None)
-+    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: calls.append(("popen", a)) or object())
-+    monkeypatch.setattr(compat, "popen_detached", lambda *a, **k: calls.append(("detached", a)) or object())
++    monkeypatch.setattr(start.subprocess, "Popen", lambda *a, **k: calls.append(("popen", a)) or child())
++    monkeypatch.setattr(compat, "popen_detached", lambda *a, **k: calls.append(("detached", a)) or child())
 +    return calls
 +
 +
@@ -220,7 +224,7 @@ index 00000000..27bf56f6
 +    monkeypatch.setenv(SUPERVISED_HOME_ENV, str(root))
 +    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
 +
-+    ready_endpoint = object()
++    ready_endpoint = SimpleNamespace(sessions_only=False)
 +    states = iter([
 +        runtime.GatewayDiscovery("absent"),
 +        runtime.GatewayDiscovery("absent"),
@@ -247,7 +251,7 @@ index 00000000..27bf56f6
 +    monkeypatch.setenv(SUPERVISED_HOME_ENV, str(root))
 +    monkeypatch.setattr(service, "discover_existing_gateway_service", lambda *a, **k: None)
 +
-+    ready_endpoint = object()
++    ready_endpoint = SimpleNamespace(sessions_only=False)
 +    states = iter([
 +        runtime.GatewayDiscovery("absent"),
 +        runtime.GatewayDiscovery("absent"),

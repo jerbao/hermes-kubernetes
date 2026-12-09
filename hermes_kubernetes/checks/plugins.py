@@ -160,6 +160,15 @@ def against_source(root, source):
             [*python, "-c", PROBE, str(plugin), release], cwd=source, env=env, check=True
         )
         if (plugin / "tests").is_dir():
+            deps = (yaml.safe_load((plugin / "plugin.yaml").read_text()) or {}).get(
+                "python_dependencies"
+            ) or []
+            if deps:
+                # The Hermes test environment gets what the plugin declares, as PM gives the pod.
+                install = 'exec uv pip install -q --python "$__HERMES_TEST_PYTHON" "$@"'
+                subprocess.run(
+                    [*python[:-1], "bash", "-c", install, "uv", *deps], env=env, check=True
+                )
             # pytest also collects unittest cases, and a plugin's conftest needs it.
             subprocess.run(
                 [

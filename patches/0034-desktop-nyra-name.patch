@@ -1,0 +1,200 @@
+diff --git a/apps/desktop/electron/hud-hyprland.test.ts b/apps/desktop/electron/hud-hyprland.test.ts
+index 07feb0f6..af49d495 100644
+--- a/apps/desktop/electron/hud-hyprland.test.ts
++++ b/apps/desktop/electron/hud-hyprland.test.ts
+@@ -5,6 +5,8 @@
+  */
+ 
+ import assert from 'node:assert/strict'
++import { readFileSync } from 'node:fs'
++import { resolve } from 'node:path'
+ 
+ import { afterEach, test } from 'vitest'
+ 
+@@ -16,7 +18,7 @@ import {
+   resetHyprlandDispatchSyntax
+ } from './hud-hyprland'
+ 
+-const TITLE = 'Hermes HUD'
++const TITLE = 'Nyra HUD'
+ const ADDRESS = '0x55d1'
+ const SOCKET_ENV = { HYPRLAND_INSTANCE_SIGNATURE: 'abc123', XDG_RUNTIME_DIR: '/run/user/1000' }
+ 
+@@ -253,3 +255,15 @@ test('retries until Hyprland lists the HUD', async () => {
+   assert.equal(promoted, true)
+   assert.equal(lookups, 3)
+ })
++
++test('main process and renderer HUD titles stay identical to what Hyprland matches', () => {
++  const read = (rel: string) => readFileSync(resolve(__dirname, '..', rel), 'utf8')
++  const main = read('electron/main.ts')
++  const appName = /const APP_NAME: string = [^\n]*\|\| '([^']+)'/.exec(main)?.[1]
++  const template = /const HUD_WINDOW_TITLE = `([^`]+)`/.exec(main)?.[1]
++  const renderer = /document\.title = '([^']*HUD)'/.exec(read('src/main.tsx'))?.[1]
++
++  assert.equal(appName, 'Nyra')
++  assert.equal(template, '${APP_NAME} HUD')
++  assert.equal(renderer, template?.replace('${APP_NAME}', appName ?? ''))
++})
+diff --git a/apps/desktop/electron/main.ts b/apps/desktop/electron/main.ts
+index 7dff5103..f8408fe9 100644
+--- a/apps/desktop/electron/main.ts
++++ b/apps/desktop/electron/main.ts
+@@ -1402,7 +1402,7 @@ const BOOT_FAKE_STEP_MS = (() => {
+   return Math.max(120, raw)
+ })()
+ 
+-const APP_NAME: string = IDENTITY_APP_NAME || process.env.HERMES_DESKTOP_APP_NAME || 'Hermes'
++const APP_NAME: string = IDENTITY_APP_NAME || process.env.HERMES_DESKTOP_APP_NAME || 'Nyra'
+ const HUD_WINDOW_TITLE = `${APP_NAME} HUD`
+ 
+ // Native chrome follows the band the renderer draws, from the shell choice in the shared UI
+@@ -11577,7 +11577,7 @@ function spawnSecondaryWindow({
+     height: SESSION_WINDOW_MIN_HEIGHT,
+     minWidth: SESSION_WINDOW_MIN_WIDTH,
+     minHeight: SESSION_WINDOW_MIN_HEIGHT,
+-    title: 'Hermes',
++    title: APP_NAME,
+     ...nativeWindowFrameOptions('chat'),
+     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
+     ...chatWindowSurfaceOptions(),
+@@ -11679,7 +11679,7 @@ function spawnBrowserWindow(tabId) {
+     height: BROWSER_WINDOW_HEIGHT,
+     minWidth: BROWSER_WINDOW_MIN_WIDTH,
+     minHeight: BROWSER_WINDOW_MIN_HEIGHT,
+-    title: 'Hermes',
++    title: APP_NAME,
+     ...nativeWindowFrameOptions('browser'),
+     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('browser') : undefined,
+     ...chatWindowSurfaceOptions(),
+@@ -11787,7 +11787,7 @@ function createInstanceWindow(
+     ...nextInstanceBounds(source),
+     minWidth: WINDOW_MIN_WIDTH,
+     minHeight: WINDOW_MIN_HEIGHT,
+-    title: 'Hermes',
++    title: APP_NAME,
+     ...nativeWindowFrameOptions('chat'),
+     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
+     ...chatWindowSurfaceOptions(),
+@@ -12869,7 +12869,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
+     ),
+     minWidth: WINDOW_MIN_WIDTH,
+     minHeight: WINDOW_MIN_HEIGHT,
+-    title: 'Hermes',
++    title: APP_NAME,
+     // macOS keeps `titleBarStyle: 'hidden'` with its traffic-light overlay. Windows keeps the
+     // DWM frame (shadow, rounded corners, Aero Snap, resize borders) without a native overlay;
+     // Linux/WSLg are frameless. Windows/Linux/WSLg paint min/max/close in the renderer.
+diff --git a/apps/desktop/index.html b/apps/desktop/index.html
+index 1c78f459..6de69de8 100644
+--- a/apps/desktop/index.html
++++ b/apps/desktop/index.html
+@@ -14,7 +14,7 @@
+     <link rel="icon" type="image/png" sizes="180x180" href="/apple-touch-icon.png" />
+     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+     <link rel="shortcut icon" href="/apple-touch-icon.png" />
+-    <title>Hermes</title>
++    <title>Nyra</title>
+     <script>
+       // Pre-paint the themed background before the app bundle loads. Without
+       // this, the first frame (which is what `ready-to-show` waits for) is the
+diff --git a/apps/desktop/scripts/set-exe-identity.mjs b/apps/desktop/scripts/set-exe-identity.mjs
+index b669238e..20324553 100644
+--- a/apps/desktop/scripts/set-exe-identity.mjs
++++ b/apps/desktop/scripts/set-exe-identity.mjs
+@@ -86,8 +86,8 @@ async function stampExeIdentity(
+   const options = {
+     icon,
+     'version-string': {
+-      ProductName: 'Hermes',
+-      FileDescription: 'Hermes',
++      ProductName: 'Nyra',
++      FileDescription: 'Nyra',
+       CompanyName: 'Nous Research',
+       LegalCopyright: 'Copyright (c) 2026 Nous Research'
+     }
+diff --git a/apps/desktop/scripts/set-exe-identity.test.mjs b/apps/desktop/scripts/set-exe-identity.test.mjs
+index 0267ab74..cec0a219 100644
+--- a/apps/desktop/scripts/set-exe-identity.test.mjs
++++ b/apps/desktop/scripts/set-exe-identity.test.mjs
+@@ -15,6 +15,24 @@ function makeDesktopRoot() {
+   return { exe, root }
+ }
+ 
++test('stamps ProductName and FileDescription as Nyra', async () => {
++  const { exe, root } = makeDesktopRoot()
++  let versionString
++
++  try {
++    await stampExeIdentity(exe, root, {
++      rcedit: async (_exe, options) => {
++        versionString = options['version-string']
++      },
++      sleep: async () => {}
++    })
++    assert.equal(versionString.ProductName, 'Nyra')
++    assert.equal(versionString.FileDescription, 'Nyra')
++  } finally {
++    fs.rmSync(root, { recursive: true, force: true })
++  }
++})
++
+ test('retries transient rcedit commit failures with bounded backoff', async () => {
+   const { exe, root } = makeDesktopRoot()
+   const delays = []
+diff --git a/apps/desktop/src/main.tsx b/apps/desktop/src/main.tsx
+index 467a244a..49905098 100644
+--- a/apps/desktop/src/main.tsx
++++ b/apps/desktop/src/main.tsx
+@@ -101,7 +101,7 @@ if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE ===
+ const winParam = new URLSearchParams(window.location.search).get('win')
+ 
+ if (winParam === 'hud') {
+-  document.title = 'Hermes HUD'
++  document.title = 'Nyra HUD'
+ }
+ 
+ // Each transparent root used to force its host layers see-through when it
+diff --git a/apps/desktop/src/store/browser-tab-title.test.ts b/apps/desktop/src/store/browser-tab-title.test.ts
+index f139a0a1..408bd8fc 100644
+--- a/apps/desktop/src/store/browser-tab-title.test.ts
++++ b/apps/desktop/src/store/browser-tab-title.test.ts
+@@ -34,7 +34,7 @@ function reset() {
+   $unreadFinishedMarkers.set({})
+   $unreadFinishedSessionIds.set([])
+   delete document.documentElement.dataset.hermesDesktopHost
+-  document.title = 'Hermes'
++  document.title = 'Nyra'
+ }
+ 
+ describe('browserTabTitle', () => {
+@@ -102,7 +102,7 @@ describe('installBrowserTabTitle', () => {
+     $selectedStoredSessionId.set('s1')
+     uninstall = installBrowserTabTitle()
+ 
+-    expect(document.title).toBe('Hermes')
++    expect(document.title).toBe('Nyra')
+   })
+ 
+   it('leaves the native window title alone', () => {
+@@ -111,6 +111,6 @@ describe('installBrowserTabTitle', () => {
+     uninstall = installBrowserTabTitle()
+     publishSessionState('r1', state('s1', { busy: true }))
+ 
+-    expect(document.title).toBe('Hermes')
++    expect(document.title).toBe('Nyra')
+   })
+ })
+diff --git a/apps/desktop/src/store/browser-tab-title.ts b/apps/desktop/src/store/browser-tab-title.ts
+index 03f44ced..c4a1279d 100644
+--- a/apps/desktop/src/store/browser-tab-title.ts
++++ b/apps/desktop/src/store/browser-tab-title.ts
+@@ -28,7 +28,7 @@ import { $unreadSessionCount } from './session-dot-state'
+ import { $focusedStoredSessionId } from './session-focus'
+ import { $attentionSessionIds, $sessionTiles, $workingSessionIds } from './session-states'
+ 
+-const APP_NAME = 'Hermes'
++const APP_NAME = 'Nyra'
+ 
+ export interface BrowserTabStatus {
+   /** The focused session's name, or empty when it has none yet. */

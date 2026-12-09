@@ -565,7 +565,7 @@ index 3daaf212..0fd052d6 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index ffabdd0d..f9abf090 100644
+index 090f9d1d..8b1fc418 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,6 +2,7 @@
@@ -576,16 +576,16 @@ index ffabdd0d..f9abf090 100644
  import logging
  import os
  import shlex
-@@ -10,7 +11,7 @@ import stat
- import subprocess
+@@ -11,7 +12,7 @@ import subprocess
  import tempfile
+ import uuid
  from pathlib import Path
 -from typing import Iterable
 +from typing import Callable, Iterable
  
  from hermes_constants import socket_safe_tmpdir
  from terminal_backends.environment import BaseEnvironment, EnvironmentConnectionError
-@@ -27,6 +28,164 @@ logger = logging.getLogger(__name__)
+@@ -29,6 +30,164 @@ logger = logging.getLogger(__name__)
  # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
  # Skip multiplexing there; each command pays a fresh connection but the backend works. See #73927.
  _SSH_MULTIPLEX = os.name != "nt"
@@ -750,7 +750,7 @@ index ffabdd0d..f9abf090 100644
  
  
  def _ensure_ssh_available() -> None:
-@@ -136,12 +295,22 @@ class SSHEnvironment(BaseEnvironment):
+@@ -139,12 +298,22 @@ class SSHEnvironment(BaseEnvironment):
              return
          self._remote_home_detected = False
          self._remote_home = self._detect_remote_home()
@@ -775,7 +775,7 @@ index ffabdd0d..f9abf090 100644
              self._sync_manager.sync(force=True)
          self.init_session()
  
-@@ -191,6 +360,20 @@ class SSHEnvironment(BaseEnvironment):
+@@ -198,6 +367,20 @@ class SSHEnvironment(BaseEnvironment):
          if result.returncode != 0:
              raise _sync_error(f"{reason}: {result.stderr.strip()}", subject)
  
@@ -796,7 +796,7 @@ index ffabdd0d..f9abf090 100644
      def _establish_connection(self):
          try:
              result = self._run_ssh("echo 'SSH connection established'", timeout=15)
-@@ -217,9 +400,28 @@ class SSHEnvironment(BaseEnvironment):
+@@ -224,9 +407,28 @@ class SSHEnvironment(BaseEnvironment):
                  return result.stdout.strip()
          return "/root" if self.user == "root" else f"/home/{self.user}"
  
@@ -826,7 +826,7 @@ index ffabdd0d..f9abf090 100644
          self._run_ssh(quoted_mkdir_command([base, f"{base}/skills", f"{base}/credentials", f"{base}/cache"]),
                        timeout=10)
  
-@@ -237,11 +439,11 @@ class SSHEnvironment(BaseEnvironment):
+@@ -244,11 +446,11 @@ class SSHEnvironment(BaseEnvironment):
          connection to remote ``tar x``, after a single batched ``mkdir -p``."""
          if not files:
              return
@@ -841,7 +841,7 @@ index ffabdd0d..f9abf090 100644
  
          # Symlink staging avoids fragile GNU tar --transform rules. On Windows
          # without Developer Mode symlink creation raises OSError winerror 1314;
-@@ -304,14 +506,35 @@ class SSHEnvironment(BaseEnvironment):
+@@ -311,14 +513,35 @@ class SSHEnvironment(BaseEnvironment):
          """Download remote .hermes/ as a tar archive."""
          # Tar from / with the full path so archive entries keep absolute paths
          # (home/user/.hermes/skills/f.py), matching _pushed_hashes keys.
@@ -881,7 +881,7 @@ index ffabdd0d..f9abf090 100644
          if result.returncode != 0:
              stderr = result.stderr.decode(errors="replace").strip()
              # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
-@@ -324,9 +547,20 @@ class SSHEnvironment(BaseEnvironment):
+@@ -331,9 +554,20 @@ class SSHEnvironment(BaseEnvironment):
                  raise _sync_error(f"SSH bulk download failed: {stderr}",
                                    f"File sync from {self.host}")
  
@@ -904,16 +904,16 @@ index ffabdd0d..f9abf090 100644
  
      def _before_execute(self) -> None:
          if self._sync_manager is not None:
-@@ -357,7 +591,8 @@ class SSHEnvironment(BaseEnvironment):
+@@ -381,7 +615,8 @@ class SSHEnvironment(BaseEnvironment):
          self.stop_all_processes()
          if self._sync_manager:
              logger.info("SSH: syncing files from sandbox...")
 -            self._sync_manager.sync_back()
 +            with self._own_sync_home():
 +                self._sync_manager.sync_back()
-         for socket in self._control_sockets():
-             if not socket.exists():
-                 continue
+         # Kills still in flight may ride the ControlMaster ``-O exit`` closes below: let them land
+         # first (bounded once for all of them; they were launched concurrently).
+         wait_remote_kills(self._pending_remote_kills)
 diff --git a/tests/terminal_backends/test_credential_files_listing_cache.py b/tests/terminal_backends/test_credential_files_listing_cache.py
 new file mode 100644
 index 00000000..db45da25

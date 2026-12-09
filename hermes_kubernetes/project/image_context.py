@@ -29,10 +29,14 @@ def prepare(root, output, component="hermes"):
     selected = [
         name
         for name in files
-        if name == dockerfile
-        or name.startswith(prefixes)
-        or component == "mcp"
-        and name == "hermes_kubernetes/__init__.py"
+        if (
+            name == dockerfile
+            or name.startswith(prefixes)
+            or component == "mcp"
+            and name == "hermes_kubernetes/__init__.py"
+        )
+        # Only the Desktop build reads these icons; the pod never does.
+        and not name.startswith("hermes_kubernetes/source/desktop-icons/")
     ]
     if dockerfile not in selected:
         raise ValueError("Stage the image source before building")
