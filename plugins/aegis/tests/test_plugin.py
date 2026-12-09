@@ -683,6 +683,23 @@ class StaleTestClaim(Env):
         self.assertIsNone(self.answer())
         self.asked.assert_not_called()
 
+    def echoed(self):
+        return plugin.transform_llm_output(response_text=self.ANSWER + verify.FLAG, session_id="s", turn_id="t9")
+
+    def test_echoed_flag_on_a_flagged_turn_is_not_doubled(self):
+        self.term("pytest")
+        self.write("m.py")
+        out = self.echoed()
+        self.assertEqual(out, self.ANSWER + verify.FLAG)
+        self.assertEqual(out.count("Aegis:"), 1)
+        self.asked.assert_called_once()
+        self.assertEqual(self.asked.call_args.args, (self.ANSWER,))
+
+    def test_echoed_flag_on_an_unflagged_turn_is_stripped(self):
+        self.term("ls")
+        self.write("m.py")
+        self.assertEqual(self.echoed(), self.ANSWER)
+
     def test_is_check_takes_runners_of_several_languages_and_refuses_a_grep(self):
         for yes in ("pytest -q", "python -m pytest", "go test ./...", "cargo test", "cargo clippy",
                     "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check ."):

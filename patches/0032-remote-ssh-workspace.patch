@@ -1,5 +1,5 @@
 diff --git a/gateway/local_desktop_ui.py b/gateway/local_desktop_ui.py
-index 7b5aca0e..231b9e2f 100644
+index 7b5aca0ed9..231b9e2f6c 100644
 --- a/gateway/local_desktop_ui.py
 +++ b/gateway/local_desktop_ui.py
 @@ -182,15 +182,20 @@ def _move_workspace(task_id, path):
@@ -28,7 +28,7 @@ index 7b5aca0e..231b9e2f 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_managed_worker.py b/gateway/session_managed_worker.py
-index 7e1152d0..4c1f19a0 100644
+index 7e1152d028..4c1f19a0e5 100644
 --- a/gateway/session_managed_worker.py
 +++ b/gateway/session_managed_worker.py
 @@ -642,7 +642,7 @@ async def admit_managed(authority, ref, row, policy):
@@ -41,7 +41,7 @@ index 7e1152d0..4c1f19a0 100644
          result = workspace_unavailable_result(policy)
          authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
 diff --git a/gateway/session_mutation_policy.py b/gateway/session_mutation_policy.py
-index bb6a7ded..20913390 100644
+index bb6a7dedaa..2091339092 100644
 --- a/gateway/session_mutation_policy.py
 +++ b/gateway/session_mutation_policy.py
 @@ -34,6 +34,15 @@ async def prepare_reasoning(authority, live, payload, prepared):
@@ -79,7 +79,7 @@ index bb6a7ded..20913390 100644
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
-index c27b439d..13d08d42 100644
+index c27b439dca..13d08d422a 100644
 --- a/gateway/session_policy.py
 +++ b/gateway/session_policy.py
 @@ -456,7 +456,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
@@ -182,7 +182,7 @@ index c27b439d..13d08d42 100644
      from agent.runtime_cwd import set_session_cwd
      from agent.runtime_scope import bind_terminal_policy
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 008307ae..7f822be1 100644
+index 008307aec7..7f822be153 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
 @@ -6,10 +6,12 @@ import base64
@@ -261,10 +261,10 @@ index 008307ae..7f822be1 100644
      """Return a cached adapter when this profile selects the SSH backend."""
      if str(terminal_config.get("backend") or "local").strip().lower() != "ssh":
 diff --git a/hermes_cli/web_git.py b/hermes_cli/web_git.py
-index bd1b99fc..7290495f 100644
+index bd1b99fc57..20887cbb51 100644
 --- a/hermes_cli/web_git.py
 +++ b/hermes_cli/web_git.py
-@@ -13,9 +13,11 @@ import json
+@@ -13,6 +13,8 @@ import json
  import os
  import re
  import shutil
@@ -272,11 +272,7 @@ index bd1b99fc..7290495f 100644
 +import posixpath
  import subprocess
  from collections.abc import Callable
--from pathlib import Path
-+from pathlib import Path, PurePosixPath
- 
- from hermes_cli._subprocess_compat import (
-     FILTER_DISCOVERY_FAILED,
+ from pathlib import Path
 @@ -37,11 +39,30 @@ _COMMIT_CONTEXT_UNTRACKED_MAX = 80
  _TRUNK_BRANCHES = ("main", "master")
  
@@ -353,17 +349,19 @@ index bd1b99fc..7290495f 100644
  
  
  def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
-@@ -334,7 +365,12 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
+@@ -333,8 +364,13 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
+     if not names:
          return ""
      root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
-     target = (Path(cwd) / file_path).resolve()
+-    target = (Path(cwd) / file_path).resolve()
 -    if any((root / name).resolve() != target for name in names.split("\0") if name):
-+    if _REMOTE.get() is not None:  # shortcut: lexical, no symlink resolution on the host; upgrade if symlinked dirs matter
-+        root, target = PurePosixPath(root.as_posix()), PurePosixPath(posixpath.normpath(posixpath.join(cwd, file_path)))
-+        if any(PurePosixPath(posixpath.normpath(posixpath.join(root.as_posix(), name))) != target
-+               for name in names.split("\0") if name):
++    if (remote := _REMOTE.get()) is not None:
++        paths = [file_path, *(posixpath.join(root.as_posix(), name) for name in names.split("\0") if name)]
++        proc = remote.run_argv(["realpath", "-m", "-z", "--", *paths], cwd, timeout=_GIT_TIMEOUT)
++        resolved = proc.stdout.split("\0")[:-1] if proc is not None and proc.returncode == 0 else []
++        if len(resolved) != len(paths) or any(name != resolved[0] for name in resolved[1:]):
 +            raise RuntimeError("Expected a single file, not a directory")
-+    elif any((root / name).resolve() != target for name in names.split("\0") if name):
++    elif any((root / name).resolve() != (Path(cwd) / file_path).resolve() for name in names.split("\0") if name):
          raise RuntimeError("Expected a single file, not a directory")
      return _git_out(cwd, ["diff", *args, "--no-renames", "--", literal])
  
@@ -376,7 +374,21 @@ index bd1b99fc..7290495f 100644
          raise RuntimeError("git is not available")
      target = ["--", file_path or "."]
      _git_write(cwd, ["checkout", "HEAD", *target])
-@@ -401,6 +437,8 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
+@@ -386,6 +422,13 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
+     return {"ok": True}
+ 
+ 
++def repo_root(cwd: str) -> str | None:
++    """Top of the work tree holding ``cwd`` (a linked worktree's own root), or None off a repo."""
++    if not _is_dir(cwd):
++        return None
++    return _git_line(cwd, ["rev-parse", "--show-toplevel"]) or None
++
++
+ def review_rev_parse(cwd: str, ref: str | None) -> str | None:
+     return _git_line(cwd, ["rev-parse", ref or "HEAD"]) or None
+ 
+@@ -401,6 +444,8 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
      local/conditional config and author/committer environment precedence in *cwd*;
      status, staging and the commit itself retain all noninteractive isolation.
      """
@@ -385,7 +397,7 @@ index bd1b99fc..7290495f 100644
      base = dict(os.environ)
      env = noninteractive_git_env(base)
      probe_env = dict(env)
-@@ -449,7 +487,7 @@ def _review_push(cwd: str) -> None:
+@@ -449,7 +494,7 @@ def _review_push(cwd: str) -> None:
  
  
  def review_push(cwd: str) -> dict:
@@ -394,7 +406,7 @@ index bd1b99fc..7290495f 100644
          raise RuntimeError("git is not available")
      _review_push(cwd)
      return {"ok": True}
-@@ -492,7 +530,7 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None
+@@ -492,7 +537,7 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None
  def _gh(cwd: str, args: list[str]) -> tuple[bool, str, str]:
      """``(ok, stdout, stderr)`` of ``gh`` in ``cwd``. Never raises on non-zero exit —
      the caller decides what a failure means, and the real reason rides in stderr."""
@@ -403,7 +415,7 @@ index bd1b99fc..7290495f 100644
          return False, "", ""
      # GH_PROMPT_DISABLED: gh's documented kill-switch for interactive prompts.
      env = noninteractive_git_env()
-@@ -518,7 +556,7 @@ def review_ship_info(cwd: str) -> dict:
+@@ -518,7 +563,7 @@ def review_ship_info(cwd: str) -> dict:
      """gh availability/auth + this branch's PR. ghReady false when gh missing/unauthed, or when git
      is macOS's CLT stub: gh reads the branch and repo with git, so neither the PR lookup nor
      Create PR (gated on ghReady) can run without launching it."""
@@ -412,7 +424,7 @@ index bd1b99fc..7290495f 100644
          return {"ghReady": False, "pr": None}
      pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
      if pr and pr.get("url"):
-@@ -571,7 +609,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
+@@ -571,7 +616,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
          return not_ready
      wanted = list(dict.fromkeys(str(b) for b in (branches or []) if b))[:_PR_QUERY_BRANCH_CAP]
      by_number = list(dict.fromkeys(int(n) for n in (numbers or []) if n))[:_PR_QUERY_BRANCH_CAP]
@@ -421,7 +433,7 @@ index bd1b99fc..7290495f 100644
          return not_ready
      repo_ok, repo_out, _repo_err = _gh(cwd, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
      owner, _, name = repo_out.strip().partition("/")
-@@ -596,7 +634,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
+@@ -596,7 +641,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
  
  def review_create_pr(cwd: str) -> dict:
      """Create a PR for the current branch (push first), letting gh fill title/body."""
@@ -430,7 +442,7 @@ index bd1b99fc..7290495f 100644
          raise RuntimeError("git is not available")
      try:
          _review_push(cwd)
-@@ -697,7 +735,8 @@ def _ensure_repo(cwd: str) -> None:
+@@ -697,7 +742,8 @@ def _ensure_repo(cwd: str) -> None:
  
  def _unique_dir(base: str) -> str:
      candidates = itertools.chain([base], (f"{base}-{n}" for n in itertools.count(2)))
@@ -440,7 +452,7 @@ index bd1b99fc..7290495f 100644
  
  
  def _remote_of_ref(cwd: str, name: str) -> str:
-@@ -768,7 +807,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
+@@ -768,7 +814,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
      options = options or {}
      if options.get("existingBranch"):
          result = _worktree_for_existing(root, options["existingBranch"])
@@ -449,7 +461,7 @@ index bd1b99fc..7290495f 100644
              from hermes_cli.worktree_registry import record_worktree_repo
              record_worktree_repo(root)
          return result
-@@ -797,8 +836,9 @@ def worktree_add(cwd: str, options: dict) -> dict:
+@@ -797,8 +843,9 @@ def worktree_add(cwd: str, options: dict) -> dict:
          if "already exists" not in (err or "").lower():
              raise RuntimeError(err.strip() or "git worktree add failed")
          _git_ok(root, ["worktree", "add", target, branch])
@@ -462,14 +474,15 @@ index bd1b99fc..7290495f 100644
  
  
 diff --git a/hermes_cli/web_routers/git.py b/hermes_cli/web_routers/git.py
-index 60fbcad8..e0e65f72 100644
+index 60fbcad83a..b614262df9 100644
 --- a/hermes_cli/web_routers/git.py
 +++ b/hermes_cli/web_routers/git.py
-@@ -7,11 +7,13 @@ wrappers (git/gh can block).
+@@ -7,20 +7,26 @@ wrappers (git/gh can block).
  """
  
  import asyncio
 +import contextvars
++import os
 +import posixpath
  import shutil
  import time
@@ -480,7 +493,19 @@ index 60fbcad8..e0e65f72 100644
  from typing import Optional
  
  from fastapi import APIRouter, HTTPException, Request
-@@ -37,22 +39,47 @@ router = APIRouter()
+ 
++from agent.file_safety import HOME_CREDENTIAL_DIRS, HOME_CREDENTIAL_FILES
++
+ from hermes_cli import github_pr_preview as _github_pr_preview
+ from hermes_cli import web_git as _web_git
+ from hermes_cli._subprocess_compat import bounded_probe_run
+ from hermes_cli.web_routers._common import config_scoped_to_thread
+ from hermes_cli.web_deps import late
++from hermes_cli.web_routers.files import _is_local_sensitive_path
+ from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
+ from hermes_cli.web_models import (
+     GitBranchSwitchBody,
+@@ -37,22 +43,47 @@ router = APIRouter()
  # Late-bound so a test's monkeypatch on the owning module wins at call time.
  
  
@@ -535,7 +560,7 @@ index 60fbcad8..e0e65f72 100644
  
  
  # Cached `gh auth status` for the desktop composer's GitHub suggestion pill. The gh-CLI
-@@ -151,114 +178,150 @@ async def github_pr_preview_route(
+@@ -151,114 +182,181 @@ async def github_pr_preview_route(
  
  
  @router.get("/api/git/worktrees")
@@ -572,15 +597,46 @@ index 60fbcad8..e0e65f72 100644
 +    return await _git_op(_web_git.review_list, _git_path(path, remote), scope, base, remote=remote)
 +
 +
++def _within(target: Path, root: Path) -> bool:
++    return Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root))
++
++
++# One host round trip: the repo root (cwd off a repo), the file and the home credential stores,
++# all resolved on the host, so a link in or out of the repo is judged by where it lands.
++_RESOLVE_ON_HOST = ('root=$(git rev-parse --show-toplevel 2>/dev/null) || root=$PWD; target=$1; shift; '
++                    'cd -- "$HOME" && realpath -m -z -- "$root" "$target" "$@"')
++
++
 +def _diff_target(file: str, cwd: str, remote, request: Request) -> str:
++    """A diff reads the file, so it follows the /api/fs read policy for credential paths and
++    stays inside the repository holding ``cwd`` (``cwd`` itself off a repo), judged by where the
++    path resolves: an in-repo link leaving the repository is refused, and so is a credential store
++    relocated into it (``~/.ssh -> <repo>/keys``)."""
 +    if remote is None:
 +        target = _fs_path(file, cwd=cwd)
 +        _hosted_fs_read_guard(target, request)
-+        target = str(target)
-+    else:
-+        target = _git_path(file, remote, cwd=cwd)
-+    _remote_read_guard(target)
-+    return target
++        if _is_local_sensitive_path(target):
++            raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
++        root = Path(_web_git.repo_root(cwd) or cwd).resolve()
++        if not _within(target, root):
++            raise HTTPException(status_code=403, detail="Path is outside the repository")
++        return str(target)
++    target = _git_path(file, remote, cwd=cwd)
++    stores = [*HOME_CREDENTIAL_DIRS, *HOME_CREDENTIAL_FILES]
++    proc = remote.run_argv(["bash", "-c", _RESOLVE_ON_HOST, "bash", target, *stores], cwd, timeout=30)
++    resolved = proc.stdout.split("\0")[:-1] if proc is not None and proc.returncode == 0 else []
++    if len(resolved) != 2 + len(stores):
++        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
++    root, real, store_paths = resolved[0], resolved[1], resolved[2:]
++    for path in (file, target, real):
++        _remote_read_guard(path)
++    # Host paths are POSIX whatever the gateway OS; realpath already normalized them.
++    if any(PurePosixPath(real).is_relative_to(store) for store in store_paths):
++        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
++    if not PurePosixPath(real).is_relative_to(root):
++        raise HTTPException(status_code=403, detail="Path is outside the repository")
++    # The resolved path, like _fs_path locally: git's own root is physical, so the pathspec matches.
++    return real
  
  
  @router.get("/api/git/review/diff")
@@ -596,7 +652,7 @@ index 60fbcad8..e0e65f72 100644
 -    return {"diff": await _git_op(_web_git.review_diff, cwd, str(target), scope, base, staged)}
 +    remote = await _remote(profile)
 +    cwd = _git_path(path, remote)
-+    target = _diff_target(file, cwd, remote, request)
++    target = await asyncio.to_thread(_diff_target, file, cwd, remote, request)
 +    return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged, remote=remote)}
  
  
@@ -609,7 +665,7 @@ index 60fbcad8..e0e65f72 100644
 +async def git_file_diff_route(path: str, file: str, request: Request, profile: Optional[str] = None):
 +    remote = await _remote(profile)
 +    cwd = _git_path(path, remote)
-+    target = _diff_target(file, cwd, remote, request)
++    target = await asyncio.to_thread(_diff_target, file, cwd, remote, request)
 +    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, target, remote=remote)}
  
  
@@ -732,7 +788,7 @@ index 60fbcad8..e0e65f72 100644
 +    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
 diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
 new file mode 100644
-index 00000000..ab18f83a
+index 0000000000..ab18f83ac0
 --- /dev/null
 +++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
 @@ -0,0 +1,130 @@
@@ -868,7 +924,7 @@ index 00000000..ab18f83a
 +    assert probed == []  # a remote cwd has no local worktree to recover
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 00000000..96749461
+index 0000000000..967494610c
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
 @@ -0,0 +1,115 @@
@@ -989,7 +1045,7 @@ index 00000000..96749461
 +        store.close_all_db_handles()
 diff --git a/tests/hermes_cli/_ssh_host_fake.py b/tests/hermes_cli/_ssh_host_fake.py
 new file mode 100644
-index 00000000..e4914765
+index 0000000000..e491476506
 --- /dev/null
 +++ b/tests/hermes_cli/_ssh_host_fake.py
 @@ -0,0 +1,41 @@
@@ -1036,7 +1092,7 @@ index 00000000..e4914765
 +    return env
 diff --git a/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py b/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py
 new file mode 100644
-index 00000000..9e8c827a
+index 0000000000..9e8c827a62
 --- /dev/null
 +++ b/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py
 @@ -0,0 +1,38 @@
@@ -1080,11 +1136,12 @@ index 00000000..9e8c827a
 +    assert secret not in env.argv_log.read_text() and "TOKEN" not in env.argv_log.read_text()
 diff --git a/tests/hermes_cli/test_web_git_ssh_routes.py b/tests/hermes_cli/test_web_git_ssh_routes.py
 new file mode 100644
-index 00000000..eeb3bf56
+index 0000000000..8143a5e447
 --- /dev/null
 +++ b/tests/hermes_cli/test_web_git_ssh_routes.py
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,291 @@
 +"""/api/git/review/{list,commit} with an ssh-backed profile run on the host, not on the gateway."""
++import os
 +import subprocess
 +
 +import pytest
@@ -1198,3 +1255,344 @@ index 00000000..eeb3bf56
 +def test_local_diff_routes_still_serve_an_ordinary_file(client, local_repo_with_key, route):
 +    r = client.get(route, params={"path": str(local_repo_with_key), "file": str(local_repo_with_key / "a.txt")})
 +    assert r.status_code == 200, r.text
++
++
++_KEY = "-----BEGIN " + "OPENSSH PRIVATE " + "KEY-----"  # in pieces: the publish audit scans for the whole marker
++
++
++@pytest.fixture
++def remote_git(ssh_profile):
++    from hermes_cli import web_git
++
++    token = web_git._REMOTE.set(ssh_workspace_fs.SshWorkspaceFs(ssh_profile))
++    yield web_git
++    web_git._REMOTE.reset(token)
++
++
++def test_remote_single_file_diff_returns_the_diff_of_an_ordinary_file(remote_git, host_repo):
++    assert "+two" in remote_git._single_file_diff("/hostfs/repo", [], "a.txt")
++
++
++def test_remote_single_file_diff_refuses_dotdot_through_a_link_leaving_the_repo(remote_git, host_repo, tmp_path):
++    (tmp_path / "outside" / "deep").mkdir(parents=True)
++    (host_repo / "link").symlink_to(tmp_path / "outside" / "deep")
++    # real path as cwd: the fake host's /hostfs alias alone would make the old lexical check refuse too
++    with pytest.raises(RuntimeError):
++        remote_git._single_file_diff(str(host_repo), [], "link/../a.txt")
++
++
++def test_remote_single_file_diff_accepts_a_cwd_that_is_a_symlink_to_the_repo(remote_git, host_repo, tmp_path):
++    (tmp_path / "alias").symlink_to(host_repo)
++    assert "+two" in remote_git._single_file_diff("/hostfs/alias", [], "a.txt")
++
++
++@pytest.fixture
++def repo_with_key_link(host_repo, tmp_path):
++    ssh = tmp_path / "home" / ".ssh"
++    ssh.mkdir(parents=True)
++    (ssh / "id_ed25519").write_text(_KEY + "\nKEY-BODY\n", encoding="utf-8")
++    (host_repo / "link").symlink_to(ssh)
++    return host_repo
++
++
++@pytest.mark.parametrize("route", ["/api/git/review/diff", "/api/git/file-diff"])
++@pytest.mark.parametrize("file", ["link/id_ed25519", "/hostfs/repo/link/id_ed25519"])
++def test_remote_diff_routes_refuse_a_link_into_a_credential_dir(client, repo_with_key_link, ssh_profile, route, file):
++    r = client.get(route, params={"path": "/hostfs/repo", "file": file, "profile": "remote-dev"})
++    assert r.status_code == 403, r.text
++    assert "KEY-BODY" not in r.text and _KEY not in r.text
++
++
++@pytest.mark.parametrize("route", ["/api/git/review/diff", "/api/git/file-diff"])
++def test_remote_diff_routes_still_serve_a_file_beside_the_link(client, repo_with_key_link, ssh_profile, route):
++    r = client.get(route, params={"path": "/hostfs/repo", "file": "a.txt", "profile": "remote-dev"})
++    assert r.status_code == 200, r.text
++    assert "+two" in r.json()["diff"]
++
++
++@pytest.mark.parametrize("route", ["/api/git/review/diff", "/api/git/file-diff"])
++@pytest.mark.parametrize("file", ["a.txt", "link/id_ed25519"])
++def test_remote_diff_routes_refuse_when_the_host_realpath_fails(
++        client, repo_with_key_link, ssh_profile, tmp_path, monkeypatch, route, file):
++    bin_dir = tmp_path / "bin"
++    bin_dir.mkdir()
++    (bin_dir / "realpath").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
++    (bin_dir / "realpath").chmod(0o755)
++    build = ssh_profile._build_ssh_command
++    monkeypatch.setattr(ssh_profile, "_build_ssh_command",
++                        lambda: ["env", f"PATH={bin_dir}:{os.environ['PATH']}", *build()])
++    r = client.get(route, params={"path": "/hostfs/repo", "file": file, "profile": "remote-dev"})
++    assert r.status_code == 403, r.text
++    assert "KEY-BODY" not in r.text and _KEY not in r.text and "+two" not in r.text
++
++
++_ROUTES = ["/api/git/review/diff", "/api/git/file-diff"]
++
++
++def _get(client, route, cwd, file):
++    return client.get(route, params={"path": cwd, "file": file, "profile": "remote-dev"})
++
++
++@pytest.fixture
++def outside_file(tmp_path):
++    f = tmp_path / "notes.txt"
++    f.write_text("OUTSIDE-REPO-BODY\n", encoding="utf-8")
++    return f
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++@pytest.mark.parametrize("file", ["/hostfs/notes.txt", "../notes.txt"])
++def test_remote_diff_routes_refuse_a_file_outside_the_repo(client, host_repo, ssh_profile, outside_file, route, file):
++    r = _get(client, route, "/hostfs/repo", file)
++    assert r.status_code == 403
++    assert "OUTSIDE-REPO-BODY" not in r.text
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++def test_remote_diff_routes_refuse_an_in_repo_link_leaving_the_repo(client, host_repo, ssh_profile, outside_file, route):
++    (host_repo / "notes-link").symlink_to(outside_file)
++    r = _get(client, route, "/hostfs/repo", "notes-link")
++    assert r.status_code == 403
++    assert "OUTSIDE-REPO-BODY" not in r.text
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++def test_remote_diff_routes_refuse_a_sibling_repository_file(client, host_repo, ssh_profile, tmp_path, route):
++    sibling = tmp_path / "repo-sibling"
++    sibling.mkdir()
++    (sibling / "b.py").write_text("SIBLING-BODY\n", encoding="utf-8")
++    r = _get(client, route, "/hostfs/repo", "../repo-sibling/b.py")
++    assert r.status_code == 403
++    assert "SIBLING-BODY" not in r.text
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++def test_remote_diff_routes_refuse_a_sensitive_file_inside_the_repo(client, host_repo, ssh_profile, route):
++    (host_repo / ".env").write_text("TOKEN=IN-REPO-SECRET\n", encoding="utf-8")
++    r = _get(client, route, "/hostfs/repo", ".env")
++    assert r.status_code == 403
++    assert "IN-REPO-SECRET" not in r.text
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++def test_remote_diff_routes_serve_repo_files_from_a_subdirectory(client, host_repo, ssh_profile, route):
++    (host_repo / "pkg").mkdir()
++    (host_repo / "pkg" / "mod.py").write_text("print('in sub')\n", encoding="utf-8")
++    tracked = _get(client, route, "/hostfs/repo/pkg", "../a.txt")
++    assert tracked.status_code == 200, tracked.text
++    assert "+two" in tracked.json()["diff"]
++    untracked = _get(client, route, "/hostfs/repo/pkg", "mod.py")
++    assert untracked.status_code == 200, untracked.text
++    assert "+print('in sub')" in untracked.json()["diff"]
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++def test_remote_diff_routes_serve_an_untracked_file_and_an_in_repo_link(client, host_repo, ssh_profile, route):
++    (host_repo / "a-link").symlink_to(host_repo / "a.txt")
++    linked = _get(client, route, "/hostfs/repo", "a-link")
++    assert linked.status_code == 200, linked.text
++    assert "+two" in linked.json()["diff"]
++    untracked = _get(client, route, "/hostfs/repo", "new.py")
++    assert untracked.status_code == 200, untracked.text
++    assert "+print(2)" in untracked.json()["diff"]
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++def test_remote_diff_routes_serve_a_linked_worktree_file_but_not_the_main_checkout(
++        client, host_repo, ssh_profile, tmp_path, route):
++    _git(host_repo, "add", "-A")
++    _git(host_repo, "commit", "-qm", "second")
++    _git(host_repo, "worktree", "add", "-q", str(tmp_path / "wt"))
++    (tmp_path / "wt" / "a.txt").write_text("one\ntwo\nfour\n", encoding="utf-8")
++    ok = _get(client, route, "/hostfs/wt", "a.txt")
++    assert ok.status_code == 200, ok.text
++    assert "+four" in ok.json()["diff"]
++    assert _get(client, route, "/hostfs/wt", "/hostfs/repo/a.txt").status_code == 403
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++def test_remote_diff_routes_off_a_repository_stay_in_the_directory(client, tmp_path, ssh_profile, outside_file, route):
++    (tmp_path / "plain").mkdir()
++    r = _get(client, route, "/hostfs/plain", "../notes.txt")
++    assert r.status_code == 403
++    assert "OUTSIDE-REPO-BODY" not in r.text
++
++
++@pytest.mark.parametrize("route", _ROUTES)
++@pytest.mark.parametrize("file", ["keys/id_ed25519", "/hostfs/home/.ssh/id_ed25519"])
++def test_remote_diff_routes_refuse_a_credential_store_relocated_into_the_repo(
++        client, host_repo, ssh_profile, tmp_path, monkeypatch, route, file):
++    keys = host_repo / "keys"
++    keys.mkdir()
++    (keys / "id_ed25519").write_text(_KEY + "\nKEY-BODY\n", encoding="utf-8")
++    (tmp_path / "home").mkdir()
++    (tmp_path / "home" / ".ssh").symlink_to(keys)
++    monkeypatch.setenv("HOME", str(tmp_path / "home"))  # the fake host's bash inherits it
++    r = _get(client, route, "/hostfs/repo", file)
++    assert r.status_code == 403
++    assert "KEY-BODY" not in r.text and _KEY not in r.text
+diff --git a/tests/hermes_cli/test_web_read_confinement.py b/tests/hermes_cli/test_web_read_confinement.py
+index 4e2e81c002..79db1bfaeb 100644
+--- a/tests/hermes_cli/test_web_read_confinement.py
++++ b/tests/hermes_cli/test_web_read_confinement.py
+@@ -87,7 +87,8 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
+     assert ("PRIVATE_EXAMPLE" in diff) is not locked
+     for endpoint in ("/api/git/file-diff", "/api/git/review/diff"):
+         response = client.get(endpoint, params={"path": str(root), "file": ".env", "staged": change != "unstaged"})
+-        assert response.status_code == (403 if locked else 200)
++        # A credential file is refused as /api/fs refuses it, locked or not.
++        assert response.status_code == 403
+         # A pathspec is not a file name and must not expand into credential files.
+         for file in (":(top)*", ".", "archive"):
+             response = client.get(endpoint, params={"path": str(root), "file": file, "staged": change != "unstaged"})
+diff --git a/tests/hermes_cli/test_web_server_git.py b/tests/hermes_cli/test_web_server_git.py
+index a94a827a65..76f197dc28 100644
+--- a/tests/hermes_cli/test_web_server_git.py
++++ b/tests/hermes_cli/test_web_server_git.py
+@@ -424,3 +424,146 @@ def test_worktree_add_base_refreshes_valid_branch_names_the_sanitizer_would_rewr
+     added = worktree_add(str(clone), {"base": "origin/fix+1", "name": "x"})
+ 
+     assert _out(added["path"], "rev-parse", "HEAD") == _out(seed, "rev-parse", "HEAD")
++
++
++_DIFF_ROUTES = ["/api/git/review/diff", "/api/git/file-diff"]
++_KEY = "-----BEGIN " + "OPENSSH PRIVATE " + "KEY-----\nSECRET-KEY-BODY\n"  # in pieces: the publish audit scans for the whole marker
++
++
++@pytest.fixture
++def fake_ssh_key(tmp_path, monkeypatch):
++    home = tmp_path / "home"
++    (home / ".ssh").mkdir(parents=True)
++    key = home / ".ssh" / "id_ed25519"
++    key.write_text(_KEY, encoding="utf-8")
++    monkeypatch.setenv("HOME", str(home))
++    return key
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_refuses_credential_file_outside_repo(client, repo, fake_ssh_key, route):
++    resp = client.get(route, params={"path": str(repo), "file": str(fake_ssh_key)})
++    assert resp.status_code == 403
++    assert "SECRET-KEY-BODY" not in resp.text
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_refuses_symlink_to_credential_file(client, repo, fake_ssh_key, route):
++    (repo / "link").symlink_to(fake_ssh_key)
++    resp = client.get(route, params={"path": str(repo), "file": "link"})
++    assert resp.status_code == 403
++    assert "SECRET-KEY-BODY" not in resp.text
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_serves_ordinary_tracked_modification(client, repo, route):
++    resp = client.get(route, params={"path": str(repo), "file": "a.txt"})
++    assert resp.status_code == 200
++    assert "+three" in resp.json()["diff"]
++
++
++@pytest.fixture
++def outside_file(tmp_path):
++    """An ordinary (non-credential) file beside the repository, not in it."""
++    outside = tmp_path / "notes.txt"
++    outside.write_text("OUTSIDE-REPO-BODY\n", encoding="utf-8")
++    return outside
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++@pytest.mark.parametrize("spelling", ["absolute", "dotdot"])
++def test_diff_route_refuses_file_outside_repo(client, repo, outside_file, route, spelling):
++    file = str(outside_file) if spelling == "absolute" else "../notes.txt"
++    resp = client.get(route, params={"path": str(repo), "file": file})
++    assert resp.status_code == 403
++    assert "OUTSIDE-REPO-BODY" not in resp.text
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_refuses_in_repo_symlink_leaving_repo(client, repo, outside_file, route):
++    (repo / "notes-link").symlink_to(outside_file)
++    resp = client.get(route, params={"path": str(repo), "file": "notes-link"})
++    assert resp.status_code == 403
++    assert "OUTSIDE-REPO-BODY" not in resp.text
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_refuses_sibling_repository_file(client, repo, tmp_path, route):
++    sibling = tmp_path / "repo-sibling"
++    sibling.mkdir()
++    (sibling / "b.py").write_text("SIBLING-BODY\n", encoding="utf-8")
++    resp = client.get(route, params={"path": str(repo), "file": "../repo-sibling/b.py"})
++    assert resp.status_code == 403
++    assert "SIBLING-BODY" not in resp.text
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_refuses_sensitive_file_inside_repo(client, repo, route):
++    (repo / ".env").write_text("TOKEN=IN-REPO-SECRET\n", encoding="utf-8")
++    resp = client.get(route, params={"path": str(repo), "file": ".env"})
++    assert resp.status_code == 403
++    assert "IN-REPO-SECRET" not in resp.text
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_serves_repo_files_from_a_subdirectory(client, repo, route):
++    sub = repo / "pkg"
++    sub.mkdir()
++    (sub / "mod.py").write_text("print('in sub')\n", encoding="utf-8")
++    tracked = client.get(route, params={"path": str(sub), "file": "../a.txt"})
++    assert tracked.status_code == 200
++    assert "+three" in tracked.json()["diff"]
++    untracked = client.get(route, params={"path": str(sub), "file": "mod.py"})
++    assert untracked.status_code == 200
++    assert "+print('in sub')" in untracked.json()["diff"]
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_serves_untracked_file_and_in_repo_symlink(client, repo, route):
++    (repo / "a-link").symlink_to(repo / "a.txt")
++    linked = client.get(route, params={"path": str(repo), "file": "a-link"})
++    assert linked.status_code == 200
++    assert "+three" in linked.json()["diff"]
++    untracked = client.get(route, params={"path": str(repo), "file": "new.py"})
++    assert untracked.status_code == 200
++    assert "+print(2)" in untracked.json()["diff"]
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_serves_linked_worktree_file(client, repo, tmp_path, route):
++    _git(repo, "add", "-A")
++    _git(repo, "commit", "-qm", "second")
++    wt = tmp_path / "wt"
++    _git(repo, "worktree", "add", "-q", str(wt))
++    (wt / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
++    ok = client.get(route, params={"path": str(wt), "file": "a.txt"})
++    assert ok.status_code == 200
++    assert "+four" in ok.json()["diff"]
++    # The main checkout is outside the linked worktree's root.
++    assert client.get(route, params={"path": str(wt), "file": str(repo / "a.txt")}).status_code == 403
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++def test_diff_route_off_a_repository_stays_in_the_directory(client, tmp_path, outside_file, route):
++    plain = tmp_path / "plain"
++    plain.mkdir()
++    resp = client.get(route, params={"path": str(plain), "file": "../notes.txt"})
++    assert resp.status_code == 403
++    assert "OUTSIDE-REPO-BODY" not in resp.text
++
++
++@pytest.mark.parametrize("route", _DIFF_ROUTES)
++@pytest.mark.parametrize("spelling", ["in-repo", "through-store"])
++def test_diff_route_refuses_credential_store_relocated_into_repo(client, repo, tmp_path, monkeypatch, route, spelling):
++    # ~/.ssh is a link to <repo>/keys: the key's resolved path names no credential directory.
++    keys = repo / "keys"
++    keys.mkdir()
++    (keys / "id_ed25519").write_text(_KEY, encoding="utf-8")
++    home = tmp_path / "home"
++    home.mkdir()
++    (home / ".ssh").symlink_to(keys)
++    monkeypatch.setenv("HOME", str(home))
++    file = "keys/id_ed25519" if spelling == "in-repo" else str(home / ".ssh" / "id_ed25519")
++    resp = client.get(route, params={"path": str(repo), "file": file})
++    assert resp.status_code == 403
++    assert "SECRET-KEY-BODY" not in resp.text
