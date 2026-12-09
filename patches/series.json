@@ -403,7 +403,7 @@
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused",
+      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0034) instead of refusing them",
       "files": [
         "hermes_cli/gateway_session_store.py",
         "hermes_cli/main.py",
@@ -446,6 +446,29 @@
         "apps/desktop/scripts/prepare-packaging-tools.mjs"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0037-session-limits-mutation.patch",
+      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
+      "files": [
+        "cli.py",
+        "gateway/session_mutation_limits.py",
+        "gateway/session_mutations.py",
+        "hermes_cli/_parser.py",
+        "hermes_cli/gateway_chat.py",
+        "hermes_cli/main_tui_launch.py",
+        "persistence/authority/runtime.py",
+        "persistence/sqlite/authority/_mutation.py",
+        "persistence/sqlite/authority/_runtime_picks.py",
+        "tests/contracts/authority/test_mutation_commands_contract.py",
+        "tests/hermes_cli/test_resume_quiet_stderr.py"
+      ],
+      "native_tests": [
+        "tests/contracts/authority/test_mutation_commands_contract.py",
+        "tests/hermes_cli/test_resume_quiet_stderr.py",
+        "tests/hermes_cli/test_gateway_session_store.py",
+        "tests/hermes_cli/test_chat_c_fail_loudly.py"
+      ]
     }
   ]
 }

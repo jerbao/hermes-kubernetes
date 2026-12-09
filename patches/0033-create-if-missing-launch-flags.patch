@@ -1,8 +1,48 @@
 diff --git a/hermes_cli/gateway_session_store.py b/hermes_cli/gateway_session_store.py
-index 77e2b237..e7ecad21 100644
+index 77e2b237..5b619ad9 100644
 --- a/hermes_cli/gateway_session_store.py
 +++ b/hermes_cli/gateway_session_store.py
-@@ -717,13 +717,14 @@ def session_store():
+@@ -43,7 +43,7 @@ _GATEWAY_OWNED = frozenset({
+     "maybe_auto_prune_and_vacuum", "set_meta", "update_token_counts", "close",
+ })
+ # Mutations the owner refuses without the execution generation they were read at.
+-_GENERATION_FENCED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress", "workspace"})
++_GENERATION_FENCED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress", "workspace", "limits"})
+ _COUNTED_REPAIRS = frozenset({"prune_empty_ghost_sessions", "finalize_orphaned_compression_sessions"})
+ # Launch options main's ``cli.main`` takes that are creation policy on the gateway session.
+ _LAUNCH_POLICY = ("model", "provider", "toolsets", "reasoning", "api_key", "base_url", "max_turns",
+@@ -178,6 +178,8 @@ class GatewaySessionStore:
+                 if str(exc) in RESUME_REFUSALS:
+                     return None
+                 raise
++            if getattr(cli, "_update_limits", False):
++                snapshot = self._update_limits(snapshot, launch or {})
+             # The CLI sends a coding-posture toolset pick and an env-folded ignore_rules too; only a typed
+             # -t / --ignore-rules is checked.
+             _check_resume_launch({**(launch or {}), "toolsets": getattr(cli, "_typed_toolsets", None),
+@@ -185,6 +187,21 @@ class GatewaySessionStore:
+             return self._adopt(snapshot)
+         return self.create(launch)
+ 
++    def _update_limits(self, snapshot, launch):
++        """``--update-limits``: the typed per-run caps that differ from the session's launch become its own
++        (``session.mutate limits``); returns the snapshot re-attached after the change."""
++        frozen = (snapshot.get("info") or {}).get("launch_request") or {}
++        limits = {"max_turns": launch.get("max_turns"), "run_budget": launch.get("run_budget")}
++        changed = {key: value for key, value in limits.items() if value is not None and frozen.get(key) != value}
++        if "run_budget" in changed:
++            changed["run_budget"] = float(changed["run_budget"])
++        if not changed:
++            return snapshot
++        sid = snapshot["stored_session_id"]
++        self._mutate(sid, "limits", changed, snapshot)
++        self.snapshots.pop(sid, None)
++        return self.attach(sid, typed=self.connection.launch_api_key_typed)
++
+     def create(self, launch=None, title=None, *, record_cwd=True):
+         """``session.create`` with the launch policy (and ``title``: the owner's resolve -> create ->
+         title step); adopts and returns the new session id. ``record_cwd=False`` (``/new``,
+@@ -717,13 +734,14 @@ def session_store():
      return GatewaySessionStore()
  
  
@@ -22,7 +62,7 @@ index 77e2b237..e7ecad21 100644
      params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.main._create_titled_session)
      params["row_cwd"] = ""
 diff --git a/hermes_cli/main.py b/hermes_cli/main.py
-index af96fddf..cd3a08aa 100644
+index af96fddf..225eb62f 100644
 --- a/hermes_cli/main.py
 +++ b/hermes_cli/main.py
 @@ -1213,7 +1213,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
@@ -56,6 +96,14 @@ index af96fddf..cd3a08aa 100644
                  if new_sid:
                      args.resume = new_sid
                  else:
+@@ -1542,6 +1542,7 @@ def cmd_chat(args):
+         "query": args.query,
+         "oneshot": bool(getattr(args, "oneshot_exit", False)),
+         "run_budget": getattr(args, "run_budget", None),
++        "update_limits": getattr(args, "update_limits", False),
+         "output_format": getattr(args, "output_format", "text"),
+         "ignore_rules": getattr(args, "ignore_rules", False) or safe_mode,
+         "ignore_user_config": getattr(args, "ignore_user_config", False) or safe_mode,
 diff --git a/tests/hermes_cli/test_chat_c_fail_loudly.py b/tests/hermes_cli/test_chat_c_fail_loudly.py
 index 1ea78d04..37b5930d 100644
 --- a/tests/hermes_cli/test_chat_c_fail_loudly.py
