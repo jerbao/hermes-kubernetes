@@ -136,14 +136,44 @@ class SpawnGateTest(unittest.TestCase):
             "libc = ctypes.CDLL(None)\n"
             "try:\n"
             '    libc.system\n    print("PASSOU")\n'
-            "except PermissionError as e:\n"
+            "except AttributeError as e:\n"
             '    print("BLOQ", e)\n'
             'print("PID", libc.getpid() == os.getpid())\n',
             lambda c, w: {"allow": True},
         )
-        self.assertIn("BLOQ Aegis: ctypes access to system() is blocked", out)
+        self.assertIn("BLOQ Aegis: ctypes access to system() is blocked; use subprocess.", out)
         self.assertNotIn("PASSOU", out)
         self.assertIn("PID True", out)
+
+    def libc_cell(self, body):
+        return self.run_cell(
+            "import ctypes\nlibc = ctypes.CDLL(None)\n" + body, lambda c, w: {"allow": True}
+        )
+
+    def test_ctypes_refuses_every_libc_spawn_variant(self):
+        for name in ("syscall", "__libc_system", "execveat", "__libc_fork", "_Fork"):
+            with self.subTest(name=name):
+                out = self.libc_cell(
+                    "try:\n"
+                    f'    libc.{name}\n    print("PASSOU")\n'
+                    "except AttributeError as e:\n"
+                    '    print("BLOQ", e)\n'
+                )
+                self.assertNotIn("PASSOU", out)
+                self.assertIn(f"BLOQ Aegis: ctypes access to {name}() is blocked", out)
+
+    def test_ctypes_blocked_symbol_reads_as_missing_to_hasattr(self):
+        out = self.libc_cell(
+            'print("FORK", hasattr(libc, "fork"))\nprint("PID", hasattr(libc, "getpid"))\n'
+        )
+        self.assertIn("FORK False", out)
+        self.assertIn("PID True", out)
+
+    def test_ctypes_common_libc_symbols_pass(self):
+        for name in ("getpid", "malloc", "strlen", "uname", "sysconf", "dlopen"):
+            with self.subTest(name=name):
+                out = self.libc_cell(f'print("OK", getattr(libc, "{name}") is not None)\n')
+                self.assertIn("OK True", out)
 
     def test_ctypes_libc_system_works_with_gates_off_in_a_fresh_kernel(self):
         kernel = Kernel()
