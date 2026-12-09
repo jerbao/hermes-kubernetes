@@ -42,7 +42,7 @@ jobs:
         run: |
           name="hermes-desktop-macos-arm64-${GITHUB_SHA::7}"
           docker buildx build -f containers/desktop-macos.Dockerfile --target artifact \
-            --build-arg TOOLCHAIN=harbor.jerb.net/hermes/desktop-macos-toolchain:26.5 \
+            --build-arg TOOLCHAIN=harbor.jerb.net/apps/desktop-macos-toolchain:26.5 \
             --build-arg NAME="$name" -o type=local,dest=out .
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
