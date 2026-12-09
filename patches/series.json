@@ -406,7 +406,9 @@
       "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused",
       "files": [
         "hermes_cli/gateway_session_store.py",
-        "hermes_cli/main.py"
+        "hermes_cli/main.py",
+        "tests/hermes_cli/test_chat_c_fail_loudly.py",
+        "tests/hermes_cli/test_gateway_session_store.py"
       ],
       "native_tests": [
         "tests/hermes_cli/test_chat_c_fail_loudly.py",

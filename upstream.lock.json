@@ -248,7 +248,7 @@
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "sha256": "89900d53703c1222d71f6a7f4ff43e17632d6a8deae5ae67a141e7d7f7bedc55",
+      "sha256": "0dae40e7c02004e420d48fc470d7da55cef8dce6b85ba54a06fba09778f8838f",
       "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused",
       "native_tests": [
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
