@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import functools
 import inspect
 import json
 import logging
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from . import board_notify, context, gate, hooks, mcp_servers, permissions, project
+from .fundamentum import audit
 
 log = logging.getLogger(__name__)
 
@@ -767,17 +769,84 @@ def mode() -> str:
     return "shadow" if (base / "SHADOW").exists() else "on"
 
 
-def _shadow_record(tool_name: str, verdict: dict[str, str], session_id: str) -> None:
-    try:
-        line = json.dumps(
-            {"ts": time.time(), "tool": tool_name, "action": verdict.get("action"),
-             "message": str(verdict.get("message", ""))[:500], "session": session_id},
-            ensure_ascii=False,
-        )
-        with open(hooks._store_path().parent / "shadow.jsonl", "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except OSError as exc:
-        log.warning("regula: shadow record failed: %s", exc)
+_REASONS = (
+    ("regula: the hook trust store is user-only", "trust_store"),
+    ("regula: only the reviewer and the acceptance tester sign", "sign"),
+    ("regula: the terminal is not open yet", "terminal_not_open"),
+    ("regula: PR blocked", "pr"),
+    ("regula: glob expansion failed", "rule_glob"),
+    ("regula: could not evaluate permissions", "permissions_load"),
+    ("regula: project permissions could not be loaded", "permissions_load"),
+    ("regula: project hooks failed", "hooks_failed"),
+    ("regula: hook ", "hook"),
+)
+_LEDGER = re.compile(r"^regula: (commit|push|add|all) blocked")
+_APPROVED: dict[str, None] = {}  # tool_call_id of calls sent to the user's approval
+
+
+def _reason(message: str) -> tuple[str, str]:
+    """(reason code, safe detail) for a block message; the message itself never leaves here."""
+    if message.startswith(gate.INFRA):
+        hit = re.search(r"\((\w+): exit code (\d+)", message) or re.search(r"\((\w+):", message)
+        return "gate_infra", (": exit code ".join(hit.groups()) if hit else "")
+    ledger = _LEDGER.match(message)
+    if ledger:
+        return "ledger", ledger.group(1)
+    for start, code in _REASONS:
+        if message.startswith(start):
+            return code, ""
+    if "Blocked by project rule" in message:
+        return "rule", ""
+    if "pre_tool_call plugin callback timed out" in message:
+        return "core_timeout", ""
+    return "other", ""
+
+
+def _refused(ev: str, got: Any, kwargs: dict[str, Any], current: str) -> None:
+    reason, detail = _reason(str(got.get("message", "")))
+    audit.refusal("regula", ev, kwargs.get("tool_name", ""), reason, mode=current,
+                  session=kwargs.get("session_id", ""), call=kwargs.get("tool_call_id", ""), detail=detail)
+
+
+def _audited(name: str, run: Any) -> Any:
+    if name == "post_tool_call":
+        @functools.wraps(run)
+        def post(*args: Any, **kwargs: Any) -> Any:
+            # before the mode check: an approval asked in OFF (publication) can still be denied
+            call = kwargs.get("tool_call_id") or ""
+            with _LOCK:
+                asked = bool(call) and call in _APPROVED
+                _APPROVED.pop(call, None)
+            if asked and kwargs.get("status") == "blocked":
+                audit.refusal("regula", "denied", kwargs.get("tool_name", ""), "approval", mode=mode(),
+                              session=kwargs.get("session_id", ""), call=call)
+            return run(*args, **kwargs)
+
+        return post
+    if name != "pre_tool_call":
+        return run
+
+    @functools.wraps(run)
+    def pre(*args: Any, **kwargs: Any) -> Any:
+        start = time.monotonic()
+        got = run(*args, **kwargs)
+        try:
+            action = got.get("action") if isinstance(got, dict) else None
+            if action == "block":
+                _refused("block", got, kwargs, mode())
+            elif action == "approve" and kwargs.get("tool_call_id"):
+                with _LOCK:
+                    _APPROVED[kwargs["tool_call_id"]] = None
+                    while len(_APPROVED) > 256:
+                        _APPROVED.pop(next(iter(_APPROVED)))
+            if time.monotonic() - start >= audit.HOOK_LIMIT:
+                audit.refusal("regula", "slow", kwargs.get("tool_name", ""), "over_hook_limit", mode=mode(),
+                              session=kwargs.get("session_id", ""), call=kwargs.get("tool_call_id", ""))
+        except Exception as exc:
+            log.debug("regula: audit skipped: %s", exc)
+        return got
+
+    return pre
 
 
 def _switched(name: str, fn: Any) -> Any:
@@ -799,14 +868,14 @@ def _switched(name: str, fn: Any) -> Any:
         if got.get("action") != "block" or not str(got.get("message", "")).startswith(_INFRA):
             return got
         log.warning("regula: shadow would %s %s: %s", got.get("action"), kwargs.get("tool_name"), got.get("message"))
-        _shadow_record(kwargs.get("tool_name", ""), got, kwargs.get("session_id", ""))
+        _refused("would_block", got, kwargs, current)
         return None
 
     return run
 
 
 for _name in ("pre_llm_call", "post_tool_call", "pre_tool_call", "transform_tool_result", "post_llm_call", "on_session_finalize", "pre_verify"):
-    globals()[_name] = _switched(_name, globals()[_name])
+    globals()[_name] = _audited(_name, _switched(_name, globals()[_name]))
 
 
 def register(ctx: Any) -> None:
