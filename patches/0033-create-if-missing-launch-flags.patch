@@ -57,7 +57,7 @@ index af96fddf..cd3a08aa 100644
                      args.resume = new_sid
                  else:
 diff --git a/tests/hermes_cli/test_chat_c_fail_loudly.py b/tests/hermes_cli/test_chat_c_fail_loudly.py
-index 1ea78d04..009f406c 100644
+index 1ea78d04..37b5930d 100644
 --- a/tests/hermes_cli/test_chat_c_fail_loudly.py
 +++ b/tests/hermes_cli/test_chat_c_fail_loudly.py
 @@ -15,6 +15,8 @@ Two behaviors are fixed here:
@@ -69,6 +69,15 @@ index 1ea78d04..009f406c 100644
  import pytest
  
  
+@@ -27,7 +29,7 @@ def isolated_home(tmp_path, monkeypatch):
+     monkeypatch.setenv("HERMES_HOME", str(home))
+     from hermes_cli import gateway_session_store
+ 
+-    def create_titled(title):
++    def create_titled(title, launch=None):
+         from persistence_assembly import open_persistence, profile_scope
+         from tests.fixtures.storage_seed import seed_session
+         with open_persistence(profile_scope()) as store:
 @@ -147,21 +149,18 @@ class TestChatCFailLoudlyOnStderr:
  
          created = []
@@ -99,10 +108,27 @@ index 1ea78d04..009f406c 100644
          assert not (isolated_home / "state.db").exists(), "the CLI must not write the titled row itself"
  
      def test_tui_create_if_missing_keeps_the_local_titled_row(self, isolated_home):
-@@ -176,3 +175,38 @@ class TestChatCFailLoudlyOnStderr:
+@@ -176,3 +175,55 @@ class TestChatCFailLoudlyOnStderr:
  
          with open_persistence(profile_scope()) as store:
              assert store.sessions.get_title(args.resume) == "Bot Chat"
++
++    def test_tui_create_if_missing_hands_launch_flags_to_the_store(self, isolated_home, monkeypatch):
++        import hermes_cli.main as main_mod
++        import hermes_cli.gateway_session_store as store_mod
++
++        created = []
++        monkeypatch.setattr(store_mod, "create_titled_session",
++                            lambda title, launch=None: created.append((title, launch)) or "local-" + "a" * 64)
++        args = types.SimpleNamespace(
++            continue_last="Bot Chat", resume=None, create_if_missing=True, max_turns=7, run_budget=600,
++        )
++
++        main_mod._resolve_continue_arg(args, use_tui=True)
++
++        [(title, launch)] = created
++        assert title == "Bot Chat"
++        assert (launch["max_turns"], launch["run_budget"]) == (7, 600)
 +
 +
 +def test_create_if_missing_first_run_keeps_max_turns_and_run_budget(tmp_path):
