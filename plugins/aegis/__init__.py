@@ -15,13 +15,14 @@ import contextvars
 import json
 import posixpath
 import re
+import subprocess
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
 from .core import limits, switches
 from .fundamentum import shell, terminal as workspace
 from .fundamentum.config import setting
-from .gates import audit, evidence, gaps, gate, polling, research, verify, waiting
+from .gates import audit, evidence, gaps, gate, polling, research, spawn, verify, waiting
 
 FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps")
 _MIDDLEWARE = threading.Event()   # set by register() once Hermes took the tool_execution middleware
@@ -449,10 +450,35 @@ def cmd_reset(_: str = "") -> str:
     return "Aegis: modes set by command dropped; the profile config applies."
 
 
+def _spawn_gate(kw: Dict[str, Any]) -> Any:
+    """execute_code: every process the script starts goes through the shell gate with its final argv."""
+    session, turn, mode = kw.get("session_id") or "", kw.get("turn_id") or "", _mode("gates")
+    space = _space(kw.get("task_id") or "")
+
+    def check(command: str, cwd: str) -> Dict[str, Any]:
+        verdict = gate.check("terminal", {"command": command, "workdir": cwd}, session, turn, workspace=space)
+        if verdict.allow:
+            return {"allow": True}
+        audit.write("gates", {"ev": "block" if mode == "on" else "would_block", "tool": "execute_code.spawn",
+                              "reason": verdict.reason, "s": session, "t": turn})
+        return {"allow": mode != "on", "reason": verdict.reason}
+
+    def run(command: str, timeout: int):
+        host = space.get()
+        if host.remote:
+            return host._run(command, timeout)
+        done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+        return done.returncode, done.stdout
+
+    return spawn.run(kw.get("args"), kw["next_call"], run, check, on=mode != "off")
+
+
 def tool_execution(**kw: Any) -> Any:
-    """Middleware: a foreground `sleep N; check` waits here, not in a model turn. Anything else, and
-    any failure before the first check, goes down the normal chain untouched."""
+    """Middleware: a foreground `sleep N; check` waits here, not in a model turn; execute_code gets the
+    subprocess gate. Anything else, and any failure before the first check, goes down the normal chain."""
     next_call, args = kw["next_call"], kw.get("args")
+    if kw.get("tool_name") == "execute_code":
+        return _spawn_gate(kw)
     taken = waiting.plan(args, session=kw.get("session_id") or "") \
         if kw.get("tool_name") == "terminal" and _mode("waiting") == "on" else None
     if taken is None:
