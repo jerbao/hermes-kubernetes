@@ -26,7 +26,7 @@ class InjectTest(unittest.TestCase):
     def run_cell(self, code):
         seen = []
 
-        def check(command, cwd):
+        def check(command, cwd, refuse=False):
             seen.append(command)
             return {"allow": True}
 
@@ -114,7 +114,7 @@ class InjectTest(unittest.TestCase):
                     {"code": code},
                     one_shot,
                     sh,
-                    lambda c, d: s.append(c) or {"allow": False, "reason": "no"},
+                    lambda c, d, r=False: s.append(c) or {"allow": False, "reason": "no"},
                 ),
                 s,
             )
