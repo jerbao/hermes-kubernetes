@@ -13,7 +13,12 @@ import threading
 import time
 
 WAIT = 60.0
-EVENTS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn")  # shortcut: ctypes, multiprocessing spawn/forkserver and edits to sys._aegis_spawn get past this hook; upgrade if execute_code must hold against hostile scripts
+EVENTS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn",
+          "_posixsubprocess.fork_exec")   # multiprocessing spawn/forkserver start their child here
+# libc entry points that start a process; ctypes reaching them would bypass the events above
+LIBC_SPAWN = frozenset({"system", "popen", "fork", "vfork", "clone", "clone3", "posix_spawn", "posix_spawnp",
+                        "execl", "execle", "execlp", "execv", "execve", "execvp", "execvpe", "fexecve"})
+# shortcut: a script that edits sys._aegis_spawn turns the gate off; upgrade if execute_code must hold against hostile scripts
 
 
 def _argv(event, args):
@@ -24,6 +29,8 @@ def _argv(event, args):
         argv, cwd = args[1], args[2]
     elif event == "os.spawn":
         argv, cwd = args[2], None
+    elif event == "_posixsubprocess.fork_exec":
+        argv, cwd = args[1], None
     else:
         argv, cwd = args[1], None
     if isinstance(argv, (str, bytes, os.PathLike)):
@@ -68,7 +75,11 @@ def install(channel):
         return {"allow": False, "reason": refused}
 
     def hook(event, args):
-        if event not in EVENTS or state["dir"] is None or getattr(local, "busy", False):
+        if state["dir"] is None:
+            return
+        if event == "ctypes.dlsym" and isinstance(args[1], str) and args[1] in LIBC_SPAWN:
+            raise PermissionError(f"Aegis: ctypes access to {args[1]}() is blocked; use subprocess.")
+        if event not in EVENTS or getattr(local, "busy", False):
             return
         command, cwd = _argv(event, args)
         last = getattr(local, "last", None)

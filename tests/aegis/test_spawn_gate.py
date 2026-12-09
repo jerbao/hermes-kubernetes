@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -100,6 +101,64 @@ class SpawnGateTest(unittest.TestCase):
             self.assertIn(f"BLOQ {n} barrado: {cmd}", out)
         self.assertIn("echo ok", [c for c, _ in self.seen])
         self.assertTrue(all(cwd == os.getcwd() for _, cwd in self.seen))
+
+    def mp_cell(self, check):
+        marker = os.path.join(self.tmp, "filho")
+        out = self.run_cell(
+            "import multiprocessing, os\n"
+            "try:\n"
+            '    p = multiprocessing.get_context("spawn").Process(target=os.mkdir, args=(%r,))\n'
+            "    p.start(); p.join(30)\n"
+            '    print("RODOU", p.exitcode)\n'
+            "except PermissionError as e:\n"
+            '    print("BLOQ", e)\n' % marker,
+            check,
+        )
+        return out, marker
+
+    def test_multiprocessing_spawn_is_refused_when_the_gate_denies(self):
+        self.tmp = self.enterContext(TemporaryDirectory())
+        out, marker = self.mp_cell(lambda c, w: {"allow": False, "reason": "barrado"})
+        self.assertIn("BLOQ barrado", out)
+        self.assertNotIn("RODOU", out)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_multiprocessing_spawn_runs_when_the_gate_allows(self):
+        self.tmp = self.enterContext(TemporaryDirectory())
+        out, marker = self.mp_cell(lambda c, w: self.seen.append(c) or {"allow": True})
+        self.assertIn("RODOU 0", out)
+        self.assertTrue(os.path.isdir(marker))
+        self.assertTrue(self.seen)
+
+    def test_ctypes_libc_system_is_blocked_but_other_symbols_work(self):
+        out = self.run_cell(
+            "import ctypes, os\n"
+            "libc = ctypes.CDLL(None)\n"
+            "try:\n"
+            '    libc.system\n    print("PASSOU")\n'
+            "except PermissionError as e:\n"
+            '    print("BLOQ", e)\n'
+            'print("PID", libc.getpid() == os.getpid())\n',
+            lambda c, w: {"allow": True},
+        )
+        self.assertIn("BLOQ Aegis: ctypes access to system() is blocked", out)
+        self.assertNotIn("PASSOU", out)
+        self.assertIn("PID True", out)
+
+    def test_ctypes_libc_system_works_with_gates_off_in_a_fresh_kernel(self):
+        kernel = Kernel()
+        self.addCleanup(kernel.close)
+        out = self.run_cell(
+            'import ctypes\nprint("rc", ctypes.CDLL(None).system(b"true"))',
+            self.deny_repo,
+            child=kernel,
+            on=False,
+        )
+        self.assertIn("rc 0", out)
+
+    def test_popen_and_its_fork_exec_ask_the_check_once(self):
+        self.run_cell('import subprocess\nsubprocess.run(["true"])', self.deny_repo)
+        self.assertEqual(self.seen, [("true", os.getcwd())])
 
     def test_unreachable_channel_blocks(self):
         out = one_shot(
