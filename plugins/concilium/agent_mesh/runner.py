@@ -329,6 +329,13 @@ def initial_query(record: dict[str, Any]) -> str:
             "integrates your branch.")
     elif record.get("workdir"):
         parts.append(f"Working directory on the terminal host: {record['workdir']}.")
+    # os.environ, not setting(): the runner has no secret scope, and get_secret raises under multiplexing
+    scratch = [d for d in os.environ.get("AEGIS_SCRATCH_DIRS", "").split(os.pathsep) if d]
+    if scratch:
+        parts.append(
+            f"Scratch: create anything you will delete later (scripts, logs, venvs, copies) under "
+            f"{scratch[0].rstrip('/')}/{record['id']}/; it is the only place you may delete, and it is "
+            "cleaned after a few days. Do not use /tmp.")
     parts.append("When you are done, reply with your final result for the main assistant.")
     return "\n\n".join(parts)
 
