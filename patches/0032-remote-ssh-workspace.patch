@@ -1,8 +1,8 @@
 diff --git a/gateway/local_desktop_ui.py b/gateway/local_desktop_ui.py
-index 1a760241..92390d35 100644
+index 7b5aca0e..231b9e2f 100644
 --- a/gateway/local_desktop_ui.py
 +++ b/gateway/local_desktop_ui.py
-@@ -181,15 +181,20 @@ def _move_workspace(task_id, path):
+@@ -182,15 +182,20 @@ def _move_workspace(task_id, path):
      from gateway.config import Platform
      if live.source.platform != Platform.LOCAL:
          return None  # only a local chat's drain commits the move: a messaging chat keeps its folder
@@ -28,18 +28,18 @@ index 1a760241..92390d35 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_managed_worker.py b/gateway/session_managed_worker.py
-index be130416..91e233ad 100644
+index 7e1152d0..4c1f19a0 100644
 --- a/gateway/session_managed_worker.py
 +++ b/gateway/session_managed_worker.py
-@@ -636,7 +636,7 @@ async def admit_managed(authority, ref, row, policy):
+@@ -642,7 +642,7 @@ async def admit_managed(authority, ref, row, policy):
      like the in-process runner: a worker failing in its policy scope reads as a LOST execution
      (``unknown``) and parks every follower behind it."""
-     from gateway.session_policy import workspace_ready, workspace_unavailable_result
--    if not workspace_ready(policy):
-+    if not workspace_ready(policy, authority):
+     from gateway.session_policy import recover_workspace, workspace_ready, workspace_unavailable_result
+-    if not workspace_ready(policy) and await asyncio.to_thread(
++    if not workspace_ready(policy, authority) and await asyncio.to_thread(
+             recover_workspace, authority, ref.session_id, policy) is None:
          result = workspace_unavailable_result(policy)
          authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
-         return result['final_response']
 diff --git a/gateway/session_mutation_policy.py b/gateway/session_mutation_policy.py
 index bb6a7ded..20913390 100644
 --- a/gateway/session_mutation_policy.py
@@ -79,10 +79,10 @@ index bb6a7ded..20913390 100644
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
-index 88244069..c02f842f 100644
+index c27b439d..13d08d42 100644
 --- a/gateway/session_policy.py
 +++ b/gateway/session_policy.py
-@@ -455,7 +455,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+@@ -456,7 +456,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
      if 'model' in params and (not isinstance(model, str) or not model.strip()):
          _refuse('model', 'must be a non-empty string')
      cwd = params.get('cwd', str(resolve_agent_cwd()))
@@ -94,7 +94,7 @@ index 88244069..c02f842f 100644
          _refuse('cwd', 'must be an absolute path to an existing directory')
      row_cwd = params.get('row_cwd')
      if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
-@@ -483,7 +486,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+@@ -488,7 +491,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
      named = workspace_posture and source != 'tool' and 'cwd' in params and 'toolsets' not in params
      coding_posture = named and _in_coding_workspace(config, source, cwd)
      enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
@@ -102,7 +102,7 @@ index 88244069..c02f842f 100644
      # The client's launch folder is a path on THIS host: a remote or container backend keeps its own
      # configured cwd unless the user picked this folder for the session.
      if params.get('cwd_explicit') is True or terminal_uses_host_cwd(terminal):
-@@ -512,6 +514,42 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+@@ -517,6 +519,42 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
                                client_env_rules_json=rules)
  
  
@@ -145,7 +145,7 @@ index 88244069..c02f842f 100644
  def terminal_uses_host_cwd(terminal):
      """Whether the terminal works in the session's host cwd: the local backend, or docker mounting it at
      ``/workspace``. ssh, modal and the other sandboxes resolve their own cwd."""
-@@ -1239,11 +1277,13 @@ def policy_for_source(runner, source):
+@@ -1244,11 +1282,13 @@ def policy_for_source(runner, source):
      return None
  
  
@@ -160,7 +160,19 @@ index 88244069..c02f842f 100644
      cwd = Path(policy.cwd)
      return cwd.is_absolute() and cwd.is_dir()
  
-@@ -1287,7 +1327,7 @@ def policy_scope(policy, *, authority=None, home=None):
+@@ -1261,7 +1301,10 @@ def recover_workspace(authority, session_id, policy) -> str | None:
+     -> the recreated path, or None (folder present, or not a worktree Hermes can recreate: the
+     turn is then refused ``workspace_unavailable`` as before).
+     """
+-    if policy is None or not session_id or workspace_ready(policy) or not Path(policy.cwd).is_absolute():
++    if policy is None or not session_id or not Path(policy.cwd).is_absolute():
++        return None
++    # A remote cwd lives on the SSH host: there is no local worktree to recreate.
++    if remote_workspace(policy, authority) is not None or workspace_ready(policy):
+         return None
+     from hermes_cli.tui_worktree_resume import recorded_tree_for, tree_rebuild_lock
+     if (entry := recorded_tree_for(policy.cwd)) is None:
+@@ -1343,7 +1386,7 @@ def policy_scope(policy, *, authority=None, home=None):
      if policy is None:
          yield
          return
@@ -170,12 +182,12 @@ index 88244069..c02f842f 100644
      from agent.runtime_cwd import set_session_cwd
      from agent.runtime_scope import bind_terminal_policy
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 2de02f84..a17c9da7 100644
+index 008307ae..7f822be1 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
-@@ -5,10 +5,12 @@ from __future__ import annotations
- import base64
+@@ -6,10 +6,12 @@ import base64
  import binascii
+ import json
  import posixpath
 +import re
  import shlex
@@ -186,9 +198,9 @@ index 2de02f84..a17c9da7 100644
  from dataclasses import dataclass
  from typing import Any, Iterator
  
-@@ -289,6 +291,54 @@ exit 1
-         result = self._execute(f"git -C {shlex.quote(target)} branch --show-current 2>/dev/null")
-         return (result.get("output") or "").strip() if result.get("returncode") == 0 else ""
+@@ -381,6 +383,38 @@ exit 1
+         self._rename_supported = True
+         return destination
  
 +    def is_dir(self, path: str) -> bool:
 +        try:
@@ -222,7 +234,13 @@ index 2de02f84..a17c9da7 100644
 +        except (OSError, subprocess.SubprocessError):
 +            return None
 +
-+
+ 
+ _SSH_RENAME_SCRIPT = r"""
+ import ctypes, errno, json, os, platform, sys
+@@ -683,6 +717,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
+     return None
+ 
+ 
 +_TERMINAL_FS_KEYS = {
 +    "backend": "TERMINAL_ENV", "ssh_host": "TERMINAL_SSH_HOST", "ssh_user": "TERMINAL_SSH_USER",
 +    "ssh_port": "TERMINAL_SSH_PORT", "ssh_key": "TERMINAL_SSH_KEY", "timeout": "TERMINAL_TIMEOUT",
@@ -238,9 +256,10 @@ index 2de02f84..a17c9da7 100644
 +    except SshWorkspaceFsError:  # ssh scope without host/user reaches no host: keep the gateway-local checks
 +        return None
 +
- 
++
  def get_ssh_workspace_fs(profile_key: str, terminal_config: dict[str, Any]) -> SshWorkspaceFs | None:
      """Return a cached adapter when this profile selects the SSH backend."""
+     if str(terminal_config.get("backend") or "local").strip().lower() != "ssh":
 diff --git a/hermes_cli/web_git.py b/hermes_cli/web_git.py
 index bd1b99fc..7290495f 100644
 --- a/hermes_cli/web_git.py
@@ -443,10 +462,10 @@ index bd1b99fc..7290495f 100644
  
  
 diff --git a/hermes_cli/web_routers/git.py b/hermes_cli/web_routers/git.py
-index 560eab34..ab3e41be 100644
+index 60fbcad8..e0e65f72 100644
 --- a/hermes_cli/web_routers/git.py
 +++ b/hermes_cli/web_routers/git.py
-@@ -7,10 +7,12 @@ wrappers (git/gh can block).
+@@ -7,11 +7,13 @@ wrappers (git/gh can block).
  """
  
  import asyncio
@@ -454,13 +473,14 @@ index 560eab34..ab3e41be 100644
 +import posixpath
  import shutil
  import time
+ import weakref
  from functools import partial
 -from pathlib import Path
 +from pathlib import Path, PurePosixPath
  from typing import Optional
  
  from fastapi import APIRouter, HTTPException, Request
-@@ -34,22 +36,47 @@ router = APIRouter()
+@@ -37,22 +39,47 @@ router = APIRouter()
  # Late-bound so a test's monkeypatch on the owning module wins at call time.
  
  
@@ -514,8 +534,8 @@ index 560eab34..ab3e41be 100644
 +    return await _git_op(_web_git.repo_status, _git_path(path, remote), remote=remote)
  
  
- # Cached `gh auth status` for the desktop composer's GitHub suggestion pill. GitHub
-@@ -108,114 +135,150 @@ async def gh_auth_status_route(refresh: bool = False):
+ # Cached `gh auth status` for the desktop composer's GitHub suggestion pill. The gh-CLI
+@@ -151,114 +178,150 @@ async def github_pr_preview_route(
  
  
  @router.get("/api/git/worktrees")
@@ -712,10 +732,10 @@ index 560eab34..ab3e41be 100644
 +    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
 diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
 new file mode 100644
-index 00000000..e4a153d3
+index 00000000..ab18f83a
 --- /dev/null
 +++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,130 @@
 +"""An ssh session's folder is a folder on the host: build_policy accepts it and workspace_ready checks it there."""
 +import json
 +import shutil
@@ -819,6 +839,33 @@ index 00000000..e4a153d3
 +    here.rmdir()
 +    assert workspace_ready(policy) is False
 +    assert host_env.executed == []
++
++
++def test_turn_on_an_absent_ssh_folder_is_refused_without_recreating_a_local_worktree(tmp_path, monkeypatch):
++    from types import SimpleNamespace
++
++    from gateway import session_authorities, session_policy
++    from gateway.run_turn_runner import TurnRunner
++    from hermes_cli import tui_worktree_resume
++
++    (tmp_path / "host" / "proj").mkdir(parents=True)
++    install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, SSH)
++    policy = session_policy.build_policy(_params("/hostfs/proj", cwd_explicit=True), {})
++    shutil.rmtree(tmp_path / "host" / "proj")
++
++    probed = []
++    monkeypatch.setattr(tui_worktree_resume, "recorded_tree_for", lambda cwd: probed.append(cwd))
++    monkeypatch.setattr(session_policy, "policy_for_source", lambda runner, source: policy)
++    monkeypatch.setattr(session_authorities, "active_authority", lambda runner: None)
++    turn = TurnRunner(SimpleNamespace(), SimpleNamespace(source=None, session_id="session", session_key=None))
++
++    result = turn.run_sync()
++
++    assert result["failed"] and not result["completed"] and result["api_calls"] == 0, result
++    assert result["failure_reason"] == "workspace_unavailable", result
++    assert "/hostfs/proj" in result["final_response"]
++    assert probed == []  # a remote cwd has no local worktree to recover
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
 index 00000000..96749461

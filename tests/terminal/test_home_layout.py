@@ -388,6 +388,25 @@ class HomeLayoutTests(unittest.TestCase):
                 image_context(source, root / "context")
             self.assertFalse((root / "context").exists())
 
+    def test_image_context_leaves_desktop_icons_out_but_keeps_other_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            project(source)
+            icon = "hermes_kubernetes/source/desktop-icons/apps/desktop/assets/icon.png"
+            code = "hermes_kubernetes/source/desktop.py"
+            for name in (icon, code):
+                (source / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / name).write_text("x")
+            git(source, "add", ".")
+            git(source, "commit", "-qm", "desktop")
+            selected = image_context(source, root / "context")
+            self.assertIn(code, selected)
+            self.assertNotIn(icon, selected)
+            self.assertTrue((root / "context" / code).is_file())
+            self.assertFalse((root / "context" / icon).exists())
+            self.assertFalse((root / "context" / "hermes_kubernetes/source/desktop-icons").exists())
+
     def test_remote_state_and_layout_changes_require_manual_review(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

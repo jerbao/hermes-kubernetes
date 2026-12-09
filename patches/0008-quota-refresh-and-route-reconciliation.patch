@@ -1,9 +1,9 @@
 diff --git a/apps/desktop/src/app/shell/model-catalog-menu.tsx b/apps/desktop/src/app/shell/model-catalog-menu.tsx
-index 129eafd2..0eca94c5 100644
+index f69cb016..ea27d584 100644
 --- a/apps/desktop/src/app/shell/model-catalog-menu.tsx
 +++ b/apps/desktop/src/app/shell/model-catalog-menu.tsx
-@@ -45,7 +45,13 @@ import type { HermesGateway } from '@/hermes'
- import { useI18n } from '@/i18n'
+@@ -46,7 +46,13 @@ import { useI18n } from '@/i18n'
+ import { contextBudgetLabel } from '@/lib/context-variant'
  import { triggerHaptic } from '@/lib/haptics'
  import { isSubmitEnter } from '@/lib/ime'
 -import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
@@ -17,7 +17,7 @@ index 129eafd2..0eca94c5 100644
  import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
  import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
  import { reasoningEffortLabel } from '@/lib/reasoning-effort'
-@@ -293,6 +299,17 @@ export function ModelCatalogMenu({
+@@ -315,6 +321,17 @@ export function ModelCatalogMenu({
      refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
    })
  
@@ -34,8 +34,8 @@ index 129eafd2..0eca94c5 100644
 +
    const loading = modelOptions.isPending && !modelOptions.data
  
-   // Every local-models read in this menu sits behind the --local launch
-@@ -322,7 +339,15 @@ export function ModelCatalogMenu({
+   // Local-runtime management (status polling, download rows) stays behind the
+@@ -345,7 +362,15 @@ export function ModelCatalogMenu({
  
    const error = queryErrorMessage(modelOptions.error)
  
@@ -100,10 +100,10 @@ index 3f43a239..9a350861 100644
  
      presetFor: (provider, model) => modelPresets[modelPresetKey(provider, model)] ?? {},
 diff --git a/apps/desktop/src/lib/model-options.test.ts b/apps/desktop/src/lib/model-options.test.ts
-index 4a2d7882..f1f19a97 100644
+index f771c0d6..12402e17 100644
 --- a/apps/desktop/src/lib/model-options.test.ts
 +++ b/apps/desktop/src/lib/model-options.test.ts
-@@ -8,7 +8,8 @@ import {
+@@ -10,7 +10,8 @@ import {
    customDefaultSupersedesPick,
    moaPickRemoved,
    modelOptionsQueryKey,
@@ -113,7 +113,7 @@ index 4a2d7882..f1f19a97 100644
  } from './model-options'
  
  const globalOptions = { model: 'hermes-4', provider: 'nous', providers: [] }
-@@ -266,6 +267,35 @@ describe('moaPickRemoved', () => {
+@@ -287,6 +288,35 @@ describe('moaPickRemoved', () => {
    })
  })
  
@@ -150,10 +150,10 @@ index 4a2d7882..f1f19a97 100644
    it('flags a bare pick the default has migrated to its custom-provider form (#81922)', () => {
      // The wire payload for `nvidia` builds the NATIVE provider and drops the
 diff --git a/apps/desktop/src/lib/model-options.ts b/apps/desktop/src/lib/model-options.ts
-index 97f9e765..84afad4e 100644
+index 5c9afb86..14b6f207 100644
 --- a/apps/desktop/src/lib/model-options.ts
 +++ b/apps/desktop/src/lib/model-options.ts
-@@ -28,6 +28,28 @@ export function findCatalogProvider<T extends CatalogProviderIdentity>(
+@@ -41,6 +41,28 @@ export function findCatalogProvider<T extends CatalogProviderIdentity>(
    return providers.find(row => catalogProviderMatches(row, currentProvider))
  }
  
@@ -182,7 +182,7 @@ index 97f9e765..84afad4e 100644
  /** The catalog's option support for the current pick, or undefined while the
   *  catalog is loading / doesn't say. Callers treat undefined as "assume
   *  reasoning" so controls never flicker away during the fetch. */
-@@ -117,6 +139,41 @@ interface ModelOptionsRequest {
+@@ -155,6 +177,41 @@ interface ModelOptionsRequest {
    sessionId?: null | string
  }
  
@@ -225,10 +225,10 @@ index 97f9e765..84afad4e 100644
    profile: null | string | undefined,
    sessionId?: null | string,
 diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index 5c58ff9c..4816c4fc 100644
+index 77d85d91..416e77f1 100644
 --- a/apps/shared/src/gateway-contract.generated.ts
 +++ b/apps/shared/src/gateway-contract.generated.ts
-@@ -841,6 +841,7 @@ export interface ModelOptionProvider {
+@@ -871,6 +871,7 @@ export interface ModelOptionProvider {
    slug: string
    name: string
    models?: string[]
@@ -236,7 +236,7 @@ index 5c58ff9c..4816c4fc 100644
    total_models?: number | null
    is_current?: boolean | null
    is_user_defined?: boolean | null
-@@ -912,6 +913,13 @@ export interface ProviderUsageAccount {
+@@ -944,6 +945,13 @@ export interface ProviderUsageAccount {
    state: 'ready' | 'limited' | 'unknown' | 'unavailable'
    resets_at?: string | null
  }
@@ -250,7 +250,7 @@ index 5c58ff9c..4816c4fc 100644
  export interface ImageGenerateParams {
    prompt?: string | null
    aspect_ratio?: string | null
-@@ -6697,6 +6705,8 @@ export interface RpcMethods {
+@@ -6960,6 +6968,8 @@ export interface RpcMethods {
    'model.options': { params: ModelOptionsParams; result: ModelOptionsResult }
    /** Save an API key for a provider and return its refreshed inventory row. */
    'model.save_key': { params: ModelSaveKeyParams; result: ModelSaveKeyResult }
@@ -259,7 +259,7 @@ index 5c58ff9c..4816c4fc 100644
    /** Write onboarding.run in the root profile's config.yaml; answers the new state. */
    'onboarding.set_run': { params: OnboardingSetRunParams; result: OnboardingRunStateResult }
    /** Skip setup: end the session's onboarding run and close the card that waits. */
-@@ -7113,6 +7123,7 @@ export const RPC_METHODS = [
+@@ -7381,6 +7391,7 @@ export const RPC_METHODS = [
    'model.disconnect',
    'model.options',
    'model.save_key',
@@ -268,10 +268,10 @@ index 5c58ff9c..4816c4fc 100644
    'onboarding.skip',
    'onboarding.start',
 diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index 7dd679c1..b151fe05 100644
+index 0344b59d..3a7596d9 100644
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
-@@ -2112,6 +2112,24 @@
+@@ -2130,6 +2130,24 @@
          }
        }
      },
@@ -296,7 +296,7 @@ index 7dd679c1..b151fe05 100644
      {
        "name": "onboarding.set_run",
        "summary": "Write onboarding.run in the root profile's config.yaml; answers the new state.",
-@@ -25769,6 +25787,18 @@
+@@ -26539,6 +26557,18 @@
              "title": "Models",
              "type": "array"
            },
@@ -315,7 +315,7 @@ index 7dd679c1..b151fe05 100644
            "total_models": {
              "anyOf": [
                {
-@@ -26285,6 +26315,51 @@
+@@ -27055,6 +27085,51 @@
          "title": "ModelSaveKeyResult",
          "type": "object"
        },
@@ -368,10 +368,10 @@ index 7dd679c1..b151fe05 100644
          "additionalProperties": false,
          "description": "``tui_gateway/model_switch.py`` capability-refresh notice.",
 diff --git a/hermes_cli/model_switch_providers.py b/hermes_cli/model_switch_providers.py
-index acb89635..5d37251d 100644
+index ac9f2eb8..d4a4f567 100644
 --- a/hermes_cli/model_switch_providers.py
 +++ b/hermes_cli/model_switch_providers.py
-@@ -1348,6 +1348,11 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) ->
+@@ -1352,6 +1352,11 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) ->
                          or model_retirement(str(row.get("slug") or ""), current_model)):
                      break
                  row["models"] = [current_model, *models]
@@ -396,10 +396,10 @@ index 8491752c..ad881343 100644
  
  
 diff --git a/tui_gateway/contracts/config_free_tier_control.py b/tui_gateway/contracts/config_free_tier_control.py
-index c1e05347..c8c11939 100644
+index 975a1d33..315921d6 100644
 --- a/tui_gateway/contracts/config_free_tier_control.py
 +++ b/tui_gateway/contracts/config_free_tier_control.py
-@@ -477,6 +477,10 @@ class ModelOptionsParams(ProfileParams):
+@@ -518,6 +518,10 @@ class ModelOptionsParams(ProfileParams):
      refresh: bool = False
  
  
@@ -410,7 +410,7 @@ index c1e05347..c8c11939 100644
  # TODO(common): ModelPricing / ModelCapabilities / ModelOptionProvider are also the row shape of
  # ``model.save_key``'s ``provider`` — the parent consolidates into contracts/common.py.
  class ModelPricing(Result):
-@@ -566,6 +570,7 @@ class ModelOptionProvider(OpenModel):
+@@ -612,6 +616,7 @@ class ModelOptionProvider(OpenModel):
      slug: str
      name: str
      models: list[str] = Field(default_factory=list)
@@ -418,7 +418,7 @@ index c1e05347..c8c11939 100644
      total_models: int | None = None
      is_current: bool | None = None
      is_user_defined: bool | None = None
-@@ -602,8 +607,15 @@ class ModelOptionsResult(Result):
+@@ -648,8 +653,15 @@ class ModelOptionsResult(Result):
      provider: str = ""
  
  

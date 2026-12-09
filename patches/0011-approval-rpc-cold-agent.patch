@@ -1,9 +1,9 @@
 diff --git a/tests/tui_gateway/test_approval_cold_agent.py b/tests/tui_gateway/test_approval_cold_agent.py
 new file mode 100644
-index 00000000..4f4af759
+index 00000000..1ab1fb7b
 --- /dev/null
 +++ b/tests/tui_gateway/test_approval_cold_agent.py
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,78 @@
 +"""Approval controls must remain available before the agent is ready (upstream #87429)."""
 +
 +import threading
@@ -19,7 +19,6 @@ index 00000000..4f4af759
 +@pytest.mark.parametrize(
 +    "method, operation, extra, value, expected, args, kwargs",
 +    [
-+        ("pending", "list_gateway_approvals", {}, [], "approvals", ("agent-cold",), {}),
 +        ("received", "ack_gateway_approval", {"request_id": "req-1"}, True,
 +         "acknowledged", ("agent-cold", "req-1"), {}),
 +        ("respond", "resolve_gateway_approval", {"request_id": "req-1", "choice": "once"},
@@ -52,6 +51,31 @@ index 00000000..4f4af759
 +    assert ready.is_set() == (state == "failed")
 +
 +
++@pytest.mark.parametrize("state", ["cold", "failed"])
++def test_pending_answers_empty_without_touching_the_agent(monkeypatch, state):
++    ready = threading.Event()
++    record = {"session_key": "agent-cold", "agent": None, "agent_ready": ready,
++              "agent_error": "build failed" if state == "failed" else None}
++    if state == "failed":
++        ready.set()
++    monkeypatch.setitem(server._sessions, "ui-cold", record)
++    build = Mock(side_effect=AssertionError("approval must not start an agent"))
++    wait = Mock(side_effect=AssertionError("approval must not wait for an agent"))
++    listing = Mock(side_effect=AssertionError("no agent, nothing to list"))
++    monkeypatch.setattr(server, "_start_agent_build", build)
++    monkeypatch.setattr(server, "_wait_agent", wait)
++    monkeypatch.setattr(approval, "list_gateway_approvals", listing)
++
++    response = server.handle_request({"id": "r1", "method": "approval.pending",
++                                      "params": {"session_id": "ui-cold"}})
++
++    assert response["result"] == {"approvals": []}
++    listing.assert_not_called()
++    build.assert_not_called()
++    wait.assert_not_called()
++    assert ready.is_set() == (state == "failed")
++
++
 +@pytest.mark.parametrize("method", ["pending", "received", "respond"])
 +def test_unknown_session_still_rejected(monkeypatch, method):
 +    monkeypatch.setattr(server, "_approval_respond_session_fallback", lambda params: None)
@@ -59,10 +83,10 @@ index 00000000..4f4af759
 +                                      "params": {"session_id": "unknown-cold-session"}})
 +    assert response["error"]["code"] == 4001
 diff --git a/tui_gateway/methods_prompt.py b/tui_gateway/methods_prompt.py
-index b7646faa..4fb894ed 100644
+index c3b63fb7..414e9d0e 100644
 --- a/tui_gateway/methods_prompt.py
 +++ b/tui_gateway/methods_prompt.py
-@@ -1346,9 +1346,11 @@ def _(rid, params: dict) -> dict:
+@@ -1350,6 +1350,8 @@ def _(rid, params: dict) -> dict:
      return _ok(rid, {"status": "expired"})
  
  
@@ -70,12 +94,8 @@ index b7646faa..4fb894ed 100644
 +# must not wait for a cold build and stall other conversations on the same socket.
  @method("approval.pending")
  def _(rid, params: dict) -> dict:
--    session, err = _sess(params, rid)
-+    session, err = _sess_nowait(params, rid)
-     if err:
-         return err
-     return _approval_reply(
-@@ -1357,7 +1359,7 @@ def _(rid, params: dict) -> dict:
+     session, err = _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+@@ -1366,7 +1368,7 @@ def _(rid, params: dict) -> dict:
  
  @method("approval.received")
  def _(rid, params: dict) -> dict:
@@ -84,7 +104,7 @@ index b7646faa..4fb894ed 100644
      if err:
          return err
      if not isinstance(request_id := params.get("request_id"), str) or not request_id:
-@@ -1368,7 +1370,7 @@ def _(rid, params: dict) -> dict:
+@@ -1377,7 +1379,7 @@ def _(rid, params: dict) -> dict:
  
  @method("approval.respond")
  def _(rid, params: dict) -> dict:
