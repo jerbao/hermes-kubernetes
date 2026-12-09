@@ -1,0 +1,229 @@
+diff --git a/cli.py b/cli.py
+index a17f8267..0956c5d2 100644
+--- a/cli.py
++++ b/cli.py
+@@ -1728,6 +1728,7 @@ def main(
+     w: bool = False,
+     checkpoints: bool = False,
+     pass_session_id: bool = False,
++    update_limits: bool = False,
+     output_format: str = "text",
+     ignore_user_config: bool = False,
+     ignore_rules: bool = False,
+@@ -1799,6 +1800,7 @@ def main(
+         quiet = True
+     cli = _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget,
+                                verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills)
++    cli._update_limits = update_limits
+ 
+     # Join the background worktree creation before anything consumes TERMINAL_CWD.
+     # A requested worktree whose setup failed aborts: never silently run without isolation.
+diff --git a/gateway/session_mutation_limits.py b/gateway/session_mutation_limits.py
+new file mode 100644
+index 00000000..3a8799b6
+--- /dev/null
++++ b/gateway/session_mutation_limits.py
+@@ -0,0 +1,16 @@
++"""Prepare the ``limits`` session edit: the per-run caps (``max_turns``, ``run_budget``) of a resumed session."""
++import json
++from dataclasses import replace
++
++
++async def prepare_limits(authority, live, payload, prepared):
++    """``--update-limits`` on resume: the caps folded and checked as ``session.create`` folds them, and recorded in
++    the launch request, so a later resume repeating them is no change and a config refresh keeps them."""
++    from gateway.session_mutation_policy import _rebind
++    from gateway.session_policy import _apply_launch_overrides, restore_policy
++    old = restore_policy(prepared['snapshot']['receipt']['policy'])
++    config, request = json.loads(old.config_json), json.loads(old.request_json)
++    _apply_launch_overrides(dict(payload), config)
++    request.update(payload)
++    policy = replace(old, config_json=json.dumps(config), request_json=json.dumps(request, sort_keys=True))
++    return _rebind(authority, prepared, old, policy)
+diff --git a/gateway/session_mutations.py b/gateway/session_mutations.py
+index af251464..df092419 100644
+--- a/gateway/session_mutations.py
++++ b/gateway/session_mutations.py
+@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
+ 
+ _METADATA = frozenset({'rename', 'archive', 'sidebar'})
+ # Prepared off the commit like model, then published as a new frozen policy.
+-_POLICY = frozenset({'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'})
++_POLICY = frozenset({'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy', 'limits'})
+ # Commits whose next request re-sends the whole prompt (a route switch, a compaction, a new session).
+ _CACHE_REWRITES = frozenset({'model', 'reset', 'compress'})
+ # Controls that leave the transcript alone authorize on the lineage owner (see ``_owner_ref``).
+@@ -262,7 +262,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
+             from gateway.session_mutation_compress import prepare_compress
+             from gateway.session_mutation_policy import PREPARE
+             from gateway.session_local_mcp import prepare_editor_mcp
+-            prepare = {'model': prepare_model, 'compress': prepare_compress, **PREPARE,
++            from gateway.session_mutation_limits import prepare_limits
++            prepare = {'model': prepare_model, 'compress': prepare_compress, **PREPARE, 'limits': prepare_limits,
+                        'editor_mcp': partial(prepare_editor_mcp, servers=editor_servers)}[operation]
+             prepared = await prepare(authority, live, params['payload'], prepared)
+             if prepared.get('status') in {'preview', 'noop', 'confirmation_required'}:
+diff --git a/hermes_cli/_parser.py b/hermes_cli/_parser.py
+index fa14fc09..e55c4a48 100644
+--- a/hermes_cli/_parser.py
++++ b/hermes_cli/_parser.py
+@@ -302,6 +302,9 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
+               help="Enable filesystem checkpoints before destructive file operations (use /rollback to restore)")
+     add("--max-turns", type=int, default=None, metavar="N",
+         help="Maximum tool-calling iterations per conversation turn (default: unlimited, or agent.max_turns in config)")
++    add("--update-limits", action="store_true", default=SUPPRESS, help=(
++        "On resume, apply --max-turns/--run-budget to the session instead of refusing a value "
++        "that differs from its launch."))
+     add("--run-budget", type=float, default=None, metavar="SECONDS", dest="run_budget", help=(
+         "Optional wall-clock budget in seconds for each conversation run. "
+         "At 80%% elapsed the agent gets a one-time wrap-up notice, and "
+diff --git a/hermes_cli/gateway_chat.py b/hermes_cli/gateway_chat.py
+index d4395d72..1531ac69 100644
+--- a/hermes_cli/gateway_chat.py
++++ b/hermes_cli/gateway_chat.py
+@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
+ _UNSUPPORTED = (
+     "image", "worktree", "w",
+     "no_restore_cwd",
+-    "run_budget", "verbose", "compact",
++    "run_budget", "verbose", "compact", "update_limits",
+ )
+ _POLICY = ("model", "provider", "reasoning", "toolsets", "max_turns", "base_url", "ignore_rules", "api_key",
+            "yolo", "safe_mode", "ignore_user_config", "skills", "checkpoints", "accept_hooks", "pass_session_id")
+@@ -33,6 +33,7 @@ _RELOCATED = {
+     "run_budget": "`agent.run_budget_seconds` in config.yaml",
+     "verbose": "`hermes logs --follow`, or `hermes chat --tui -v`",
+     "compact": "`display.compact: true` in config.yaml",
++    "update_limits": "classic `hermes chat` (without --format stream-json or --safe-mode)",
+     "create-if-missing without -c <name>": "`-c <name> --create-if-missing`",
+ }
+ _SAFE_MODE_EXAMPLE = 'hermes chat --safe-mode --provider openrouter --model anthropic/claude-sonnet-4 -q "hello"'
+diff --git a/hermes_cli/main_tui_launch.py b/hermes_cli/main_tui_launch.py
+index 5a3d3b39..481b5da8 100644
+--- a/hermes_cli/main_tui_launch.py
++++ b/hermes_cli/main_tui_launch.py
+@@ -336,7 +336,8 @@ def _require_bypass_model(env: dict, model: Optional[str], resume_session_id: Op
+ # Launch flags the Ink client cannot carry into session.create yet. Refused (exit 2, as classic
+ # chat refuses unsupported flags), never dropped: a dropped --api-key/--base-url would silently
+ # run the session on the profile's own endpoint and credentials.
+-_TUI_UNFORWARDED = {"api_key": "--api-key", "base_url": "--base-url", "reasoning": "--reasoning"}
++_TUI_UNFORWARDED = {"api_key": "--api-key", "base_url": "--base-url", "reasoning": "--reasoning",
++                    "update_limits": "--update-limits"}
+ 
+ 
+ def _refuse_unforwarded_tui_flags(args) -> None:
+diff --git a/persistence/authority/runtime.py b/persistence/authority/runtime.py
+index 0f581d1f..3d4ad365 100644
+--- a/persistence/authority/runtime.py
++++ b/persistence/authority/runtime.py
+@@ -204,6 +204,16 @@ class EditPolicy(_Command):
+     _keys: ClassVar[tuple[str, ...]] = ("policy",)
+ 
+ 
++@dataclass(frozen=True, slots=True)
++class Limits(_Command):
++    """``limits``: the session's per-run caps (``max_turns``, ``run_budget`` seconds); an absent one stays."""
++
++    max_turns: int | None = None
++    run_budget: float | None = None
++    operation: ClassVar[str] = "limits"
++    _keys: ClassVar[tuple[str, ...]] = ("max_turns", "run_budget")
++
++
+ @dataclass(frozen=True, slots=True)
+ class Compress(_Command):
+     """``compress``: commit a prepared summary; a rotation moves the conversation's name to the new segment."""
+@@ -342,7 +352,7 @@ class Sidebar(_Command):
+ 
+ 
+ #: The closed command union of ``mutate`` and ``prepare_mutation``.
+-MutationCommand = ModelPick | Branch | ReasoningPick | Workspace | EditorMcp | EditPolicy | Compress | Delete | Reset | Import | Rewind | Rename | Archive | Sidebar
++MutationCommand = ModelPick | Branch | ReasoningPick | Workspace | EditorMcp | EditPolicy | Limits | Compress | Delete | Reset | Import | Rewind | Rename | Archive | Sidebar
+ 
+ 
+ def _editor_fingerprint(value: Any) -> str | None:
+@@ -381,6 +391,9 @@ def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand |
+         return EditorMcp(fingerprint)
+     if operation == "edit_policy" and set(payload) == {"policy"} and isinstance(payload["policy"], str) and payload["policy"] in {"ask", "workspace_session", "session"}:
+         return EditPolicy(payload["policy"])
++    if (operation == "limits" and payload and not set(payload) - {"max_turns", "run_budget"}
++            and type(payload.get("max_turns", 1)) is int and type(payload.get("run_budget", 1.0)) in (int, float)):
++        return Limits(payload.get("max_turns"), payload.get("run_budget"))
+     return None
+ 
+ 
+@@ -429,6 +442,7 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
+ _PARSERS = {
+     "model": _parse_model, "branch": _parse_branch, "compress": _parse_compress,
+     "reasoning": _parse_policy, "workspace": _parse_policy, "editor_mcp": _parse_policy, "edit_policy": _parse_policy,
++    "limits": _parse_policy,
+     "delete": _parse_transcript, "reset": _parse_transcript, "import": _parse_transcript, "rewind": _parse_transcript,
+ }
+ 
+diff --git a/persistence/sqlite/authority/_mutation.py b/persistence/sqlite/authority/_mutation.py
+index d79dbae0..6887ac21 100644
+--- a/persistence/sqlite/authority/_mutation.py
++++ b/persistence/sqlite/authority/_mutation.py
+@@ -120,7 +120,7 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
+     if operation == 'compress':
+         from ._mutation_publish import compress_in_transaction
+         return compress_in_transaction(holder, conn, session_id, payload, prepared)
+-    if operation in {'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'}:
++    if operation in {'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy', 'limits'}:
+         from ._runtime_picks import POLICY_HANDLERS
+         return POLICY_HANDLERS[operation](holder, conn, session_id, payload, prepared)
+     if operation == 'branch':
+diff --git a/persistence/sqlite/authority/_runtime_picks.py b/persistence/sqlite/authority/_runtime_picks.py
+index 82a5ea0d..83e560ee 100644
+--- a/persistence/sqlite/authority/_runtime_picks.py
++++ b/persistence/sqlite/authority/_runtime_picks.py
+@@ -114,9 +114,14 @@ def edit_policy_in_transaction(holder, conn, session_id, payload, prepared):
+                                               'execution_generation': generation}
+ 
+ 
++def limits_in_transaction(holder, conn, session_id, payload, prepared):
++    snapshot, generation = _commit_policy(holder, conn, session_id, prepared)
++    return {session_id, snapshot['target']}, {**payload, 'execution_generation': generation}
++
++
+ POLICY_HANDLERS = {'model': model_in_transaction, 'reasoning': reasoning_in_transaction,
+                    'workspace': workspace_in_transaction, 'editor_mcp': editor_mcp_in_transaction,
+-                   'edit_policy': edit_policy_in_transaction}
++                   'edit_policy': edit_policy_in_transaction, 'limits': limits_in_transaction}
+ 
+ 
+ _RECEIPTS = "FROM state_meta WHERE key GLOB 'gateway.mutation.v1.*' AND json_valid(value) "
+diff --git a/tests/contracts/authority/test_mutation_commands_contract.py b/tests/contracts/authority/test_mutation_commands_contract.py
+index 094a4c30..d9461517 100644
+--- a/tests/contracts/authority/test_mutation_commands_contract.py
++++ b/tests/contracts/authority/test_mutation_commands_contract.py
+@@ -18,6 +18,9 @@ VALID = [
+     ("workspace", {"cwd": "/w"}, rt.Workspace("/w")),
+     ("editor_mcp", {"mcp_servers": {"fingerprint": "f"}}, rt.EditorMcp("f")),
+     ("edit_policy", {"policy": "session"}, rt.EditPolicy("session")),
++    ("limits", {"max_turns": 6}, rt.Limits(max_turns=6)),
++    ("limits", {"run_budget": 30.5}, rt.Limits(run_budget=30.5)),
++    ("limits", {"max_turns": 6, "run_budget": 30}, rt.Limits(6, 30)),
+     ("compress", {"focus": "x", "partial": True, "keep_last": 2}, rt.Compress(focus="x", partial=True, keep_last=2)),
+     ("delete", {}, rt.Delete()),
+     ("delete", {"keep_pinned": True}, rt.Delete(keep_pinned=True)),
+@@ -33,6 +36,8 @@ INVALID = [
+     ("model", {"model": " "}), ("model", {"model": "m", "reasoning": "hgih"}), ("model", {"model": "m", "extra": "x"}),
+     ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}),
+     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),
++    ("limits", {}), ("limits", {"max_turns": 6, "x": 1}), ("limits", {"max_turns": "6"}), ("limits", {"max_turns": True}),
++    ("limits", {"run_budget": "30"}),
+     ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
+     ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
+ ]
+@@ -50,8 +55,8 @@ def test_parse_mutation_refuses_what_validate_action_refuses(operation, payload)
+         rt.parse_mutation(operation, payload)
+ 
+ 
+-def test_the_union_is_closed_over_fourteen_operations():
+-    assert len({command.operation for _op, _payload, command in VALID}) == 14
++def test_the_union_is_closed_over_fifteen_operations():
++    assert len({command.operation for _op, _payload, command in VALID}) == 15
+     assert {cls.operation for cls in rt.MutationCommand.__args__} == {command.operation for _op, _payload, command in VALID}
+ 
+ 
