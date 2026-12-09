@@ -216,6 +216,35 @@ class SpawnGateTest(unittest.TestCase):
         self.assertEqual(self.seen, [])
         self.assertIn("rc 0", out)
 
+    def test_mode_off_in_a_fresh_kernel_installs_no_hook(self):
+        kernel = Kernel()
+        self.addCleanup(kernel.close)
+        out = self.run_cell(
+            'import os, sys\nprint("H", getattr(sys, "_aegis_spawn", "NO-HOOK"))\n'
+            'print("rc", os.system("echo repo >/dev/null"))',
+            self.deny_repo,
+            child=kernel,
+            on=False,
+        )
+        self.assertIn("H NO-HOOK", out)
+        self.assertIn("rc 0", out)
+        self.assertEqual(self.seen, [])
+
+    def test_mode_off_after_on_keeps_the_hook_pointed_at_none(self):
+        kernel = Kernel()
+        self.addCleanup(kernel.close)
+        self.run_cell("print(1)", lambda c, w: {"allow": True}, child=kernel)
+        out = self.run_cell(
+            'import os, sys\nprint("S", sys._aegis_spawn["dir"], sys._aegis_spawn["cell"])\n'
+            'print("rc", os.system("echo repo >/dev/null"))',
+            self.deny_repo,
+            child=kernel,
+            on=False,
+        )
+        self.assertIn("S None 1", out)
+        self.assertIn("rc 0", out)
+        self.assertEqual(self.seen, [])
+
     def test_channel_dir_is_removed_at_the_end(self):
         before = set(glob.glob(spawn.PREFIX + "*"))
         self.run_cell('import os\nos.system("true")', lambda c, w: {"allow": True})

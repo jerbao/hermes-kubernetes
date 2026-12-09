@@ -38,6 +38,8 @@ def install(channel):
     if state is not None:      # the kernel lives across cells; the hook cannot be removed, only re-pointed
         state.update(dir=channel, cell=state["cell"] + 1)   # a verdict from an earlier cell is stale
         return
+    if channel is None:        # gates off in a kernel that never had them: no hook at all
+        return
     state = {"dir": channel, "cell": 0}
     seq = itertools.count(1)
     local = threading.local()
