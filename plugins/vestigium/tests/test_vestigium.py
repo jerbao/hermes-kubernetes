@@ -1,8 +1,11 @@
 """vestigium with Hermes core replaced by fakes in sys.modules (core is absent in CI)."""
 
+import datetime
 import importlib.util
 import json
+import os
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -68,7 +71,16 @@ TOOLS = ("checkpoint_list", "checkpoint_diff", "checkpoint_restore")
 DIFF_RESTORE = ("checkpoint_diff", "checkpoint_restore")
 
 
-class VestigiumTest(unittest.TestCase):
+class Fakes(unittest.TestCase):
+    """Hermes core replaced by fakes in sys.modules; no test of its own."""
+
+    def load(self):
+        # the file alone, without its package: the tool handlers need no relative import
+        spec = importlib.util.spec_from_file_location("vestigium_under_test", PLUGIN)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
     def setUp(self):
         self.cfg, self.mgr, self.cwd, self.term_cwd = {"enabled": True}, Mgr, "", ""
         Mgr.rows, Mgr.unsupported, Mgr.calls = [], "", []
@@ -98,12 +110,13 @@ class VestigiumTest(unittest.TestCase):
         patcher = mock.patch.dict(sys.modules, fakes)
         patcher.start()
         self.addCleanup(patcher.stop)
-        spec = importlib.util.spec_from_file_location("vestigium_under_test", PLUGIN)
-        self.plugin = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.plugin)
+        self.plugin = self.load()
 
     def call(self, fn, **args):
         return json.loads(getattr(self.plugin, fn)(args, "tid"))
+
+
+class VestigiumTest(Fakes):
 
     def test_off_or_absent_config_returns_error(self):
         for fn in TOOLS:
@@ -221,11 +234,14 @@ class VestigiumTest(unittest.TestCase):
 
     def test_register_adds_three_tools_in_checkpoint_toolset(self):
         seen = []
-        ctx = types.SimpleNamespace(register_tool=lambda **kw: seen.append(kw))
+        hooks = []
+        ctx = types.SimpleNamespace(register_tool=lambda **kw: seen.append(kw),
+                                    register_hook=lambda name, fn: hooks.append((name, fn)))
         self.plugin.register(ctx)
         self.assertEqual([k["name"] for k in seen], list(TOOLS))
         self.assertEqual({k["toolset"] for k in seen}, {"checkpoint"})
         self.assertEqual([k["handler"] for k in seen], [getattr(self.plugin, n) for n in TOOLS])
+        self.assertEqual(hooks, [("post_tool_call", self.plugin.post_tool_call)])
 
     def test_hash_of_another_project_or_unknown_is_refused(self):
         Mgr.rows = [row("/r", "a"), row("/other", "c")]
@@ -252,3 +268,83 @@ class VestigiumTest(unittest.TestCase):
         Mgr.rows = [row("/r", "a"), row("/r2", "b")]
         self.assertEqual(self.call("checkpoint_list", path="/r/../r2/x")["project"], "/r2")
         self.assertEqual(self.call("checkpoint_list", path="/r/./sub/../f")["project"], "/r")
+
+
+class AuditTest(Fakes):
+    """A tool error of vestigium's own tools leaves one line in the shared refusal log.
+
+    Hermes derives ``status="error"`` from a ``{"error": …}`` result (tools/calls.py); the real
+    handler produces the result here, and the hook gets the status that derivation gives it.
+    """
+
+    def load(self):
+        # the way Hermes loads a plugin: a package, so `from .fundamentum import audit` resolves
+        spec = importlib.util.spec_from_file_location("vestigium_pkg", PLUGIN,
+                                                      submodule_search_locations=[str(PLUGIN.parent)])
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        self.addCleanup(sys.modules.pop, spec.name, None)
+        spec.loader.exec_module(module)
+        return module
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = mock.patch.dict(os.environ, {"HERMES_HOME": str(self.root / "home")})
+        env.start()
+        self.addCleanup(env.stop)
+        super().setUp()
+        self.audit = importlib.import_module("vestigium_pkg.fundamentum.audit")
+
+    def lines(self):
+        return list(self.audit.read(datetime.date.min, datetime.date.max))
+
+    def post(self, tool, result, status=None, call="c1", session="s1"):
+        if status is None:
+            status = "error" if json.loads(result).get("error") else "ok"
+        return self.plugin.post_tool_call(tool_name=tool, status=status, session_id=session, tool_call_id=call)
+
+    def test_a_restore_refusal_of_the_real_handler_gives_one_line(self):
+        Mgr.rows = [row("/r", "a")]
+        result = getattr(self.plugin, "checkpoint_restore")({"ref": "dead", "path": "/r"}, "tid")
+        self.assertIsNone(self.post("checkpoint_restore", result))
+        (line,) = self.lines()
+        self.assertEqual((line["plugin"], line["ev"], line["tool"], line["reason"], line["mode"]),
+                         ("vestigium", "error", "checkpoint_restore", "tool_error", "on"))
+        self.assertEqual((line["s"], line["call"], line["detail"]), ("s1", "c1", ""))
+        self.assertNotIn("dead", json.dumps(line))
+
+    def test_a_successful_restore_writes_nothing(self):
+        Mgr.rows = [row("/r", "a")]
+        result = getattr(self.plugin, "checkpoint_restore")({"ref": "1", "path": "/r"}, "tid")
+        self.assertNotIn("error", json.loads(result))
+        self.post("checkpoint_restore", result)
+        self.assertEqual(self.lines(), [])
+
+    def test_every_registered_tool_is_covered(self):
+        for tool in TOOLS:
+            with self.subTest(tool=tool):
+                self.post(tool, json.dumps({"error": "boom"}))
+        self.assertEqual([x["tool"] for x in self.lines()], list(TOOLS))
+
+    def test_an_error_of_another_tool_writes_nothing(self):
+        for tool in ("terminal", "checkpoint", "checkpoint_foo", "Checkpoint_list", "mcp__vestigium__checkpoint_list"):
+            with self.subTest(tool=tool):
+                self.post(tool, json.dumps({"error": "boom"}))
+        self.assertEqual(self.lines(), [])
+
+    def test_a_blocked_call_is_not_recorded_again(self):
+        self.post("checkpoint_list", json.dumps({"error": "boom"}), status="blocked")
+        self.assertEqual(self.lines(), [])
+
+    def test_the_error_text_never_reaches_the_line(self):
+        self.post("checkpoint_diff", json.dumps({"error": "no snapshot for /home/nyra/segredo TOKEN"}))
+        raw = "".join(p.read_text() for p in (self.root / "audit").glob("*.jsonl"))
+        self.assertNotIn("TOKEN", raw)
+        self.assertNotIn("segredo", raw)
+
+    def test_the_manifest_offers_the_hook(self):
+        text = (PLUGIN.parent / "plugin.yaml").read_text()
+        self.assertIn("provides_hooks:", text)
+        self.assertIn("- post_tool_call", text)
