@@ -46,7 +46,9 @@ times in Python), and every upstream bump would conflict.
 
 The protocol scheme `hermes://` (`main.ts:16808`) stays: it is an internal name under decision 4.
 
-Line numbers in this section are on the pinned revision `6205fe19` (`upstream.lock.json`).
+Line numbers in this section are on the prepared source tree: upstream `2e0157dd`
+(`upstream.lock.json`) with the current patch series applied (`prepare.py --checkout`, commit
+`6205fe19`), which is the tree a new patch is written against.
 The places that name `.hermes` outside `get_hermes_home()` are not all edited. The plan lists
 each one by class: data-folder path (patched), safety guard that recognises the data folder
 (patched to also recognise `.nyra`), per-project `.hermes` folder or text only (left as is), and
