@@ -33,6 +33,9 @@ instance = {
 }
 (policy / "instance.json").write_text(json.dumps(instance))
 prepare(home, policy=policy)
+assert os.readlink(home / ".nyra") == "."
+assert os.readlink(home / ".hermes") == "."
+build_snapshot(home, Path("/tmp/alias-snapshot.tar.gz"))
 config = yaml.safe_load((home / "config.yaml").read_text())
 assert config["model"]["provider"] == "custom"
 assert config["model"]["base_url"] == instance["proxy"]["base_url"]

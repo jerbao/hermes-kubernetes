@@ -78,7 +78,8 @@ class StateSnapshotTests(unittest.TestCase):
             home = base / "home"
             (home / "profiles/analyst").mkdir(parents=True)
             (home / "profiles/analyst/SOUL.md").write_text("profile content")
-            (home / ".hermes").symlink_to(".", target_is_directory=True)
+            for alias in (".hermes", ".nyra"):
+                (home / alias).symlink_to(".", target_is_directory=True)
             output = base / "snapshot.tar.gz"
             result = build_snapshot(home, output)
             self.assertEqual(result["files"], 1)
@@ -88,12 +89,23 @@ class StateSnapshotTests(unittest.TestCase):
                     archive.extractfile("profiles/analyst/SOUL.md").read(),
                     b"profile content",
                 )
-                self.assertFalse(
-                    any(m.name == ".hermes" or m.name.startswith(".hermes/") for m in archive)
-                )
+                for alias in (".hermes", ".nyra"):
+                    self.assertFalse(
+                        any(m.name == alias or m.name.startswith(alias + "/") for m in archive)
+                    )
             (home / "personal-alias").symlink_to("profiles", target_is_directory=True)
             with self.assertRaises(RuntimeError):
                 build_snapshot(home, base / "second.tar.gz")
+
+    def test_nyra_alias_pointing_elsewhere_is_still_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            home = base / "home"
+            (home / "profiles").mkdir(parents=True)
+            (home / "profiles/SOUL.md").write_text("profile content")
+            (home / ".nyra").symlink_to("profiles", target_is_directory=True)
+            with self.assertRaisesRegex(RuntimeError, "Materialize retained directory symlinks"):
+                build_snapshot(home, base / "snapshot.tar.gz")
 
     def test_restore_checks_all_databases_including_extensionless_plugins_and_wal(self):
         with tempfile.TemporaryDirectory() as temporary:

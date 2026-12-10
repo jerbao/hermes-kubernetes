@@ -91,6 +91,30 @@ class StatePreparationTests(unittest.TestCase):
             (restored / "profiles/research/.env").write_text("updated shared environment")
             self.assertEqual(alias.read_text(), "shared private fixture")
 
+    def test_restore_ignores_both_home_aliases_and_returns_the_same_tree(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            workspace = base / "recovered"
+            state = workspace / ".hermes"
+            (state / "profiles/analyst").mkdir(parents=True)
+            (state / "profiles/analyst/SOUL.md").write_bytes(b"profile\x00bytes")
+            (state / "config.yaml").write_bytes(b"model: fixture\n")
+            for alias in (".hermes", ".nyra"):
+                (state / alias).symlink_to(".")
+            target = base / "prepared"
+            prepare(workspace, Path("/home/example"), target)
+            tree = {
+                p.relative_to(target).as_posix(): p.read_bytes()
+                for p in sorted(target.rglob("*"))
+                if p.is_file()
+            }
+            self.assertEqual(
+                tree,
+                {"profiles/analyst/SOUL.md": b"profile\x00bytes", "config.yaml": b"model: fixture\n"},
+            )
+            for alias in (".hermes", ".nyra"):
+                self.assertFalse((target / alias).exists() or (target / alias).is_symlink())
+
     def test_default_only_and_arbitrary_profile_counts_have_independent_environment_files(
         self,
     ):
