@@ -448,9 +448,8 @@ def test_pre_llm_call_lista_servidor_nao_autorizado_so_na_primeira_vez_e_depois_
     assert "untrusted, not registered" in first and "server='s'" in first and SECRET not in first
     assert pkg.pre_llm_call(session_id="s1", task_id="t") is None and calls == []
     PH.trust(next(i for i in PH._KNOWN.values() if i.get("kind") == "mcp")["id"])
-    third = pkg.pre_llm_call(session_id="s1", task_id="t")
+    pkg.pre_llm_call(session_id="s1", task_id="t")
     [t.join(5) for t in PM._THREADS]
-    fourth = pkg.pre_llm_call(session_id="s1", task_id="t")
-    out = "".join(r["context"] for r in (third, fourth) if r)  # thread rápida: a nota já sai na 3ª chamada
+    out = pkg.pre_llm_call(session_id="s1", task_id="t")["context"]
     assert "mcp server 'proj_s' registered (1 tools" in out and SECRET not in out
     assert calls[0]["proj_s"]["cwd"] == str(root)
