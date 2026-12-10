@@ -1,0 +1,126 @@
+diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
+index 98aff7f4..85fb57d5 100644
+--- a/agent/chat_completion_helpers.py
++++ b/agent/chat_completion_helpers.py
+@@ -1849,6 +1849,22 @@ def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb
+     )
+ 
+ 
++def _request_compaction_after_fallback(agent, reason, old_provider, old_model, fb_provider, fb_model, error_message) -> None:
++    """Fail-open: a plugin error must never undo a successful switch."""
++    try:
++        from hermes_cli.lifecycle import has_hook, invoke_hook
++        if not has_hook("on_fallback_activated"):
++            return
++        results = invoke_hook(
++            "on_fallback_activated", reason=reason.value if reason else None, from_provider=old_provider,
++            from_model=old_model, to_provider=fb_provider, to_model=fb_model, error_message=error_message,
++        )
++        if any(isinstance(r, dict) and r.get("compact") is True for r in results):
++            agent._compact_on_next_preflight = "fallback_switch"
++    except Exception:
++        logger.warning("on_fallback_activated hook failed", exc_info=True)
++
++
+ def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
+     """True when every credential the candidate would use sits in an exhaustion cooldown longer
+     than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
+@@ -2002,9 +2018,10 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
+             fb_model = agent.model  # normalized by the binder
+             rewrite_prompt_model_identity(agent, fb_model, fb_provider)
+ 
++            trigger_text = fallback_trigger_text(agent, reason)
+             notice = (
+                 f"⚠️ Model fallback: {old_model} via {old_provider} could not respond "
+-                f"({fallback_trigger_text(agent, reason)}); using {fb_model} via {fb_provider}.")
++                f"({trigger_text}); using {fb_model} via {fb_provider}.")
+             if cooldown_seconds is not None:
+                 remaining = max(0, math.ceil(agent._rate_limited_until - hermes_time.deadline_clock()))
+                 notice += f" Primary retry eligible in ~{remaining} s; recovery is not guaranteed."
+@@ -2016,6 +2033,7 @@ def try_activate_fallback(agent, reason: FailoverReason | None = None, reset_at=
+             _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb_provider)
+             from hermes_cli.observability.shared_metrics_events import record_fallback
+             record_fallback(from_provider=old_provider, to_provider=fb_provider, reason=reason)
++            _request_compaction_after_fallback(agent, reason, old_provider, old_model, fb_provider, fb_model, trigger_text)
+             # The stale-call streak measured the OLD provider; carrying it over would
+             # short-circuit the fresh fallback before its first stream attempt.
+             _reset_stale_streak(agent)
+diff --git a/agent/turn_context_compaction.py b/agent/turn_context_compaction.py
+index 838ff3d9..aa089249 100644
+--- a/agent/turn_context_compaction.py
++++ b/agent/turn_context_compaction.py
+@@ -483,6 +483,28 @@ def _run_preflight_passes(
+             break
+ 
+ 
++def _compact_for_fallback_switch(
++    agent: Any, messages: list[Any], system_message: Optional[str], tokens: int, task_id: str,
++) -> tuple[list[Any], Optional[str], bool]:
++    """Consume ``_compact_on_next_preflight`` once: one ``_compress_context`` pass, never raises.
++    The flag is cleared first so a no-op or failure cannot re-fire; compacted is True only after a REAL pass."""
++    trigger = getattr(agent, "_compact_on_next_preflight", None)
++    agent._compact_on_next_preflight = None
++    if not trigger or not agent.compression_enabled:
++        return messages, None, False
++    try:
++        new_messages, prompt = agent._compress_context(
++            messages, system_message, approx_tokens=tokens, task_id=task_id, trigger=trigger,
++        )
++    except Exception as exc:
++        logger.warning("Fallback-switch compaction failed: %s", exc)
++        return messages, None, False
++    if new_messages is messages:  # _compress_context returns its input on every skip path
++        return messages, None, False
++    _reset_retry_state_after_compaction(agent)
++    return new_messages, prompt, True
++
++
+ def _engine_preflight_maintenance(
+     agent: Any, out: CompactionOutcome, _compressor: Any, _preflight_tokens: int,
+     system_message: Optional[str], effective_task_id: str,
+diff --git a/agent/turn_preflight_gate.py b/agent/turn_preflight_gate.py
+index 514038fb..15cfdc55 100644
+--- a/agent/turn_preflight_gate.py
++++ b/agent/turn_preflight_gate.py
+@@ -12,6 +12,8 @@ from typing import Any
+ 
+ from agent.message_metadata import append_message
+ from agent.turn_context import _compression_warrants_another_preflight_pass
++from agent.conversation_compression import conversation_history_after_compression
++from agent.turn_context_compaction import _compact_for_fallback_switch, _refund_api_call
+ from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
+ 
+ logger = logging.getLogger("agent.conversation_loop")
+@@ -87,6 +89,18 @@ def run_preflight_gate(
+             f"{_last_preflight_pressure:,}",
+             f"{request_pressure_tokens:,}",
+         )
++    if getattr(agent, "_compact_on_next_preflight", None):
++        v.messages, _prompt, _compacted = _compact_for_fallback_switch(
++            agent, v.messages, system_message, request_pressure_tokens, effective_task_id
++        )
++        if _compacted:
++            v.active_system_prompt = _prompt
++            v.conversation_history = conversation_history_after_compression(
++                agent, v.messages, v.conversation_history
++            )
++            v.api_call_count = _refund_api_call(agent, v.api_call_count)
++            v.action = "continue"  # re-measure the compacted request
++            return v
+     return run_preflight_compression(
+         agent, v, compressor=_compressor, request_pressure_tokens=request_pressure_tokens,
+         provider_overflow_preflight=_provider_overflow_preflight,
+diff --git a/hermes_cli/plugins.py b/hermes_cli/plugins.py
+index 89dd01fb..ce5014d5 100644
+--- a/hermes_cli/plugins.py
++++ b/hermes_cli/plugins.py
+@@ -188,6 +188,9 @@ VALID_HOOKS: set[str] = {
+     #   (privacy: task ids, assignees, workspace paths).
+     "on_kanban_worker_spawned", "on_kanban_worker_exited", "on_kanban_worker_stale_claim",
+     "on_kanban_task_updated", "on_kanban_dispatch_tick",
++    # on_fallback_activated: after Hermes switched provider. Kwargs: reason (FailoverReason value str or None),
++    # from_provider, from_model, to_provider, to_model, error_message. Return {"compact": True} to request one compaction.
++    "on_fallback_activated",
+     # gateway_platform_event: normalized envelopes only, never raw SDK objects or adapter handles.
+     # Kwargs: platform, event_type, payload (event_type-local; see hooks.md). New event types land
+     # only together with real fire-sites.

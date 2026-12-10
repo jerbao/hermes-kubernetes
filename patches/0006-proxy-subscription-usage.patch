@@ -1,8 +1,8 @@
 diff --git a/hermes_cli/config.py b/hermes_cli/config.py
-index fea07af3..fef25f45 100644
+index e15371f9..f22aaa70 100644
 --- a/hermes_cli/config.py
 +++ b/hermes_cli/config.py
-@@ -942,6 +942,7 @@ def get_missing_skill_config_vars() -> list[dict[str, Any]]:
+@@ -943,6 +943,7 @@ def get_missing_skill_config_vars() -> list[dict[str, Any]]:
  # defaults are accepted automatically. These optional/legacy roots are valid on disk but
  # intentionally absent from DEFAULT_CONFIG (omitted when unused / alternate schema forms).
  _EXTRA_KNOWN_ROOT_KEYS = {
@@ -11,7 +11,7 @@ index fea07af3..fef25f45 100644
      "fallback_model",    # optional single dict or chain list; omitted when disabled
      "mcp_servers",       # MCP server definitions written by setup/tools flows
 diff --git a/hermes_cli/inventory.py b/hermes_cli/inventory.py
-index 072b0ab7..fae950a8 100644
+index a79fe4e6..e6988a98 100644
 --- a/hermes_cli/inventory.py
 +++ b/hermes_cli/inventory.py
 @@ -340,6 +340,13 @@ def _apply_usage(rows: list[dict]) -> None:

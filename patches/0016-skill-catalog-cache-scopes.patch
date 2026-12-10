@@ -63,10 +63,10 @@ index 00000000..20848f01
 +    assert skills._skill_catalog()[0]["name"] == "one"
 +    assert len(reads) == 1
 diff --git a/tools/skills_tool.py b/tools/skills_tool.py
-index fcdff4bd..95633fdf 100644
+index 0caf408b..88afaac4 100644
 --- a/tools/skills_tool.py
 +++ b/tools/skills_tool.py
-@@ -237,6 +237,9 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
+@@ -336,6 +336,9 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
      disabled = set() if skip_disabled else _get_disabled_skill_names()
      roots, _ = skill_search_dirs()
      signature = _skills_scan_signature([d for _t, d in roots], disabled)
@@ -76,7 +76,7 @@ index fcdff4bd..95633fdf 100644
      now = time.monotonic()
      cached = _SKILLS_CACHE.get(cache_key)
      if cached is not None and cached[0] == signature and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS:
-@@ -270,7 +273,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
+@@ -369,7 +372,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
                if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
      # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
      # signature, so the next call re-scans instead of serving a torn result.

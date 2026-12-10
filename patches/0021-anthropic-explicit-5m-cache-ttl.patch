@@ -1,8 +1,8 @@
 diff --git a/agent/prompt_caching.py b/agent/prompt_caching.py
-index 8095e2bd..5653f0be 100644
+index cabb9965..13b79881 100644
 --- a/agent/prompt_caching.py
 +++ b/agent/prompt_caching.py
-@@ -116,9 +116,16 @@ def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool
+@@ -118,9 +118,16 @@ def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool
      return isinstance(content[-1], dict) if isinstance(content, list) and content else isinstance(content, str) and content != ""
  
  
@@ -22,7 +22,7 @@ index 8095e2bd..5653f0be 100644
  
  
  # Alibaba-family providers (Qwen routes): five-minute context cache, 1h tier rejected. Shared
-@@ -484,7 +491,7 @@ def build_prompt_cache_plan(
+@@ -486,7 +493,7 @@ def build_prompt_cache_plan(
          return PromptCachePlan(messages=planned_messages, tools=planned_tools)
  
      messages = _strip_prior_decoration(list(api_messages or []))
@@ -31,7 +31,7 @@ index 8095e2bd..5653f0be 100644
      if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
          # Tool-cache layout: only the static prefix carries a system-side marker; the
          # volatile suffix's budget is spent on the tools array.
-@@ -518,7 +525,7 @@ def apply_anthropic_cache_control(
+@@ -520,7 +527,7 @@ def apply_anthropic_cache_control(
          return api_messages
  
      messages = _strip_prior_decoration(list(api_messages))
@@ -41,10 +41,10 @@ index 8095e2bd..5653f0be 100644
      non_sys = [i for i, m in enumerate(messages) if m.get("role") != "system"
                 and _can_carry_marker(m, native_anthropic=native_anthropic, tool_part_markers=tool_part_markers)]
 diff --git a/tests/agent/test_anthropic_adapter.py b/tests/agent/test_anthropic_adapter.py
-index 132c8416..77070072 100644
+index e95332af..a802f78f 100644
 --- a/tests/agent/test_anthropic_adapter.py
 +++ b/tests/agent/test_anthropic_adapter.py
-@@ -768,7 +768,7 @@ class TestConvertMessages:
+@@ -803,7 +803,7 @@ class TestConvertMessages:
  
          assert tool_use["type"] == "tool_use"
          assert tool_use["id"] == "tc_1"
@@ -53,7 +53,7 @@ index 132c8416..77070072 100644
  
      def test_ordered_replay_keeps_cache_control_from_nonempty_content(self):
          """An assistant turn that interleaves signed thinking with a tool_use
-@@ -860,7 +860,7 @@ class TestConvertMessages:
+@@ -895,7 +895,7 @@ class TestConvertMessages:
          assert tool_use["type"] == "tool_use"
          assert tool_use["id"] == "tc_1"
          assert tool_use["input"] == {"query": "redacted"}
@@ -62,7 +62,7 @@ index 132c8416..77070072 100644
  
      def test_tool_cache_control_is_preserved_on_tool_result_block(self):
          messages = apply_anthropic_cache_control([
-@@ -887,7 +887,7 @@ class TestConvertMessages:
+@@ -922,7 +922,7 @@ class TestConvertMessages:
          assert tool_block["type"] == "tool_result"
          assert tool_block["tool_use_id"] == "tc_1"
          assert tool_block["content"] == "result"
