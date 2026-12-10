@@ -51,9 +51,15 @@ The 54 places that hardcode `~/.hermes` outside `get_hermes_home()` (counted wit
 production path (patched), fallback after `get_hermes_home()` fails (patched to `~/.nyra`), or
 eval/script/optional skill (left as is; it only runs in upstream's own tooling).
 
-Not changed: the pod. It sets `HERMES_HOME=/opt/data` (`containers/hermes.Dockerfile`) and starts
-through `hermes_cli._launchers.runtime_command` (`hermes_kubernetes/runtime/bootstrap.py:188-199`),
-which runs the module, not the command name.
+The pod keeps its data root. It sets `HOME=/opt/data` and `HERMES_HOME=/opt/data`
+(`containers/hermes.Dockerfile:41,45`) and starts through `hermes_cli._launchers.runtime_command`
+(`hermes_kubernetes/runtime/bootstrap.py:188-199`), which runs the module, not the command name.
+Because `HOME` is the data root, the new default `~/.nyra` resolves to `/opt/data/.nyra` there.
+`ensure_home_alias` (`bootstrap.py:63-71`) already makes `/opt/data/.hermes` a symlink to `.`;
+it gains the same symlink for `.nyra`, so any hardcoded `~/.nyra` fallback in the patch lands on
+the PVC root instead of an empty subfolder. The `/opt/data` mount path itself stays: upstream's
+image uses it (`Dockerfile:174,499-500`, including `HERMES_WRITE_SAFE_ROOT`) and it is not a name
+the user sees (decision 4).
 
 ### Plugins in this repository
 
