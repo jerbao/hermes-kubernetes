@@ -22,9 +22,9 @@ from typing import Any, Callable, Dict, List, Optional
 from .core import limits, switches
 from .fundamentum import shell, terminal as workspace
 from .fundamentum.config import setting
-from .gates import audit, evidence, gaps, gate, polling, research, spawn, verify, waiting
+from .gates import audit, evidence, gaps, gate, handoff, polling, research, spawn, verify, waiting
 
-FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps")
+FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps", "handoff")
 _MIDDLEWARE = threading.Event()   # set by register() once Hermes took the tool_execution middleware
 RESEARCH_WAIT_SECONDS = 6.0
 # Hermes gives pre_tool_call 30 s; past that it blocks the call, and keeps blocking the agent's later
@@ -205,6 +205,9 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
     if gaps.dispatches_tester(tool_name, args):
         with _LOCK:
             _TESTED.add(session_id)
+    if handoff.looks_for_access(tool_name, args):
+        with _LOCK:
+            _LOOKED.add(session_id)
     moved: List[str] = []
     if before and before.get("shot") is not None:
         moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"]))
@@ -347,6 +350,7 @@ def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any
     # match the "⚠️ Aegis:" prefix if a paraphrased or lone copy shows up in state.db.
     clean = response_text.replace(verify.FLAG.strip(), "").rstrip() if verify.FLAG.strip() in response_text \
         else response_text
+    _shadow_handoff(session_id, clean)
     if _mode("verify") == "on" and clean.strip() \
             and _run(lambda: _stale_claim(session_id, clean), "on", RESEARCH_WAIT_SECONDS + 0.5):
         return clean + verify.FLAG
@@ -363,12 +367,37 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
     if text and not text.startswith(_RUNTIME_NOTICE):
         with _LOCK:
             _TESTED.discard(session_id)     # a new request: an earlier dispatch does not cover it
+            _LOOKED.discard(session_id)
     if not text or text.startswith(_RUNTIME_NOTICE):
         return None
     with _LOCK:
         if session_id in _REMINDED:
             _REMINDED[session_id] += 1
     return {"context": advice} if (advice := _evaluate_research(text, _mode("research"), session_id, turn_id)) else None
+
+
+# -- handoff: an answer that hands the user work the agent could do (shadow: log only) ----------
+
+_LOOKED: set = set()   # sessions that looked for access since the last user request
+
+
+def _shadow_handoff(session: str, response_text: Any) -> None:
+    if _mode("handoff") != "shadow" or not isinstance(response_text, str) or not response_text.strip():
+        return
+    with _LOCK:
+        looked = session in _LOOKED
+
+    def work() -> None:
+        allowed, why = limits.admit(shadow=True)   # takes a file lock: kept off the answer's path
+        if not allowed:
+            audit.write("handoff-skip", {"why": why, "s": session})
+            return
+        p, cost = handoff.hands_off(response_text, timeout=RESEARCH_WAIT_SECONDS)
+        limits.charge(cost)
+        if p is not None:
+            audit.write("handoff", {"p": round(p, 3), "looked": looked, "s": session})
+
+    _run(work, "shadow", 0.0)
 
 
 # -- pre_verify: a test gap left in changed code goes back to the agent -------------------------
