@@ -85,13 +85,18 @@ jobs:
         run: |
           name="hermes-desktop-${{ matrix.target }}-${GITHUB_SHA::7}"
           release=hermes-agent/apps/desktop/release
+          # The builder rereads the icons from disk, and --pack already restored upstream's; the runner is thrown away.
+          python -c 'from pathlib import Path; from hermes_kubernetes.source.desktop import brand; brand(Path("hermes-agent").resolve())'
           case "${{ runner.os }}" in
+            # --prepackaged wraps the --pack output; upstream's runner only admits its own formats (no portable).
             Linux)
-              tar -czf "$name.tar.gz" -C $release linux-unpacked
-              file="$name.tar.gz" ;;
+              (cd $release/.. && pnpm exec electron-builder --prepackaged release/linux-unpacked --linux AppImage --x64 --config electron-builder.config.cjs --publish never)
+              mv $release/*.AppImage "$name.AppImage"
+              file="$name.AppImage" ;;
             Windows)
-              (cd $release && 7z a -tzip "$GITHUB_WORKSPACE/$name.zip" win-unpacked)
-              file="$name.zip" ;;
+              (cd $release/.. && pnpm exec electron-builder --prepackaged release/win-unpacked --win portable --x64 --config electron-builder.config.cjs --publish never -c.toolsets.nsis=0.0.0)
+              mv $release/*.exe "$name.exe"
+              file="$name.exe" ;;
           esac
           echo "file=$file" >> "$GITHUB_OUTPUT"
           echo "name=$name" >> "$GITHUB_OUTPUT"
