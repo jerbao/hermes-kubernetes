@@ -1,0 +1,131 @@
+# Nyra identity: own command, app id and data folder
+
+**Status:** draft for review, not implemented. Decisions 1-5 below were taken by the owner on
+2026-12-10.
+
+## Problem
+
+The desktop app is already named Nyra (patch `0038-desktop-nyra-name`), but everything under it
+still says Hermes: the `hermes` command, the app id `com.nousresearch.hermes` and the data folder
+`~/.hermes`. A person who installs Nyra next to a stock Hermes gets two products that share one
+app id and one data folder, so one can change the other's state.
+
+Nyra and Hermes are separate products. Compatibility with stock Hermes is a property of our
+plugins, not of Nyra: a plugin from this repository must run unchanged in both.
+
+## Decisions
+
+| # | Question | Decision |
+|---|---|---|
+| 1 | An install that already has `~/.hermes` | Never moved or read by Nyra. A person testing Nyra keeps their Hermes intact. |
+| 2 | The terminal checkout `~/.hermes` and the routines that point at it | Renamed in the same effort, with a temporary symlink during the migration. |
+| 3 | User-visible identity | Command `nyra` (no `hermes` alias), own app id, data folder `~/.nyra`. |
+| 4 | Names the user does not see | Unchanged: `HERMES_*` variables (including `HERMES_HOME`), service unit names (`hermes-gateway`, `ai.hermes...`), Python modules (`hermes_constants`, `hermes_cli`). |
+| 5 | Plugins | Detect the host at run time; no install-time switch. |
+
+Decision 4 keeps the patch small and lets the plugins import the same modules in both products.
+Renaming the variables alone touches 688 distinct `HERMES_*` names (`HERMES_HOME` appears 1464
+times in Python), and every upstream bump would conflict.
+
+## What changes
+
+### Upstream patch (new group in `patches/series.json`)
+
+| File (upstream pin) | Today | After |
+|---|---|---|
+| `pyproject.toml` `[project.scripts]` | `hermes = "hermes_cli.main:main"` | `nyra = "hermes_cli.main:main"`; `hermes-agent` and `hermes-acp` follow the same rule (`nyra-agent`, `nyra-acp`) |
+| `hermes_constants.py:71-78` `_platform_default_hermes_home` | `~/.hermes`, Windows `%LOCALAPPDATA%\hermes` | `~/.nyra`, Windows `%LOCALAPPDATA%\nyra` |
+| `hermes_constants.py` | no product constant | `CLI_NAME = "nyra"` (new) |
+| `apps/desktop/electron/data-paths.mjs:26-33` | same defaults as Python | same as the Python change |
+| `apps/desktop/product-identity.cjs:62,76` | `cliName` `hermes`, `appId` `com.nousresearch.hermes` | `cliName` `nyra`, `appId` `net.jerb.nyra` |
+| `scripts/install.sh:30`, `scripts/install.ps1:28-29,330` | default home `~/.hermes` / `%LOCALAPPDATA%\hermes` | `~/.nyra` / `%LOCALAPPDATA%\nyra` |
+| `shutil.which("hermes")` callers: `gateway/run.py:2771`, `hermes_cli/kanban_db_dispatch.py:2356`, `hermes_cli/profiles.py:576`, `hermes_cli/relaunch.py:96`, `terminal_backends/local.py:782`, `hermes_cli/doctor_platform.py:993`, `bots/relay.py:501` | look up `hermes` | look up `CLI_NAME` |
+| Desktop: `main.ts:3742` (venv shim), `updater-process.ts:108,129,148` (`hermes`, `hermes.exe`, `hermes.cmd`), `remote-lifecycle.ts:688,889` | `hermes` binary names | `nyra` binary names |
+| Desktop: `remote-lifecycle.ts:42,253,312-314,1143,1308`, `ssh-connection.ts:239` | remote home `${HERMES_HOME:-$HOME/.hermes}`, `~/.hermes/desktop-ssh` | `${HERMES_HOME:-$HOME/.nyra}`, `~/.nyra/desktop-ssh` |
+| `hermes_cli/main_dashboard.py:908` | token root `Path.home() / ".hermes" / "desktop-ssh"` | `~/.nyra/desktop-ssh` (must match the desktop) |
+
+The protocol scheme `hermes://` (`main.ts:17082`) stays: it is an internal name under decision 4.
+
+The 54 places that hardcode `~/.hermes` outside `get_hermes_home()` (counted with `git grep` on
+`0818ae0`, tests excluded) are not all edited. Each one is classified in the plan as:
+production path (patched), fallback after `get_hermes_home()` fails (patched to `~/.nyra`), or
+eval/script/optional skill (left as is; it only runs in upstream's own tooling).
+
+Not changed: the pod. It sets `HERMES_HOME=/opt/data` (`containers/hermes.Dockerfile`) and starts
+through `hermes_cli._launchers.runtime_command` (`hermes_kubernetes/runtime/bootstrap.py:188-199`),
+which runs the module, not the command name.
+
+### Plugins in this repository
+
+A plugin runs inside the host process, so it asks the host instead of guessing.
+
+| Need | Rule | Place today |
+|---|---|---|
+| Data folder | `hermes_constants.get_hermes_home()`, already used | `regula/hooks.py:77`, `concilium/agent_mesh/host.py:65`, `regula/board_notify.py:98` |
+| Run the host's own command | `[sys.executable, "-m", "hermes_cli.main", ...]`, the form core itself prefers (`kanban_db_dispatch.py:2325-2360`, #111569) | `regula/board_notify.py:48` runs `["hermes", ...]` |
+| Agent-mesh runner command | same module form instead of the `--hermes-cli` default `hermes` | `concilium/agent_mesh/runner.py:474` |
+| Name shown to the user or the model | `getattr(hermes_constants, "CLI_NAME", "hermes")` | messages and skill text that print `hermes ...` |
+| Running outside any host (no `hermes_constants`) | `~/.nyra` if it exists, else `~/.hermes` | `aegis/core/switches.py:48` |
+| Skill text the model reads | `regula` adds one line to the project context it already injects: `CLI command of this install: <CLI_NAME>` | `regula` context builder |
+
+### Terminal migration (decision 2)
+
+The terminal's `~/.hermes` is the checkout of `hermes-pessoal`, not a Hermes data folder.
+
+| Consumer | Reference | Repository |
+|---|---|---|
+| `cliproxy-update.service` (04:30) and `cliproxy-update-notify.service` (09:00) | `scripts/operations/cliproxy_update.py:67` `HERMES = Path.home() / ".hermes"`, used at `:466,489` | `hermes-pessoal` |
+| `hermes-workspace-sync.timer` | `systemd/hermes-workspace-sync.service:7,9` (`%h/.hermes`) | `hermes-pessoal`, `hermes-kubernetes` (`systemd/`, `examples/instance/systemd/`) |
+| `hermes-runtime-backup.service` | `systemd/hermes-runtime-backup.service:7` | `hermes-kubernetes` |
+| `hermes-browser-playwright.service` | `ansible/vars/hermes-nativo.yml:70` (Chrome profile under `~/.hermes/bot-desktop`) | `infra-kubernetes` |
+| Pod's view of the terminal | `nyra/instance.json:8,38,49`, `nyra/policy.yaml:3`, `nyra/inventory_vm.py:33`, `scripts/validate_nyra.py:10,97`, `tests/test_nyra.py:82` | `manifestos-kubernetes` (merge restarts the pod) |
+| Distribution defaults | `deploy/kubernetes/instance.json:8`, `deploy/kubernetes/policy.yaml:3`, `config/hermes.yaml:14`, `examples/instance/*`, `hermes_kubernetes/terminal/*`, `backup/*`, `checks/*` | `hermes-kubernetes` |
+| `hermes-agent` venv | executables hold `/home/nyra/.hermes/hermes-agent/venv/bin/python` | recreated after the rename |
+| Instance scripts | `scripts/terminal/transition.py:219`, `scripts/source/align.py:15`, `scripts/checks/terminal_identity.py:43` | `hermes-pessoal` |
+
+Routines checked and not affected: `nyra/backup.yaml` CronJob (backs up `/opt/data`),
+`update.yml` (GitHub, 11:43), `CLIProxyAPI-bundle` `release.yml` (06:00), Hermes cron (one
+reminder). No user crontab exists.
+
+Order:
+
+1. `mv ~/.hermes ~/.nyra` and `ln -s ~/.nyra ~/.hermes`, with the sync timer and both cliproxy
+   timers stopped. Same filesystem, so the rename is atomic and copies nothing.
+2. One PR per repository updates its references: `infra-kubernetes`, `hermes-pessoal`,
+   `hermes-kubernetes`, then `manifestos-kubernetes` last, because its merge restarts the pod.
+3. Recreate the `hermes-agent` venv at the new path.
+4. Remove the symlink once `git grep -n '\.hermes\b'` over the four repositories finds no
+   terminal path, and every timer has run once without it.
+
+## Rollout across products
+
+The patch changes the command name inside the pod too. Every caller that runs `hermes` by name
+must move first or in the same release:
+
+- `runtime exec -- hermes ...` callers: 13 files / 29 lines in `hermes-kubernetes`, 68 files /
+  178 lines in `hermes-pessoal` (63 of them in `customizations/`, mostly skill text).
+- Plugins (section above), so a plugin release that runs on both products lands before the patch.
+
+Order: plugin changes (work on both products), then patch and distribution callers in one release,
+then instance repository adoption, then terminal migration, then manifests.
+
+## Acceptance checks
+
+- On a host with no `~/.hermes` and no `~/.nyra`: `nyra setup` creates `~/.nyra`; nothing is
+  created under `~/.hermes`.
+- On a host with a stock Hermes in `~/.hermes`: installing and running Nyra leaves every file in
+  `~/.hermes` byte-identical (hash the tree before and after).
+- The desktop app and a stock Hermes desktop installed together on one machine keep separate
+  userData folders and single-instance locks.
+- Each plugin in this repository loads and passes its suite on the pinned stock Hermes and on the
+  patched Nyra tree.
+- After the terminal migration: each timer in the table above completes one run, and the pod's
+  terminal `cwd` is `/home/nyra/.nyra`.
+
+## Not covered
+
+- Renaming `HERMES_*` variables, service unit names or Python modules (decision 4).
+- Moving an existing `~/.hermes` into `~/.nyra` on any machine other than the terminal
+  (decision 1). The owner's Mac uses only `~/Library/Application Support/Nyra` unless the
+  desktop's SSH mode was used there.
+- The `Hermes Light` and `bundled` desktop variants: they are not built by this distribution.
