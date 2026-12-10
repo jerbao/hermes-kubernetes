@@ -124,3 +124,225 @@ index 89dd01fb..ce5014d5 100644
      # gateway_platform_event: normalized envelopes only, never raw SDK objects or adapter handles.
      # Kwargs: platform, event_type, payload (event_type-local; see hooks.md). New event types land
      # only together with real fire-sites.
+diff --git a/tests/agent/test_fallback_compaction_hook.py b/tests/agent/test_fallback_compaction_hook.py
+new file mode 100644
+index 00000000..9826e449
+--- /dev/null
++++ b/tests/agent/test_fallback_compaction_hook.py
+@@ -0,0 +1,216 @@
++"""on_fallback_activated: a plugin may request one compaction pass after a provider fallback switch.
++
++Real ``AIAgent`` against a loopback provider (primary answers 402, backup answers ok). Only
++``_compress_context`` is replaced by a recorder, so the preflight gate itself is the real one.
++"""
++
++import json
++import threading
++from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
++from unittest.mock import MagicMock
++
++import pytest
++
++from agent.chat_completion_helpers import try_activate_fallback
++from agent.error_classifier import FailoverReason
++from run_agent import AIAgent
++
++EVENTS: list = []
++BODIES: list = []
++
++
++class _Provider(BaseHTTPRequestHandler):
++    def log_message(self, *args):
++        pass
++
++    def do_POST(self):
++        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
++        EVENTS.append(("http", body.get("model")))
++        BODIES.append(body)
++        if body.get("model") == "primary-model":
++            data = json.dumps({"error": {"message": "Insufficient credits", "type": "billing_error",
++                                         "code": "insufficient_quota"}}).encode()
++            self.send_response(402)
++            self.send_header("Content-Type", "application/json")
++            self.send_header("Content-Length", str(len(data)))
++            self.end_headers()
++            self.wfile.write(data)
++            return
++        chunks = [{"choices": [{"index": 0, "delta": {"role": "assistant", "content": "ok"}, "finish_reason": None}]},
++                  {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
++        data = b"".join(b"data: " + json.dumps({"id": "x", "object": "chat.completion.chunk", "created": 0,
++                                                "model": body.get("model"), **c}).encode() + b"\n\n"
++                        for c in chunks) + b"data: [DONE]\n\n"
++        self.send_response(200)
++        self.send_header("Content-Type", "text/event-stream")
++        self.send_header("Content-Length", str(len(data)))
++        self.end_headers()
++        self.wfile.write(data)
++
++
++@pytest.fixture
++def agent():
++    EVENTS.clear()
++    BODIES.clear()
++    server = ThreadingHTTPServer(("127.0.0.1", 0), _Provider)
++    threading.Thread(target=server.serve_forever, daemon=True).start()
++    url = f"http://127.0.0.1:{server.server_port}/v1"
++    a = AIAgent(
++        model="primary-model", provider="custom", base_url=url, api_key="k", api_mode="chat_completions",
++        fallback_model={"provider": "custom", "model": "backup-model", "base_url": url, "api_key": "k",
++                        "api_mode": "chat_completions"},
++        enabled_toolsets=[], quiet_mode=True, skip_context_files=True, skip_memory=True,
++    )
++    a.compression_enabled = True
++    yield a
++    server.shutdown()
++    server.server_close()
++
++
++def _hook(monkeypatch, result=None, exc=None):
++    calls = []
++
++    def invoke(name, **kw):
++        calls.append((name, kw))
++        if exc:
++            raise exc
++        return [result]
++
++    monkeypatch.setattr("hermes_cli.lifecycle.has_hook", lambda name: name == "on_fallback_activated")
++    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", invoke)
++    return calls
++
++
++class _CompactionLoop(BaseException):
++    """Not an Exception: _compact_for_fallback_switch swallows Exception around the pass, so a flag
++    that is never cleared would re-fire forever instead of failing the test."""
++
++
++def _recorder(agent, returns_new_list=True, new_messages=None):
++    calls = []
++
++    def compress(messages, system_message, **kw):
++        EVENTS.append(("compress", kw.get("trigger")))
++        calls.append(kw)
++        if len(calls) > 1:
++            raise _CompactionLoop("compaction fired twice in one turn")
++        if new_messages is not None:
++            return list(new_messages), "SYS"
++        return (list(messages) if returns_new_list else messages), "SYS"
++
++    agent._compress_context = compress
++    return calls
++
++
++def test_switch_calls_hook_with_reason_from_to_and_error_message(agent, monkeypatch):
++    calls = _hook(monkeypatch, {"compact": True})
++    assert try_activate_fallback(agent, FailoverReason.billing) is True
++    assert len(calls) == 1
++    name, kw = calls[0]
++    assert name == "on_fallback_activated"
++    assert kw["reason"] == "billing"
++    assert (kw["from_provider"], kw["from_model"]) == ("custom", "primary-model")
++    assert (kw["to_provider"], kw["to_model"]) == ("custom", "backup-model")
++    assert isinstance(kw["error_message"], str) and kw["error_message"]
++
++
++def test_reason_none_is_passed_as_none(agent, monkeypatch):
++    calls = _hook(monkeypatch, None)
++    assert try_activate_fallback(agent, None) is True
++    assert calls[0][1]["reason"] is None
++
++
++def test_only_compact_true_arms_the_flag(agent, monkeypatch):
++    _hook(monkeypatch, {"compact": True})
++    try_activate_fallback(agent, FailoverReason.billing)
++    assert agent._compact_on_next_preflight == "fallback_switch"
++
++
++@pytest.mark.parametrize("result", [
++    None, {"compact": 1}, {"compact": "yes"}, {"compact": False}, {}, {"other": True}, True, "compact",
++])
++def test_anything_but_compact_true_does_not_arm(agent, monkeypatch, result):
++    _hook(monkeypatch, result)
++    assert try_activate_fallback(agent, FailoverReason.billing) is True
++    assert not getattr(agent, "_compact_on_next_preflight", None)
++    assert agent.model == "backup-model"
++
++
++def test_plugin_exception_neither_arms_nor_undoes_the_switch(agent, monkeypatch):
++    _hook(monkeypatch, exc=RuntimeError("plugin boom"))
++    assert try_activate_fallback(agent, FailoverReason.billing) is True
++    assert not getattr(agent, "_compact_on_next_preflight", None)
++    assert agent.model == "backup-model"
++
++
++def test_no_hook_registered_does_not_invoke(agent, monkeypatch):
++    invoked = MagicMock()
++    monkeypatch.setattr("hermes_cli.lifecycle.has_hook", lambda name: False)
++    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", invoked)
++    assert try_activate_fallback(agent, FailoverReason.billing) is True
++    invoked.assert_not_called()
++    assert not getattr(agent, "_compact_on_next_preflight", None)
++
++
++def test_preflight_consumes_flag_once_even_below_threshold(agent):
++    calls = _recorder(agent)
++    agent._compact_on_next_preflight = "fallback_switch"
++    assert agent.run_conversation("hi", conversation_history=[]).get("final_response") == "ok"
++    assert [c["trigger"] for c in calls] == ["fallback_switch"]
++    assert agent._compact_on_next_preflight is None
++    agent.run_conversation("again", conversation_history=[])
++    assert len(calls) == 1
++
++
++def test_flag_is_cleared_when_compaction_is_a_noop(agent):
++    calls = _recorder(agent, returns_new_list=False)
++    agent._compact_on_next_preflight = "fallback_switch"
++    assert agent.run_conversation("hi", conversation_history=[]).get("final_response") == "ok"
++    assert len(calls) == 1
++    assert agent._compact_on_next_preflight is None
++
++
++def test_flag_is_cleared_when_compaction_raises(agent):
++    def boom(*a, **k):
++        raise RuntimeError("summarizer down")
++
++    agent._compress_context = boom
++    agent._compact_on_next_preflight = "fallback_switch"
++    assert agent.run_conversation("hi", conversation_history=[]).get("final_response") == "ok"
++    assert agent._compact_on_next_preflight is None
++
++
++def test_flag_is_cleared_without_compacting_when_compression_is_disabled(agent):
++    calls = _recorder(agent)
++    agent.compression_enabled = False
++    agent._compact_on_next_preflight = "fallback_switch"
++    assert agent.run_conversation("hi", conversation_history=[]).get("final_response") == "ok"
++    assert calls == [] and agent._compact_on_next_preflight is None
++
++
++def test_a_non_dict_result_before_the_dict_does_not_hide_compact_true(agent, monkeypatch):
++    monkeypatch.setattr("hermes_cli.lifecycle.has_hook", lambda name: True)
++    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda name, **kw: [None, "x", {"compact": True}])
++    try_activate_fallback(agent, FailoverReason.billing)
++    assert agent._compact_on_next_preflight == "fallback_switch"
++
++
++def test_the_fallback_request_carries_the_compacted_messages(agent, monkeypatch):
++    _hook(monkeypatch, {"compact": True})
++    _recorder(agent, new_messages=[{"role": "user", "content": "COMPACTED-MARK"}])
++    assert agent.run_conversation("check in", conversation_history=[]).get("final_response") == "ok"
++    backup = [b for b in BODIES if b.get("model") == "backup-model"]
++    assert backup and "COMPACTED-MARK" in json.dumps(backup[0]["messages"])
++
++
++def test_quota_error_fallback_compacts_before_the_first_fallback_request(agent, monkeypatch):
++    _hook(monkeypatch, {"compact": True})
++    _recorder(agent)
++    result = agent.run_conversation("check in", conversation_history=[])
++    assert result.get("final_response") == "ok"
++    assert agent.model == "backup-model"
++    assert ("http", "primary-model") in EVENTS and ("http", "backup-model") in EVENTS
++    assert ("compress", "fallback_switch") in EVENTS, EVENTS
++    i_compress = EVENTS.index(("compress", "fallback_switch"))
++    assert EVENTS.index(("http", "primary-model")) < i_compress < EVENTS.index(("http", "backup-model"))
++    assert EVENTS.count(("compress", "fallback_switch")) == 1

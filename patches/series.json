@@ -489,11 +489,13 @@
         "hermes_cli/plugins.py",
         "agent/chat_completion_helpers.py",
         "agent/turn_context_compaction.py",
-        "agent/turn_preflight_gate.py"
+        "agent/turn_preflight_gate.py",
+        "tests/agent/test_fallback_compaction_hook.py"
       ],
       "native_tests": [
         "tests/agent/test_engine_preflight_wire.py",
-        "tests/agent/test_fallback_notice_wake_turns.py"
+        "tests/agent/test_fallback_notice_wake_turns.py",
+        "tests/agent/test_fallback_compaction_hook.py"
       ]
     }
   ]

@@ -293,11 +293,12 @@
     },
     {
       "path": "patches/0039-fallback-compaction-hook.patch",
-      "sha256": "b8df5014cfb096d4548b87d55d20eb8f3ba3ee9fae2d7ba4a7ae445aaced2392",
+      "sha256": "bce396a08207a087e1ef04b434ddb255ca0e18a53814a1911b7cd5de55f4323d",
       "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch",
       "native_tests": [
         "tests/agent/test_engine_preflight_wire.py",
-        "tests/agent/test_fallback_notice_wake_turns.py"
+        "tests/agent/test_fallback_notice_wake_turns.py",
+        "tests/agent/test_fallback_compaction_hook.py"
       ]
     }
   ],
@@ -352,6 +353,7 @@
     "tests/contracts/authority/test_mutation_commands_contract.py",
     "tests/hermes_cli/test_resume_quiet_stderr.py",
     "tests/agent/test_engine_preflight_wire.py",
-    "tests/agent/test_fallback_notice_wake_turns.py"
+    "tests/agent/test_fallback_notice_wake_turns.py",
+    "tests/agent/test_fallback_compaction_hook.py"
   ]
 }
