@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import inspect
 import json
 import logging
@@ -15,6 +16,11 @@ from pathlib import Path
 from typing import Any
 
 from . import board_notify, context, gate, hooks, mcp_servers, permissions, project
+
+try:
+    from .fundamentum import shell
+except ImportError:
+    from fundamentum import shell
 
 log = logging.getLogger(__name__)
 
@@ -33,8 +39,13 @@ _DEADLINE = 25  # under Hermes' 30 s hook limit (hermes_cli/plugins_dispatch.py:
 NOTES_FLOOR = 4000
 _GLOB_TIMEOUT = 10
 _RESOLVED: dict[tuple[str, str], str] = {}
-# shortcut: matches the path text only (`cd <store> && touch OFF` passes), the same limit the trust store has; needs an OS sandbox to close
-_SWITCH_FILE = re.compile(r"regula[/\\]+(OFF|SHADOW)\b")
+_STATE_FILES = ("OFF", "SHADOW", "trust.json")
+_POD_HOME = "/opt/data"  # root of `runtime exec|put --scope state` (hermes_kubernetes/operations/server.py)
+_NO_CWD = "/.unknown-cwd"  # relative paths still resolve, so the by-name check sees them
+_SSH_VALUED = set("BbcDEeFIiJLlmOoPpQRSWw")
+_CODE_WRITE = re.compile(
+    r"""['"][wax]b?\+?['"]|\.write_(?:text|bytes)\(|\b(?:touch|unlink|remove|rename|replace|rmtree|mkdir|makedirs|truncate)\("""
+)
 _INFRA = (
     "regula: project permissions could not be loaded",
     "regula: project hooks failed",
@@ -637,8 +648,6 @@ def pre_tool_call(
 ) -> dict[str, str] | None:
     deadline = time.monotonic() + _DEADLINE
     gated = tool_name in _GATED
-    if gated and hooks.touches_store(args):
-        return {"action": "block", "message": "regula: the hook trust store is user-only"}
     blocked = _gate(tool_name, args, task_id, deadline)
     if blocked:
         return blocked
@@ -780,11 +789,165 @@ def _shadow_record(tool_name: str, verdict: dict[str, str], session_id: str) -> 
         log.warning("regula: shadow record failed: %s", exc)
 
 
+def _roots() -> set[str]:
+    from hermes_constants import get_hermes_home
+
+    home = posixpath.normpath(str(get_hermes_home()))
+    roots = {home, posixpath.normpath(os.path.expanduser("~/.hermes")), _POD_HOME}
+    if posixpath.basename(posixpath.dirname(home)) == "profiles":
+        roots.add(posixpath.dirname(posixpath.dirname(home)))
+    return roots
+
+
+def _hits(target: str, roots: set[str]) -> bool:
+    t = posixpath.normpath(os.path.expanduser(target))
+    # by name too: a cwd we could not learn or the home of an ssh host still ends in regula/<file>
+    if any(fnmatch.fnmatchcase(t, f"*/regula/{f}") or fnmatch.fnmatchcase(f"/x/regula/{f}", t) for f in _STATE_FILES):
+        return True
+    for root in roots:
+        state = f"{root}/regula"
+        if t == state or t.startswith(state + "/"):
+            return True
+        if shell._glob(t) and any(fnmatch.fnmatchcase(n, t) for n in (state, *(f"{state}/{f}" for f in _STATE_FILES))):
+            return True
+        parts = t[len(root) + 1:].split("/") if t.startswith(root + "/") else []
+        if len(parts) > 2 and parts[0] == "profiles" and parts[2] == "regula":
+            return True
+    return False
+
+
+def _plan_hit(plan: Any, text: str, roots: set[str]) -> str | None:
+    targets = plan.files + [p for a in plan.args for p in a.paths] + [d for d, _ in plan.copies]
+    hit = next((t for t in targets if _hits(t, roots)), None)
+    # a write whose target only the shell knows is refused only when the text names the folder
+    return hit or (text if plan.unresolved and "regula" in text else None)
+
+
+def _option_value(args: list[str], i: int, valued: set[str]) -> tuple[dict[str, str], int]:
+    opts: dict[str, str] = {}
+    while i < len(args) and args[i].startswith("-") and args[i] != "--":
+        name, eq, value = args[i].partition("=")
+        if not eq and name in valued and i + 1 < len(args):
+            value, i = args[i + 1], i + 1
+        opts[name] = value
+        i += 1
+    return opts, i
+
+
+def _remote(cmd: str, args: list[str]) -> tuple[str, str | None] | None:
+    """(inner command or put target, cwd on the other side), or None when nothing runs elsewhere."""
+    # copied from aegis/gates/effects.py `_remote`, widened to `hermes.py` by basename, `runtime put`, and the pod cwd
+    if cmd == "ssh":
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            i += 2 if len(args[i]) == 2 and args[i][1] in _SSH_VALUED else 1
+        return (" ".join(args[i + 1:]), _NO_CWD) if i + 1 < len(args) else None
+    if cmd.startswith("python"):
+        while args and args[0].startswith("-"):
+            args = args[1:]
+        cmd, args = (posixpath.basename(args[0]), args[1:]) if args else ("", [])
+    if cmd != "hermes.py" or args[:1] != ["runtime"]:
+        return None
+    _, i = _option_value(args, 1, {"--socket", "--transfer-timeout"})
+    op = args[i] if i < len(args) else ""
+    opts, i = _option_value(args, i + 1, {"--timeout", "--scope", "--cwd", "--input", "--expected"})
+    root = _POD_HOME if opts.get("--scope", "state") == "state" else _NO_CWD
+    rest = args[i + 1:] if args[i:i + 1] == ["--"] else args[i:]
+    if op == "put" and rest:
+        return "put", posixpath.join(root, rest[0])
+    if op == "exec":
+        return shlex.join(rest), posixpath.normpath(posixpath.join(root, opts.get("--cwd", ".")))
+    return None
+
+
+def _command_hit(command: str, cwd: str, roots: set[str], depth: int = 0) -> str | None:
+    if depth > shell.MAX_DEPTH:
+        return command if "regula" in command else None
+    hit = _plan_hit(shell.parse(command, cwd), command, roots)
+    if hit:
+        return hit
+    try:
+        tokens, subs = shell.tokenize(shell._strip_heredocs(command)[0])
+    except ValueError:
+        return None  # parse already counted it as unresolved
+    for sub in subs:
+        if hit := _command_hit(sub, cwd, roots, depth + 1):
+            return hit
+    words: list[str] = []
+    for i, tok in enumerate(tokens + [shell.Tok("\n", True)]):
+        if not tok.op:
+            if i == 0 or not tokens[i - 1].op or tokens[i - 1].text in shell._SEPARATORS:
+                words.append(tok.text)  # an operand of a redirect is not an argument
+            continue
+        if tok.text not in shell._SEPARATORS:
+            continue
+        rest, _ = shell._skip_wrappers(words)
+        words = []
+        if not rest:
+            continue
+        cmd, args = shell._name(rest[0]), rest[1:]
+        inner = shell._shell_script(args) if cmd in shell._SHELLS else None
+        if inner is not None:
+            hit = _command_hit(inner, cwd, roots, depth + 1)
+        elif (remote := _remote(cmd, args)) is None:
+            continue
+        elif remote[0] == "put":
+            hit = remote[1] if _hits(remote[1], roots) else None
+        else:
+            hit = _command_hit(remote[0], remote[1], roots, depth + 1)
+        if hit:
+            return hit
+    return None
+
+
+# shortcut: reads the command line only; execute_code with computed paths, script files and interpreters stay open; pins (_mode_pin, hooks._read) are what holds them
+def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
+    """The first write the call makes into regula's state folder, else None."""
+    if not isinstance(args, dict):
+        return None
+    try:
+        cwd = args.get("workdir") if tool_name == "terminal" else None
+        cwd = cwd or _cwd(task_id)
+    except Exception:
+        cwd = None
+    cwd = cwd if isinstance(cwd, str) and posixpath.isabs(cwd) else _NO_CWD
+    roots = _roots()
+    if tool_name in ("write_file", "patch", "read_file"):
+        plan = shell.Plan()
+        paths = [args.get("path")]
+        if tool_name == "patch" and isinstance(args.get("patch"), str):
+            paths += permissions._v4a_paths(args["patch"])
+        for p in paths:
+            if isinstance(p, str) and p.strip():
+                plan.file(p.strip(), cwd)
+        return _plan_hit(plan, json.dumps(paths, default=str), roots)
+    if tool_name == "terminal" or (tool_name == "process_manage" and args.get("action") in ("write", "submit")):
+        text = args.get("command" if tool_name == "terminal" else "data")
+        return _command_hit(text, cwd, roots) if isinstance(text, str) else None
+    if tool_name == "execute_code" and isinstance(args.get("code"), str):
+        code = args["code"]
+        hit = _plan_hit(shell.parse_code(code, cwd), code, roots)
+        if hit:
+            return hit
+        try:
+            import ast
+
+            literals = [n.value for n in ast.walk(ast.parse(code)) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        except (SyntaxError, ValueError):
+            literals = []
+        # a path joined from literals (`os.path.join(root, "regula", "OFF")`) with a write call next to it
+        parts = [p for s in literals for p in s.split("/") if p]
+        if any(a == "regula" and b in _STATE_FILES for a, b in zip(parts, parts[1:])) and _CODE_WRITE.search(code):
+            return code
+        return next((h for s in literals if (h := _command_hit(s, cwd, roots, 1))), None)
+    return None
+
+
 def _switched(name: str, fn: Any) -> Any:
     def run(*args: Any, **kwargs: Any) -> Any:
         # checked before the mode: OFF must not lift the guard that keeps the model off the switch files
-        if name == "pre_tool_call" and kwargs.get("tool_name") in _GATED and (
-            hooks.touches_store(kwargs.get("args")) or _SWITCH_FILE.search(json.dumps(kwargs.get("args"), default=str))
+        if name == "pre_tool_call" and kwargs.get("tool_name") in _GATED and _store_targets(
+            kwargs.get("tool_name", ""), kwargs.get("args"), kwargs.get("task_id", "")
         ):
             return {"action": "block", "message": "regula: the hook trust store is user-only"}
         current = mode()

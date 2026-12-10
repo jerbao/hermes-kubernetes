@@ -69,10 +69,6 @@ def _cap(v: Any) -> Any:
     return v
 
 
-def touches_store(args: Any) -> bool:
-    return "regula/trust" in json.dumps(args, default=str)
-
-
 def _store_path() -> Path:
     from hermes_constants import get_hermes_home
 
