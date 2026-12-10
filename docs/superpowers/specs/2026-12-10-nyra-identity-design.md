@@ -34,21 +34,22 @@ times in Python), and every upstream bump would conflict.
 | File (upstream pin) | Today | After |
 |---|---|---|
 | `pyproject.toml` `[project.scripts]` | `hermes = "hermes_cli.main:main"` | `nyra = "hermes_cli.main:main"`; `hermes-agent` and `hermes-acp` follow the same rule (`nyra-agent`, `nyra-acp`) |
-| `hermes_constants.py:71-78` `_platform_default_hermes_home` | `~/.hermes`, Windows `%LOCALAPPDATA%\hermes` | `~/.nyra`, Windows `%LOCALAPPDATA%\nyra` |
+| `hermes_constants.py:72-79` `_platform_default_hermes_home` | `~/.hermes`, Windows `%LOCALAPPDATA%\hermes` | `~/.nyra`, Windows `%LOCALAPPDATA%\nyra` |
 | `hermes_constants.py` | no product constant | `CLI_NAME = "nyra"` (new) |
-| `apps/desktop/electron/data-paths.mjs:26-33` | same defaults as Python | same as the Python change |
+| `apps/desktop/electron/data-paths.mjs:26-33,60` | same defaults as Python | same as the Python change |
 | `apps/desktop/product-identity.cjs:62,76` | `cliName` `hermes`, `appId` `com.nousresearch.hermes` | `cliName` `nyra`, `appId` `net.jerb.nyra` |
-| `scripts/install.sh:30`, `scripts/install.ps1:28-29,330` | default home `~/.hermes` / `%LOCALAPPDATA%\hermes` | `~/.nyra` / `%LOCALAPPDATA%\nyra` |
-| `shutil.which("hermes")` callers: `gateway/run.py:2771`, `hermes_cli/kanban_db_dispatch.py:2356`, `hermes_cli/profiles.py:576`, `hermes_cli/relaunch.py:96`, `terminal_backends/local.py:782`, `hermes_cli/doctor_platform.py:993`, `bots/relay.py:501` | look up `hermes` | look up `CLI_NAME` |
-| Desktop: `main.ts:3742` (venv shim), `updater-process.ts:108,129,148` (`hermes`, `hermes.exe`, `hermes.cmd`), `remote-lifecycle.ts:688,889` | `hermes` binary names | `nyra` binary names |
-| Desktop: `remote-lifecycle.ts:42,253,312-314,1143,1308`, `ssh-connection.ts:239` | remote home `${HERMES_HOME:-$HOME/.hermes}`, `~/.hermes/desktop-ssh` | `${HERMES_HOME:-$HOME/.nyra}`, `~/.nyra/desktop-ssh` |
-| `hermes_cli/main_dashboard.py:908` | token root `Path.home() / ".hermes" / "desktop-ssh"` | `~/.nyra/desktop-ssh` (must match the desktop) |
+| `scripts/install.sh:30`, `scripts/install.ps1:33-34,340` | default home `~/.hermes` / `%LOCALAPPDATA%\hermes` | `~/.nyra` / `%LOCALAPPDATA%\nyra` |
+| `shutil.which("hermes")` callers: `gateway/run.py:2768`, `hermes_cli/kanban_db_dispatch.py:2355`, `hermes_cli/profiles.py:577`, `hermes_cli/relaunch.py:96`, `terminal_backends/local.py:791`, `hermes_cli/doctor_platform.py:993`, `bots/relay.py:501` | look up `hermes` | look up `CLI_NAME` |
+| Desktop: `main.ts:3662` (venv shim), `updater-process.ts:108,129,148` (`hermes`, `hermes.exe`, `hermes.cmd`), `venv-holder-select.ts:68`, `remote-lifecycle.ts:694,895` | `hermes` binary names | `nyra` binary names |
+| Desktop: `remote-lifecycle.ts:42,259,318-320,1149,1314`, `ssh-connection.ts:240` | remote home `${HERMES_HOME:-$HOME/.hermes}`, `~/.hermes/desktop-ssh` | `${HERMES_HOME:-$HOME/.nyra}`, `~/.nyra/desktop-ssh` |
+| `hermes_cli/main_dashboard.py:925` | token root `Path.home() / ".hermes" / "desktop-ssh"` | `~/.nyra/desktop-ssh` (must match the desktop) |
 
-The protocol scheme `hermes://` (`main.ts:17082`) stays: it is an internal name under decision 4.
+The protocol scheme `hermes://` (`main.ts:16808`) stays: it is an internal name under decision 4.
 
-The 54 places that hardcode `~/.hermes` outside `get_hermes_home()` (counted with `git grep` on
-`0818ae0`, tests excluded) are not all edited. Each one is classified in the plan as:
-production path (patched), fallback after `get_hermes_home()` fails (patched to `~/.nyra`), or
+Line numbers in this section are on the pinned revision `6205fe19` (`upstream.lock.json`).
+The places that name `.hermes` outside `get_hermes_home()` are not all edited. The plan lists
+each one by class: data-folder path (patched), safety guard that recognises the data folder
+(patched to also recognise `.nyra`), per-project `.hermes` folder or text only (left as is), and
 eval/script/optional skill (left as is; it only runs in upstream's own tooling).
 
 The pod keeps its data root. It sets `HOME=/opt/data` and `HERMES_HOME=/opt/data`
