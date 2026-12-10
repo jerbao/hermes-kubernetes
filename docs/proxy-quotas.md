@@ -82,6 +82,8 @@ every distribution release (`hermes-desktop-<target>-<version>`). The `desktop`
 workflow (`.github/workflows/desktop.yml`) also builds them for any branch: run it
 manually and download the artifact from the run page or with
 `gh run download <run-id> --repo <owner>/Nyra-Agent`. Nothing is signed.
+macOS ships as a zip of `Nyra.app`, Linux as an `.AppImage` (`chmod +x` it
+after downloading) and Windows as a portable `.exe` that runs without installing.
 A zip downloaded in a browser needs
 `xattr -dr com.apple.quarantine Nyra.app` on macOS (`gh run download` sets no
 quarantine flag); Windows SmartScreen will warn about the unsigned executable.
