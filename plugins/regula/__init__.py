@@ -810,6 +810,12 @@ for _name in ("pre_llm_call", "post_tool_call", "pre_tool_call", "transform_tool
 
 
 def register(ctx: Any) -> None:
+    try:
+        from agent.file_safety import register_protected_subpath
+
+        register_protected_subpath("regula")
+    except ImportError:  # stock Hermes without patch 0039
+        log.warning("regula: state folder not protected from write_file/patch")
     if hasattr(ctx, "register_command"):  # older Hermes hosts lack it; hooks then stay untrusted
         ctx.register_command(
             "regula",
