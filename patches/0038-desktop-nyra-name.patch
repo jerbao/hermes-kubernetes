@@ -11,7 +11,7 @@ index 7bf60de0..c816c89d 100644
    "version": "0.0.0",
    "description": "Native desktop shell for Hermes Agent.",
 diff --git a/apps/desktop/product-identity.cjs b/apps/desktop/product-identity.cjs
-index f4c072ed..5184a951 100644
+index f4c072ed..98d18ab0 100644
 --- a/apps/desktop/product-identity.cjs
 +++ b/apps/desktop/product-identity.cjs
 @@ -9,7 +9,7 @@
@@ -23,3 +23,21 @@ index f4c072ed..5184a951 100644
    light: {
      display: 'Hermes Light',
      kebab: 'hermes-light',
+@@ -59,7 +59,7 @@ const displayName = buildCommit
+ 
+ const kebabSuffix = buildCommit ? `-${buildCommit}` : canary ? '-canary' : ''
+ const pascalSuffix = buildCommit ? `Commit${buildCommit}` : canary ? 'Canary' : ''
+-const cliName = `${light ? 'hermes-light' : 'hermes'}${kebabSuffix}`
++const cliName = `${light ? 'nyra-light' : 'nyra'}${kebabSuffix}`
+ // A canary builds the Store package too (the canary runs every stable lane), but only stable
+ // releases ever submit one: canary publication never reaches the Store job.
+ if (store && buildCommit) {
+@@ -73,7 +73,7 @@ const identity = {
+   store,
+   light,
+   displayName,
+-  appId: `com.nousresearch.${name.kebab}${kebabSuffix}`,
++  appId: `net.jerb.${name.kebab.replace(/^hermes/, 'nyra')}${kebabSuffix}`,
+   // Store and commit builds do not publish a release feed.
+   channel: store || buildCommit ? null : light ? (canary ? 'light-canary' : 'light') : (canary ? 'canary' : 'latest'),
+   appNamePascal: `${name.pascal}${pascalSuffix}`,

@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "52ea09c346c79da4bacf8a87df44859ae39f62b338ed0436adbedd9e6337d2d3",
+      "sha256": "ed508a57edeccb87f94a63a5d5bf2f3f9f99f1cec73ed62f954068cf946d2b3e",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
         "tests/terminal_backends/test_ssh_command_batches.py",
@@ -77,7 +77,7 @@
     },
     {
       "path": "patches/0009-session-control-read-rpc.patch",
-      "sha256": "a7ed192b98fe3bb1c75e8f24453ce96f350ca0b617123f596ad2087bc00ab263",
+      "sha256": "10752e85d1ca336749cee38149d189be37d63457d3855fc762c305c03116953a",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -192,7 +192,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "2b14147d363e42e93eb8de3abe0e27b6c3ac5d7c27c152eec96b41d9b9b425f2",
+      "sha256": "a33866a63e204e70056b3bb800ab094acd7e8117194ab7624203aa34bc3246e3",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
@@ -211,7 +211,7 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "f8a49e48b4f09038015635edcd208c598d5e197e4cf522cbe400f001b8466af6",
+      "sha256": "c482af798a1aa251b601f3c4b150c22218dc8b762798cb5a839e27b8df38057d",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
       "native_tests": [
         "tests/tools/test_checkpoint_inheritance.py",
@@ -235,7 +235,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "bddaeba68cf952b5eaaa76590a16db3ae85d2b58f49bfd129b37b5b918ac3067",
+      "sha256": "6a632977157b050eccb265ad2aeaaa5a52df9714996618b6212cc1413daa1923",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
@@ -249,7 +249,7 @@
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "sha256": "9819baed487c5155006be99c7cc3727579bba15b75a011e207b0e219e04fc505",
+      "sha256": "4982c5b2358a6f2f31d4dd4b248c99f8c60f2eb31af1318ce61c48ad3f63e66b",
       "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0037) instead of refusing them",
       "native_tests": [
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
@@ -287,9 +287,28 @@
     },
     {
       "path": "patches/0038-desktop-nyra-name.patch",
-      "sha256": "41dc81122474f84929b8ca5321e64a6f85418bb1d533b76ccf19d06d7505848d",
+      "sha256": "a75fd8e207718fee5cd57c2544a13f0a22349f85cfdd9cbf10a8db79e6787a98",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
+    },
+    {
+      "path": "patches/0039-nyra-identity.patch",
+      "sha256": "611cb5b1f3cebaec7cd06cb09e829452f4df22ff8c1b5a50fecda653c34ce4b4",
+      "description": "Nyra identity: the default data folder is ~/.nyra (Windows %LOCALAPPDATA%\\nyra), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
+      "native_tests": [
+        "tests/approval/test_approval_hermes_home_spellings.py",
+        "tests/hermes_platform/test_resolver_core.py",
+        "tests/hermes_cli/test_post_update_expose_cli.py",
+        "tests/hermes_cli/test_source_launcher_publication.py",
+        "tests/hermes_cli/test_ensure_windows_bin_launchers.py",
+        "tests/hermes_cli/test_stale_pid_guard.py",
+        "tests/hermes_cli/test_linux_desktop_entry.py",
+        "tests/hermes_cli/test_ssh_session_token_parser.py",
+        "tests/hermes_cli/test_backup.py",
+        "tests/agent/test_redact_credential_stores.py",
+        "tests/agent/test_file_safety_sandbox_mirror.py",
+        "tests/gateway/test_status_store_launcher.py"
+      ]
     }
   ],
   "native_tests": [
@@ -341,6 +360,18 @@
     "tests/hermes_cli/test_chat_c_fail_loudly.py",
     "tests/hermes_cli/test_gateway_session_store.py",
     "tests/contracts/authority/test_mutation_commands_contract.py",
-    "tests/hermes_cli/test_resume_quiet_stderr.py"
+    "tests/hermes_cli/test_resume_quiet_stderr.py",
+    "tests/approval/test_approval_hermes_home_spellings.py",
+    "tests/hermes_platform/test_resolver_core.py",
+    "tests/hermes_cli/test_post_update_expose_cli.py",
+    "tests/hermes_cli/test_source_launcher_publication.py",
+    "tests/hermes_cli/test_ensure_windows_bin_launchers.py",
+    "tests/hermes_cli/test_stale_pid_guard.py",
+    "tests/hermes_cli/test_linux_desktop_entry.py",
+    "tests/hermes_cli/test_ssh_session_token_parser.py",
+    "tests/hermes_cli/test_backup.py",
+    "tests/agent/test_redact_credential_stores.py",
+    "tests/agent/test_file_safety_sandbox_mirror.py",
+    "tests/gateway/test_status_store_launcher.py"
   ]
 }

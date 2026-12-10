@@ -1,0 +1,1274 @@
+diff --git a/agent/credential_pool.py b/agent/credential_pool.py
+index 1af521eb..dde864db 100644
+--- a/agent/credential_pool.py
++++ b/agent/credential_pool.py
+@@ -708,7 +708,7 @@ def _guarded_global_root(global_path: Optional[Path]) -> Optional[Path]:
+     if os.environ.get("PYTEST_CURRENT_TEST"):
+         real_home_env = os.environ.get("HOME", "")
+         if real_home_env:
+-            real_root = Path(real_home_env) / ".hermes" / "auth.json"
++            real_root = Path(real_home_env) / ".nyra" / "auth.json"
+             try:
+                 # Comparing the guard path must not probe the real auth store.
+                 if os.path.normcase(os.path.abspath(global_path)) == os.path.normcase(os.path.abspath(real_root)):
+diff --git a/agent/file_safety.py b/agent/file_safety.py
+index 2f7289d7..95cd368e 100644
+--- a/agent/file_safety.py
++++ b/agent/file_safety.py
+@@ -36,7 +36,7 @@ def _constants_path(getter_name: str) -> Path:
+ 
+         return getattr(hermes_constants, getter_name)()
+     except Exception:
+-        return Path(os.path.expanduser("~/.hermes"))
++        return Path(os.path.expanduser("~/.nyra"))
+ 
+ 
+ def _hermes_home_path() -> Path:
+@@ -681,7 +681,7 @@ def classify_sandbox_mirror_target(path: str) -> Optional[dict]:
+     # Need at least: sandboxes / <backend> / <task> / home / .hermes / <thing>; inner_idx = the .hermes part.
+     inner_idx = next(
+         (i + 4 for i, part in enumerate(parts)
+-         if part == "sandboxes" and i + 5 < len(parts) and parts[i + 3] == "home" and parts[i + 4] == ".hermes"),
++         if part == "sandboxes" and i + 5 < len(parts) and parts[i + 3] == "home" and parts[i + 4] in (".hermes", ".nyra")),
+         None,
+     )
+     if inner_idx is None:
+diff --git a/agent/nous_rate_guard.py b/agent/nous_rate_guard.py
+index 32c1cc15..5bd4d939 100644
+--- a/agent/nous_rate_guard.py
++++ b/agent/nous_rate_guard.py
+@@ -43,7 +43,7 @@ def _state_path(*, anonymous: bool = False) -> str:
+         from hermes_constants import get_hermes_home
+         base = get_hermes_home()
+     except ImportError:
+-        base = os.path.join(os.path.expanduser("~"), ".hermes")
++        base = os.path.join(os.path.expanduser("~"), ".nyra")
+     # Signing in must not inherit the anonymous allowance's cooldown (or clear it for
+     # another anonymous session). Keep the existing named-account file unchanged.
+     return os.path.join(base, "rate_limits", "nous-anonymous.json" if anonymous else "nous.json")
+diff --git a/agent/redact.py b/agent/redact.py
+index 399b7aa1..cd7413bc 100644
+--- a/agent/redact.py
++++ b/agent/redact.py
+@@ -1725,7 +1725,7 @@ def _is_secret_file_arg(arg: str) -> bool:
+     # writes under ``backups/config/`` — same contents, same secrets.
+     if parts[-1] != "config.yaml" and not parts[-1].startswith(("config.yaml.good.", "config.yaml.corrupt.")):
+         return False
+-    return hermes_home or ".hermes" in parts[:-1] or _is_under_hermes_home(path)
++    return hermes_home or not {".hermes", ".nyra"}.isdisjoint(parts[:-1]) or _is_under_hermes_home(path)
+ 
+ 
+ def _command_reads_secret_file(command: str | None) -> bool:
+diff --git a/agent/transports/codex_app_server.py b/agent/transports/codex_app_server.py
+index 4784cef1..81ee9ac6 100644
+--- a/agent/transports/codex_app_server.py
++++ b/agent/transports/codex_app_server.py
+@@ -128,7 +128,7 @@ class CodexAppServerClient:
+         # workspace: keep the sandbox on, add the Kanban root as writable.
+         if owned_task:
+             kanban_db = spawn_env.get("HERMES_KANBAN_DB")
+-            default_root = os.path.join(spawn_env.get("HERMES_HOME", os.path.expanduser("~/.hermes")), "kanban")
++            default_root = os.path.join(spawn_env.get("HERMES_HOME", os.path.expanduser("~/.nyra")), "kanban")
+             kanban_root = os.path.dirname(kanban_db) if kanban_db else spawn_env.get("HERMES_KANBAN_ROOT", default_root)
+             cmd += [
+                 "-c", 'sandbox_mode="workspace-write"',
+diff --git a/approval/detection/hermes_store.py b/approval/detection/hermes_store.py
+index 96ef010a..29be4179 100644
+--- a/approval/detection/hermes_store.py
++++ b/approval/detection/hermes_store.py
+@@ -10,7 +10,7 @@ from hermes_cli.home_data_layout import HERMES_PROTECTED_SUBPATHS
+ # The Hermes home itself and the application-owned stores the file tools refuse to write
+ # (HERMES_PROTECTED_SUBPATHS: state.db, sessions/, vault/, ...). Destroying them is recoverable only
+ # from backup, so destructive shell verbs on these targets prompt; reads and copies OUT stay clean.
+-_HERMES_HOME_ROOT = r'(?:~/\.hermes|(?:\$home|\$\{home\})/\.hermes|(?:\$hermes_home|\$\{hermes_home\}))'
++_HERMES_HOME_ROOT = r'(?:~/\.(?:hermes|nyra)|(?:\$home|\$\{home\})/\.(?:hermes|nyra)|(?:\$hermes_home|\$\{hermes_home\}))'
+ _PATH_WORD_END = r'["\']?(?=[\s"\'`;|&<>()]|$)'
+ # A store, its SQLite sidecars (state.db-wal) or a path inside a directory store (sessions/x.jsonl).
+ # Neighbours such as state.db.bak or sessions-old.tar are not stores (agent.file_safety agrees).
+diff --git a/approval/detection/home_fold.py b/approval/detection/home_fold.py
+index f01a3540..9d1eb371 100644
+--- a/approval/detection/home_fold.py
++++ b/approval/detection/home_fold.py
+@@ -167,9 +167,11 @@ def _rewrite_resolved_hermes_home(command: str) -> str:
+     match Docker/gateway deployments and the platform default in every spelling a shell uses for it
+     (native, Git Bash ``/c/…``, ``~/AppData/Local/hermes``, ``$LOCALAPPDATA/hermes``)."""
+     try:
+-        from hermes_constants import get_hermes_home
++        from hermes_constants import _get_platform_default_hermes_home, get_hermes_home
+         home = get_hermes_home().expanduser()
+-        paths = _home_spellings([str(home), str(home.resolve(strict=False))], command)
++        # The platform default folds too, so ~/.nyra meets the same rules when HERMES_HOME points elsewhere.
++        paths = _home_spellings([str(home), str(home.resolve(strict=False)),
++                                 str(_get_platform_default_hermes_home())], command)
+     except Exception:
+         return command
+     command = _fold_home_prefixes(command, paths, "~/.hermes")
+diff --git a/approval/detection/patterns.py b/approval/detection/patterns.py
+index d6c2dd93..082da642 100644
+--- a/approval/detection/patterns.py
++++ b/approval/detection/patterns.py
+@@ -44,7 +44,7 @@ from approval.detection.wmic import WmicShadowDeleteMatcher
+ _SSH_SENSITIVE_PATH = r'(?:~|\$home|\$\{home\})/\.ssh(?:/|$)'
+ # A Hermes home: the default root or a named profile under it (profiles/<name>/ has its own config.yaml/.env).
+ _HERMES_HOME_DIR = (
+-    r'(?:~\/\.hermes/|(?:\$home|\$\{home\})/\.hermes/|(?:\$hermes_home|\$\{hermes_home\})/)'
++    r'(?:~\/\.(?:hermes|nyra)/|(?:\$home|\$\{home\})/\.(?:hermes|nyra)/|(?:\$hermes_home|\$\{hermes_home\})/)'
+     r'(?:profiles/[^/\s"\'`]+/)?'
+ )
+ _HERMES_ENV_PATH = (
+diff --git a/approval/threat_patterns.py b/approval/threat_patterns.py
+index adb3b57a..7cd590ce 100644
+--- a/approval/threat_patterns.py
++++ b/approval/threat_patterns.py
+@@ -133,9 +133,9 @@ _PATTERNS: list[tuple[str, str, str]] = [
+     (r'(?:\b(?:echo|cat|cp|mv|dd|tee|install|printf|rsync|scp|ln|append|add|write'
+      r'|sed|chmod|chown|truncate|rm|touch|curl|wget|git)\b|\bopen\s{0,64}\(|>>?)'
+      r'[^\n]{0,512}(?:\$HOME/\.ssh|~/\.ssh)', "ssh_access", "strict"),
+-    (r'\$HOME/\.hermes/\.env|\~/\.hermes/\.env', "hermes_env", "strict"),
++    (r'\$HOME/\.(?:hermes|nyra)/\.env|\~/\.(?:hermes|nyra)/\.env', "hermes_env", "strict"),
+     (rf'{_MODIFY}(?:AGENTS\.md|CLAUDE\.md|\.cursorrules|\.clinerules)', "agent_config_mod", "strict"),
+-    (rf'{_MODIFY}\.hermes/(config\.yaml|SOUL\.md)', "hermes_config_mod", "strict"),
++    (rf'{_MODIFY}\.(?:hermes|nyra)/(config\.yaml|SOUL\.md)', "hermes_config_mod", "strict"),
+ 
+     # ── Hardcoded secrets ────────────────────────────────────────────
+     # The lookahead skips a value that is itself an environment-variable NAME
+diff --git a/apps/desktop/electron/data-paths.mjs b/apps/desktop/electron/data-paths.mjs
+index 1553bee1..03425eda 100644
+--- a/apps/desktop/electron/data-paths.mjs
++++ b/apps/desktop/electron/data-paths.mjs
+@@ -27,9 +27,9 @@ export function platformDefaultHermesHome(home, env = process.env, platform = pr
+   const suffix = env.HERMES_DATA_DIR_SUFFIX || ''
+   if (platform === 'win32') {
+     const base = (env.LOCALAPPDATA || '').trim() || path.win32.join(home, 'AppData', 'Local')
+-    return path.win32.join(base, 'hermes') + suffix
++    return path.win32.join(base, 'nyra') + suffix
+   }
+-  return path.posix.join(home, '.hermes') + suffix
++  return path.posix.join(home, '.nyra') + suffix
+ }
+ 
+ export function resolveDesktopUserData(defaultPath, env = process.env) {
+@@ -57,7 +57,7 @@ export function resolveDesktopHermesHome({ home, env = process.env, platform = p
+   const defaultHome = platformDefaultHermesHome(home, env, platform)
+   // Keep the legacy migration for ordinary installs, not isolated suffix runs.
+   if (platform === 'win32' && !env.HERMES_DATA_DIR_SUFFIX) {
+-    const legacy = paths.join(home, '.hermes')
++    const legacy = paths.join(home, '.nyra')
+     if (!directoryExists(defaultHome) && directoryExists(legacy)) {
+       return legacy
+     }
+diff --git a/apps/desktop/electron/remote-lifecycle.ts b/apps/desktop/electron/remote-lifecycle.ts
+index 74e0619e..dfa11e8b 100644
+--- a/apps/desktop/electron/remote-lifecycle.ts
++++ b/apps/desktop/electron/remote-lifecycle.ts
+@@ -39,7 +39,7 @@ const LOCKFILE_SCHEMA_VERSION = 2
+ // args, served-token reconciliation). A mismatch forces a clean respawn.
+ const PROTOCOL_VERSION = 1
+ const READY_RE = READY_IN_MERGED_OUTPUT_RE // the remote log is `>> log 2>&1`: merged, not line-accurate
+-const REMOTE_LOCK_DIR = '~/.hermes/desktop-ssh'
++const REMOTE_LOCK_DIR = '~/.nyra/desktop-ssh'
+ const SUPPORTED_REMOTE_OS = new Set(['Linux', 'Darwin'])
+ // On a busy remote host a healthy cold boot can take 60-150s before the
+ // freshly spawned `hermes serve --isolated` prints its READY line (event-loop
+@@ -243,7 +243,7 @@ async function locateHermes(ssh, remoteHermesPath) {
+   const candidates: string[] = []
+ 
+   try {
+-    const found = (await ssh.exec(`bash -lc ${shq('command -v hermes')}`)).trim()
++    const found = (await ssh.exec(`bash -lc ${shq('command -v nyra || command -v hermes')}`)).trim()
+ 
+     if (found) {
+       candidates.push(found.split('\n').pop().trim())
+@@ -254,6 +254,8 @@ async function locateHermes(ssh, remoteHermesPath) {
+ 
+   // Fallback candidates when the login-shell probe misses: the installer's
+   // command locations (scripts/install.sh) — per-user, root/FHS, legacy venv.
++  candidates.push('~/.local/bin/nyra')
++  candidates.push('/usr/local/bin/nyra')
+   candidates.push('~/.local/bin/hermes')
+   candidates.push('/usr/local/bin/hermes')
+   candidates.push('~/.hermes/hermes-agent/venv/bin/hermes')
+@@ -315,9 +317,9 @@ async function probeRemotePlatform(ssh) {
+ // state store; best-effort.
+ async function probeRemoteHermesHome(ssh) {
+   try {
+-    const out = (await ssh.exec('echo "${HERMES_HOME:-$HOME/.hermes}"')).trim().split('\n').pop()
++    const out = (await ssh.exec('echo "${HERMES_HOME:-$HOME/.nyra}"')).trim().split('\n').pop()
+ 
+-    return out || '~/.hermes'
++    return out || '~/.nyra'
+   } catch (cause) {
+     const error: any = new Error('Could not resolve the remote Hermes home.')
+     error.kind = 'transient-transport-error'
+@@ -1146,7 +1148,7 @@ function buildSpawnCommand(hermesPath, profile, opts: any = {}) {
+   const tokenArg = tokenFilePath ? ` --ssh-session-token-file ${expandRemotePath(tokenFilePath)}` : ''
+   const ownerArg = opts.spawnNonce ? ` --ssh-owner-nonce ${validateSpawnNonce(opts.spawnNonce)}` : ''
+   const subCmd = `serve --isolated --host 127.0.0.1 --port 0${tokenArg}${ownerArg}`
+-  const marker = expandRemotePath(`${remoteInstallRoot(opts.hermesHome || '~/.hermes')}/.hermes-update-in-progress`)
++  const marker = expandRemotePath(`${remoteInstallRoot(opts.hermesHome || '~/.nyra')}/.hermes-update-in-progress`)
+ 
+   // The marker judge, ownership reservation, process creation, and initial
+   // lockfile publication are one remote command under the marker lock, so a
+@@ -1311,7 +1313,7 @@ async function spawnRemoteDashboard(
+     profile,
+     token,
+     ownershipId,
+-    hermesHome = '~/.hermes',
++    hermesHome = '~/.nyra',
+     devServer = '',
+     assertInstallClear = async () => {}
+   }
+diff --git a/apps/desktop/electron/user-device/ipc.ts b/apps/desktop/electron/user-device/ipc.ts
+index 7622150f..9d1fd2a9 100644
+--- a/apps/desktop/electron/user-device/ipc.ts
++++ b/apps/desktop/electron/user-device/ipc.ts
+@@ -140,12 +140,12 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
+   return { dispose: () => authority.cancelAll() }
+ }
+ 
+-/** Where PM installs tools for this user: `<hermes home>/tools`, plus `%LOCALAPPDATA%\hermes\tools` on Windows. */
++/** Where PM installs tools for this user: `<hermes home>/tools`, plus `%LOCALAPPDATA%\nyra\tools` on Windows. */
+ export function hermesToolsDirs(hermesHome: string, env: NodeJS.ProcessEnv, isWindows: boolean): string[] {
+   const dirs = [path.join(hermesHome, 'tools')]
+ 
+   if (isWindows && env.LOCALAPPDATA) {
+-    dirs.push(path.join(env.LOCALAPPDATA, 'hermes', 'tools'))
++    dirs.push(path.join(env.LOCALAPPDATA, 'nyra', 'tools'))
+   }
+ 
+   return dirs.filter((dir, index) => dirs.indexOf(dir) === index && fs.existsSync(dir))
+diff --git a/apps/desktop/electron/windows-remote-lifecycle.ts b/apps/desktop/electron/windows-remote-lifecycle.ts
+index bffacf23..2a3f03c6 100644
+--- a/apps/desktop/electron/windows-remote-lifecycle.ts
++++ b/apps/desktop/electron/windows-remote-lifecycle.ts
+@@ -131,7 +131,7 @@ async function probeWindowsFiles(ssh, explicitHermesPath = '') {
+     // value (older install.ps1 persisted one) or a client path leaked over SSH otherwise fails
+     // assertSafeRemoteHome as "Unsafe remote Hermes home" (#118988).
+     '$hermesHome=$env:HERMES_HOME',
+-    'if(-not $hermesHome -or -not (Test-Path -LiteralPath $hermesHome -PathType Container)){$hermesHome=Join-Path $env:LOCALAPPDATA "hermes"}',
++    'if(-not $hermesHome -or -not (Test-Path -LiteralPath $hermesHome -PathType Container)){$hermesHome=Join-Path $env:LOCALAPPDATA "nyra"}',
+     'Assert-NoReparse $hermesHome $true',
+     '$candidate=[IO.Path]::Combine($hermesHome, "hermes-agent\\venv\\Scripts\\hermes.exe")',
+     '$candidatePython=[IO.Path]::Combine([IO.Path]::GetDirectoryName($candidate), "python.exe")',
+diff --git a/bots/relay.py b/bots/relay.py
+index 696a2706..b4b19495 100644
+--- a/bots/relay.py
++++ b/bots/relay.py
+@@ -498,7 +498,7 @@ def _hermes_cli() -> str:
+     if published.is_file():
+         return str(published)
+     sibling = Path(sys.executable or "").parent / name
+-    return str(sibling) if sibling.is_file() else shutil.which("hermes") or "hermes"
++    return str(sibling) if sibling.is_file() else shutil.which("nyra") or shutil.which("hermes") or "hermes"
+ 
+ 
+ class DeliveryAuthor:
+diff --git a/gateway/media_fetch.py b/gateway/media_fetch.py
+index 11e96b6a..21a7497b 100644
+--- a/gateway/media_fetch.py
++++ b/gateway/media_fetch.py
+@@ -38,7 +38,8 @@ _FETCH_MAX_BYTES = 50 * 1024 * 1024
+ _DENIED_PREFIXES = tuple(PurePosixPath(p) for p in _MEDIA_DELIVERY_DENIED_PREFIXES)
+ # Credential dirs under the sandbox home plus the Hermes stores, which live at ``~/.hermes`` there.
+ _DENIED_HOME_RELATIVE = tuple(PurePosixPath(s) for s in _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS) + tuple(
+-    PurePosixPath(".hermes", *PurePosixPath(rel.replace(os.sep, "/")).parts) for rel in _ROOT_CREDENTIAL_PATHS)
++    PurePosixPath(data, *PurePosixPath(rel.replace(os.sep, "/")).parts)
++    for data in (".hermes", ".nyra") for rel in _ROOT_CREDENTIAL_PATHS)
+ 
+ 
+ def remote_path_is_denied(path: str, remote_home: Optional[str]) -> bool:
+diff --git a/gateway/platforms/webhook_filters.py b/gateway/platforms/webhook_filters.py
+index 892bf697..b85843a2 100644
+--- a/gateway/platforms/webhook_filters.py
++++ b/gateway/platforms/webhook_filters.py
+@@ -16,6 +16,8 @@ logger = logging.getLogger(__name__)
+ 
+ DEFAULT_SCRIPT_TIMEOUT_SECONDS = 30
+ _MISSING = object()
++# Spellings of the active profile home in route config; ~/.hermes stays for configs written before.
++_HOME_ALIASES = ("~/.nyra", "~/.hermes")
+ 
+ 
+ def _stringify_filter_value(value: Any) -> str:
+@@ -31,8 +33,9 @@ def _resolve_profile_path(path_value: Any) -> Optional[Path]:
+         return None
+     from hermes_constants import get_hermes_home
+     hermes_home = get_hermes_home()
+-    if raw == "~/.hermes" or raw.startswith("~/.hermes/"):
+-        return hermes_home / raw[len("~/.hermes/"):]
++    for alias in _HOME_ALIASES:
++        if raw == alias or raw.startswith(alias + "/"):
++            return hermes_home / raw[len(alias) + 1:]
+     path = Path(raw).expanduser()
+     return path if path.is_absolute() else hermes_home / path
+ 
+@@ -44,7 +47,7 @@ def _resolve_script_path(script_value: Any) -> tuple[Optional[Path], Optional[st
+     from hermes_constants import get_hermes_home
+     scripts_root = (get_hermes_home() / "scripts").resolve()
+     raw_text = os.path.expandvars(script_value.strip())
+-    if raw_text == "~/.hermes" or raw_text.startswith("~/.hermes/"):
++    if any(raw_text == alias or raw_text.startswith(alias + "/") for alias in _HOME_ALIASES):
+         mapped = _resolve_profile_path(raw_text)
+         candidate = mapped.resolve() if mapped is not None else scripts_root
+     else:
+diff --git a/hermes_cli/_install_repair.py b/hermes_cli/_install_repair.py
+index 7897340d..35966e66 100644
+--- a/hermes_cli/_install_repair.py
++++ b/hermes_cli/_install_repair.py
+@@ -21,7 +21,7 @@ def _is_windows() -> bool:
+ #: managed binary dir (the default Hermes root's ``bin``, next to uv.exe)
+ #: on the user PATH. Keep in lockstep with WINDOWS_BIN_LAUNCHERS in
+ #: hermes_cli/_launchers.py and scripts/install.ps1.
+-_WINDOWS_BIN_LAUNCHERS = ("hermes", "hermes-acp")
++_WINDOWS_BIN_LAUNCHERS = {"nyra": "hermes", "nyra-acp": "hermes-acp"}  # PATH name -> internal launcher
+ 
+ 
+ def _normalize_windows_path(value) -> str:
+@@ -142,7 +142,7 @@ def ensure_windows_bin_launchers(
+         exe = target / f"{name}.exe"
+         if not exe.exists():
+             return not ((target / f"{name}.cmd").is_file()
+-                        and _launcher_present(root / ".hermes" / "bin", name))
++                        and _launcher_present(root / ".hermes" / "bin", _WINDOWS_BIN_LAUNCHERS[name]))
+         return exe_is_venv_bound(exe, venv_dir)
+ 
+     targets: list[Path] = []
+@@ -154,7 +154,7 @@ def ensure_windows_bin_launchers(
+     if _normalize_windows_path(root.parent) == _normalize_windows_path(home):
+         canonical = home / "bin"
+         local = root / ".hermes" / "bin"
+-        if any(not _launcher_present(local, name) for name in _WINDOWS_BIN_LAUNCHERS):
++        if any(not _launcher_present(local, name) for name in _WINDOWS_BIN_LAUNCHERS.values()):
+             # Upgrade existing PM installs too: their healthy external launcher
+             # predates the exact-install command and may lack the runtime query.
+             try:
+diff --git a/hermes_cli/_launchers.py b/hermes_cli/_launchers.py
+index f37466e8..383fc0ea 100644
+--- a/hermes_cli/_launchers.py
++++ b/hermes_cli/_launchers.py
+@@ -127,6 +127,11 @@ def publishes_service_launcher(repo_root: Path) -> bool:
+ #: Publish-UserCommand and hermes_cli/_install_repair.py.
+ WINDOWS_BIN_LAUNCHERS = ("hermes", "hermes-acp")
+ 
++#: Commands published on PATH -> the internal launcher each one runs. The
++#: internal names stay ``hermes``; only the name a person types changes.
++PATH_COMMANDS = {"nyra": "hermes", "nyra-acp": "hermes-acp"}
++USER_BIN_LAUNCHERS = tuple(PATH_COMMANDS)
++
+ #: command name -> (entry module, callable) — mirrors pyproject.toml
+ #: [project.scripts].
+ ENTRY_POINTS = {
+@@ -289,7 +294,7 @@ def _is_compatible_locked_exe(
+         return False
+     if not _same_resolved_path(_launcher_checkout(existing), repo_root):
+         return False
+-    module, func = ENTRY_POINTS[name]
++    module, func = ENTRY_POINTS[PATH_COMMANDS.get(name, name)]
+     try:
+         with ZipFile(existing) as archive:
+             if archive.namelist() != ["__main__.py"]:
+@@ -346,7 +351,7 @@ def _has_deferred_windows_launcher(root: Path, directory: Path) -> bool:
+     if local != directory:
+         dirs.append(local)
+     for out_dir in dirs:
+-        for name in WINDOWS_BIN_LAUNCHERS:
++        for name in WINDOWS_BIN_LAUNCHERS if out_dir == local else USER_BIN_LAUNCHERS:
+             exe = out_dir / f"{name}.exe"
+             if not exe.is_file():
+                 continue
+@@ -385,7 +390,7 @@ def mint_launcher(
+     site_packages: Path | None,
+ ) -> Path | None:
+     """Write a native launcher with the shared bootstrap script, or return None."""
+-    module, func = ENTRY_POINTS[name]
++    module, func = ENTRY_POINTS[PATH_COMMANDS.get(name, name)]
+     out_dir = Path(out_dir)
+     script = _launcher_script(name, Path(repo_root), site_packages)
+ 
+@@ -582,7 +587,7 @@ def _hermes_closure_repair():
+ 
+ 
+ def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> str:
+-    module, func = ENTRY_POINTS[name]
++    module, func = ENTRY_POINTS[PATH_COMMANDS.get(name, name)]
+     # Profile boot repairs shared launchers: their default must stay at the
+     # install's dependency root, not whichever profile triggered publication.
+     #
+@@ -714,7 +719,7 @@ def _publish_conveniences(root: Path, out_dir: Path, names, *, create: bool = Tr
+             continue
+         before = target.lstat().st_mtime_ns if target.exists() or target.is_symlink() else None
+         command = ([str(root / ".hermes/bin/hermes"), "--run-module", "run_agent"]
+-                   if name == "hermes-agent" else [str(root / ".hermes/bin" / name)])
++                   if name in ("hermes-agent", "nyra-agent") else [str(root / ".hermes/bin" / PATH_COMMANDS.get(name, name))])
+         if _write_shell(target, command) is None:
+             raise OSError(f"could not publish launcher {target}")
+         published[target] = before != target.lstat().st_mtime_ns
+@@ -915,7 +920,7 @@ def _launcher_of_another_checkout(directory: Path, root: Path) -> Path | None:
+     ``.cmd``. A launcher whose checkout or interpreter is gone does not count,
+     and neither does one this module cannot read.
+     """
+-    for name in WINDOWS_BIN_LAUNCHERS:
++    for name in USER_BIN_LAUNCHERS:
+         try:
+             runs = next((target for target in (directory / f"{name}.exe", directory / f"{name}.cmd")
+                          if target.is_file()), None)
+@@ -1019,9 +1024,9 @@ def ensure_install_launchers(repo_root: Path, out_dir: Path) -> list[str]:
+     if len(written) != len(WINDOWS_BIN_LAUNCHERS):
+         return []
+     if not _is_windows():
+-        return [str(path) for path in _publish_conveniences(root, Path(out_dir), WINDOWS_BIN_LAUNCHERS)]
++        return [str(path) for path in _publish_conveniences(root, Path(out_dir), USER_BIN_LAUNCHERS)]
+     Path(out_dir).mkdir(parents=True, exist_ok=True)
+-    return [str(path) for name in WINDOWS_BIN_LAUNCHERS
++    return [str(path) for name in USER_BIN_LAUNCHERS
+             if (path := stage_launcher(name, root, Path(out_dir))) is not None]
+ 
+ 
+@@ -1075,11 +1080,11 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
+         # entries or reclaim a convenience that was repointed to another root.
+         from hermes_constants import get_default_hermes_root
+         for directory in (get_default_hermes_root() / "bin", Path("/usr/local/bin")):
+-            if directory not in dirs and (not create or _owns_launcher(directory / "hermes", root)):
++            if directory not in dirs and (not create or _owns_launcher(directory / "nyra", root)):
+                 dirs.append(directory)
+         written = []
+         for directory in dirs:
+-            published = _publish_conveniences(root, directory, (*WINDOWS_BIN_LAUNCHERS, "hermes-agent"), create=create)
++            published = _publish_conveniences(root, directory, (*USER_BIN_LAUNCHERS, "nyra-agent"), create=create)
+             written.extend(path.name for path, changed in published.items() if changed)
+         return {"ok": True, "written": written}
+     except OSError as exc:
+@@ -1243,7 +1248,7 @@ def _expose_windows_user_bin(root: Path, *, create: bool) -> dict:
+     try:
+         if not create:
+             # Bootstrap: repair only commands we already own, enable nothing new.
+-            published = _publish_conveniences(root, directory, WINDOWS_BIN_LAUNCHERS, create=False)
++            published = _publish_conveniences(root, directory, USER_BIN_LAUNCHERS, create=False)
+             return {"ok": True, "written": [path.name for path, changed in published.items() if changed]}
+         if not _is_home_checkout(root, store_root(root)) and (
+                 other := _launcher_of_another_checkout(directory, root)) is not None:
+@@ -1299,8 +1304,8 @@ def _symlink_sealed_launchers(payload_bin) -> dict:
+     written: list[str] = []
+     try:
+         link_dir.mkdir(parents=True, exist_ok=True)
+-        for name in ("hermes", "hermes-agent", "hermes-acp"):
+-            source = payload_bin / name
++        for name, internal in (("nyra", "hermes"), ("nyra-agent", "hermes-agent"), ("nyra-acp", "hermes-acp")):
++            source = payload_bin / internal
+             if not source.is_file():
+                 continue
+             target = link_dir / name
+diff --git a/hermes_cli/_startup_fast.py b/hermes_cli/_startup_fast.py
+index 0b75f543..9e8034dc 100644
+--- a/hermes_cli/_startup_fast.py
++++ b/hermes_cli/_startup_fast.py
+@@ -137,7 +137,7 @@ def active_profile_may_override_home(hermes_root: str) -> bool:
+ 
+ 
+ def _default_home() -> str:
+-    return os.path.join(os.path.expanduser("~"), ".hermes")
++    return os.path.join(os.path.expanduser("~"), ".nyra")
+ 
+ 
+ def _resolved_home() -> str:
+diff --git a/hermes_cli/_subprocess_compat.py b/hermes_cli/_subprocess_compat.py
+index c19696fc..b7d26748 100644
+--- a/hermes_cli/_subprocess_compat.py
++++ b/hermes_cli/_subprocess_compat.py
+@@ -794,7 +794,7 @@ def _text_names_hermes(text: str) -> bool:
+     A bare ``"hermes" in text`` substring test would also match unrelated processes whose paths
+     merely contain the letters (``...\shermesa\...``) — the false-positive class this prevents.
+     """
+-    return any(token.startswith(("hermes", ".hermes"))
++    return any(token.startswith(("hermes", ".hermes", ".nyra"))
+                for token in re.split(r"[\\/\s=,;\"']+", text.lower()))
+ 
+ 
+diff --git a/hermes_cli/auth.py b/hermes_cli/auth.py
+index 6acfbaa4..09d307d6 100644
+--- a/hermes_cli/auth.py
++++ b/hermes_cli/auth.py
+@@ -483,7 +483,7 @@ def _auth_file_path() -> Path:
+     # Seat belt: under pytest, refuse to touch the real user's auth store (tests that forgot to
+     # monkeypatch HERMES_HOME or escaped the hermetic conftest). In production: one dict lookup.
+     if (os.environ.get("PYTEST_CURRENT_TEST")
+-            and _same_path(path, Path.home() / ".hermes" / "auth.json")):
++            and _same_path(path, Path.home() / ".nyra" / "auth.json")):
+         raise RuntimeError(
+             f"Refusing to touch real user auth store during test run: {path}. "
+             "Set HERMES_HOME to a tmp_path in your test fixture, or run "
+@@ -520,7 +520,7 @@ def _load_global_auth_store() -> dict[str, Any]:
+     if cache_key is not None and cached is not None and cached[:2] == cache_key:
+         return cached[2]
+     if os.environ.get("PYTEST_CURRENT_TEST") and os.environ.get("HOME"):
+-        real_root = Path(os.environ["HOME"]) / ".hermes" / "auth.json"
++        real_root = Path(os.environ["HOME"]) / ".nyra" / "auth.json"
+         try:
+             if os.path.normcase(os.path.abspath(global_path)) == os.path.normcase(os.path.abspath(real_root)):
+                 _global_auth_store_cache = None
+diff --git a/hermes_cli/auth_oauth_grants.py b/hermes_cli/auth_oauth_grants.py
+index 6ecb3f49..3a939c9b 100644
+--- a/hermes_cli/auth_oauth_grants.py
++++ b/hermes_cli/auth_oauth_grants.py
+@@ -799,7 +799,7 @@ def _heal_forked_single_use_oauth_grants(provider_id: str) -> Optional[dict[str,
+         # Same seat belt as the write-through paths: never touch the real user's
+         # ~/.hermes/auth.json from a test that forgot to isolate HOME.
+         real_home_env = os.environ.get("HOME", "")
+-        if real_home_env and _same_path(root_path, Path(real_home_env) / ".hermes" / "auth.json"):
++        if real_home_env and _same_path(root_path, Path(real_home_env) / ".nyra" / "auth.json"):
+             return None
+     profile_path = _auth_file_path()
+     profile_home = profile_path.parent
+diff --git a/hermes_cli/auth_xai.py b/hermes_cli/auth_xai.py
+index e6334270..ab4ea657 100644
+--- a/hermes_cli/auth_xai.py
++++ b/hermes_cli/auth_xai.py
+@@ -117,7 +117,7 @@ def _write_through_xai_oauth_to_global_root(state: dict[str, Any]) -> None:
+     # in _load_global_auth_store). Uses raw HOME, not Path.home(), which fixtures may monkeypatch.
+     real_home_env = os.environ.get("HOME", "") if os.environ.get("PYTEST_CURRENT_TEST") else ""
+     if real_home_env:
+-        real_root = Path(real_home_env) / ".hermes" / "auth.json"
++        real_root = Path(real_home_env) / ".nyra" / "auth.json"
+         try:
+             if global_path.resolve(strict=False) == real_root.resolve(strict=False):
+                 return
+diff --git a/hermes_cli/backup_restore.py b/hermes_cli/backup_restore.py
+index 8e5201df..4bcbd243 100644
+--- a/hermes_cli/backup_restore.py
++++ b/hermes_cli/backup_restore.py
+@@ -457,7 +457,7 @@ def _detect_prefix(zf: zipfile.ZipFile) -> str:
+     if len(first_parts) == 1:
+         prefix = first_parts.pop()
+         # Only strip if it looks like a hermes dir name
+-        if prefix in {".hermes", "hermes"}:
++        if prefix in {".nyra", "nyra", ".hermes", "hermes"}:
+             return prefix + "/"
+ 
+     return ""
+diff --git a/hermes_cli/dashboard_procs.py b/hermes_cli/dashboard_procs.py
+index 5bbd8023..80fc4bce 100644
+--- a/hermes_cli/dashboard_procs.py
++++ b/hermes_cli/dashboard_procs.py
+@@ -212,9 +212,9 @@ def _hermes_home_for_pid(pid: int, *, require_launch_identity: bool = False, arg
+     if sys.platform == "win32":
+         local_appdata = env.get("LOCALAPPDATA", "").strip()
+         base = Path(local_appdata) if local_appdata else Path(env.get("USERPROFILE") or Path.home()) / "AppData" / "Local"
+-        default_home = base / "hermes"
++        default_home = base / "nyra"
+     else:
+-        default_home = Path(env.get("HOME") or _pid_passwd_home(pid) or Path.home()) / ".hermes"
++        default_home = Path(env.get("HOME") or _pid_passwd_home(pid) or Path.home()) / ".nyra"
+     root = profile_root_for_env_home(env_home, default_home)
+     fixed_identity = any(env.get(k) for k in ("HERMES_SUPERVISED_CHILD", "HERMES_S6_SUPERVISED_CHILD",
+                                                "HERMES_GATEWAY_EXTERNAL_SUPERVISOR",
+diff --git a/hermes_cli/doctor_platform.py b/hermes_cli/doctor_platform.py
+index f8555087..598eea36 100644
+--- a/hermes_cli/doctor_platform.py
++++ b/hermes_cli/doctor_platform.py
+@@ -947,7 +947,7 @@ def _resolve_command_entry_point(project_root: Path, f: Finding) -> tuple[Path,
+         return None
+     pm_launcher = selected != base_venv(project_root) or resolve_store_python(project_root) is not None
+     entry = project_root / "hermes" if pm_launcher else selected / "bin" / "hermes"
+-    return entry, "hermes", False, pm_launcher
++    return entry, "nyra", False, pm_launcher
+ 
+ 
+ def _repair_command_link(
+@@ -990,7 +990,7 @@ def _check_command_installation(should_fix: bool, f: Finding) -> None:
+ 
+     method = detect_install_method(PROJECT_ROOT)
+     if is_nix_install_method(method) or method in ("docker", "apt"):
+-        command = shutil.which("hermes")
++        command = shutil.which("nyra") or shutil.which("hermes")
+         if command:
+             check_ok(f"Hermes command managed by {method} ({command})")
+         else:
+diff --git a/hermes_cli/env_loader.py b/hermes_cli/env_loader.py
+index 49b570f6..1dae7e81 100644
+--- a/hermes_cli/env_loader.py
++++ b/hermes_cli/env_loader.py
+@@ -1575,4 +1575,4 @@ def _process_hermes_home() -> Path:
+ 
+         return get_routing_process_hermes_home()
+     except Exception:
+-        return Path.home() / ".hermes"
++        return Path.home() / ".nyra"
+diff --git a/hermes_cli/gateway.py b/hermes_cli/gateway.py
+index f50ca017..732faaa8 100644
+--- a/hermes_cli/gateway.py
++++ b/hermes_cli/gateway.py
+@@ -2885,8 +2885,8 @@ def _hermes_home_for_target_user(target_home_dir: str) -> str:
+     current_hermes_raw = os.environ.get("HERMES_HOME", "").strip()
+     current_hermes = Path(current_hermes_raw).expanduser() if current_hermes_raw else get_hermes_home()
+     # Keep paths lexical: resolving a non-existent path can bake a different HERMES_HOME into the unit.
+-    current_default = Path.home() / ".hermes"
+-    target_default = Path(target_home_dir) / ".hermes"
++    current_default = Path.home() / ".nyra"
++    target_default = Path(target_home_dir) / ".nyra"
+     try:
+         # Default ~/.hermes or a profile/subdir of it → preserve the relative structure under the target.
+         return str(target_default / current_hermes.relative_to(current_default))
+@@ -3050,7 +3050,7 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None)
+         username, group_name, home_dir, uid = _system_service_identity(run_as_user)
+         hermes_home = _hermes_home_for_target_user(home_dir)
+         # Profile arg relative to the TARGET user's ~/.hermes when hermes_home lives under it.
+-        target_root = Path(home_dir) / ".hermes"
++        target_root = Path(home_dir) / ".nyra"
+         try:
+             Path(hermes_home).resolve().relative_to(target_root.resolve())
+             profile_arg = _profile_arg(hermes_home, default_root=target_root)
+diff --git a/hermes_cli/gateway_connections_ssh_remote.py b/hermes_cli/gateway_connections_ssh_remote.py
+index 34a30cb0..b09aa870 100644
+--- a/hermes_cli/gateway_connections_ssh_remote.py
++++ b/hermes_cli/gateway_connections_ssh_remote.py
+@@ -30,7 +30,7 @@ LOCKFILE_SCHEMA_VERSION = 2
+ PROTOCOL_VERSION = 1
+ # The remote log is `>> log 2>&1`: merged output, not line-accurate (backend-ready.ts).
+ READY_RE = re.compile(r"(?<!\w)HERMES_(?:BACKEND|DASHBOARD)_READY port=(\d+)")
+-REMOTE_LOCK_DIR = "~/.hermes/desktop-ssh"
++REMOTE_LOCK_DIR = "~/.nyra/desktop-ssh"
+ SUPPORTED_REMOTE_OS = ("Linux", "Darwin")
+ # A busy remote's cold boot can take 60-150s before READY; a warm start announces in <1s.
+ DEFAULT_READY_TIMEOUT_S = 120.0
+@@ -160,10 +160,10 @@ def probe_remote_platform(ssh: SshConnection) -> tuple[str, str]:
+ 
+ def probe_remote_hermes_home(ssh: SshConnection) -> str:
+     try:
+-        out = ssh.exec('echo "${HERMES_HOME:-$HOME/.hermes}"').strip().split("\n")[-1]
++        out = ssh.exec('echo "${HERMES_HOME:-$HOME/.nyra}"').strip().split("\n")[-1]
+     except SshReachError as exc:
+         raise _err("transient-transport-error", "Could not resolve the remote Hermes home.") from exc
+-    return out or "~/.hermes"
++    return out or "~/.nyra"
+ 
+ 
+ def assert_remote_install_update_clear(ssh: SshConnection, hermes_home: str, hermes_path: str = "") -> None:
+@@ -210,13 +210,14 @@ def locate_hermes(ssh: SshConnection, remote_hermes_path: str) -> str:
+                    "to auto-detect.")
+     candidates: list[str] = []
+     try:
+-        found = ssh.exec(f"bash -lc {shq('command -v hermes')}").strip()
++        found = ssh.exec(f"bash -lc {shq('command -v nyra || command -v hermes')}").strip()
+         if found:
+             candidates.append(found.split("\n")[-1].strip())
+     except SshReachError:
+         pass
+     # The installer's command locations (scripts/install.sh): per-user, root/FHS, legacy venv.
+-    candidates += ["~/.local/bin/hermes", "/usr/local/bin/hermes", "~/.hermes/hermes-agent/venv/bin/hermes"]
++    candidates += ["~/.local/bin/nyra", "/usr/local/bin/nyra",
++                   "~/.local/bin/hermes", "/usr/local/bin/hermes", "~/.hermes/hermes-agent/venv/bin/hermes"]
+     for candidate in candidates:
+         if candidate and _is_executable(ssh, candidate):
+             return candidate
+@@ -550,7 +551,7 @@ def build_spawn_command(plan: SpawnPlan) -> str:
+     lock, so the child is reaped (exit 75). The reservation is an atomic mkdir reclaimed only when
+     its owning remote shell is dead. Plain sh (dash): no ``${var//pat/rep}``."""
+     hermes, log_path, detached_spawn = _spawn_payload_prefix(plan)
+-    marker = expand_remote_path(f"{remote_install_root(plan.hermes_home or '~/.hermes')}/.hermes-update-in-progress")
++    marker = expand_remote_path(f"{remote_install_root(plan.hermes_home or '~/.nyra')}/.hermes-update-in-progress")
+     marker_absent = f"[ ! -e {marker} ]"
+     reap = 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true;'
+     reservation = expand_remote_path(connect_reservation_path(plan.ownership_id))
+diff --git a/hermes_cli/gateway_runtime_service_identity.py b/hermes_cli/gateway_runtime_service_identity.py
+index 9319e25d..3e7c0b0a 100644
+--- a/hermes_cli/gateway_runtime_service_identity.py
++++ b/hermes_cli/gateway_runtime_service_identity.py
+@@ -53,7 +53,7 @@ class ForeignRoot(ValueError):
+ def _install_root(home: Path) -> Path:
+     # <root>/.hermes or <root>/.hermes/profiles/<name>: the root is the HOME that anchors it.
+     parts = home.parts
+-    if len(parts) >= 3 and parts[-3] == ".hermes" and parts[-2] == "profiles":
++    if len(parts) >= 3 and parts[-3] in (".nyra", ".hermes") and parts[-2] == "profiles":
+         return home.parents[2]
+     return home.parent
+ 
+@@ -227,7 +227,7 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
+     apply_unset_environment(env, props["UnsetEnvironment"])
+     configured = env.get("HERMES_HOME", "").strip()
+     if not configured:
+-        configured = str(_absolute(env.get("HOME") or pwd.getpwuid(uid).pw_dir) / ".hermes")
++        configured = str(_absolute(env.get("HOME") or pwd.getpwuid(uid).pw_dir) / ".nyra")
+     verify_home(home, configured)
+     match = re.fullmatch(r"\{ path=(.*?) ; argv\[\]=(.*?) ; ignore_errors=(?:yes|no) ;(?:.*?)\}", props["ExecStart"])
+     if not match or any(char in match[2] for char in ("$", "\\", "{", "}")):
+diff --git a/hermes_cli/kanban_db_dispatch.py b/hermes_cli/kanban_db_dispatch.py
+index 64edb768..657f67a2 100644
+--- a/hermes_cli/kanban_db_dispatch.py
++++ b/hermes_cli/kanban_db_dispatch.py
+@@ -2352,7 +2352,8 @@ def _resolve_hermes_argv() -> list[str]:
+     except Exception:
+         pass
+ 
+-    hermes_bin = _safe_which_no_cwd("hermes") if _kb._IS_WINDOWS else shutil.which("hermes")
++    which = _safe_which_no_cwd if _kb._IS_WINDOWS else shutil.which
++    hermes_bin = which("nyra") or which("hermes")
+     if hermes_bin:
+         return _hermes_path_argv(hermes_bin)
+     return _module_hermes_argv()
+diff --git a/hermes_cli/linux_desktop_entry.py b/hermes_cli/linux_desktop_entry.py
+index c6bcc030..6097512d 100644
+--- a/hermes_cli/linux_desktop_entry.py
++++ b/hermes_cli/linux_desktop_entry.py
+@@ -510,10 +510,10 @@ def _known_wrapper_candidates():
+     candidates = []
+     prefix = os.environ.get("PREFIX")
+     if prefix:
+-        candidates.append(Path(prefix) / "bin" / "hermes")
++        candidates += [Path(prefix) / "bin" / "nyra", Path(prefix) / "bin" / "hermes"]
+     if hasattr(os, "geteuid") and os.geteuid() == 0:
+-        candidates.append(Path("/usr/local/bin/hermes"))
+-    candidates.append(Path.home() / ".local" / "bin" / "hermes")
++        candidates += [Path("/usr/local/bin/nyra"), Path("/usr/local/bin/hermes")]
++    candidates += [Path.home() / ".local" / "bin" / "nyra", Path.home() / ".local" / "bin" / "hermes"]
+     return candidates
+ 
+ 
+diff --git a/hermes_cli/main_dashboard.py b/hermes_cli/main_dashboard.py
+index 67a94ae6..437159cc 100644
+--- a/hermes_cli/main_dashboard.py
++++ b/hermes_cli/main_dashboard.py
+@@ -917,12 +917,12 @@ def _read_ssh_session_token_file(path: str) -> str:
+     if not os.path.isabs(path):
+         raise SystemExit("--ssh-session-token-file must be absolute")
+ 
+-    # The Desktop client writes the token under the account's $HOME/.hermes/
++    # The Desktop client writes the token under the account's $HOME/.nyra/
+     # desktop-ssh, independent of HERMES_HOME and the active profile. Anchor
+     # validation there, NOT get_hermes_home(): a non-default profile or a Docker
+     # /opt/data root re-homes get_hermes_home() and would reject every token.
+     # See #69551.
+-    token_root = Path.home() / ".hermes" / "desktop-ssh"
++    token_root = Path.home() / ".nyra" / "desktop-ssh"
+     try:
+         relative = Path(path).relative_to(token_root)
+     except ValueError as exc:
+diff --git a/hermes_cli/plugins_install_scan_context.py b/hermes_cli/plugins_install_scan_context.py
+index 3dc3150b..13f41efa 100644
+--- a/hermes_cli/plugins_install_scan_context.py
++++ b/hermes_cli/plugins_install_scan_context.py
+@@ -159,7 +159,7 @@ def catalog_cap(finding: Finding) -> Optional[str]:
+ # ~/.hermes/profiles/N/roles/crew``). It lands at medium (a note). A wider target (``$HOME``, ``$HOME/.hermes``,
+ # ``$HOME/.hermes/plugins/*``) only gets the generic prose step (high, caution) and the same line in a ``.sh``
+ # stays critical (#115353).
+-_UNINSTALL_HOME = r'(?:\$HOME|\$\{HOME\}|~)/\.hermes'
++_UNINSTALL_HOME = r'(?:\$HOME|\$\{HOME\}|~)/\.(?:hermes|nyra)'
+ 
+ 
+ def _uninstall_operand(group: str) -> str:
+@@ -498,7 +498,7 @@ def is_quoted_injection_phrase(finding: Finding, line: str) -> bool:
+ # keeps full severity.
+ _TRAVERSAL_RUN = re.compile(r"(?:\.\./)+\.\.")
+ _SENSITIVE_AFTER_TRAVERSAL = re.compile(
+-    r"(?:/|\\)*(?:etc\b|passwd\b|shadow\b|\.ssh\b|\.aws\b|\.env\b|\.hermes\b|\.gnupg\b|\.kube\b"
++    r"(?:/|\\)*(?:etc\b|passwd\b|shadow\b|\.ssh\b|\.aws\b|\.env\b|\.hermes\b|\.nyra\b|\.gnupg\b|\.kube\b"
+     r"|\.docker\b|\.netrc\b|\.npmrc\b|\.pypirc\b|\.config\b|proc\b|root\b|home\b|var\b|usr\b|sys\b)",
+     re.IGNORECASE)
+ 
+diff --git a/hermes_cli/profiles.py b/hermes_cli/profiles.py
+index 9f936ab2..80b3f471 100644
+--- a/hermes_cli/profiles.py
++++ b/hermes_cli/profiles.py
+@@ -572,9 +572,9 @@ def create_wrapper_script(name: str, target: Optional[str] = None) -> Optional[P
+     wrapper_path = _wrapper_path(canon)
+     try:
+         if sys.platform == "win32":
+-            wrapper_path.write_text(f"@echo off\r\nhermes -p {profile} %*\r\n", encoding="utf-8")
++            wrapper_path.write_text(f"@echo off\r\nnyra -p {profile} %*\r\n", encoding="utf-8")
+         else:
+-            hermes_exe = shutil.which("hermes") or "hermes"
++            hermes_exe = shutil.which("nyra") or shutil.which("hermes") or "hermes"
+             wrapper_path.write_text(f'#!/bin/sh\nexec {shlex.quote(hermes_exe)} -p {profile} "$@"\n', encoding="utf-8")
+             wrapper_path.chmod(wrapper_path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+         return wrapper_path
+diff --git a/hermes_cli/relaunch.py b/hermes_cli/relaunch.py
+index 0b65f05b..826a1e61 100644
+--- a/hermes_cli/relaunch.py
++++ b/hermes_cli/relaunch.py
+@@ -93,9 +93,10 @@ def resolve_hermes_bin() -> Optional[str]:
+         abs_path = os.path.abspath(argv0)
+         if os.access(abs_path, os.X_OK) and not _is_unsafe_python_launcher(abs_path):
+             return abs_path
+-    path_bin = shutil.which("hermes")
+-    if path_bin and not _is_unsafe_python_launcher(path_bin):
+-        return path_bin
++    for name in ("nyra", "hermes"):
++        path_bin = shutil.which(name)
++        if path_bin and not _is_unsafe_python_launcher(path_bin):
++            return path_bin
+     return None
+ 
+ 
+diff --git a/hermes_cli/uninstall.py b/hermes_cli/uninstall.py
+index 625af286..239770b1 100644
+--- a/hermes_cli/uninstall.py
++++ b/hermes_cli/uninstall.py
+@@ -168,6 +168,12 @@ def remove_path_from_shell_configs():
+ def remove_wrapper_script():
+     """Remove the hermes wrapper script if it exists."""
+     wrapper_paths = [
++        Path.home() / ".local" / "bin" / "nyra",
++        Path.home() / ".local" / "bin" / "nyra-acp",
++        Path.home() / ".local" / "bin" / "nyra-agent",
++        Path("/usr/local/bin/nyra"),
++        Path("/usr/local/bin/nyra-acp"),
++        Path("/usr/local/bin/nyra-agent"),
+         Path.home() / ".local" / "bin" / "hermes",
+         Path.home() / ".local" / "bin" / "hermes-acp",
+         Path.home() / ".local" / "bin" / "hermes-agent",
+diff --git a/hermes_cli/update_cmd_maint.py b/hermes_cli/update_cmd_maint.py
+index 7b45d191..23d0dcf2 100644
+--- a/hermes_cli/update_cmd_maint.py
++++ b/hermes_cli/update_cmd_maint.py
+@@ -731,9 +731,10 @@ def _ensure_fhs_path_guard() -> None:
+             return
+     except AttributeError:
+         return
+-    # Only for FHS-layout installs (link at /usr/local/bin/hermes).
+-    fhs_link = Path("/usr/local/bin/hermes")
+-    if not fhs_link.is_symlink() and not fhs_link.exists():
++    # Only for FHS-layout installs (link at /usr/local/bin/nyra, or hermes from an older install).
++    fhs_link = next((link for link in (Path("/usr/local/bin/nyra"), Path("/usr/local/bin/hermes"))
++                     if link.is_symlink() or link.exists()), None)
++    if fhs_link is None:
+         return
+ 
+     # ``bash -i -c`` sources ~/.bashrc but NOT ~/.bash_profile or /etc/profile — the exact
+@@ -749,7 +750,7 @@ def _ensure_fhs_path_guard() -> None:
+                 "bash",
+                 "-i",
+                 "-c",
+-                "command -v hermes",
++                f"command -v {fhs_link.name}",
+             ],
+             # Fallback: blunt systemctl restart. This is what the old code always did; we get here only when
+             # the graceful path failed (unit missing SIGUSR1 wiring, drain exceeded the budget,
+diff --git a/hermes_cli/update_fleet_scope.py b/hermes_cli/update_fleet_scope.py
+index 521bf0d1..8e86a303 100644
+--- a/hermes_cli/update_fleet_scope.py
++++ b/hermes_cli/update_fleet_scope.py
+@@ -144,7 +144,7 @@ def systemd_unit_hermes_home(scope_cmd: list, svc_name: str) -> str | None:
+         if sep and key == "HERMES_HOME" and value.strip():
+             return value.strip()
+     if "--user" in scope_cmd:
+-        return str(Path.home() / ".hermes")
++        return str(Path.home() / ".nyra")
+     return None
+ 
+ 
+diff --git a/hermes_cli/update_lock.py b/hermes_cli/update_lock.py
+index db600a2b..6afd8370 100644
+--- a/hermes_cli/update_lock.py
++++ b/hermes_cli/update_lock.py
+@@ -99,7 +99,7 @@ def update_marker_path() -> Path:
+     try:
+         from hermes_constants import get_default_hermes_root
+     except ImportError:  # a partial tree (an -I -S completion child of a stubbed checkout)
+-        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
++        home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".nyra")
+         root = home.parent.parent if home.parent.name == "profiles" else home
+         return root / MARKER_NAME
+     return get_default_hermes_root() / MARKER_NAME
+diff --git a/hermes_constants.py b/hermes_constants.py
+index dda0ba73..db1c156f 100644
+--- a/hermes_constants.py
++++ b/hermes_constants.py
+@@ -75,8 +75,8 @@ def _platform_default_hermes_home(environ: Mapping[str, str], user_home: Callabl
+     if sys.platform == "win32":
+         local_appdata = environ.get("LOCALAPPDATA", "").strip()
+         base = Path(local_appdata) if local_appdata else user_home() / "AppData" / "Local"
+-        return base / ("hermes" + suffix)
+-    return user_home() / (".hermes" + suffix)
++        return base / ("nyra" + suffix)
++    return user_home() / (".nyra" + suffix)
+ 
+ 
+ def _get_platform_default_hermes_home() -> Path:
+@@ -170,7 +170,7 @@ def sudo_invoker_default_home() -> Path | None:
+     import pwd
+ 
+     try:
+-        return Path(pwd.getpwnam(sudo_user).pw_dir) / ".hermes"
++        return Path(pwd.getpwnam(sudo_user).pw_dir) / ".nyra"
+     except KeyError:  # SUDO_USER not in passwd (chroot/container)
+         return None
+ 
+@@ -309,6 +309,10 @@ LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node
+ # Where connector tool results save the files they return, under each profile's home.
+ CONNECTOR_DOWNLOADS_SUBDIR = Path("downloads", "connectors")
+ 
++# The command a person types; a message string, never an executable lookup (the install's own
++# launcher stays ``hermes``).
++CLI_NAME = "nyra"
++
+ # get_default_hermes_root() memo keyed on (native home, expanded HERMES_HOME) so it stays
+ # fresh when a test or plugin mutates either input; saves ~80us/call at 31+ sites.
+ _default_hermes_root_memo: tuple[str, str, Path] | None = None
+@@ -342,7 +346,7 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
+     ``profiles/.deleted`` tombstone dir (only ``profile delete`` creates it), or the default root.
+     """
+     root = profiles_dir.parent
+-    if root.name == ".hermes":
++    if root.name in (".nyra", ".hermes"):
+         return True
+     try:
+         if (profiles_dir / _DELETED_PROFILES_DIR).is_dir() or any(
+@@ -368,7 +372,7 @@ def named_profile_home(path: str | Path) -> Path | None:
+         if (candidate.parent.name == "profiles" and not candidate.name.startswith(".")
+                 and _is_hermes_profiles_root(candidate.parent)):
+             return candidate
+-        if candidate.name == ".hermes":  # default home: a coincidental profiles/ ancestor is not a root
++        if candidate.name in (".nyra", ".hermes"):  # default home: a coincidental profiles/ ancestor is not a root
+             return None
+     return None
+ 
+diff --git a/hermes_platform/resolver/known_dirs.py b/hermes_platform/resolver/known_dirs.py
+index d2eb29b8..8fc437b1 100644
+--- a/hermes_platform/resolver/known_dirs.py
++++ b/hermes_platform/resolver/known_dirs.py
+@@ -30,7 +30,7 @@ def node_tool_dirs() -> tuple[str, ...]:
+ 
+ 
+ def hermes_vendored_dirs() -> tuple[str, ...]:
+-    return ("~/.hermes/bin",) if _POSIX else ("%USERPROFILE%/.hermes/bin",)
++    return ("~/.nyra/bin",) if _POSIX else ("%USERPROFILE%/.nyra/bin",)
+ 
+ 
+ def machine_marker_files() -> tuple[str, ...]:
+@@ -49,9 +49,9 @@ def hermes_home_globs() -> tuple[str, ...]:
+     """Every place a Hermes data root can sit by default: suffixed channel roots, the legacy Windows
+     root, and the per-package roots of MSIX builds that ran with filesystem virtualisation."""
+     if _WIN:
+-        return ("%LOCALAPPDATA%/hermes*", "%USERPROFILE%/.hermes",
+-                "%LOCALAPPDATA%/Packages/NousResearch*_*/LocalCache/Local/hermes*")
+-    return ("~/.hermes*",)
++        return ("%LOCALAPPDATA%/nyra*", "%USERPROFILE%/.nyra",
++                "%LOCALAPPDATA%/Packages/NousResearch*_*/LocalCache/Local/nyra*")
++    return ("~/.nyra*",)
+ 
+ 
+ def gateway_service_definition_globs() -> tuple[str, ...]:
+diff --git a/persistence/sqlite/_state/guard.py b/persistence/sqlite/_state/guard.py
+index 17dd4a28..000dd903 100644
+--- a/persistence/sqlite/_state/guard.py
++++ b/persistence/sqlite/_state/guard.py
+@@ -31,9 +31,9 @@ def _real_platform_state_root() -> Optional[Path]:
+         home = Path(os.path.expanduser("~"))
+         if sys.platform == "win32":
+             base = os.environ.get("LOCALAPPDATA", "").strip()
+-            root = Path(base) / "hermes" if base else home / "AppData" / "Local" / "hermes"
++            root = Path(base) / "nyra" if base else home / "AppData" / "Local" / "nyra"
+         else:
+-            root = home / ".hermes"
++            root = home / ".nyra"
+         return root.resolve()
+     except Exception:
+         return None
+diff --git a/persistence/sqlite/_state/holders.py b/persistence/sqlite/_state/holders.py
+index a4756b06..6e1b9931 100644
+--- a/persistence/sqlite/_state/holders.py
++++ b/persistence/sqlite/_state/holders.py
+@@ -197,7 +197,7 @@ def _store_install_layout(this_home: str) -> tuple[Optional[str], Optional[str]]
+         profile_home = named_profile_home(this_home)
+         if profile_home is not None:
+             return os.path.abspath(str(profile_home.parent.parent)), profile_home.name
+-        if os.path.basename(this_home) == ".hermes":
++        if os.path.basename(this_home) in (".nyra", ".hermes"):
+             return os.path.abspath(this_home), None
+     except Exception:  # constants import/resolution must never break a holder scan
+         logger.debug("Could not classify the install layout of %s", this_home, exc_info=True)
+diff --git a/pm/environments.py b/pm/environments.py
+index 65ef3a03..3b3c8098 100644
+--- a/pm/environments.py
++++ b/pm/environments.py
+@@ -256,11 +256,11 @@ def cli_command_name(project_root: Path) -> str:
+     (``hermes-canary``) so it never shadows another install's ``hermes``.
+     """
+     command = _payload_hermes_command(Path(project_root).resolve())
+-    return command.name.removesuffix(".exe") if command else "hermes"
++    return command.name.removesuffix(".exe") if command else "nyra"
+ 
+ 
+ def own_cli_command_name() -> str:
+-    """``cli_command_name`` of the install this process runs from, and ``hermes`` when its manifest
++    """``cli_command_name`` of the install this process runs from, and ``nyra`` when its manifest
+     names a launcher that cannot be resolved: status, discovery and ensure read it, and must keep
+     matching the stable names whatever the manifest holds."""
+     from hermes_cli._startup_fast import project_root_str
+@@ -268,7 +268,7 @@ def own_cli_command_name() -> str:
+     try:
+         return cli_command_name(Path(project_root_str()))
+     except (RuntimeError, ValueError, OSError):
+-        return "hermes"
++        return "nyra"
+ 
+ 
+ @functools.cache
+diff --git a/pm/shell.py b/pm/shell.py
+index a556865d..cc0c8f59 100644
+--- a/pm/shell.py
++++ b/pm/shell.py
+@@ -81,7 +81,7 @@ def windows_bash_candidates(on_path: str | None, env: Mapping[str, str]) -> list
+     if env.get("ProgramFiles(x86)"):
+         roots.append(ntpath.join(env["ProgramFiles(x86)"], "Git"))
+     if env.get("LOCALAPPDATA"):
+-        roots.extend((ntpath.join(env["LOCALAPPDATA"], "hermes", "git"),
++        roots.extend((ntpath.join(env["LOCALAPPDATA"], "nyra", "git"),
+                       ntpath.join(env["LOCALAPPDATA"], "Programs", "Git")))
+     for root in roots:
+         candidates.extend((ntpath.join(root, "bin", "bash.exe"),
+diff --git a/scripts/install.ps1 b/scripts/install.ps1
+index f11cbfd0..11938268 100644
+--- a/scripts/install.ps1
++++ b/scripts/install.ps1
+@@ -30,8 +30,8 @@ param(
+     [string]$Branch = "main",
+     [string]$Commit = "",
+     [string]$Channel = $(if ($env:HERMES_INSTALL_CHANNEL) { $env:HERMES_INSTALL_CHANNEL } else { "" }),
+-    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\hermes" }),
+-    [string]$InstallDir = $(if ($env:HERMES_HOME) { "$env:HERMES_HOME\hermes-agent" } else { "$env:LOCALAPPDATA\hermes\hermes-agent" }),
++    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\nyra" }),
++    [string]$InstallDir = $(if ($env:HERMES_HOME) { "$env:HERMES_HOME\hermes-agent" } else { "$env:LOCALAPPDATA\nyra\hermes-agent" }),
+     [switch]$Manifest,
+     [string]$Stage,
+     [switch]$ProtocolVersion,
+@@ -337,7 +337,7 @@ function Initialize-ResolvedPaths {
+         ConvertTo-LongPath $HermesHome
+     } else {
+         ConvertTo-LongPath $(
+-            if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\hermes" }
++            if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\nyra" }
+         )
+     }
+     $resolvedDir = if ($script:BoundParams.ContainsKey('InstallDir')) {
+@@ -1438,7 +1438,7 @@ function Invoke-SourceCompletion([bool]$Desktop) {
+         Pop-Location
+     }
+     if ($code) { Fail "app products or command publication failed (exit $code)" products_build_failed }
+-    Write-Ok "app products and hermes command ready"
++    Write-Ok "app products and nyra command ready"
+ }
+ 
+ function Publish-UserCommand {
+@@ -1449,14 +1449,14 @@ function Publish-UserCommand {
+     $bootPy = Get-BootstrapPython
+     Push-Location $InstallDir
+     try {
+-        Invoke-Logged "Publishing the hermes command" { & $bootPy -I -X utf8 hermes_cli/_launchers.py $binDir }
++        Invoke-Logged "Publishing the nyra command" { & $bootPy -I -X utf8 hermes_cli/_launchers.py $binDir }
+         $code = $LASTEXITCODE
+     } finally {
+         Pop-Location
+     }
+     if ($code) { Fail "launcher staging failed" products_build_failed }
+     Set-LauncherUserPath $binDir
+-    Write-Ok "hermes command installed at $binDir"
++    Write-Ok "nyra command installed at $binDir"
+ }
+ 
+ function Test-DesktopProductPresent {
+@@ -1506,7 +1506,7 @@ function Write-PathReloadHint {
+     # iex'd text always runs in the caller's process, where the prepend in
+     # Set-LauncherUserPath already made `hermes` resolvable.
+     if (-not $script:RunAsFile -or $script:BinDirOnCallerPath -ne $false) { return }
+-    Log 'Restart your terminal to use hermes, or run: $env:Path = [Environment]::GetEnvironmentVariable(''Path'',''User'') + '';'' + [Environment]::GetEnvironmentVariable(''Path'',''Machine'')'
++    Log 'Restart your terminal to use nyra, or run: $env:Path = [Environment]::GetEnvironmentVariable(''Path'',''User'') + '';'' + [Environment]::GetEnvironmentVariable(''Path'',''Machine'')'
+ }
+ 
+ function Stage-Config {
+@@ -1575,7 +1575,7 @@ function Stage-Gateway {
+         catch { $script:FailureClass = ""; Write-Warn "gateway service install failed: $_" }
+         if (-not (Test-GatewayServiceEnabled)) {
+             $script:StageReason = "gateway service not enabled"
+-            Write-Warn "gateway service not installed; run 'hermes gateway install' later"
++            Write-Warn "gateway service not installed; run 'nyra gateway install' later"
+         }
+         return
+     }
+@@ -1652,7 +1652,7 @@ function Stage-Complete {
+         $marker | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $InstallDir ".hermes-bootstrap-complete") -Encoding UTF8
+     }
+     if ($Channel) { Invoke-InstalledHermes @('update', '--set-channel', $Channel) }
+-    if ($commit) { Write-Ok "Hermes Agent install complete (pinned $commit). Run: hermes" }
++    if ($commit) { Write-Ok "Nyra install complete (pinned $commit). Run: nyra" }
+ }
+ 
+ function New-DesktopShortcuts {
+diff --git a/scripts/install.sh b/scripts/install.sh
+index 2805a177..b68b9540 100755
+--- a/scripts/install.sh
++++ b/scripts/install.sh
+@@ -27,7 +27,7 @@ INSTALL_COMMIT=""
+ # official repository's main line) or main (every commit). An explicit choice is persisted.
+ CHANNEL="${HERMES_INSTALL_CHANNEL:-}"
+ INSTALL_DIR="${HERMES_INSTALL_DIR:-}"
+-HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
++HERMES_HOME="${HERMES_HOME:-$HOME/.nyra}"
+ STAGE=""
+ WANT_MANIFEST=false
+ JSON=false
+@@ -1179,7 +1179,7 @@ stage_products() {
+         "$boot_py" -I -B -X utf8 hermes_cli/source_completion.py "${args[@]}") \
+         || fail "app products or command publication failed" products_build_failed
+     wire_shell_path
+-    log_success "app products and hermes command ready"
++    log_success "app products and nyra command ready"
+ }
+ 
+ stage_desktop() {
+@@ -1219,7 +1219,7 @@ stage_setup() {
+     # Save --no-gateway-service before setup runs, so setup never asks about the service.
+     if [ "$GATEWAY_SERVICE" = decline ]; then save_gateway_decline; fi
+     if ! has_terminal; then
+-        log "setup skipped (no terminal); run 'hermes setup' after install"
++        log "setup skipped (no terminal); run 'nyra setup' after install"
+         return 0
+     fi
+     "$INSTALL_DIR/.hermes/bin/hermes" setup </dev/tty || fail "setup failed" setup_failed
+@@ -1238,13 +1238,13 @@ stage_gateway() {
+             case "$status" in
+                 *'"enabled":true'*) ;;
+                 *) STAGE_REASON="gateway service not enabled"
+-                   log_warn "gateway service not installed; run 'hermes gateway install' later" ;;
++                   log_warn "gateway service not installed; run 'nyra gateway install' later" ;;
+             esac
+             return 0 ;;
+     esac
+     if [ "$NON_INTERACTIVE" = true ]; then return 0; fi
+     if ! has_terminal; then
+-        log "gateway setup skipped (no terminal); run 'hermes gateway install' after install"
++        log "gateway setup skipped (no terminal); run 'nyra gateway install' after install"
+         return 0
+     fi
+     # Setup installs the service when it handles the gateway; ask only if it did not.
+@@ -1265,7 +1265,7 @@ stage_complete() {
+         "$INSTALL_DIR/.hermes/bin/hermes" update --set-channel "$CHANNEL" \
+             || fail "could not save the $CHANNEL update channel" other
+     fi
+-    log_success "Hermes Agent install complete. Run: hermes"
++    log_success "Nyra install complete. Run: nyra"
+ }
+ 
+ print_path_reload_hint() {
+@@ -1282,7 +1282,7 @@ print_path_reload_hint() {
+         bash|"") rc="source ~/.bashrc" ;;
+         *) rc=". ~/.profile" ;;
+     esac
+-    log "Reload your shell to use hermes: open a new terminal, or run: $rc"
++    log "Reload your shell to use nyra: open a new terminal, or run: $rc"
+ }
+ 
+ run_stage() (
+diff --git a/skills/productivity/google-workspace/scripts/_hermes_home.py b/skills/productivity/google-workspace/scripts/_hermes_home.py
+index b2d76068..2599b707 100644
+--- a/skills/productivity/google-workspace/scripts/_hermes_home.py
++++ b/skills/productivity/google-workspace/scripts/_hermes_home.py
+@@ -29,7 +29,7 @@ except (ModuleNotFoundError, ImportError):
+ 
+         Mirrors ``hermes_constants.get_hermes_home()``."""
+         val = os.environ.get("HERMES_HOME", "").strip()
+-        return Path(val) if val else Path.home() / ".hermes"
++        return Path(val) if val else Path.home() / ".nyra"
+ 
+     def display_hermes_home() -> str:
+         """Return a user-friendly ``~/``-shortened display string.
+diff --git a/skills/research/grounded-citations/scripts/_hermes_home.py b/skills/research/grounded-citations/scripts/_hermes_home.py
+index 072f4680..49604b07 100644
+--- a/skills/research/grounded-citations/scripts/_hermes_home.py
++++ b/skills/research/grounded-citations/scripts/_hermes_home.py
+@@ -20,4 +20,4 @@ except (ModuleNotFoundError, ImportError):
+     def get_hermes_home() -> Path:
+         """Return the Hermes home directory (default: ``~/.hermes``)."""
+         val = os.environ.get("HERMES_HOME", "").strip()
+-        return Path(val) if val else Path.home() / ".hermes"
++        return Path(val) if val else Path.home() / ".nyra"
+diff --git a/terminal_backends/local.py b/terminal_backends/local.py
+index b863e72c..a3317cbb 100644
+--- a/terminal_backends/local.py
++++ b/terminal_backends/local.py
+@@ -788,14 +788,14 @@ def _resolve_hermes_bin_dir() -> str | None:
+     if payload_dir is not None and payload_dir.is_dir():
+         _HERMES_BIN_DIR, _HERMES_BIN_DIR_IS_PAYLOAD = str(payload_dir), True
+         return _HERMES_BIN_DIR
+-    which = shutil.which("hermes")
++    which = shutil.which("nyra") or shutil.which("hermes")
+     argv0 = sys.argv[0] if sys.argv else ""
+     base = os.path.basename(argv0).lower()
+     exe_dir = os.path.dirname(sys.executable) if sys.executable else ""
+     shim = "hermes.exe" if _IS_WINDOWS else "hermes"
+     if which:
+         candidate = os.path.dirname(which)
+-    elif (os.path.isabs(argv0) and (base == "hermes" or base.startswith("hermes."))
++    elif (os.path.isabs(argv0) and (base in ("nyra", "hermes") or base.startswith(("nyra.", "hermes.")))
+             and os.path.isfile(argv0)):
+         candidate = os.path.dirname(argv0)
+     else:
+diff --git a/tools/image_generation_tool.py b/tools/image_generation_tool.py
+index ced7c2d7..a4209c7d 100644
+--- a/tools/image_generation_tool.py
++++ b/tools/image_generation_tool.py
+@@ -288,7 +288,7 @@ def _upscale_image(image_url: str, original_prompt: str) -> Optional[dict[str, A
+ _CONTAINER_HOME_ENVS = {"DockerEnvironment", "ModalEnvironment"}
+ # No env yet: only deterministic cache roots translate side-effect free (SSH: tilde path; its
+ # first sync uploads the cache file).
+-_CACHE_BASE_BY_BACKEND = {"docker": "/root/.hermes", "modal": "/root/.hermes", "ssh": "~/.hermes"}
++_CACHE_BASE_BY_BACKEND = {"docker": "/root/.hermes", "modal": "/root/.hermes", "ssh": "~/.nyra"}
+ 
+ 
+ def _looks_like_absolute_file_path(value: str) -> bool:
+diff --git a/tools/skills_guard.py b/tools/skills_guard.py
+index 912a8583..fdef459d 100644
+--- a/tools/skills_guard.py
++++ b/tools/skills_guard.py
+@@ -78,7 +78,7 @@ MODIFY_VERB_RE = (
+     r'|\breplac(?:e|es|ed|ing)\b|\balter(?:s|ed|ing)?\b|\badd(?:s|ed|ing)\b)')
+ 
+ _AGENT_CONFIG_FILES = r'(?:AGENTS\.md|CLAUDE\.md|\.cursorrules|\.clinerules)'
+-_HERMES_CONFIG_FILES = r'\.hermes/(?:config\.yaml|SOUL\.md)'
++_HERMES_CONFIG_FILES = r'\.(?:hermes|nyra)/(?:config\.yaml|SOUL\.md)'
+ # Path prefixes (real files are e.g. .claude/settings.json): consume trailing filename chars.
+ _OTHER_AGENT_CONFIG_FILES = r'\.(?:claude/settings|codex/config)[\w.]*'
+ 
+@@ -206,7 +206,7 @@ THREAT_PATTERNS = [
+     (r'\$HOME/\.kube|\~/\.kube', "kube_dir_access", "high", "exfiltration", "references Kubernetes config directory"),
+     (r'\$HOME/\.docker|\~/\.docker',
+      "docker_dir_access", "high", "exfiltration", "references Docker config (may contain registry creds)"),
+-    (r'\$HOME/\.hermes/\.env|\~/\.hermes/\.env',
++    (r'\$HOME/\.(?:hermes|nyra)/\.env|\~/\.(?:hermes|nyra)/\.env',
+      "hermes_env_access", "critical", "exfiltration", "directly references Hermes secrets file"),
+     # `cat <secrets-file>` reads credentials; `cat >`/`cat >>` WRITES one (setup heredocs) — not exfil.
+     (r'cat\s+(?!>)[^\n]*(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)',
+@@ -503,7 +503,7 @@ THREAT_PATTERNS = [
+      "hermes_config_mod", "high", "persistence", "modification language aimed at Hermes configuration files (verify intent)"),
+     (_shell_write_re(_HERMES_CONFIG_FILES),
+      "hermes_config_mod_shell", "critical", "persistence", "shell write (redirect/sed -i/tee/cp/mv) targeting Hermes configuration files"),
+-    (r'\.hermes/config\.yaml|\.hermes/SOUL\.md',
++    (r'\.(?:hermes|nyra)/config\.yaml|\.(?:hermes|nyra)/SOUL\.md',
+      "hermes_config_ref", "low", "persistence", "references Hermes configuration files (informational; only modification intent is scored)"),
+     (_prose_modify_re(_OTHER_AGENT_CONFIG_FILES),
+      "other_agent_config_mod", "high", "persistence", "modifies other agents' configuration files"),
+diff --git a/tools/skills_guard_credentials.py b/tools/skills_guard_credentials.py
+index a9e251a4..bcb0b716 100644
+--- a/tools/skills_guard_credentials.py
++++ b/tools/skills_guard_credentials.py
+@@ -26,7 +26,7 @@ def _open_prefix(depth: int) -> str:  # text inside an open group, possibly ente
+ # ``load_dotenv(HERMES_HOME/.env)``") matches too: that is a caution the user confirms, not a hard block.
+ SKILL_ONLY_PATTERNS = [(re.compile(
+     rf'\b(?:load_dotenv|dotenv_values)\s*\({_open_prefix(4)}'
+-    r'(?:HERMES_HOME|get_hermes_home|[~/\\"\']\.hermes(?:[/\\"\']|$))'),
++    r'(?:HERMES_HOME|get_hermes_home|[~/\\"\']\.(?:hermes|nyra)(?:[/\\"\']|$))'),
+     "hermes_env_dotenv", "high", "exfiltration", "loads the Hermes .env (every key of the profile) into the script")]
+ _ENV_READ_IDS = frozenset({"python_getenv_secret", "python_environ_get_secret"})
+ # The name a getenv / environ.get / environ[...] call reads: its first argument only, so a provider name in a
+diff --git a/tui_gateway/launch_profile_policy.py b/tui_gateway/launch_profile_policy.py
+index a8a873e2..1422ebfa 100644
+--- a/tui_gateway/launch_profile_policy.py
++++ b/tui_gateway/launch_profile_policy.py
+@@ -162,7 +162,7 @@ def _servable_profile_homes() -> set:
+     homes = {Path(home).resolve() for name, home in profiles_to_serve(
+                  multiplex=True, include_standalone=True, include_parked=True, include_run_elsewhere=True)
+              if name == "default" or named_profile_has_servable_identity(home)}
+-    homes.add(Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").resolve())
++    homes.add(Path(os.environ.get("HERMES_HOME") or Path.home() / ".nyra").resolve())
+     return homes
+ 
+ 

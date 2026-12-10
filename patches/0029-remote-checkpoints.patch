@@ -1,8 +1,8 @@
 diff --git a/agent/agent_init.py b/agent/agent_init.py
-index 225f4788..bc1d6b85 100644
+index be1adc62..e396ca28 100644
 --- a/agent/agent_init.py
 +++ b/agent/agent_init.py
-@@ -1042,7 +1042,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
+@@ -1039,7 +1039,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
  
  
  def _init_session_state(agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
@@ -12,7 +12,7 @@ index 225f4788..bc1d6b85 100644
      agent.session_start = datetime.now()
      agent.session_id = session_id or new_session_id(agent.session_start)
      _publish_session_id(agent.session_id)
-@@ -1057,7 +1058,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
+@@ -1054,7 +1055,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
      agent._checkpoint_mgr = CheckpointManager(
          enabled=checkpoints_enabled, max_snapshots=checkpoint_max_snapshots,
          max_total_size_mb=checkpoint_max_total_size_mb,
@@ -21,7 +21,7 @@ index 225f4788..bc1d6b85 100644
      )
  
      agent._session_db, agent.persistence = session_db, persistence  # optional store and its storage interface
-@@ -2054,7 +2055,7 @@ def init_agent(
+@@ -2051,7 +2052,7 @@ def init_agent(
      iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
      fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
      checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
@@ -30,7 +30,7 @@ index 225f4788..bc1d6b85 100644
      requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
      side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
      tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
-@@ -2139,7 +2140,7 @@ def init_agent(
+@@ -2136,7 +2137,7 @@ def init_agent(
      _init_session_state(
          agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
          checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
@@ -259,10 +259,10 @@ index 3234751f..890bc6b1 100644
          """Over the cap on the take path: drop the oldest snapshot of every project once and
          defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
 diff --git a/agent/subagents/spawn.py b/agent/subagents/spawn.py
-index 0adc0307..f8d4a6e5 100644
+index 94c7ed53..41db7d72 100644
 --- a/agent/subagents/spawn.py
 +++ b/agent/subagents/spawn.py
-@@ -310,6 +310,13 @@ def _build_child_agent(
+@@ -307,6 +307,13 @@ def _build_child_agent(
          from agent.conversation_compression_checkpoint import checkpoint_required_from_config
  
          child_checkpoint_required = checkpoint_required_from_config()
@@ -276,7 +276,7 @@ index 0adc0307..f8d4a6e5 100644
          child_persistence = _open_child_persistence(child_session_db)
          with delegated_child_context():
              try:
-@@ -329,6 +336,7 @@ def _build_child_agent(
+@@ -326,6 +333,7 @@ def _build_child_agent(
                      session_id=session_id or getattr(child_session_db, "reserved_session_id", None),
                      tool_progress_callback=child_progress_cb,
                      iteration_budget=None,  # fresh budget per subagent
@@ -285,10 +285,10 @@ index 0adc0307..f8d4a6e5 100644
                      **({"load_soul_identity": True} if profile_home is not None else {}),
                  )
 diff --git a/agent/tool_executor.py b/agent/tool_executor.py
-index e4bf7a4a..ece26a52 100644
+index e94cc397..aebd2b4f 100644
 --- a/agent/tool_executor.py
 +++ b/agent/tool_executor.py
-@@ -111,6 +111,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
+@@ -107,6 +107,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
      if not file_path:
          return
      from agent.file_safety import is_nt_namespace_path
@@ -296,7 +296,7 @@ index e4bf7a4a..ece26a52 100644
      from terminal_backends.workspace_paths import _resolve_path_for_task, container_backend_for_task
  
      if container_backend_for_task(effective_task_id or "default") is not None:
-@@ -121,6 +122,14 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
+@@ -117,6 +118,14 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
      if is_nt_namespace_path(file_path):
          return
      resolved_path = _resolve_path_for_task(file_path, effective_task_id or "default")
@@ -311,7 +311,7 @@ index e4bf7a4a..ece26a52 100644
      agent._checkpoint_mgr.ensure_checkpoint(
          agent._checkpoint_mgr.get_working_dir_for_path(str(resolved_path)), f"before {function_name}",
      )
-@@ -1069,8 +1078,16 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
+@@ -1062,8 +1071,16 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
          elif function_name == "terminal":
              command = function_args.get("command", "")
              if _is_destructive_command(command):
@@ -330,10 +330,10 @@ index e4bf7a4a..ece26a52 100644
                      cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()
                      agent._checkpoint_mgr.ensure_checkpoint(cwd, f"before terminal: {command[:60]}")
 diff --git a/agent/turn_explainers.py b/agent/turn_explainers.py
-index 4468686f..791cfbb8 100644
+index 25c4645f..7cc293bc 100644
 --- a/agent/turn_explainers.py
 +++ b/agent/turn_explainers.py
-@@ -141,8 +141,13 @@ class TurnExplainersMixin:
+@@ -143,8 +143,13 @@ class TurnExplainersMixin:
              # Hermes-authored content from later user hand-edits.
              mgr = getattr(self, "_checkpoint_mgr", None)
              if mgr is not None and getattr(mgr, "enabled", False):
@@ -363,10 +363,10 @@ index 705089c7..201e39ab 100644
  
  def routing_agent_kwargs(config, model, provider, base_url):
 diff --git a/hermes_cli/cli_agent_setup_mixin.py b/hermes_cli/cli_agent_setup_mixin.py
-index 2de477d2..16006548 100644
+index 5b68cd52..b99212e1 100644
 --- a/hermes_cli/cli_agent_setup_mixin.py
 +++ b/hermes_cli/cli_agent_setup_mixin.py
-@@ -729,6 +729,7 @@ class CLIAgentSetupMixin:
+@@ -737,6 +737,7 @@ class CLIAgentSetupMixin:
                  checkpoint_max_snapshots=self.checkpoint_max_snapshots,
                  checkpoint_max_total_size_mb=self.checkpoint_max_total_size_mb,
                  checkpoint_max_file_size_mb=self.checkpoint_max_file_size_mb,
@@ -375,7 +375,7 @@ index 2de477d2..16006548 100644
                  skip_memory=self.ignore_rules, tool_progress_callback=self._on_tool_progress,
                  tool_start_callback=self._on_tool_start if self._inline_diffs_enabled else None,
 diff --git a/hermes_cli/cli_init_mixin.py b/hermes_cli/cli_init_mixin.py
-index 35b32fb5..a29a6c64 100644
+index 1bf76e5d..1024ab05 100644
 --- a/hermes_cli/cli_init_mixin.py
 +++ b/hermes_cli/cli_init_mixin.py
 @@ -353,6 +353,7 @@ class CLIInitMixin:
@@ -1265,7 +1265,7 @@ index 00000000..eb361be8
 +    assert calls == [("restore", {"cwd": "/w", "hash": "abc123", "file_path": None, "safe": True, "strict": True})]
 diff --git a/tools/checkpoint_remote.py b/tools/checkpoint_remote.py
 new file mode 100644
-index 00000000..ac232ddc
+index 00000000..ace20f01
 --- /dev/null
 +++ b/tools/checkpoint_remote.py
 @@ -0,0 +1,196 @@
@@ -1311,7 +1311,7 @@ index 00000000..ac232ddc
 +    except BlockingIOError:
 +        return False
 +
-+_home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
++_home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".nyra")
 +_mod("hermes_constants", get_hermes_home=lambda: _home)
 +_mod("hermes_cli")
 +_mod("hermes_cli._subprocess_compat", selected_git_env=lambda env=None: dict(env if env is not None else os.environ),

@@ -1,5 +1,5 @@
 diff --git a/gateway/local_desktop_ui.py b/gateway/local_desktop_ui.py
-index 7b5aca0ed9..231b9e2f6c 100644
+index 7b5aca0e..231b9e2f 100644
 --- a/gateway/local_desktop_ui.py
 +++ b/gateway/local_desktop_ui.py
 @@ -182,15 +182,20 @@ def _move_workspace(task_id, path):
@@ -28,7 +28,7 @@ index 7b5aca0ed9..231b9e2f6c 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_managed_worker.py b/gateway/session_managed_worker.py
-index 7e1152d028..4c1f19a0e5 100644
+index 7e1152d0..4c1f19a0 100644
 --- a/gateway/session_managed_worker.py
 +++ b/gateway/session_managed_worker.py
 @@ -642,7 +642,7 @@ async def admit_managed(authority, ref, row, policy):
@@ -41,7 +41,7 @@ index 7e1152d028..4c1f19a0e5 100644
          result = workspace_unavailable_result(policy)
          authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
 diff --git a/gateway/session_mutation_policy.py b/gateway/session_mutation_policy.py
-index bb6a7dedaa..2091339092 100644
+index bb6a7ded..20913390 100644
 --- a/gateway/session_mutation_policy.py
 +++ b/gateway/session_mutation_policy.py
 @@ -34,6 +34,15 @@ async def prepare_reasoning(authority, live, payload, prepared):
@@ -79,7 +79,7 @@ index bb6a7dedaa..2091339092 100644
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
-index c27b439dca..13d08d422a 100644
+index c27b439d..13d08d42 100644
 --- a/gateway/session_policy.py
 +++ b/gateway/session_policy.py
 @@ -456,7 +456,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
@@ -182,7 +182,7 @@ index c27b439dca..13d08d422a 100644
      from agent.runtime_cwd import set_session_cwd
      from agent.runtime_scope import bind_terminal_policy
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 008307aec7..7f822be153 100644
+index 008307ae..069b3d73 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
 @@ -6,10 +6,12 @@ import base64
@@ -237,7 +237,36 @@ index 008307aec7..7f822be153 100644
  
  _SSH_RENAME_SCRIPT = r"""
  import ctypes, errno, json, os, platform, sys
-@@ -683,6 +717,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
+@@ -389,7 +423,8 @@ cfg = json.loads(sys.stdin.read())
+ src = cfg["source"]
+ dst = cfg["destination"]
+ home = os.path.realpath(cfg["remote_home"] or os.path.expanduser("~"))
+-hermes_root = os.path.join(home, ".hermes")
++# Both data folders stay protected: a stock Hermes may share the remote account.
++hermes_roots = [os.path.join(home, ".nyra"), os.path.join(home, ".hermes")]
+ casefold_fs = sys.platform == "darwin"
+ sfiles = set(cfg["sensitive_files"])
+ sseqs = [tuple(s) for s in cfg["sensitive_dir_seqs"]]
+@@ -417,6 +452,9 @@ def under(p, base):
+     return kp == kb or kp.startswith(kb + "/")
+ 
+ def under_hermes_protected(p):
++    return any(under_root_protected(p, root) for root in hermes_roots)
++
++def under_root_protected(p, hermes_root):
+     kp, kh = k(p), k(hermes_root).rstrip("/")
+     if not (kp == kh or kp.startswith(kh + "/")):
+         return False
+@@ -449,7 +487,7 @@ def is_sensitive(p):
+     return under_hermes_protected(p)
+ 
+ def is_protected_root(p):
+-    return p == "/" or under(home, p) or under(hermes_root, p)
++    return p == "/" or under(home, p) or any(under(root, p) for root in hermes_roots)
+ 
+ def check_pair(raw_p, resolved_p):
+     if is_protected_root(raw_p) or is_protected_root(resolved_p):
+@@ -683,6 +721,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
      return None
  
  
@@ -261,7 +290,7 @@ index 008307aec7..7f822be153 100644
      """Return a cached adapter when this profile selects the SSH backend."""
      if str(terminal_config.get("backend") or "local").strip().lower() != "ssh":
 diff --git a/hermes_cli/web_git.py b/hermes_cli/web_git.py
-index bd1b99fc57..20887cbb51 100644
+index bd1b99fc..20887cbb 100644
 --- a/hermes_cli/web_git.py
 +++ b/hermes_cli/web_git.py
 @@ -13,6 +13,8 @@ import json
@@ -474,7 +503,7 @@ index bd1b99fc57..20887cbb51 100644
  
  
 diff --git a/hermes_cli/web_routers/git.py b/hermes_cli/web_routers/git.py
-index 60fbcad83a..b614262df9 100644
+index 60fbcad8..b614262d 100644
 --- a/hermes_cli/web_routers/git.py
 +++ b/hermes_cli/web_routers/git.py
 @@ -7,20 +7,26 @@ wrappers (git/gh can block).
@@ -788,7 +817,7 @@ index 60fbcad83a..b614262df9 100644
 +    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
 diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
 new file mode 100644
-index 0000000000..ab18f83ac0
+index 00000000..ab18f83a
 --- /dev/null
 +++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
 @@ -0,0 +1,130 @@
@@ -924,7 +953,7 @@ index 0000000000..ab18f83ac0
 +    assert probed == []  # a remote cwd has no local worktree to recover
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 0000000000..967494610c
+index 00000000..96749461
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
 @@ -0,0 +1,115 @@
@@ -1045,7 +1074,7 @@ index 0000000000..967494610c
 +        store.close_all_db_handles()
 diff --git a/tests/hermes_cli/_ssh_host_fake.py b/tests/hermes_cli/_ssh_host_fake.py
 new file mode 100644
-index 0000000000..e491476506
+index 00000000..e4914765
 --- /dev/null
 +++ b/tests/hermes_cli/_ssh_host_fake.py
 @@ -0,0 +1,41 @@
@@ -1092,7 +1121,7 @@ index 0000000000..e491476506
 +    return env
 diff --git a/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py b/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py
 new file mode 100644
-index 0000000000..9e8c827a62
+index 00000000..9e8c827a
 --- /dev/null
 +++ b/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py
 @@ -0,0 +1,38 @@
@@ -1136,7 +1165,7 @@ index 0000000000..9e8c827a62
 +    assert secret not in env.argv_log.read_text() and "TOKEN" not in env.argv_log.read_text()
 diff --git a/tests/hermes_cli/test_web_git_ssh_routes.py b/tests/hermes_cli/test_web_git_ssh_routes.py
 new file mode 100644
-index 0000000000..8143a5e447
+index 00000000..8143a5e4
 --- /dev/null
 +++ b/tests/hermes_cli/test_web_git_ssh_routes.py
 @@ -0,0 +1,291 @@
@@ -1432,7 +1461,7 @@ index 0000000000..8143a5e447
 +    assert r.status_code == 403
 +    assert "KEY-BODY" not in r.text and _KEY not in r.text
 diff --git a/tests/hermes_cli/test_web_read_confinement.py b/tests/hermes_cli/test_web_read_confinement.py
-index 4e2e81c002..79db1bfaeb 100644
+index 4e2e81c0..79db1bfa 100644
 --- a/tests/hermes_cli/test_web_read_confinement.py
 +++ b/tests/hermes_cli/test_web_read_confinement.py
 @@ -87,7 +87,8 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
@@ -1446,7 +1475,7 @@ index 4e2e81c002..79db1bfaeb 100644
          for file in (":(top)*", ".", "archive"):
              response = client.get(endpoint, params={"path": str(root), "file": file, "staged": change != "unstaged"})
 diff --git a/tests/hermes_cli/test_web_server_git.py b/tests/hermes_cli/test_web_server_git.py
-index a94a827a65..76f197dc28 100644
+index a94a827a..76f197dc 100644
 --- a/tests/hermes_cli/test_web_server_git.py
 +++ b/tests/hermes_cli/test_web_server_git.py
 @@ -424,3 +424,146 @@ def test_worktree_add_base_refreshes_valid_branch_names_the_sanitizer_would_rewr

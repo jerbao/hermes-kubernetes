@@ -62,9 +62,18 @@ index 77e2b237..5b619ad9 100644
      params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.main._create_titled_session)
      params["row_cwd"] = ""
 diff --git a/hermes_cli/main.py b/hermes_cli/main.py
-index af96fddf..225eb62f 100644
+index af96fddf..a0b4038a 100644
 --- a/hermes_cli/main.py
 +++ b/hermes_cli/main.py
+@@ -167,7 +167,7 @@ def _early_interface_config_path() -> str:
+     home = os.environ.get("HERMES_HOME")
+     if home:
+         return os.path.join(home, "config.yaml")
+-    return os.path.join(os.path.expanduser("~"), ".hermes", "config.yaml")
++    return os.path.join(os.path.expanduser("~"), ".nyra", "config.yaml")
+ 
+ 
+ def _config_default_interface_early() -> str:
 @@ -1213,7 +1213,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
      return None
  
