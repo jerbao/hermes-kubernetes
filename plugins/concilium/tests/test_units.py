@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import sys
 import threading
 
 from agent_mesh import acl, progress
+from agent_mesh import runner as runner_mod
 from agent_mesh.runner import Runner
 from agent_mesh.store import PARENT, Team, new_agent_record, unique_agent_id
 
@@ -162,6 +164,32 @@ def test_argv_known_session_sends_the_current_budget_with_update_limits(tmp_path
     assert argv[argv.index("--max-turns") + 1] == "9"
     assert argv[argv.index("--run-budget") + 1] == "1200"
     assert argv[-1] == "--update-limits"
+
+
+def _assert_host_argv(argv: list[str]) -> None:
+    assert argv[:5] == [sys.executable, "-m", "hermes_cli.main", "-p", "b"]
+
+
+def test_argv_without_hermes_cli_runs_the_host_python(tmp_path):
+    runner = Runner(Team(tmp_path / "t"), "a", hermes_cli=None, profile_home=None, env={}, park_minutes=1)
+    _assert_host_argv(runner._argv({"bot": "b", "session_title": "T"}, tmp_path / "q.md"))
+
+
+def test_argv_with_hermes_cli_still_uses_it(tmp_path):
+    assert _argv_of(tmp_path)[0] == "x"
+
+
+def test_main_without_hermes_cli_flag_builds_the_host_argv(tmp_path, monkeypatch):
+    seen = []
+
+    class Spy(Runner):
+        def run(self):
+            seen.append(self._argv({"bot": "b", "session_title": "T"}, tmp_path / "q.md"))
+            return 0
+
+    monkeypatch.setattr(runner_mod, "Runner", Spy)
+    assert runner_mod.main(["--team", str(tmp_path / "t"), "--agent", "a", "--plain-env"]) == 0
+    _assert_host_argv(seen[0])
 
 
 def test_argv_without_budget_sends_no_limits(tmp_path):

@@ -311,6 +311,25 @@ class Keystore(Isolated):
 
 
 class Switches(Isolated):
+    def _home_outside_hermes(self, *dirs):
+        home = Path(tempfile.mkdtemp(dir=self.tmp))
+        for d in dirs:
+            (home / d).mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(home)}), mock.patch.dict(sys.modules, {"hermes_constants": None}):
+            return switches.home(), home
+
+    def test_home_outside_hermes_uses_nyra_when_only_nyra_exists(self):
+        got, home = self._home_outside_hermes(".nyra")
+        self.assertEqual(got, home / ".nyra")
+
+    def test_home_outside_hermes_uses_hermes_when_only_hermes_exists(self):
+        got, home = self._home_outside_hermes(".hermes")
+        self.assertEqual(got, home / ".hermes")
+
+    def test_home_outside_hermes_prefers_nyra_over_hermes(self):
+        got, home = self._home_outside_hermes(".nyra", ".hermes")
+        self.assertEqual(got, home / ".nyra")
+
     def test_defaults_to_off(self):
         self.assertEqual(switches.mode("anything"), "off")
 

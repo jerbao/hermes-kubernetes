@@ -173,6 +173,29 @@ def test_perfil_diferente_de_quadro_sem_sessao_viva_dispara_com_o_perfil(bn, mon
     assert bn.calls == [("spawn_detached", BOARD, "t_1", "outro")]
 
 
+class _Done:
+    def __init__(self, stdout="", stderr=""):
+        self.stdout, self.stderr = stdout, stderr
+
+
+def test_create_session_roda_o_host_e_nao_o_comando_hermes(hooks, monkeypatch):
+    import subprocess
+    import sys
+
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: seen.append(argv) or _Done(stderr="session_id: s1\n"))
+    hooks.board_notify.create_session("qb", BOARD)
+    assert seen[0][:3] == [sys.executable, "-m", "hermes_cli.main"]
+    assert "hermes" not in seen[0]
+
+
+def test_create_session_le_o_session_id_do_stderr(hooks, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: _Done(stdout="resposta", stderr="session_id: s-err\n"))
+    assert hooks.board_notify.create_session("qb", BOARD) == "s-err"
+
+
 @pytest.fixture
 def inproc(monkeypatch):
     """Fakes de hermes_cli.kanban_db_notify/kanban_db_connect + subprocess que falha: nada sai do processo."""
