@@ -217,7 +217,7 @@ Decided 2026-12-10: Nyra reads a project's `.nyra/` first and uses `.hermes/` on
 Authorization recorded on card t_a6b526d4 (namespace `testes-efemeros` only, label `app.kubernetes.io/part-of=nyra-identity-homolog`, delete by label at the end even on failure).
 
 - [ ] **Part 1 — container:** `scripts/test_image.sh <image>` with the Task 2 image: `image_bootstrap.py` passes, including the alias and backup checks.
-- [ ] **Part 2 — cluster:** one PVC (`longhorn`, 1Gi) and one pod with the same image as user 10000, `HOME=/opt/data`, `HERMES_HOME=/opt/data`, no network (`default-deny` already applies). Run `prepare()`, both `readlink`, `build_snapshot`, restore into a second folder and `diff -r`. Delete by label; `kubectl get pods,pvc -n testes-efemeros -l app.kubernetes.io/part-of=nyra-identity-homolog` prints nothing.
+- [ ] **Part 2 — cluster:** one PVC (`longhorn`, 1Gi) and one pod with the same image as user 10000, `HOME=/opt/data`, `HERMES_HOME=/opt/data`, no network (`default-deny` already applies). Run `prepare()`, both `readlink`, `build_snapshot`, restore into a second folder and `diff -r`. In the same pod, `hermes --version` exits 0 through `PATH` (spec "Rollout": `runtime exec -- hermes` callers need no change). Delete by label; `kubectl get pods,pvc -n testes-efemeros -l app.kubernetes.io/part-of=nyra-identity-homolog` prints nothing.
 - [ ] **Part 3 — desktop:** the homologador checks the three artifacts (`CFBundleIdentifier`, user data folder name, `~/.nyra` created on first run in a fresh HOME). The Mac run is the owner's manual test.
 
 ## Self-review
