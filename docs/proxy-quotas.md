@@ -74,7 +74,7 @@ binary contains its patches:
 ```sh
 python -m hermes_kubernetes.source.desktop --install --test --pack
 # macOS: replace the application and reopen it, preserving its user data.
-python -m hermes_kubernetes.source.desktop --install-app /Applications/Hermes.app
+python -m hermes_kubernetes.source.desktop --install-app /Applications/Nyra.app
 ```
 
 Unsigned builds for macOS (arm64), Linux (x64) and Windows (x64) are attached to
@@ -83,7 +83,7 @@ workflow (`.github/workflows/desktop.yml`) also builds them for any branch: run 
 manually and download the artifact from the run page or with
 `gh run download <run-id> --repo <owner>/Nyra-Agent`. Nothing is signed.
 A zip downloaded in a browser needs
-`xattr -dr com.apple.quarantine Hermes.app` on macOS (`gh run download` sets no
+`xattr -dr com.apple.quarantine Nyra.app` on macOS (`gh run download` sets no
 quarantine flag); Windows SmartScreen will warn about the unsigned executable.
 
 Other platforms can run the native `pnpm run builder` targets in the prepared
