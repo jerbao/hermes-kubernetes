@@ -1,5 +1,5 @@
 diff --git a/agent/skill_utils.py b/agent/skill_utils.py
-index 0ea41f12..c95db539 100644
+index 9d30becb..68189275 100644
 --- a/agent/skill_utils.py
 +++ b/agent/skill_utils.py
 @@ -2,6 +2,7 @@
@@ -10,7 +10,15 @@ index 0ea41f12..c95db539 100644
  import hashlib
  import logging
  import os
-@@ -68,6 +69,27 @@ def yaml_load(content: str):
+@@ -15,6 +16,7 @@ from hermes_constants import (
+     get_config_path,
+     get_skills_dir,
+     get_subprocess_home,
++    project_dir,
+ )
+ 
+ logger = logging.getLogger(__name__)
+@@ -68,6 +70,27 @@ def yaml_load(content: str):
      return _yaml_load_fn(content)
  
  
@@ -38,7 +46,7 @@ index 0ea41f12..c95db539 100644
  def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
      """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
      Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
-@@ -80,7 +102,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
+@@ -80,7 +103,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
      body = content[end_match.end() + 3 :]
      frontmatter: dict[str, Any] = {}
      try:
@@ -47,6 +55,32 @@ index 0ea41f12..c95db539 100644
          if isinstance(parsed, dict):
              frontmatter = parsed
      except Exception:
+@@ -508,13 +531,14 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
+     return out
+ 
+ 
+-# Project-local skills (<root>/.hermes/skills, <root>/.agents/skills; root = nearest
++# Project-local skills (<root>/.nyra/skills, or .hermes/skills where the repo has no .nyra, and
++# <root>/.agents/skills; root = nearest
+ # .git ancestor) are a prompt-injection vector if auto-sourced from any clone, so
+ # they load only when the root is in ``skills.trusted_project_dirs``; then they
+ # override same-named profile/bundled skills. cwd + trust list are session-fixed
+ # so the skills index stays byte-stable.
+ 
+-PROJECT_SKILLS_SUBDIRS = (os.path.join(".hermes", "skills"), os.path.join(".agents", "skills"))
++PROJECT_SKILLS_SUBDIRS = (os.path.join(".nyra", "skills"), os.path.join(".agents", "skills"))
+ 
+ _PROJECT_ROOT_MAX_DEPTH = 64  # walk-up bound for pathological cwds
+ 
+@@ -577,7 +601,7 @@ def _candidate_project_skills_dirs(root: Path) -> list[Path]:
+     (HERMES_HOME itself may live inside a git checkout)."""
+     local_skills = get_skills_dir().resolve()
+     dirs: list[Path] = []
+-    for cand in (root / sub for sub in PROJECT_SKILLS_SUBDIRS):
++    for cand in (project_dir(root) / "skills", root / ".agents" / "skills"):
+         try:
+             if cand.is_dir() and cand.resolve() != local_skills:
+                 dirs.append(cand.resolve())
 diff --git a/tests/agent/test_skill_frontmatter_cache.py b/tests/agent/test_skill_frontmatter_cache.py
 new file mode 100644
 index 00000000..83b723d7

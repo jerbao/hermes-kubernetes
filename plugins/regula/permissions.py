@@ -25,8 +25,11 @@ SETTINGS = ("settings.json", "settings.local.json")
 
 
 def _rule_names() -> list[str]:
+    # skills/, plugins/ and environment.json steer the agent like settings do (the core reads <repo>/.nyra or .hermes)
     return [".claudeignore", ".mcp.json"] + [
-        f"{d}/settings{s}.json" for d in agent_dirs() for s in ("", ".local")
+        f"{d}/{n}"
+        for d in agent_dirs()
+        for n in ("settings.json", "settings.local.json", "skills/", "plugins/", "environment.json")
     ]
 
 

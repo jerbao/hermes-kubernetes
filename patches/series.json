@@ -560,7 +560,18 @@
         "tests/hermes_cli/test_ssh_workspace_fs_nyra_home.py",
         "tests/tools/test_skills_guard_nyra_home.py",
         "tests/tui_gateway/test_canonical_profile_request_nyra.py",
-        "tests/hermes_cli/test_nyra_command_name.py"
+        "tests/hermes_cli/test_nyra_command_name.py",
+        "hermes_cli/plugins_discovery.py",
+        "hermes_cli/web_server_dashboard.py",
+        "hermes_cli/plugin_dev.py",
+        "gateway/session_local.py",
+        "agent/verify/environment.py",
+        "tui_gateway/prompt_attachments.py",
+        "plugins/memory/__init__.py",
+        "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
+        "tests/test_project_dir_nyra.py",
+        "tests/agent/test_verify_manifest_nyra_dir.py",
+        "tests/agent/test_project_skills_nyra_dir.py"
       ],
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -586,7 +597,16 @@
         "tests/tools/test_skills_guard_nyra_home.py",
         "tests/tui_gateway/test_canonical_profile_request_nyra.py",
         "tests/hermes_cli/test_nyra_command_name.py",
-        "tests/hermes_cli/test_gui_uninstall.py"
+        "tests/hermes_cli/test_gui_uninstall.py",
+        "tests/agent/test_project_skills.py",
+        "tests/gateway/test_project_plugins_warning.py",
+        "tests/verify/test_environment_and_runner.py",
+        "tests/plugins/memory/test_discovery_sources.py",
+        "tests/hermes_cli/test_project_plugin_rce_bypass.py",
+        "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
+        "tests/test_project_dir_nyra.py",
+        "tests/agent/test_verify_manifest_nyra_dir.py",
+        "tests/agent/test_project_skills_nyra_dir.py"
       ]
     }
   ]

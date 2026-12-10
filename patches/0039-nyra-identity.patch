@@ -72,6 +72,27 @@ index 4784cef1..81ee9ac6 100644
              kanban_root = os.path.dirname(kanban_db) if kanban_db else spawn_env.get("HERMES_KANBAN_ROOT", default_root)
              cmd += [
                  "-c", 'sandbox_mode="workspace-write"',
+diff --git a/agent/verify/environment.py b/agent/verify/environment.py
+index a43d45f8..30e0db68 100644
+--- a/agent/verify/environment.py
++++ b/agent/verify/environment.py
+@@ -12,14 +12,14 @@ from datetime import datetime, timezone, UTC
+ from pathlib import Path
+ 
+ from agent.verify.recipes import Recipe, detect_recipe
++from hermes_constants import project_dir
+ 
+ MANIFEST_VERSION = 1
+-_MANIFEST_RELPATH = Path(".hermes") / "environment.json"
+ 
+ 
+ def manifest_path(root: Path) -> Path:
+     """Path of the verify manifest for the project at ``root``."""
+-    return Path(root) / _MANIFEST_RELPATH
++    return project_dir(root) / "environment.json"
+ 
+ 
+ def load_manifest(root: Path) -> Recipe | None:
 diff --git a/approval/detection/hermes_store.py b/approval/detection/hermes_store.py
 index 96ef010a..29be4179 100644
 --- a/approval/detection/hermes_store.py
@@ -400,6 +421,32 @@ index 892bf697..b85843a2 100644
          mapped = _resolve_profile_path(raw_text)
          candidate = mapped.resolve() if mapped is not None else scripts_root
      else:
+diff --git a/gateway/session_local.py b/gateway/session_local.py
+index 8ce432f5..b009fb21 100644
+--- a/gateway/session_local.py
++++ b/gateway/session_local.py
+@@ -222,10 +222,11 @@ def project_plugins_warning(policy):
+     """The plain notice for a session whose client opted into project plugins (its forwarded
+     ``HERMES_ENABLE_PROJECT_PLUGINS``) in a folder that has some: the gateway never loads them."""
+     from pathlib import Path
++    from hermes_constants import project_dir
+     from utils import is_truthy_value
+     # The client's folder is a path on this host only for a client the gateway proved local.
+     env = policy.client_env() if policy is not None and not policy.client_env_remote else None
+-    folder = Path(policy.cwd) / '.hermes' / 'plugins' if env else None
++    folder = project_dir(Path(policy.cwd)) / 'plugins' if env else None
+     if not env or not is_truthy_value(env.get('HERMES_ENABLE_PROJECT_PLUGINS')) or not folder.is_dir():
+         return None
+     try:
+@@ -234,7 +235,7 @@ def project_plugins_warning(policy):
+     except OSError:  # an unlistable folder skips the optional notice, never the session
+         return None
+     return (f'project plugins in {folder} are not loaded: the gateway that runs Hermes sessions does not '
+-            'load ./.hermes/plugins, so HERMES_ENABLE_PROJECT_PLUGINS has no effect here.')
++            'load project plugins, so HERMES_ENABLE_PROJECT_PLUGINS has no effect here.')
+ 
+ 
+ def create_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
 diff --git a/hermes_cli/_install_repair.py b/hermes_cli/_install_repair.py
 index 7897340d..35966e66 100644
 --- a/hermes_cli/_install_repair.py
@@ -921,6 +968,49 @@ index 67a94ae6..437159cc 100644
      try:
          relative = Path(path).relative_to(token_root)
      except ValueError as exc:
+diff --git a/hermes_cli/plugin_dev.py b/hermes_cli/plugin_dev.py
+index 40330d6c..fcac6fa8 100644
+--- a/hermes_cli/plugin_dev.py
++++ b/hermes_cli/plugin_dev.py
+@@ -17,7 +17,7 @@ from types import SimpleNamespace
+ from typing import Any, Literal
+ from unittest.mock import patch
+ 
+-from hermes_constants import get_hermes_home
++from hermes_constants import get_hermes_home, project_dir
+ 
+ 
+ class _DoctorLoadError(RuntimeError):
+@@ -313,7 +313,7 @@ def resolve_plugin_path(target: str | os.PathLike[str] | None = None) -> Path:
+             candidates += [bundled / raw, bundled / "platforms" / raw, bundled / "model-providers" / raw]
+         except Exception:
+             pass
+-        candidates.append(Path.cwd() / ".hermes" / "plugins" / raw)
++        candidates.append(project_dir(Path.cwd()) / "plugins" / raw)
+     for candidate in candidates:
+         if _holds_plugin(candidate):
+             return candidate.resolve()
+diff --git a/hermes_cli/plugins_discovery.py b/hermes_cli/plugins_discovery.py
+index 80980481..2df2b34e 100644
+--- a/hermes_cli/plugins_discovery.py
++++ b/hermes_cli/plugins_discovery.py
+@@ -15,6 +15,7 @@ from pathlib import Path
+ from typing import Any, Dict, List, Optional, Set
+ 
+ from hermes_constants import get_hermes_home
++from hermes_constants import project_dir as _project_dir
+ from hermes_cli.config import cfg_get
+ from hermes_cli.plugin_capabilities import VALID_CAPABILITY_IDS
+ from hermes_cli.plugin_capabilities import parse_declared_capabilities as _parse_declared_capabilities
+@@ -207,7 +208,7 @@ def collect_directory_manifests(user_home: Optional[Path] = None) -> list[Plugin
+     logger.debug("Scanning user plugins: %s", user_dir)
+     _scan("user", user_dir, "user")
+     if _origin._env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
+-        project_dir = Path.cwd() / ".hermes" / "plugins"
++        project_dir = _project_dir(Path.cwd()) / "plugins"
+         logger.debug("Scanning project plugins: %s", project_dir)
+         _scan("project", project_dir, "project")
+     else:
 diff --git a/hermes_cli/plugins_install_scan_context.py b/hermes_cli/plugins_install_scan_context.py
 index 3dc3150b..13f41efa 100644
 --- a/hermes_cli/plugins_install_scan_context.py
@@ -1047,8 +1137,30 @@ index db600a2b..6afd8370 100644
          root = home.parent.parent if home.parent.name == "profiles" else home
          return root / MARKER_NAME
      return get_default_hermes_root() / MARKER_NAME
+diff --git a/hermes_cli/web_server_dashboard.py b/hermes_cli/web_server_dashboard.py
+index 9d28e8e8..c001a137 100644
+--- a/hermes_cli/web_server_dashboard.py
++++ b/hermes_cli/web_server_dashboard.py
+@@ -573,7 +573,7 @@ def _dashboard_plugin_search_dirs() -> list[tuple]:
+     a bare non-empty check let ``=0``/``=false`` silently enable it (GHSA-5qr3-c538-wm9j).
+     """
+     from hermes_cli.plugins import get_bundled_plugins_dir
+-    from hermes_constants import get_default_hermes_root
++    from hermes_constants import get_default_hermes_root, project_dir
+ 
+     bundled_root = get_bundled_plugins_dir()
+     # User dashboard plugins are a dashboard-owned asset (same category as theme YAML): resolve them from
+@@ -600,7 +600,7 @@ def _dashboard_plugin_search_dirs() -> list[tuple]:
+     # ``true`` / ``yes`` / ``on``) so the gate matches ``hermes_cli/plugins.py`` and the documented user
+     # contract.
+     if env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
+-        search_dirs.append((Path.cwd() / ".hermes" / "plugins", "project"))
++        search_dirs.append((project_dir(Path.cwd()) / "plugins", "project"))
+     return search_dirs
+ 
+ 
 diff --git a/hermes_constants.py b/hermes_constants.py
-index dda0ba73..db1c156f 100644
+index dda0ba73..77833db1 100644
 --- a/hermes_constants.py
 +++ b/hermes_constants.py
 @@ -75,8 +75,8 @@ def _platform_default_hermes_home(environ: Mapping[str, str], user_home: Callabl
@@ -1071,7 +1183,7 @@ index dda0ba73..db1c156f 100644
      except KeyError:  # SUDO_USER not in passwd (chroot/container)
          return None
  
-@@ -309,6 +309,10 @@ LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node
+@@ -309,6 +309,23 @@ LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node
  # Where connector tool results save the files they return, under each profile's home.
  CONNECTOR_DOWNLOADS_SUBDIR = Path("downloads", "connectors")
  
@@ -1079,10 +1191,23 @@ index dda0ba73..db1c156f 100644
 +# launcher stays ``hermes``).
 +CLI_NAME = "nyra"
 +
++
++def project_dir(root: Path) -> Path:
++    """A project's agent folder: ``.nyra`` when it exists, else ``.hermes``, else ``.nyra``.
++
++    Reads only; nothing is created and nothing is moved.
++    """
++    root = Path(root)
++    if (root / ".nyra").is_dir():
++        return root / ".nyra"
++    if (root / ".hermes").is_dir():
++        return root / ".hermes"
++    return root / ".nyra"
++
  # get_default_hermes_root() memo keyed on (native home, expanded HERMES_HOME) so it stays
  # fresh when a test or plugin mutates either input; saves ~80us/call at 31+ sites.
  _default_hermes_root_memo: tuple[str, str, Path] | None = None
-@@ -342,7 +346,7 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
+@@ -342,7 +359,7 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
      ``profiles/.deleted`` tombstone dir (only ``profile delete`` creates it), or the default root.
      """
      root = profiles_dir.parent
@@ -1091,7 +1216,7 @@ index dda0ba73..db1c156f 100644
          return True
      try:
          if (profiles_dir / _DELETED_PROFILES_DIR).is_dir() or any(
-@@ -368,7 +372,7 @@ def named_profile_home(path: str | Path) -> Path | None:
+@@ -368,7 +385,7 @@ def named_profile_home(path: str | Path) -> Path | None:
          if (candidate.parent.name == "profiles" and not candidate.name.startswith(".")
                  and _is_hermes_profiles_root(candidate.parent)):
              return candidate
@@ -1155,6 +1280,29 @@ index a4756b06..6e1b9931 100644
              return os.path.abspath(this_home), None
      except Exception:  # constants import/resolution must never break a holder scan
          logger.debug("Could not classify the install layout of %s", this_home, exc_info=True)
+diff --git a/plugins/memory/__init__.py b/plugins/memory/__init__.py
+index 23261392..129c7112 100644
+--- a/plugins/memory/__init__.py
++++ b/plugins/memory/__init__.py
+@@ -49,14 +49,16 @@ _get_user_plugins_dir = _loader.user_plugins_dir
+ 
+ 
+ def _get_project_plugins_dir() -> Optional[Path]:
+-    """``./.hermes/plugins/`` or None. Gated on HERMES_ENABLE_PROJECT_PLUGINS like the
++    """The project's ``plugins/`` (``./.nyra``, or ``./.hermes`` without it) or None. Gated on
++    HERMES_ENABLE_PROJECT_PLUGINS like the
+     PluginManager scan: a repo you merely ``cd`` into must not offer a memory backend."""
+     try:
+         from hermes_cli.plugins import _env_enabled
++        from hermes_constants import project_dir
+ 
+         if not _env_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
+             return None
+-        d = Path.cwd() / ".hermes" / "plugins"
++        d = project_dir(Path.cwd()) / "plugins"
+         return d if d.is_dir() else None
+     except Exception:
+         return None
 diff --git a/pm/environments.py b/pm/environments.py
 index 65ef3a03..3b3c8098 100644
 --- a/pm/environments.py
@@ -1431,6 +1579,77 @@ index 00000000..2301b162
 +    target = tmp_path / "sandboxes" / "docker" / "default" / "home" / ".nyra-old" / "SOUL.md"
 +    target.parent.mkdir(parents=True)
 +    assert classify_sandbox_mirror_target(str(target)) is None
+diff --git a/tests/agent/test_project_skills_nyra_dir.py b/tests/agent/test_project_skills_nyra_dir.py
+new file mode 100644
+index 00000000..5369fc81
+--- /dev/null
++++ b/tests/agent/test_project_skills_nyra_dir.py
+@@ -0,0 +1,38 @@
++"""Trusted project skills come from project_dir(root)/skills: .nyra replaces .hermes, never both."""
++
++import pytest
++
++import agent.skill_utils as su
++
++
++@pytest.fixture
++def make_project(tmp_path, monkeypatch):
++    home = tmp_path / "home"
++    (home / "skills").mkdir(parents=True)
++    repo = tmp_path / "proj"
++    (repo / ".git").mkdir(parents=True)
++    (home / "config.yaml").write_text(f"skills:\n  trusted_project_dirs: ['{repo}']\n")
++    monkeypatch.setenv("HERMES_HOME", str(home))
++    monkeypatch.chdir(repo)
++    su._external_dirs_cache_clear()
++
++    def add(folder: str) -> None:
++        skill = repo / folder / "skills" / "s"
++        skill.mkdir(parents=True)
++        (skill / "SKILL.md").write_text("---\nname: s\ndescription: d\n---\nbody\n")
++
++    yield repo, add
++    su._external_dirs_cache_clear()
++
++
++def test_hermes_only_project_still_loads_its_skills(make_project):
++    repo, add = make_project
++    add(".hermes")
++    assert su.get_project_skills_dirs() == [(repo / ".hermes" / "skills").resolve()]
++
++
++def test_nyra_project_loads_nyra_skills_and_ignores_hermes_skills(make_project):
++    repo, add = make_project
++    add(".hermes")
++    add(".nyra")
++    assert su.get_project_skills_dirs() == [(repo / ".nyra" / "skills").resolve()]
+diff --git a/tests/agent/test_verify_manifest_nyra_dir.py b/tests/agent/test_verify_manifest_nyra_dir.py
+new file mode 100644
+index 00000000..f85f21a8
+--- /dev/null
++++ b/tests/agent/test_verify_manifest_nyra_dir.py
+@@ -0,0 +1,21 @@
++"""agent.verify.environment.manifest_path follows project_dir(root)."""
++
++from agent.verify.environment import manifest_path
++
++
++def test_manifest_defaults_to_nyra_when_no_folder_exists(tmp_path):
++    root = tmp_path / "proj"
++    root.mkdir()
++    assert manifest_path(root) == root / ".nyra" / "environment.json"
++    assert list(root.iterdir()) == []
++
++
++def test_manifest_stays_in_hermes_for_a_hermes_only_project(tmp_path):
++    (tmp_path / ".hermes").mkdir()
++    assert manifest_path(tmp_path) == tmp_path / ".hermes" / "environment.json"
++
++
++def test_manifest_prefers_nyra_when_both_exist(tmp_path):
++    (tmp_path / ".hermes").mkdir()
++    (tmp_path / ".nyra").mkdir()
++    assert manifest_path(tmp_path) == tmp_path / ".nyra" / "environment.json"
 diff --git a/tests/approval/test_approval_nyra_home.py b/tests/approval/test_approval_nyra_home.py
 new file mode 100644
 index 00000000..6afd4432
@@ -2700,6 +2919,44 @@ index 00000000..25ed7d8c
 +    assert folder == "~/.nyra/desktop-ssh"
 +    assert lock_ts.group(1) == folder
 +    assert lock_py.group(1) == folder
+diff --git a/tests/test_project_dir_nyra.py b/tests/test_project_dir_nyra.py
+new file mode 100644
+index 00000000..90020163
+--- /dev/null
++++ b/tests/test_project_dir_nyra.py
+@@ -0,0 +1,32 @@
++"""hermes_constants.project_dir: .nyra wins, .hermes is the fallback, nothing is created."""
++
++import pytest
++
++from hermes_constants import project_dir
++
++
++@pytest.mark.parametrize(
++    "existing,expected",
++    [
++        ((".hermes",), ".hermes"),
++        ((".nyra",), ".nyra"),
++        ((".hermes", ".nyra"), ".nyra"),
++        ((), ".nyra"),
++    ],
++)
++def test_project_dir_picks_the_existing_folder(tmp_path, existing, expected):
++    for name in existing:
++        (tmp_path / name).mkdir()
++    assert project_dir(tmp_path) == tmp_path / expected
++
++
++def test_project_dir_creates_nothing_when_no_folder_exists(tmp_path):
++    root = tmp_path / "proj"
++    root.mkdir()
++    assert project_dir(root) == root / ".nyra"
++    assert list(root.iterdir()) == []
++
++
++def test_project_dir_accepts_a_str_root(tmp_path):
++    (tmp_path / ".hermes").mkdir()
++    assert project_dir(str(tmp_path)) == tmp_path / ".hermes"
 diff --git a/tests/tools/test_skills_guard_nyra_home.py b/tests/tools/test_skills_guard_nyra_home.py
 new file mode 100644
 index 00000000..af28075d
@@ -2784,6 +3041,35 @@ index 00000000..7c746dce
 +@pytest.mark.parametrize("name", ["work", "nyra2", "", "default"])
 +def test_other_names_pass_through(root, name):
 +    assert server._canonical_profile_request(name) == name
+diff --git a/tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py b/tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py
+index 6b5f0eb3..f9fa4b5c 100644
+--- a/tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py
++++ b/tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py
+@@ -716,13 +716,13 @@ def test_file_attach_workspace_storage_follows_the_owning_profiles_config(monkey
+             },
+         )
+ 
+-        staged_a = workspace_a / ".hermes" / "attachments" / "report.txt"
++        staged_a = workspace_a / ".nyra" / "attachments" / "report.txt"
+         assert resp["result"]["attached"] is True
+         assert resp["result"]["path"] == str(staged_a)
+         assert staged_a.read_text(encoding="utf-8") == "hello"
+         # Workspace staging lands inside the allowed ref root: the ref is
+         # workspace-relative, not an absolute out-of-workspace path.
+-        assert resp["result"]["ref_text"] == "@file:.hermes/attachments/report.txt"
++        assert resp["result"]["ref_text"] == "@file:.nyra/attachments/report.txt"
+         assert not (home_a / "attachments").exists()
+ 
+         # Same serve process, second profile WITHOUT the opt-in: staging stays
+@@ -744,7 +744,7 @@ def test_file_attach_workspace_storage_follows_the_owning_profiles_config(monkey
+         staged_b = home_b / "attachments" / "report.txt"
+         assert resp["result"]["path"] == str(staged_b)
+         assert staged_b.read_text(encoding="utf-8") == "hello"
+-        assert not (workspace_b / ".hermes").exists()
++        assert not (workspace_b / ".nyra").exists()
+     finally:
+         server._sessions.pop("sid-a", None)
+         server._sessions.pop("sid-b", None)
 diff --git a/tools/image_generation_tool.py b/tools/image_generation_tool.py
 index ced7c2d7..a4209c7d 100644
 --- a/tools/image_generation_tool.py
@@ -2852,5 +3138,19 @@ index a8a873e2..1422ebfa 100644
 -    homes.add(Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes").resolve())
 +    homes.add(Path(os.environ.get("HERMES_HOME") or Path.home() / ".nyra").resolve())
      return homes
+ 
+ 
+diff --git a/tui_gateway/prompt_attachments.py b/tui_gateway/prompt_attachments.py
+index b43006ae..0ee0cf95 100644
+--- a/tui_gateway/prompt_attachments.py
++++ b/tui_gateway/prompt_attachments.py
+@@ -119,7 +119,8 @@ def _session_home_dir(session: dict, name: str) -> Path:
+     profile_home = session.get("profile_home")
+     if name == "attachments" and _profile_attachments_storage(profile_home) == "workspace":
+         if workspace := _session_attachments_workspace(session):
+-            return workspace / ".hermes" / "attachments"
++            from hermes_constants import project_dir
++            return project_dir(workspace) / "attachments"
+     return (Path(profile_home) if profile_home else _hermes_home) / name
  
  

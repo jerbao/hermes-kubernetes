@@ -124,7 +124,7 @@
     },
     {
       "path": "patches/0018-skill-frontmatter-cache.patch",
-      "sha256": "2134fe6b69aeaa4aa1928973ca158b5326fd957d52b290a4cf7b2f49f078a805",
+      "sha256": "fe1812be06ebf82d494143f0ed53545d375dbabd185f8927d1a793611a0c0dc6",
       "description": "Parse each distinct skill frontmatter once per process",
       "native_tests": [
         "tests/agent/test_skill_frontmatter_cache.py"
@@ -293,7 +293,7 @@
     },
     {
       "path": "patches/0039-nyra-identity.patch",
-      "sha256": "47f41fcc96fbd6d245169c23f0fc0e36122d07130d25324691d2414fa3517335",
+      "sha256": "998db6f3193ee418daae174ca76469b910e538545d3c2ed53b0bf672287536dc",
       "description": "Nyra identity: the default data folder is ~/.nyra (Windows %LOCALAPPDATA%\\nyra), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -319,7 +319,16 @@
         "tests/tools/test_skills_guard_nyra_home.py",
         "tests/tui_gateway/test_canonical_profile_request_nyra.py",
         "tests/hermes_cli/test_nyra_command_name.py",
-        "tests/hermes_cli/test_gui_uninstall.py"
+        "tests/hermes_cli/test_gui_uninstall.py",
+        "tests/agent/test_project_skills.py",
+        "tests/gateway/test_project_plugins_warning.py",
+        "tests/verify/test_environment_and_runner.py",
+        "tests/plugins/memory/test_discovery_sources.py",
+        "tests/hermes_cli/test_project_plugin_rce_bypass.py",
+        "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
+        "tests/test_project_dir_nyra.py",
+        "tests/agent/test_verify_manifest_nyra_dir.py",
+        "tests/agent/test_project_skills_nyra_dir.py"
       ]
     }
   ],
@@ -396,6 +405,15 @@
     "tests/tools/test_skills_guard_nyra_home.py",
     "tests/tui_gateway/test_canonical_profile_request_nyra.py",
     "tests/hermes_cli/test_nyra_command_name.py",
-    "tests/hermes_cli/test_gui_uninstall.py"
+    "tests/hermes_cli/test_gui_uninstall.py",
+    "tests/agent/test_project_skills.py",
+    "tests/gateway/test_project_plugins_warning.py",
+    "tests/verify/test_environment_and_runner.py",
+    "tests/plugins/memory/test_discovery_sources.py",
+    "tests/hermes_cli/test_project_plugin_rce_bypass.py",
+    "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
+    "tests/test_project_dir_nyra.py",
+    "tests/agent/test_verify_manifest_nyra_dir.py",
+    "tests/agent/test_project_skills_nyra_dir.py"
   ]
 }
