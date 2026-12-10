@@ -19,9 +19,10 @@ plugins, not of Nyra: a plugin from this repository must run unchanged in both.
 |---|---|---|
 | 1 | An install that already has `~/.hermes` | Never moved or read by Nyra. A person testing Nyra keeps their Hermes intact. |
 | 2 | The terminal checkout `~/.hermes` and the routines that point at it | Renamed in the same effort, with a temporary symlink during the migration. |
-| 3 | User-visible identity | Command `nyra` (no `hermes` alias), own app id, data folder `~/.nyra`. |
+| 3 | User-visible identity | Command `nyra` on PATH (no `hermes` command published), own app id, data folder `~/.nyra`. The executable inside the install stays `hermes`, an internal name under decision 4 (option A, chosen 2026-12-10). |
 | 4 | Names the user does not see | Unchanged: `HERMES_*` variables (including `HERMES_HOME`), service unit names (`hermes-gateway`, `ai.hermes...`), Python modules (`hermes_constants`, `hermes_cli`). |
 | 5 | Plugins | Detect the host at run time; no install-time switch. |
+| 6 | Project folder | Read `<project>/.nyra` first; use `<project>/.hermes` only when `.nyra` is absent; never move it. The parts that steer the agent are guarded by regula's permission rules. |
 
 Decision 4 keeps the patch small and lets the plugins import the same modules in both products.
 Renaming the variables alone touches 688 distinct `HERMES_*` names (`HERMES_HOME` appears 1464
@@ -33,13 +34,13 @@ times in Python), and every upstream bump would conflict.
 
 | File (upstream pin) | Today | After |
 |---|---|---|
-| `pyproject.toml` `[project.scripts]` | `hermes = "hermes_cli.main:main"` | `nyra = "hermes_cli.main:main"`; `hermes-agent` and `hermes-acp` follow the same rule (`nyra-agent`, `nyra-acp`) |
+| PATH launchers (`hermes_cli/_launchers.py` `_publish_conveniences`, installers, desktop `cliName`) | `hermes`, `hermes-acp`, `hermes-agent` | `nyra`, `nyra-acp`, `nyra-agent`, each running the install's internal `hermes` launcher |
 | `hermes_constants.py:72-79` `_platform_default_hermes_home` | `~/.hermes`, Windows `%LOCALAPPDATA%\hermes` | `~/.nyra`, Windows `%LOCALAPPDATA%\nyra` |
-| `hermes_constants.py` | no product constant | `CLI_NAME = "nyra"` (new) |
+| `hermes_constants.py` | no product constant | `CLI_NAME = "nyra"` (new): the command a person types, for messages; it is not an executable name |
 | `apps/desktop/electron/data-paths.mjs:26-33,60` | same defaults as Python | same as the Python change |
 | `apps/desktop/product-identity.cjs:62,76` | `cliName` `hermes`, `appId` `com.nousresearch.hermes` | `cliName` `nyra`, `appId` `net.jerb.nyra` |
 | `scripts/install.sh:30`, `scripts/install.ps1:33-34,340` | default home `~/.hermes` / `%LOCALAPPDATA%\hermes` | `~/.nyra` / `%LOCALAPPDATA%\nyra` |
-| `shutil.which("hermes")` callers: `gateway/run.py:2768`, `hermes_cli/kanban_db_dispatch.py:2355`, `hermes_cli/profiles.py:577`, `hermes_cli/relaunch.py:96`, `terminal_backends/local.py:791`, `hermes_cli/doctor_platform.py:993`, `bots/relay.py:501` | look up `hermes` | look up `CLI_NAME` |
+| `shutil.which("hermes")` callers: `gateway/run.py:2768`, `hermes_cli/kanban_db_dispatch.py:2355`, `hermes_cli/profiles.py:577`, `hermes_cli/relaunch.py:96`, `terminal_backends/local.py:791`, `hermes_cli/doctor_platform.py:993`, `bots/relay.py:501` | look up `hermes` | look up `nyra`, then `hermes` |
 | Desktop: `main.ts:3662` (venv shim), `updater-process.ts:108,129,148` (`hermes`, `hermes.exe`, `hermes.cmd`), `venv-holder-select.ts:68`, `remote-lifecycle.ts:694,895` | `hermes` binary names | `nyra` binary names |
 | Desktop: `remote-lifecycle.ts:42,259,318-320,1149,1314`, `ssh-connection.ts:240` | remote home `${HERMES_HOME:-$HOME/.hermes}`, `~/.hermes/desktop-ssh` | `${HERMES_HOME:-$HOME/.nyra}`, `~/.nyra/desktop-ssh` |
 | `hermes_cli/main_dashboard.py:925` | token root `Path.home() / ".hermes" / "desktop-ssh"` | `~/.nyra/desktop-ssh` (must match the desktop) |
@@ -112,15 +113,17 @@ Order:
 
 ## Rollout across products
 
-The patch changes the command name inside the pod too. Every caller that runs `hermes` by name
-must move first or in the same release:
+The patch publishes `nyra` on PATH but keeps the internal executable `hermes` (decision 3), so
+callers that run `hermes` by name keep working:
 
-- `runtime exec -- hermes ...` callers: 13 files / 29 lines in `hermes-kubernetes`, 68 files /
-  178 lines in `hermes-pessoal` (63 of them in `customizations/`, mostly skill text).
-- Plugins (section above), so a plugin release that runs on both products lands before the patch.
+- `runtime exec -- hermes ...` callers (13 files / 29 lines in `hermes-kubernetes`, 68 files /
+  178 lines in `hermes-pessoal`) need no change: the image puts `/opt/hermes/.venv/bin` on PATH
+  (`Dockerfile:543`). Text the user reads moves to `nyra` at its own pace.
+- Plugins (section above) land before the patch, so one plugin release runs on both products.
 
 Order: plugin changes (work on both products), then patch and distribution callers in one release,
-then instance repository adoption, then terminal migration, then manifests.
+then terminal migration, then instance repository adoption, then manifests. The terminal moves
+before adoption because the ssh backend syncs into the remote data folder.
 
 ## Acceptance checks
 

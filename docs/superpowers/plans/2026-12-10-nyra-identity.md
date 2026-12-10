@@ -43,7 +43,7 @@ The card's narrow grep (`home()/'.hermes'`, `expanduser('~/.hermes')`, `join(...
 
 Non-Python places (same tree, comments excluded): `apps/desktop/electron/*.ts` and `data-paths.mjs` hold 46 lines; the data-folder ones are listed in Task 3. The rest are temp-file prefixes (`.hermes-save-*`, `.hermes-update-in-progress`, `.hermes-bootstrap-complete`) and the install's own `<root>/.hermes/bin` launcher folder: internal names, they stay.
 
-**Command name (open, decision D1 below):** the executable name `hermes` is fixed in more places than the spec listed: 38 launcher paths in 23 production files (`venv/bin/hermes`, `<root>/.hermes/bin/hermes`, `hermes.exe`), 18 spawn/lookup lines in the desktop TypeScript, the 7 `shutil.which("hermes")` callers, and process checks that recognise a running Hermes by that name (`hermes_cli/_subprocess_compat.py:797`, `hermes_cli/profiles.py:1510-1527`, `terminal_backends/local.py:798`, `tools/skill_lock.py:291`, among others). Task 7 stays unwritten until the owner picks how far the command rename goes.
+**Command name (decided 2026-12-10, option A, card t_479466f9):** only the command a person types becomes `nyra`; the executable inside the install stays `hermes`. Renaming the executable too (option B) touches 42 upstream files instead of 17; the 25 extra files (process checks, Windows and desktop updaters, Docker shim) had at least 770 upstream commits between 2026-09-08 and 2026-12-08. Upstream already ships this split for desktop channel builds: `cli_command_name` (`pm/environments.py:252-259`) returns the published name (`hermes-canary`), `cli_launcher_names` (`:275-280`) accepts `hermes` and that name, and `stageDesktopLaunchers` (`apps/desktop/scripts/write-build-stamp.mjs`) copies the launcher under `identity.cliName`.
 
 ---
 
@@ -53,7 +53,7 @@ Non-Python places (same tree, comments excluded): `apps/desktop/electron/*.ts` a
 2. Tasks 3-5 (core patch) in one distribution release.
 3. Task 6 (terminal migration, steps 1-3) **before** the instance adopts that release. The ssh terminal backend syncs credentials, skills and cache to the remote `~/.hermes` today (`terminal_backends/credential_files.py:462`, `tools/image_generation_tool.py:291`); the patch moves that to `~/.nyra`. Adopted first, the new image would create a fresh `~/.nyra` beside the checkout and the later `mv ~/.hermes ~/.nyra` would collide. With the checkout moved first and `~/.hermes -> ~/.nyra` in place, both images write into the same folder.
 4. Instance adoption (`hermes-pessoal`), then `manifestos-kubernetes`.
-5. Task 7 (command), after D1.
+5. Task 7 (command) in the same release as Tasks 3-5. Task 9 (project folder) any time after Task 1.
 
 ---
 
@@ -146,7 +146,7 @@ Non-Python places (same tree, comments excluded): `apps/desktop/electron/*.ts` a
 
 Same branch and group as Task 3.
 
-**Files:** every `GUARD` row of the TSV (23). The pytest seat belts (`agent/credential_pool.py:711`, `hermes_cli/auth.py:486,523`, `hermes_cli/auth_oauth_grants.py:802`, `hermes_cli/auth_xai.py:120`) compare against the real default and follow it to `.nyra`. Pattern guards (`approval/*`, `tools/skills_guard*.py`, `hermes_cli/plugins_install_scan_context.py`, `agent/redact.py:1728`, `tools/file_tools_write_guards.py:261`, `agent/file_safety.py:684`, `gateway/media_fetch.py:41`) accept `\.(?:hermes|nyra)`. `approval/detection/home_fold.py:175,181` keeps folding to `~/.hermes` (the patterns key on it; the fold already covers the active home through `get_hermes_home()`), and `_home_spellings` gains the `.nyra` default. `hermes_cli/_subprocess_compat.py:797` and `tui_gateway/server.py:410` accept `.nyra` as well (`server.py` goes into group 0009).
+**Files:** every `GUARD` row of the TSV (23). The pytest seat belts (`agent/credential_pool.py:711`, `hermes_cli/auth.py:486,523`, `hermes_cli/auth_oauth_grants.py:802`, `hermes_cli/auth_xai.py:120`) compare against the real default and follow it to `.nyra`. Pattern guards (`approval/*`, `tools/skills_guard*.py`, `hermes_cli/plugins_install_scan_context.py`, `agent/redact.py:1728`, `agent/file_safety.py:684`, `gateway/media_fetch.py:41`) accept `\.(?:hermes|nyra)`. `tools/file_tools_write_guards.py:261` stays `.hermes` only: it asks approval for any file directly in `<repo>/.hermes/`, and `<repo>/.nyra/` holds regula's `PENDENCIAS.md` and `homologacao.md`, edited every session; Task 9 protects the parts of `.nyra` that steer the agent through regula instead. `approval/detection/home_fold.py:175,181` keeps folding to `~/.hermes` (the patterns key on it; the fold already covers the active home through `get_hermes_home()`), and `_home_spellings` gains the `.nyra` default. `hermes_cli/_subprocess_compat.py:797` and `tui_gateway/server.py:410` accept `.nyra` as well (`server.py` goes into group 0009).
 
 - [ ] **Step 1:** `testador` contract: for each guard, one case with `~/.nyra/<target>` that must trigger exactly like `~/.hermes/<target>` today (same verdict, same rule id). Mutation per guard: drop `nyra` from its alternation → its case fails. Use the existing upstream test of each guard (`tests/approval/test_approval_hermes_home_spellings.py` for the fold).
 - [ ] **Step 2:** Implement; run the guard tests; commit `feat(core): recognise the .nyra data folder in safety guards`; reviewer.
@@ -169,9 +169,48 @@ Runs on the terminal by the owner's agent, with the owner told before step 1 (it
 - [ ] **Step 5:** Recreate the `hermes-agent` venv under `~/.nyra/hermes-agent`.
 - [ ] **Step 6:** After every timer ran once and the pod's terminal `cwd` is `/home/nyra/.nyra`, remove the `~/.hermes` symlink.
 
-### Task 7: Command name
+### Task 7: Command name `nyra` (option A)
 
-Not written: waits for decision D1 (see the handoff of this plan). It will list the launcher files, the `which` callers, the desktop spawn lines and the process checks measured above, and the `runtime exec -- hermes` callers (8 files in `hermes-kubernetes`, 43 files / 79 lines in `hermes-pessoal`).
+Same branch as Task 3; desktop lines go into group 0038, the rest into the new group.
+
+**Files:**
+- Modify: `apps/desktop/product-identity.cjs:62`: `cliName` `nyra` (light: `nyra-light`) plus the channel suffix. The existing channel code then publishes the desktop launcher as `nyra` and records it in the payload manifest (`stageDesktopLaunchers`); `cli_command_name` returns `nyra` and `cli_launcher_names` accepts `nyra` and `hermes`.
+- Modify: `hermes_cli/_launchers.py:704-719` (`_publish_conveniences`): the PATH names become `nyra`, `nyra-acp`, `nyra-agent`; each still execs `<root>/.hermes/bin/hermes` / `hermes-acp`. `expose_cli` (`:1028-1080`) and `_expose_windows_user_bin` (`:1227`) publish those names. `_owns_launcher` (`:678-701`) keeps recognising the old `hermes` conveniences.
+- Modify: `scripts/install.sh` (PATH launcher and the closing "run `hermes`" messages), `scripts/install.ps1` (`Publish-UserCommand`, `:1444`), `hermes_cli/_install_repair.py:24`.
+- Modify: the 7 `shutil.which("hermes")` callers (`gateway/run.py:2768`, `hermes_cli/kanban_db_dispatch.py:2355`, `hermes_cli/profiles.py:577`, `hermes_cli/relaunch.py:96`, `terminal_backends/local.py:791`, `hermes_cli/doctor_platform.py:993`, `bots/relay.py:501`): look up `nyra`, then `hermes`. The pod has only `hermes` on PATH (`Dockerfile:543`), so the second lookup keeps it working there.
+- Modify: `pm/environments.py:259` fallback `"hermes"` → `"nyra"`, so messages built from `cli_command_name` name the command a person types; `cli_launcher_names` keeps `hermes` in its set.
+- Create: `hermes_constants.CLI_NAME = "nyra"` (used by Task 1's regula line; a message string, never an executable lookup).
+- Modify: remote candidates `apps/desktop/electron/remote-lifecycle.ts:257` and `hermes_cli/gateway_connections_ssh_remote.py:219` try `~/.local/bin/nyra` before the `hermes` entries; `hermes_cli/uninstall.py:174-176`, `hermes_cli/update_cmd_maint.py:735`, `hermes_cli/linux_desktop_entry.py:515` add the `/usr/local/bin/nyra*` names.
+- Unchanged: `pyproject.toml [project.scripts]` and `_launchers.ENTRY_POINTS` (they name the internal executables; `_launchers.py:131` keeps them in lockstep), every process check, every `.hermes/bin/hermes` path, the Docker shim, the `runtime exec -- hermes` callers (8 files in `hermes-kubernetes`, 43 in `hermes-pessoal`).
+
+- [ ] **Step 1:** `testador` child card, contract:
+  1. Fresh source install in a tmp `HOME`: `~/.local/bin/nyra` exists and `nyra --version` runs; no `~/.local/bin/hermes` is created. Mutation: publish the old names → fails.
+  2. A HOME with an existing `~/.local/bin/hermes`: after `expose_cli()`, `nyra` exists and the old file is byte-identical (decision 1).
+  3. `cli_command_name` of a payload whose manifest names `bin/nyra` returns `nyra`; `cli_launcher_names()` contains `hermes` and `nyra`.
+  4. `gateway.status` recognises a gateway started as `nyra gateway run` and one started as `hermes gateway run`.
+  5. Each `which` caller with only `hermes` on PATH resolves it; with both, resolves `nyra`.
+- [ ] **Step 2:** Implement; native tests; `apps/desktop/scripts/side-by-side-launchers.test.mjs`.
+- [ ] **Step 3:** Commit `feat(core): publish the nyra command`; reviewer.
+
+### Task 9: Project folder `.nyra` (read `.nyra`, fall back to `.hermes`)
+
+Decided 2026-12-10: Nyra reads a project's `.nyra/` first and uses `.hermes/` only when `.nyra/` does not exist; nothing is moved. The parts that steer the agent are guarded by regula's existing permission rules, not by a new system.
+
+**Core (new group of Task 3):**
+- Create in `hermes_constants.py`: `project_dir(root: Path) -> Path` returns `root/".nyra"` if it is a directory, else `root/".hermes"` if it is a directory, else `root/".nyra"`; it creates nothing.
+- Use it at the 7 places that build `<project>/.hermes`: `agent/skill_utils.py:539`, `hermes_cli/plugins_discovery.py:210`, `hermes_cli/web_server_dashboard.py:603`, `hermes_cli/plugin_dev.py:316`, `gateway/session_local.py:228`, `agent/verify/environment.py:17`, `tui_gateway/prompt_attachments.py:122`.
+- Existing gates stay: project skills load only for roots in `skills.trusted_project_dirs`; project plugins only with `HERMES_ENABLE_PROJECT_PLUGINS=1`.
+
+**regula:**
+- Modify: `plugins/regula/permissions.py:27-30` (`_rule_names`): add `<agent dir>/skills/`, `<agent dir>/plugins/` and `<agent dir>/environment.json`. Edits there then ask approval through the path that already guards `settings.json` (`permissions.py:571-574`); `PENDENCIAS.md`, `homologacao.md` and `MEMORIA.md` stay free.
+
+- [ ] **Step 1:** `testador` contract:
+  1. `project_dir`: only `.hermes` → `.hermes`; only `.nyra` → `.nyra`; both → `.nyra`; neither → `.nyra`, and the call creates nothing.
+  2. Trusted root with `.hermes/skills` and no `.nyra`: those skills load. With `.nyra/skills` present: those load and `.hermes/skills` does not.
+  3. `hermes verify` writes `<root>/.nyra/environment.json` where neither folder exists, and `.hermes/environment.json` where only `.hermes` exists.
+  4. regula: `write_file` to `.nyra/skills/x/SKILL.md` returns `approve` with the rule-files reason; to `.nyra/PENDENCIAS.md` returns `None`. Mutation: drop the new names → the first case fails.
+- [ ] **Step 2:** Implement; native tests and the regula suite.
+- [ ] **Step 3:** Commit `feat: read the project .nyra folder before .hermes`; reviewer.
 
 ### Task 8: Homologation
 
@@ -183,7 +222,8 @@ Authorization recorded on card t_a6b526d4 (namespace `testes-efemeros` only, lab
 
 ## Self-review
 
-- Spec "Upstream patch" table: Tasks 3, 5 and 7 (command rows wait for D1).
+- Spec "Upstream patch" table: Tasks 3, 5 and 7 (option A).
+- Spec decision 6 (project folder): Task 9.
 - Spec "Plugins": Task 1. "Terminal migration": Task 6. Pod and backup/restore: Task 2 and Task 8.
 - Spec "Rollout" order changed: terminal migration moves before instance adoption (reason in "Phase order").
 - Acceptance checks of the spec map to: Task 3 contract 2 (byte-identical `~/.hermes`), Task 5 + Task 8 part 3 (separate userData and lock), Task 1 (plugins on both products), Task 6 step 6 (terminal `cwd`), Task 8 parts 1-2 (alias, backup, restore).
