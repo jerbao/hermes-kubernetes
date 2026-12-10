@@ -127,6 +127,8 @@ then instance repository adoption, then terminal migration, then manifests.
   patched Nyra tree.
 - After the terminal migration: each timer in the table above completes one run, and the pod's
   terminal `cwd` is `/home/nyra/.nyra`.
+- In a pod started from the new image: `readlink /opt/data/.nyra` and `readlink /opt/data/.hermes`
+  both print `.`, and `nyra config path` points under `/opt/data`.
 
 ## Not covered
 
