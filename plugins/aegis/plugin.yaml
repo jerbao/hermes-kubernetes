@@ -34,3 +34,11 @@ optional_env:
   - name: AEGIS_LIMITS
     description: "Set to off to disable the per-minute and per-day spending brakes."
     default: ""
+  - name: AEGIS_SKILLS_LANGUAGE
+    description: "Language the skills are written in; the selector rewrites requests into it."
+    default: "English"
+config_schema:
+  skills_model:
+    type: str
+    required: true
+    description: "Cheap model on your main provider that rewrites each request into skill-search keywords, named the way that provider names it (e.g. claude-haiku-5-5). Empty: the selector skips the model and searches with the request as written."

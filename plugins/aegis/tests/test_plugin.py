@@ -503,7 +503,7 @@ class Snapshot(unittest.TestCase):
             dest = Path(tmp) / "aegis"
             shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "tests"))
             self.assertEqual(sorted(p.name for p in dest.iterdir()),
-                             ["__init__.py", "core", "fundamentum", "gates", "plugin.yaml"])
+                             ["__init__.py", "core", "eval_skills.py", "fundamentum", "gates", "plugin.yaml"])
             out = subprocess.run([sys.executable, "-c", self.PROBE, str(dest), str(dest)], cwd=tmp,
                                  capture_output=True, text=True, check=True,
                                  env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}).stdout.split("\n")
