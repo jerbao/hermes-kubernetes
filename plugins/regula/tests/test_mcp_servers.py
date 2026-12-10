@@ -439,8 +439,8 @@ def test_regra_de_ferramenta_exata_nao_casa_sufixo_com_dois_sublinhados():
 
 def test_pre_llm_call_lista_servidor_nao_autorizado_so_na_primeira_vez_e_depois_registra(tmp_path, pkg):
     PH, PM = pkg.hooks, pkg.mcp_servers  # o fixture carrega o plugin como pacote: módulos próprios, não os do topo
-    calls = []
-    PM.API.update(register=lambda d: (calls.append(d), [f"mcp__{k}__t" for k in d])[1], filter=lambda d: d,
+    calls, gate = [], threading.Event()  # a nota "registered" sai uma vez só: segura o register até a chamada que dispara a thread voltar
+    PM.API.update(register=lambda d: (gate.wait(30), calls.append(d), [f"mcp__{k}__t" for k in d])[2], filter=lambda d: d,
                   taken=lambda s: False, count=lambda s: 1, shutdown=lambda s: None)
     root = make_repo(tmp_path, {".mcp.json": json.dumps({"mcpServers": {"s": {"command": "node", "env": {"K": SECRET}}}})})
     pkg.state.cwd = str(root)
@@ -449,7 +449,8 @@ def test_pre_llm_call_lista_servidor_nao_autorizado_so_na_primeira_vez_e_depois_
     assert pkg.pre_llm_call(session_id="s1", task_id="t") is None and calls == []
     PH.trust(next(i for i in PH._KNOWN.values() if i.get("kind") == "mcp")["id"])
     pkg.pre_llm_call(session_id="s1", task_id="t")
-    [t.join(5) for t in PM._THREADS]
+    gate.set()
+    [t.join(30) for t in PM._THREADS]
     out = pkg.pre_llm_call(session_id="s1", task_id="t")["context"]
     assert "mcp server 'proj_s' registered (1 tools" in out and SECRET not in out
     assert calls[0]["proj_s"]["cwd"] == str(root)
