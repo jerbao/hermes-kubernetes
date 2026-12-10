@@ -2494,6 +2494,132 @@ index 29949934..08fdac9c 100644
 +        assert (link_dir / "nyra").read_text(encoding="utf-8-sig") == "#!/bin/sh\n# pipx launcher\n"
 +        assert os.readlink(link_dir / "nyra-agent") == str(other)
 +        assert sorted(result["written"]) == ["nyra-acp"]
+diff --git a/tests/hermes_cli/test_project_dir_consumers_nyra.py b/tests/hermes_cli/test_project_dir_consumers_nyra.py
+new file mode 100644
+index 00000000..8464a546
+--- /dev/null
++++ b/tests/hermes_cli/test_project_dir_consumers_nyra.py
+@@ -0,0 +1,120 @@
++"""Five consumers of hermes_constants.project_dir: .nyra replaces .hermes, never both."""
++
++from pathlib import Path
++from types import SimpleNamespace
++
++import pytest
++
++
++@pytest.fixture
++def project(tmp_path, monkeypatch):
++    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
++    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
++    monkeypatch.chdir(tmp_path)
++
++    def add(folder: str, name: str) -> None:
++        d = tmp_path / folder / "plugins" / name
++        d.mkdir(parents=True)
++        (d / "plugin.yaml").write_text(f"name: {name}\nversion: 1.0.0\n")
++        (d / "__init__.py").write_text("# register_memory_provider\n")
++
++    return tmp_path, add
++
++
++def _both(add):
++    add(".nyra", "pnyra")
++    add(".hermes", "qherm")
++
++
++def _discovery_names():
++    from hermes_cli.plugins_discovery import collect_directory_manifests
++    return {m.name for m in collect_directory_manifests() if m.source == "project"}
++
++
++def _dashboard_dirs():
++    from hermes_cli.web_server_dashboard import _dashboard_plugin_search_dirs
++    return {d for d, src in _dashboard_plugin_search_dirs() if src == "project"}
++
++
++def _doctor(name):
++    from hermes_cli.plugin_dev import resolve_plugin_path
++    try:
++        return resolve_plugin_path(name)
++    except FileNotFoundError:
++        return None
++
++
++def _warning(root):
++    from gateway.session_local import project_plugins_warning
++    policy = SimpleNamespace(
++        cwd=str(root), client_env_remote=False,
++        client_env=lambda: {"HERMES_ENABLE_PROJECT_PLUGINS": "1"},
++    )
++    return project_plugins_warning(policy)
++
++
++def _memory(name):
++    from plugins.memory import find_provider_dir
++    return find_provider_dir(name)
++
++
++def test_discovery_nyra_wins_over_hermes(project):
++    _both(project[1])
++    assert _discovery_names() == {"pnyra"}
++
++
++def test_discovery_hermes_only(project):
++    project[1](".hermes", "qherm")
++    assert _discovery_names() == {"qherm"}
++
++
++def test_dashboard_nyra_wins_over_hermes(project):
++    root, add = project
++    _both(add)
++    assert _dashboard_dirs() == {root / ".nyra" / "plugins"}
++
++
++def test_dashboard_hermes_only(project):
++    root, add = project
++    add(".hermes", "qherm")
++    assert _dashboard_dirs() == {root / ".hermes" / "plugins"}
++
++
++def test_doctor_nyra_wins_over_hermes(project):
++    root, add = project
++    _both(add)
++    assert _doctor("pnyra") == (root / ".nyra" / "plugins" / "pnyra").resolve()
++    assert _doctor("qherm") is None
++
++
++def test_doctor_hermes_only(project):
++    root, add = project
++    add(".hermes", "qherm")
++    assert _doctor("qherm") == (root / ".hermes" / "plugins" / "qherm").resolve()
++
++
++def test_gateway_warning_names_nyra_folder_not_hermes(project):
++    root, add = project
++    _both(add)
++    msg = _warning(root)
++    assert str(root / ".nyra" / "plugins") in msg
++    assert ".hermes" not in msg
++
++
++def test_gateway_warning_hermes_only(project):
++    root, add = project
++    add(".hermes", "qherm")
++    assert str(root / ".hermes" / "plugins") in _warning(root)
++
++
++def test_memory_nyra_wins_over_hermes(project):
++    root, add = project
++    _both(add)
++    assert _memory("pnyra") == root / ".nyra" / "plugins" / "pnyra"
++    assert _memory("qherm") is None
++
++
++def test_memory_hermes_only(project):
++    root, add = project
++    add(".hermes", "qherm")
++    assert _memory("qherm") == root / ".hermes" / "plugins" / "qherm"
 diff --git a/tests/hermes_cli/test_source_launcher_publication.py b/tests/hermes_cli/test_source_launcher_publication.py
 index 198b8010..5d2c26c7 100644
 --- a/tests/hermes_cli/test_source_launcher_publication.py
