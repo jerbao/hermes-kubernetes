@@ -153,7 +153,7 @@ Same branch and group as Task 3.
 
 ### Task 5: App id
 
-**File:** `apps/desktop/product-identity.cjs:76` (group 0038): `appId` `net.jerb.nyra`. `main.ts:1776` keeps its fallback (used only without an identity).
+**Files:** `apps/desktop/product-identity.cjs:76` (group 0038): `appId` `net.jerb.nyra`. `apps/desktop/electron/main.ts` (group 0034): the Windows AUMID is always `PRODUCT_IDENTITY.appId`, with no legacy fallback. `hermes_cli/linux_desktop_entry.py` (group 0039): `APP_ID` `net.jerb.nyra`, so the launcher file name and `StartupWMClass` match the window; an old `com.nousresearch.hermes.desktop` becomes a hidden alias like `hermes.desktop`, and `gui_uninstall.py` removes both.
 
 - [ ] **Step 1:** `testador` contract: `tests/source/test_desktop_brand.py` asserts the packaged `Info.plist` `CFBundleIdentifier` is `net.jerb.nyra` and the Windows `AppUserModelId` is the same. Mutation: old id → fails.
 - [ ] **Step 2:** Implement, rebuild the three desktop artifacts in CI, commit `feat(desktop): give Nyra its own app id`; reviewer; homologation (Task 8, part 3).
