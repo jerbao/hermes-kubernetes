@@ -57,7 +57,11 @@ The pod keeps its data root. It sets `HOME=/opt/data` and `HERMES_HOME=/opt/data
 Because `HOME` is the data root, the new default `~/.nyra` resolves to `/opt/data/.nyra` there.
 `ensure_home_alias` (`bootstrap.py:63-71`) already makes `/opt/data/.hermes` a symlink to `.`;
 it gains the same symlink for `.nyra`, so any hardcoded `~/.nyra` fallback in the patch lands on
-the PVC root instead of an empty subfolder. The `/opt/data` mount path itself stays: upstream's
+the PVC root instead of an empty subfolder. Two readers of the PVC skip only the `.hermes` alias
+and must skip `.nyra` the same way: the state backup (`hermes_kubernetes/backup/state.py:141-147`)
+raises `Materialize retained directory symlinks before snapshot` for any other directory symlink
+at the root (`:148-151`), and the state restore (`hermes_kubernetes/state/prepare.py:126-132`)
+would otherwise walk into the alias. The `/opt/data` mount path itself stays: upstream's
 image uses it (`Dockerfile:174,499-500`, including `HERMES_WRITE_SAFE_ROOT`) and it is not a name
 the user sees (decision 4).
 
@@ -129,6 +133,9 @@ then instance repository adoption, then terminal migration, then manifests.
   terminal `cwd` is `/home/nyra/.nyra`.
 - In a pod started from the new image: `readlink /opt/data/.nyra` and `readlink /opt/data/.hermes`
   both print `.`, and `nyra config path` points under `/opt/data`.
+- With both aliases present, `hermes_kubernetes.backup.state` produces an archive that does not
+  contain `.nyra/` or `.hermes/`, and restoring it with `hermes_kubernetes.state.prepare` gives
+  back the same tree.
 
 ## Not covered
 
