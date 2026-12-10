@@ -1,6 +1,7 @@
 """Attach proxy subscription telemetry to native custom-provider picker rows."""
 
 from datetime import datetime, timezone
+import os
 import threading
 import time
 from urllib.parse import urlsplit
@@ -26,9 +27,21 @@ def valid_url(value):
     return value.rstrip("/")
 
 
-def _fetch(key):
+def endpoint(config):
+    path = config.get("path") or "/v1/usage"
+    if not isinstance(path, str) or not path.startswith("/"):
+        raise ValueError("Quota service path must start with /")
+    return valid_url(config["url"]) + path
+
+
+def auth():
+    key = os.environ.get("CLIPROXY_USAGE_KEY")
+    return {"token": key} if key else {}
+
+
+def _fetch(key, headers):
     try:
-        payload = request_json(key[1] + "/v1/usage", timeout=5)
+        payload = request_json(key[1], **headers, timeout=5)
         if payload.get("schema") != 1:
             raise ValueError("Unsupported quota response")
     except (OSError, ValueError, TypeError):
@@ -39,13 +52,13 @@ def _fetch(key):
             _inflight.discard(key)
 
 
-def cached(home, url):
-    key = (str(home), valid_url(url))
+def cached(home, url, headers):
+    key = (str(home), url)
     with _lock:
         started, payload = _cache.get(key, (float("-inf"), None))
         if time.monotonic() - started >= 120 and key not in _inflight:
             _inflight.add(key)
-            threading.Thread(target=_fetch, args=(key,), daemon=True).start()
+            threading.Thread(target=_fetch, args=(key, headers), daemon=True).start()
         return payload
 
 
@@ -104,7 +117,7 @@ def provider_usage():
     if not url or not isinstance(mapping, dict):
         return {"providers": {}}
 
-    payload = request_json(valid_url(url) + "/v1/usage", timeout=2)
+    payload = request_json(endpoint(config), **auth(), timeout=2)
     if not isinstance(payload, dict) or payload.get("schema") != 1:
         raise ValueError("Unsupported quota response")
     providers = {
@@ -126,7 +139,7 @@ def apply_usage(rows):
         return
     mapping = config.get("providers") or {}
     try:
-        payload = cached(get_hermes_home(), config["url"])
+        payload = cached(get_hermes_home(), endpoint(config), auth())
         for row in rows:
             family = mapping.get(row.get("slug"))
             if row.get("is_user_defined") and family in {"codex", "gemini", "claude"}:
