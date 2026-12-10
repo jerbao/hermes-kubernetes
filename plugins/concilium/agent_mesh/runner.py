@@ -34,7 +34,7 @@ _SESSION_ID_RE = re.compile(r"^session_id:\s*(\S+)\s*$", re.MULTILINE)
 
 
 class Runner:
-    def __init__(self, team: Team, agent_id: str, *, hermes_cli: str, profile_home: str | None,
+    def __init__(self, team: Team, agent_id: str, *, hermes_cli: str | None, profile_home: str | None,
                  env: dict[str, str], park_minutes: float):
         self.team = team
         self.agent_id = agent_id
@@ -155,7 +155,8 @@ class Runner:
     # -- one bot turn --------------------------------------------------------------------------
 
     def _argv(self, record: dict[str, Any], query_file: Path) -> list[str]:
-        argv = [self.hermes_cli, "-p", record["bot"], "chat", "--query-file", str(query_file), "-Q",
+        cli = [self.hermes_cli] if self.hermes_cli else [sys.executable, "-m", "hermes_cli.main"]
+        argv = [*cli, "-p", record["bot"], "chat", "--query-file", str(query_file), "-Q",
                 "--source", "tool", "--in", str(self.team.path), "-c", record["session_title"],
                 "--create-if-missing"]
         budget = record.get("budget") or {}
@@ -471,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent_mesh.runner")
     parser.add_argument("--team", required=True)
     parser.add_argument("--agent", required=True)
-    parser.add_argument("--hermes-cli", default="hermes")
+    parser.add_argument("--hermes-cli")
     parser.add_argument("--hermes-src")
     parser.add_argument("--profile-home")
     parser.add_argument("--park-minutes", type=float, default=180.0)

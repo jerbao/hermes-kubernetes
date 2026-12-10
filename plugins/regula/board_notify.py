@@ -45,7 +45,7 @@ def session_ended(profile: str, sid: str) -> bool:
 
 def create_session(profile: str, board: str) -> str:
     done = subprocess.run(
-        ["hermes", "-p", profile, "chat", "-Q", "-q", f"Board {board}"],
+        [sys.executable, "-m", "hermes_cli.main", "-p", profile, "chat", "-Q", "-q", f"Board {board}"],
         capture_output=True, text=True, timeout=120, check=True,
     )
     found = _CREATED.search(done.stderr + done.stdout)  # `-Q` prints session_id on stderr
