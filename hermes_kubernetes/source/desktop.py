@@ -110,15 +110,15 @@ def install_app(source, destination):
     """Replace a macOS application transactionally, retaining all user data."""
     if sys.platform != "darwin" or destination.suffix != ".app":
         raise ValueError("--install-app requires a macOS .app destination")
-    candidates = list((source / "apps/desktop/release").glob("mac*/Hermes.app"))
+    candidates = list((source / "apps/desktop/release").glob("mac*/Nyra.app"))
     if len(candidates) != 1:
-        raise ValueError("Pack exactly one native Hermes.app before installing")
+        raise ValueError("Pack exactly one native Nyra.app before installing")
     with tempfile.TemporaryDirectory(prefix=".hermes-install-", dir=destination.parent) as folder:
         staged = Path(folder) / destination.name
         previous = Path(folder) / "previous.app"
         subprocess.run(["ditto", str(candidates[0]), str(staged)], check=True)
         sign_app(source, staged)
-        subprocess.run(["osascript", "-e", 'tell application "Hermes" to quit'], check=True)
+        subprocess.run(["osascript", "-e", 'tell application "Nyra" to quit'], check=True)
         if destination.exists():
             destination.rename(previous)
         try:

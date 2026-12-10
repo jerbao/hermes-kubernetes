@@ -37,7 +37,10 @@ jobs:
           registry: harbor.jerb.net
           username: ${{ secrets.HARBOR_USERNAME }}
           password: ${{ secrets.HARBOR_PASSWORD }}
-      - run: docker buildx create --name ci --driver remote tcp://buildkitd.buildkit:1234 --use
+      # The cluster runner is persistent, so the builder from an earlier job is still registered.
+      - run: |
+          docker buildx rm ci 2>/dev/null || true
+          docker buildx create --name ci --driver remote tcp://buildkitd.buildkit:1234 --use
       - id: package
         run: |
           name="hermes-desktop-macos-arm64-${GITHUB_SHA::7}"

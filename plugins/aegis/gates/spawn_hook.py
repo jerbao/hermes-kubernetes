@@ -4,16 +4,33 @@ An audit hook sees the final argv of every process the script starts, however it
 asks Aegis over a file channel on the terminal host. No answer, or a refusal, stops the process.
 Standard library only: the script's interpreter may be any python3.
 """
+
 import itertools
 import json
 import os
+import re
 import shlex
 import sys
 import threading
 import time
 
 WAIT = 60.0
-EVENTS = ("subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn")  # shortcut: ctypes, multiprocessing spawn/forkserver and edits to sys._aegis_spawn get past this hook; upgrade if execute_code must hold against hostile scripts
+# this file's own source, base64: spawn.prelude passes it in; imported as a file, read it back
+_SRC = globals().get("_SRC") or __import__("base64").b64encode(open(__file__, "rb").read()).decode()
+EVENTS = (
+    "subprocess.Popen",
+    "os.system",
+    "os.exec",
+    "os.posix_spawn",
+    "os.spawn",
+    "_posixsubprocess.fork_exec",
+)  # multiprocessing spawn/forkserver start their child here
+# libc entry points that start a process (any prefix such as __libc_, any exec*/spawn suffix);
+# ctypes reaching them, or raw syscall(), would bypass the events above
+LIBC_SPAWN = re.compile(
+    r"_*(?:libc_)?(?:system|popen|v?fork|clone\d*|syscall|\w*spawn\w*|f?exec\w*)", re.I
+)
+# shortcut: a script that edits sys._aegis_spawn turns the gate off; upgrade if execute_code must hold against hostile scripts
 
 
 def _argv(event, args):
@@ -33,23 +50,45 @@ def _argv(event, args):
     return command, os.fsdecode(cwd) if cwd else os.getcwd()
 
 
+def _inherit(old, new):
+    """Point PYTHONPATH at ``new``, whose sitecustomize puts the same hook in every Python child."""
+    path = os.environ.get("PYTHONPATH", "")  # process env: the script's own children read it
+    parts = [p for p in path.split(os.pathsep) if p and p != old]
+    if new:
+        tail = f"\ninstall({new!r})"
+        # multiprocessing workers are fresh interpreters
+        with open(f"{new}/sitecustomize.py", "w") as f:
+            f.write(
+                f"__import__('builtins').exec(__import__('base64').b64decode({_SRC!r}).decode()"
+                f" + {tail!r}, {{'__name__': 'aegis_spawn', '_SRC': {_SRC!r}}})\n"
+            )
+        parts.insert(0, new)
+    os.environ["PYTHONPATH"] = os.pathsep.join(parts)  # process env
+
+
 def install(channel):
     state = getattr(sys, "_aegis_spawn", None)
-    if state is not None:      # the kernel lives across cells; the hook cannot be removed, only re-pointed
-        state.update(dir=channel, cell=state["cell"] + 1)   # a verdict from an earlier cell is stale
+    if state is not None or channel is not None:
+        _inherit(state and state["dir"], channel)
+    if (
+        state is not None
+    ):  # the kernel lives across cells; the hook cannot be removed, only re-pointed
+        state.update(dir=channel, cell=state["cell"] + 1)  # a verdict from an earlier cell is stale
         return
-    if channel is None:        # gates off in a kernel that never had them: no hook at all
+    if channel is None:  # gates off in a kernel that never had them: no hook at all
         return
     state = {"dir": channel, "cell": 0}
     seq = itertools.count(1)
     local = threading.local()
     refused = "Aegis: the gate did not answer; command blocked."
 
-    def ask(command, cwd):
+    def ask(command, cwd, refuse):
         d = state["dir"]
         name = f"req_{os.getpid()}_{threading.get_ident()}_{next(seq)}"
-        with open(f"{d}/{name}.tmp", "w") as f:
-            json.dump({"command": command, "cwd": cwd}, f)
+        with open(
+            f"{d}/{name}.tmp", "w"
+        ) as f:  # refuse: the host blocks it without a gate check, and audits
+            json.dump({"command": command, "cwd": cwd, "refuse": refuse}, f)
         os.rename(f"{d}/{name}.tmp", f"{d}/{name}")
         res = f"{d}/res_{name[4:]}"
         end = time.monotonic() + WAIT
@@ -68,23 +107,38 @@ def install(channel):
         return {"allow": False, "reason": refused}
 
     def hook(event, args):
-        if event not in EVENTS or state["dir"] is None or getattr(local, "busy", False):
+        if state["dir"] is None:
             return
-        command, cwd = _argv(event, args)
+        if getattr(local, "busy", False):
+            return
+        libc = (
+            event == "ctypes.dlsym"
+            and isinstance(args[1], str)
+            and bool(LIBC_SPAWN.fullmatch(args[1]))
+        )
+        if not libc and event not in EVENTS:
+            return
+        command, cwd = (f"ctypes {args[1]}()", os.getcwd()) if libc else _argv(event, args)
         last = getattr(local, "last", None)
-        if last and last[:2] == (state["cell"], command):   # posix_spawn under a checked Popen, execvp walking PATH
+        if last and last[:2] == (
+            state["cell"],
+            command,
+        ):  # posix_spawn under a checked Popen, execvp walking PATH
             verdict = last[2]
         else:
             local.busy = True
             try:
-                verdict = ask(command, cwd)
+                verdict = ask(command, cwd, libc)
             except Exception:
                 verdict = {"allow": False, "reason": refused}
             finally:
                 local.busy = False
             local.last = (state["cell"], command, verdict)
         if not verdict.get("allow"):
-            raise PermissionError(verdict.get("reason") or refused)
+            reason = verdict.get("reason") or refused
+            raise (
+                AttributeError(reason) if libc else PermissionError(reason)
+            )  # hasattr() reads a refused symbol as missing
 
     sys.addaudithook(hook)
     sys._aegis_spawn = state
