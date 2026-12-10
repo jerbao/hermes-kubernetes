@@ -50,7 +50,7 @@
 - Produces: `tokens(text: str) -> list[str]`; `class Index` with `Index.load(path: Path, catalog: list[dict]) -> Index` (catalog rows `{"name", "description", "body", "mtime"}`) and `Index.top(query: str, k: int = 3) -> list[tuple[str, float]]`; `catalog() -> list[dict]` (live Hermes catalog, deduped); `index_path() -> Path` = `switches.state_dir(False) / "skills-index.json"`.
 
 Tests the testador writes (RED first):
-1. `tokens("Revisão de Código, PR #12")` → `["revisao", "de", "codigo", "pr", "12"]`.
+1. `tokens("Revis\u00e3o de C\u00f3digo, PR #12")` → `["revisao", "de", "codigo", "pr", "12"]`.
 2. `Index.top` on 3 fake skills ranks the one whose body repeats the query words first; a query with no known word returns `[]`.
 3. Cache: build, then load again with one skill's body changed → only that skill is re-tokenized (patch `tokens` with a counter); a removed skill disappears; the JSON on disk holds counts and sha256, not the body text.
 4. Dedupe: catalog with `brainstorming` and `superpowers:brainstorming` → one entry named `superpowers:brainstorming`.
