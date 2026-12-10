@@ -123,9 +123,7 @@ class SignApp(unittest.TestCase):
         self.assertEqual(
             calls[0][0][:6], ["codesign", "--force", "--deep", "--sign", "-", "--options"]
         )
-        self.assertEqual(
-            calls[1][0], ["codesign", "--verify", "--deep", "--strict", "/a/Nyra.app"]
-        )
+        self.assertEqual(calls[1][0], ["codesign", "--verify", "--deep", "--strict", "/a/Nyra.app"])
 
 
 class InstallApp(unittest.TestCase):
