@@ -409,6 +409,36 @@ class SpawnGateTest(unittest.TestCase):
         # the interpreter's own argv was allowed: the child did start
         self.assertTrue(any("multiprocessing" in c for c in self.seen), self.seen)
 
+    def test_spawn_child_still_runs_the_environments_sitecustomize_and_stays_gated(self):
+        self.tmp = self.enterContext(TemporaryDirectory())
+        alvo = os.path.join(self.tmp, "arquivo")
+        with open(alvo, "w") as f:
+            f.write("x=1\n")
+        marcador = os.path.join(self.tmp, "marcador")
+        env_dir = os.path.join(self.tmp, "env")
+        os.mkdir(env_dir)
+        with open(os.path.join(env_dir, "sitecustomize.py"), "w") as f:
+            f.write("import os\nopen(os.environ['SC_MARCADOR'], 'a').write('x\\n')\n")
+        self.enterContext(
+            patch.dict(os.environ, {"PYTHONPATH": env_dir, "SC_MARCADOR": marcador})
+        )
+
+        def no_sed(command, cwd, refuse=False):
+            self.seen.append(command)
+            return {"allow": "sed" not in command, "reason": "barrado: sed"}
+
+        self.run_cell(
+            "import multiprocessing, os\n"
+            'p = multiprocessing.get_context("spawn").Process(target=os.system, args=(%r,))\n'
+            "p.start(); p.join(60)\n" % f"sed -i s/1/2/ {alvo}",
+            no_sed,
+        )
+        with open(marcador) as f:
+            self.assertGreater(len(f.read().splitlines()), 1)
+        self.assertTrue(any(c.startswith("sed -i") for c in self.seen), self.seen)
+        with open(alvo) as f:
+            self.assertEqual(f.read(), "x=1\n")
+
     def test_off_cell_takes_the_old_channel_out_of_pythonpath(self):
         kernel = Kernel()
         self.addCleanup(kernel.close)
