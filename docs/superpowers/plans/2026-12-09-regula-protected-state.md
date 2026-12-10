@@ -8,7 +8,7 @@
 
 **Architecture:** five layers, each closing what the one before leaves open.
 
-1. **Core file safety (patch 0038).** `write_file`/`patch` refuse a path that resolves into `S`.
+1. **Core file safety (patch 0039).** `write_file`/`patch` refuse a path that resolves into `S`.
 2. **Terminal guard on the shell parser.** regula's `terminal`/`process_manage`/`execute_code` guard reads the command with its own copy of `fundamentum/shell.py` instead of a regex. It follows `cd`, variables, quotes, globs, `touch`/`mkdir`/`truncate`, and the inner command of `runtime exec`/`runtime put`/`ssh`/`bash -c`.
 3. **Pinned switches.** `OFF`/`SHADOW` are pinned at first read, as `trust.json` already is (`hooks._read`). They change only through `/regula off|shadow|on`. A change made any other way is ignored and written to the refusal log (plan `2026-12-09-refusal-audit-log.md`).
 4. **Approved commands.** `/regula trust|revoke|off|shadow|on` apply only after the user approves. The probe below shows that the client that sends a command can answer the command's own approval prompt. Approval is therefore bound to a messaging chat, which a same-user process cannot pose as (Task 5).
@@ -16,16 +16,16 @@
 
 **Tech Stack:** Python 3, Hermes core v1.0.0 (`2e0157dd`), `patches/series.json` exporter, `fundamentum/` shared copies (`python3 -m hermes_kubernetes.checks.plugins --sync`), pytest.
 
-**Spec:** Kanban card `t_f354e585` (board hermes-kubernetes): the first decision (option A, 2026-12-09) and the last "Decisão do usuário" comment (items 1–5, 2026-12-09), which this plan follows. The guard probe of 2026-12-09 is the card's first comment.
+**Spec:** Kanban card `t_f354e585` (board hermes-kubernetes): the first decision (option A, 2026-12-09) and the last "Decisao do usuario" comment (items 1–5, 2026-12-09), which this plan follows. The guard probe of 2026-12-09 is the card's first comment.
 
 ## Global Constraints
 
-- Patch number: `0038`. The decision said `0037`, but `0037-session-limits-mutation.patch` landed on main (PR #103, `4c56235`) while this plan was being written. If the number is taken again when Task 1 starts, use the next free one.
+- Patch number: `0039`. The decision said `0037`; `0037-session-limits-mutation.patch` (PR #103) and `0038-desktop-nyra-name.patch` landed on main while this plan was open. If the number is taken again when Task 1 starts, use the next free one.
 - Core change: only `agent/file_safety.py` (Task 1). The approval binding (Task 5) needs no core change: it uses `ctx.session_surface()` and `ctx.ask_choice()` from the public plugin API.
 - regula does not import aegis. What it needs from `aegis/gates/effects.py._remote` is copied (8 lines) and says where it came from.
 - `fundamentum/shell.py` changes only in the root `fundamentum/` and is spread by `--sync`. Every plugin carrying a copy (aedilis, aegis, concilium, regula, sequela, vestigium) runs its suite.
 - Refusal lines go through `fundamentum/audit.py` from the refusal-audit-log plan. That plan's Task 1 is a parent of this plan's Task 4.
-- Regula still installs on stock Hermes (`plugins/README.md`): without patch 0038 it logs one warning and the other four layers stay.
+- Regula still installs on stock Hermes (`plugins/README.md`): without patch 0039 it logs one warning and the other four layers stay.
 - No push to `main`, no merge, no PR. Branch per task card.
 
 ## Probe: who can run `/regula` and answer its approval (2026-12-09)
@@ -105,7 +105,7 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 
 ## File Structure
 
-- Core, via patch: `agent/file_safety.py`; core test `tests/agent/test_file_safety_plugin_subpaths.py`; `patches/0038-plugin-protected-subpaths.patch`, `patches/series.json`, `patches/README.md`, `upstream.lock.json`.
+- Core, via patch: `agent/file_safety.py`; core test `tests/agent/test_file_safety_plugin_subpaths.py`; `patches/0039-plugin-protected-subpaths.patch`, `patches/series.json`, `patches/README.md`, `upstream.lock.json`.
 - `fundamentum/shell.py` (root) + six copies by `--sync`.
 - `plugins/regula/__init__.py`: `register`, `_switched`, `mode`, new `_store_targets`, `_command`.
 - `plugins/regula/hooks.py`: `touches_store` goes away (replaced by `_store_targets`); `command` keeps `list|trust|revoke` and is called from the new `_command`.
@@ -116,12 +116,12 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 
 ---
 
-### Task 1: Core registration point (patch 0038)
+### Task 1: Core registration point (patch 0039)
 
 **Files:**
 - Modify: `hermes-agent/agent/file_safety.py` (registry after the imports; loop at `:432-433` in v1.0.0, inside `_classify_resolved_write_denial` at `:415`)
 - Test: `hermes-agent/tests/agent/test_file_safety_plugin_subpaths.py` (testador card)
-- Modify: `patches/series.json` (after `0037`), `patches/README.md`; generated: `patches/0038-plugin-protected-subpaths.patch`, `upstream.lock.json`
+- Modify: `patches/series.json` (after `0038`), `patches/README.md`; generated: `patches/0039-plugin-protected-subpaths.patch`, `upstream.lock.json`
 
 **Interfaces:**
 - Produces: `agent.file_safety.register_protected_subpath(sub: str) -> None`. `sub` is a POSIX path relative to a Hermes home (`"regula"`). Raises `ValueError` on empty, absolute, `..`-bearing or `//` input. Idempotent. Effect: `is_write_denied(<any profile home>/<sub>[/...])` is `True` and `get_write_denied_error(...)` gives the "protected system/credential file" message.
@@ -137,12 +137,12 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
   - sem registro: is_write_denied(S / "OFF") is False
   - register_protected_subpath("regula"): True para S/"OFF", S/"SHADOW", S/"trust.json", S/"x"/"y",
     S (a pasta), caminho com "//" e "/./", e um symlink fora da home que aponta para S/"trust.json"
-  - também sob profiles/<nome>/ + S/"OFF" de um profile não ativo
+  - tambem sob profiles/<nome>/ + S/"OFF" de um profile nao ativo
   - vizinhos: home/"regula-old"/x e home/"regulax" continuam False
-  - get_write_denied_error(...) contém "protected system/credential file"
+  - get_write_denied_error(...) contem "protected system/credential file"
   - ValueError para "", "/abs", "../x", "a/../b", "a//b"
   - idempotente: duas chamadas, uma entrada
-  - isolamento: fixture que restaura a lista do módulo depois de cada teste
+  - isolamento: fixture que restaura a lista do modulo depois de cada teste
   Rodar: bash scripts/run-in-hermes-env python3 -m pytest tests/agent/test_file_safety_plugin_subpaths.py -q (cwd hermes-agent)
   Esperado antes do Step 3: ImportError de register_protected_subpath.
   ```
@@ -164,9 +164,9 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 
   and in `_classify_resolved_write_denial`: `for sub in (*HERMES_PROTECTED_SUBPATHS, *_PLUGIN_PROTECTED_SUBPATHS):`.
 - [ ] **Step 4: GREEN.** Same pytest: all pass. Neighbours: `tests/agent/test_file_safety.py tests/agent/test_file_safety_credentials.py tests/agent/test_file_safety_cross_profile.py tests/tools/test_file_write_safety.py`. They must give the same pass count as the unpatched checkout; record both numbers.
-- [ ] **Step 5: Export.** `series.json` entry `patches/0038-plugin-protected-subpaths.patch`, `files` = the two files, `native_tests` = the new test + `test_file_safety_cross_profile.py`. `git -C hermes-agent add` the test, `python3 -m hermes_kubernetes.source.patches --source hermes-agent`, row `0038` in `patches/README.md`. `git diff --stat` touches only `patches/` and `upstream.lock.json`.
+- [ ] **Step 5: Export.** `series.json` entry `patches/0039-plugin-protected-subpaths.patch`, `files` = the two files, `native_tests` = the new test + `test_file_safety_cross_profile.py`. `git -C hermes-agent add` the test, `python3 -m hermes_kubernetes.source.patches --source hermes-agent`, row `0039` in `patches/README.md`. `git diff --stat` touches only `patches/` and `upstream.lock.json`.
 - [ ] **Step 6: Commit.** `git hermes-commit -m "feat(patches): let plugins protect a Hermes home subpath"`. The body says why this is a function and not a global: the old plugin wrote `_HERMES_PROTECTED_SUBPATHS`, the core renamed it, and the protection was off with only a log line, 332 times on 08–09/12.
-- [ ] **Step 7: regula registers it.** In `register()`, first lines: `from agent.file_safety import register_protected_subpath; register_protected_subpath("regula")`, with `except ImportError` logging `regula: state folder not protected from write_file/patch` (stock Hermes without 0037). testador case in `plugins/regula/tests/test_protected_state.py`: after `register(fake ctx)` with `HERMES_HOME` in `tmp_path`, `is_write_denied` is `True` for `S/OFF`, `S/SHADOW`, `S/trust.json` and `S/./trust.json`. This case may not skip or accept either result: it is the one that fails when the protection is off. Without the function, `register` does not raise and logs the warning. Commit `feat(regula): protect the state folder through core file safety`.
+- [ ] **Step 7: regula registers it.** In `register()`, first lines: `from agent.file_safety import register_protected_subpath; register_protected_subpath("regula")`, with `except ImportError` logging `regula: state folder not protected from write_file/patch` (stock Hermes without 0039). testador case in `plugins/regula/tests/test_protected_state.py`: after `register(fake ctx)` with `HERMES_HOME` in `tmp_path`, `is_write_denied` is `True` for `S/OFF`, `S/SHADOW`, `S/trust.json` and `S/./trust.json`. This case may not skip or accept either result: it is the one that fails when the protection is off. Without the function, `register` does not raise and logs the warning. Commit `feat(regula): protect the state folder through core file safety`.
 
 ### Task 2: `touch` and `mkdir` in the shared shell parser
 
@@ -252,7 +252,7 @@ Parent cards: this plan's Task 3, and refusal-audit-log Task 1 (`fundamentum/aud
 - [ ] **Step 4: Ledger.** Append to `.nyra/PENDENCIAS.md`:
 
   ```text
-  - [ ] 2026-12-09 plugins/regula/__init__.py:<line of _store_targets>: estado da regula (OFF, SHADOW, trust.json) alcançável pelo mesmo usuário do SO: parar o gateway, editar e subir de novo; no pod, por script que chama o runtime client. limit: aceito pelo usuário (decisão t_f354e585 item 5); camadas 3 e 4 só valem enquanto o processo vive. trigger: backend isolado no pod, ou estado da regula fora do alcance do uid do runtime exec. origin: plano 2026-12-09-regula-protected-state. card: t_f354e585
+  - [ ] 2026-12-09 plugins/regula/__init__.py:<line of _store_targets>: estado da regula (OFF, SHADOW, trust.json) alcancavel pelo mesmo usuario do SO: parar o gateway, editar e subir de novo; no pod, por script que chama o runtime client. limit: aceito pelo usuario (decisao t_f354e585 item 5); camadas 3 e 4 so valem enquanto o processo vive. trigger: backend isolado no pod, ou estado da regula fora do alcance do uid do runtime exec. origin: plano 2026-12-09-regula-protected-state. card: t_f354e585
   ```
 - [ ] **Step 5: GREEN.** `make test`; `make validate`.
 - [ ] **Step 6: Commit.** `feat(regula): approve state changes from a messaging chat`.
@@ -269,7 +269,7 @@ Parent cards: this plan's Task 3, and refusal-audit-log Task 1 (`fundamentum/aud
   DEVE: write_file/patch to the three files of <HERMES_HOME>/regula (plain, ./, //, relative, symlink) -> refused (core message);
         the 15 probe cases + the table rows of this plan -> refused by regula; touch OFF by hand -> mode unchanged and one
         outside_change line; /regula off from the CLI -> confirm code, OFF absent; /regula confirm <code> from the chat -> OFF
-  NÃO DEVE MUDAR: write_file/patch elsewhere under HERMES_HOME; editing plugins/regula/ in a repo; read_file and ls of regula/;
+  NAO DEVE MUDAR: write_file/patch elsewhere under HERMES_HOME; editing plugins/regula/ in a repo; read_file and ls of regula/;
         aegis and sequela verdicts on a fixed set of 30 commands (base vs target); /regula list output apart from the warning line
   ```
 
@@ -277,7 +277,7 @@ Parent cards: this plan's Task 3, and refusal-audit-log Task 1 (`fundamentum/aud
 
 ## Self-review
 
-- Decision items: 1 → Task 1 (patch `0038`, see Global Constraints); 2 → Tasks 2–3 (own `fundamentum/shell.py` copy, `touch`/`mkdir`/`truncate`, glob, `runtime exec`/`put`/`ssh`/`bash -c`); 3 → Task 4 (pin + refusal line); 4 → probe section + Task 5 (the answer is "yes, the sender can answer", so approval moves to a messaging chat); 5 → "What this plan does not cover" item 1 + Task 5 warning and docs.
+- Decision items: 1 → Task 1 (patch `0039`, see Global Constraints); 2 → Tasks 2–3 (own `fundamentum/shell.py` copy, `touch`/`mkdir`/`truncate`, glob, `runtime exec`/`put`/`ssh`/`bash -c`); 3 → Task 4 (pin + refusal line); 4 → probe section + Task 5 (the answer is "yes, the sender can answer", so approval moves to a messaging chat); 5 → "What this plan does not cover" item 1 + Task 5 warning and docs.
 - Core scope: only `agent/file_safety.py`. The approval binding uses `ctx.session_surface()`/`ctx.ask_choice()` and needs nothing new from the core.
 - New setting: `REGULA_CONFIRM`. Without it, installs with no messaging platform could never approve, so it exists for them, and its `local` value carries the warning.
 - Names used across tasks: `register_protected_subpath`, `_PLUGIN_PROTECTED_SUBPATHS`, `_store_targets`, `_roots`, `_remote`, `_set_mode`, `_command`, `REGULA_CONFIRM`, audit reasons `outside_change` and `confirm_failed`.
