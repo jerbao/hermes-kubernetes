@@ -39,8 +39,8 @@ WORKDIR /src
 ARG NAME=hermes-desktop-macos-arm64
 RUN python3 hermes_kubernetes/source/prepare.py --checkout --output hermes-agent \
     && python3 -m hermes_kubernetes.source.desktop --install --pack --target darwin-arm64 \
-    && python3 -m hermes_kubernetes.source.desktop --sign-app hermes-agent/apps/desktop/release/mac-arm64/Hermes.app \
-    && cd hermes-agent/apps/desktop/release/mac-arm64 && zip -qry "/$NAME.zip" Hermes.app
+    && python3 -m hermes_kubernetes.source.desktop --sign-app hermes-agent/apps/desktop/release/mac-arm64/Nyra.app \
+    && cd hermes-agent/apps/desktop/release/mac-arm64 && zip -qry "/$NAME.zip" Nyra.app
 
 FROM scratch AS artifact
 COPY --from=pack /*.zip /

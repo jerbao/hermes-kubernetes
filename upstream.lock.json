@@ -284,6 +284,12 @@
         "tests/hermes_cli/test_gateway_session_store.py",
         "tests/hermes_cli/test_chat_c_fail_loudly.py"
       ]
+    },
+    {
+      "path": "patches/0038-desktop-nyra-name.patch",
+      "sha256": "41dc81122474f84929b8ca5321e64a6f85418bb1d533b76ccf19d06d7505848d",
+      "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
+      "native_tests": []
     }
   ],
   "native_tests": [
