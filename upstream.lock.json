@@ -293,7 +293,7 @@
     },
     {
       "path": "patches/0039-plugin-protected-subpaths.patch",
-      "sha256": "6fe506cb11a3f5d1b8128759738a33167d56ecfbcab7f9c72b35d3b4a192142b",
+      "sha256": "1706ba66a12d7e64c5d890f3ae056a060414ec13daa2b68c52e8c64cc1a5f3a4",
       "description": "register_protected_subpath lets a plugin deny write_file/patch under <every Hermes home>/<sub>, like HERMES_PROTECTED_SUBPATHS",
       "native_tests": [
         "tests/agent/test_file_safety_plugin_subpaths.py",

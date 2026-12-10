@@ -29,3 +29,76 @@ index 2f7289d7..b0ee98c4 100644
              with suppress(Exception):
                  if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
                      return "credential"
+diff --git a/tests/agent/test_file_safety_plugin_subpaths.py b/tests/agent/test_file_safety_plugin_subpaths.py
+new file mode 100644
+index 00000000..5ef968d4
+--- /dev/null
++++ b/tests/agent/test_file_safety_plugin_subpaths.py
+@@ -0,0 +1,67 @@
++"""register_protected_subpath: plugin-owned folders under a Hermes home are write-denied."""
++from __future__ import annotations
++
++import pytest
++
++import agent.file_safety as fs
++
++
++@pytest.fixture
++def home(tmp_path, monkeypatch):
++    h = tmp_path / "hermes"
++    (h / "regula").mkdir(parents=True)
++    (h / "regula" / "trust.json").write_text("{}")
++    monkeypatch.setenv("HERMES_HOME", str(h))
++    monkeypatch.delenv("HERMES_WRITE_SAFE_ROOT", raising=False)
++    import hermes_constants
++
++    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: h)
++    monkeypatch.setattr(fs, "_PLUGIN_PROTECTED_SUBPATHS", [])
++    return h
++
++
++def test_unregistered_subpath_is_writable(home):
++    assert fs.is_write_denied(str(home / "regula" / "OFF")) is False
++
++
++def test_registered_subpath_denies_everything_under_it(home, tmp_path):
++    fs.register_protected_subpath("regula")
++    s = home / "regula"
++    for p in (s / "OFF", s / "SHADOW", s / "trust.json", s / "x" / "y", s):
++        assert fs.is_write_denied(str(p)) is True, p
++    assert fs.is_write_denied(f"{home}//regula/./OFF") is True
++    link = tmp_path / "outside-link"
++    link.symlink_to(s / "trust.json")
++    assert fs.is_write_denied(str(link)) is True
++
++
++def test_registered_subpath_covers_profiles(home):
++    fs.register_protected_subpath("regula")
++    other = home / "profiles" / "other"
++    other.mkdir(parents=True)
++    assert fs.is_write_denied(str(other / "regula" / "OFF")) is True
++
++
++def test_neighbours_stay_writable(home):
++    fs.register_protected_subpath("regula")
++    assert fs.is_write_denied(str(home / "regula-old" / "x")) is False
++    assert fs.is_write_denied(str(home / "regulax")) is False
++
++
++def test_denial_message(home):
++    fs.register_protected_subpath("regula")
++    msg = fs.get_write_denied_error(str(home / "regula" / "OFF"))
++    assert msg and "protected system/credential" in msg
++
++
++@pytest.mark.parametrize("bad", ["", "/abs", "../x", "a/../b", "a//b"])
++def test_invalid_subpath_raises(home, bad):
++    with pytest.raises(ValueError):
++        fs.register_protected_subpath(bad)
++    assert fs._PLUGIN_PROTECTED_SUBPATHS == []
++
++
++def test_registration_is_idempotent(home):
++    fs.register_protected_subpath("regula")
++    fs.register_protected_subpath("regula")
++    assert fs._PLUGIN_PROTECTED_SUBPATHS == ["regula"]
