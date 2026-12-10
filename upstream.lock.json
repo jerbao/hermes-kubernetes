@@ -290,6 +290,15 @@
       "sha256": "41dc81122474f84929b8ca5321e64a6f85418bb1d533b76ccf19d06d7505848d",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
+    },
+    {
+      "path": "patches/0039-plugin-protected-subpaths.patch",
+      "sha256": "6fe506cb11a3f5d1b8128759738a33167d56ecfbcab7f9c72b35d3b4a192142b",
+      "description": "register_protected_subpath lets a plugin deny write_file/patch under <every Hermes home>/<sub>, like HERMES_PROTECTED_SUBPATHS",
+      "native_tests": [
+        "tests/agent/test_file_safety_plugin_subpaths.py",
+        "tests/agent/test_file_safety_cross_profile.py"
+      ]
     }
   ],
   "native_tests": [
@@ -341,6 +350,8 @@
     "tests/hermes_cli/test_chat_c_fail_loudly.py",
     "tests/hermes_cli/test_gateway_session_store.py",
     "tests/contracts/authority/test_mutation_commands_contract.py",
-    "tests/hermes_cli/test_resume_quiet_stderr.py"
+    "tests/hermes_cli/test_resume_quiet_stderr.py",
+    "tests/agent/test_file_safety_plugin_subpaths.py",
+    "tests/agent/test_file_safety_cross_profile.py"
   ]
 }

@@ -481,6 +481,18 @@
         "apps/desktop/product-identity.cjs"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0039-plugin-protected-subpaths.patch",
+      "description": "register_protected_subpath lets a plugin deny write_file/patch under <every Hermes home>/<sub>, like HERMES_PROTECTED_SUBPATHS",
+      "files": [
+        "agent/file_safety.py",
+        "tests/agent/test_file_safety_plugin_subpaths.py"
+      ],
+      "native_tests": [
+        "tests/agent/test_file_safety_plugin_subpaths.py",
+        "tests/agent/test_file_safety_cross_profile.py"
+      ]
     }
   ]
 }

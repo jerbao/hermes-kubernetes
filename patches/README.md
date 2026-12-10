@@ -11,6 +11,7 @@ package for changes that do not require editing Hermes core.
 | `0003-anthropic-usage.patch` | Auxiliary Anthropic token and cache accounting | Selected native Anthropic/MoA tests |
 | `0004-mcp-stdio-executor.patch` | External stdio hook and GUI catalog transport metadata | Native executor and catalog RPC tests |
 | `0005-managed-skills.patch` | Official self-management instructions for the separated runtime | Locked patch replay and instruction comparison |
+| `0039-plugin-protected-subpaths.patch` | `register_protected_subpath`: a plugin denies `write_file`/`patch` under `<every Hermes home>/<sub>` (regula registers `regula`) | `tests/agent/test_file_safety_plugin_subpaths.py`, `test_file_safety_cross_profile.py` |
 
 `series.json` assigns upstream files and tests to each group. The exporter rejects
 unclassified changes and duplicate ownership. New fixes require an appropriate

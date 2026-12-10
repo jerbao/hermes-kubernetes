@@ -1,0 +1,31 @@
+diff --git a/agent/file_safety.py b/agent/file_safety.py
+index 2f7289d7..b0ee98c4 100644
+--- a/agent/file_safety.py
++++ b/agent/file_safety.py
+@@ -28,6 +28,17 @@ from hermes_platform.host.facts import os_family
+ # the skill declares in required_credential_files.
+ GOOGLE_WORKSPACE_CREDENTIAL_FILES = ("google_token.json", "google_client_secret.json", "google_oauth_pending.json")
+ 
++_PLUGIN_PROTECTED_SUBPATHS: list[str] = []
++
++
++def register_protected_subpath(sub: str) -> None:
++    """Deny generic file-tool writes to ``<every Hermes home>/<sub>``, like HERMES_PROTECTED_SUBPATHS."""
++    parts = sub.split("/")
++    if not sub or sub.startswith("/") or ".." in parts or "" in parts:
++        raise ValueError(f"protected subpath must be relative and plain: {sub!r}")
++    if sub not in _PLUGIN_PROTECTED_SUBPATHS:
++        _PLUGIN_PROTECTED_SUBPATHS.append(sub)
++
+ 
+ def _constants_path(getter_name: str) -> Path:
+     """Call ``hermes_constants.<getter_name>()`` (local import avoids cycles); ``~/.hermes`` on any failure."""
+@@ -430,7 +441,7 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
+         return "credential"
+ 
+     for base in _credential_store_dirs():
+-        for sub in HERMES_PROTECTED_SUBPATHS:
++        for sub in (*HERMES_PROTECTED_SUBPATHS, *_PLUGIN_PROTECTED_SUBPATHS):
+             with suppress(Exception):
+                 if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
+                     return "credential"
