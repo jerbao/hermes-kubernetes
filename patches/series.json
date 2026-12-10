@@ -540,7 +540,27 @@
         "tools/image_generation_tool.py",
         "tools/skills_guard.py",
         "tools/skills_guard_credentials.py",
-        "tui_gateway/launch_profile_policy.py"
+        "tui_gateway/launch_profile_policy.py",
+        "hermes_cli/gui_uninstall.py",
+        "apps/desktop/electron/data-paths.test.ts",
+        "apps/desktop/electron/product-identity.test.ts",
+        "tests/gateway/test_status_store_launcher.py",
+        "tests/hermes_cli/test_linux_desktop_entry.py",
+        "tests/hermes_cli/test_post_update_expose_cli.py",
+        "tests/hermes_cli/test_source_launcher_publication.py",
+        "tests/hermes_cli/test_ssh_session_token_parser.py",
+        "tests/hermes_cli/test_stale_pid_guard.py",
+        "tests/test_nyra_data_folder.py",
+        "tests/agent/test_nyra_home_guards.py",
+        "tests/approval/test_approval_nyra_home.py",
+        "tests/gateway/test_remote_media_fetch_nyra_home.py",
+        "tests/hermes_cli/test_auth_seat_belts_nyra_home.py",
+        "tests/hermes_cli/test_nyra_home_process_and_write_gate.py",
+        "tests/hermes_cli/test_plugins_install_scan_nyra_home.py",
+        "tests/hermes_cli/test_ssh_workspace_fs_nyra_home.py",
+        "tests/tools/test_skills_guard_nyra_home.py",
+        "tests/tui_gateway/test_canonical_profile_request_nyra.py",
+        "tests/hermes_cli/test_nyra_command_name.py"
       ],
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -554,7 +574,19 @@
         "tests/hermes_cli/test_backup.py",
         "tests/agent/test_redact_credential_stores.py",
         "tests/agent/test_file_safety_sandbox_mirror.py",
-        "tests/gateway/test_status_store_launcher.py"
+        "tests/gateway/test_status_store_launcher.py",
+        "tests/test_nyra_data_folder.py",
+        "tests/agent/test_nyra_home_guards.py",
+        "tests/approval/test_approval_nyra_home.py",
+        "tests/gateway/test_remote_media_fetch_nyra_home.py",
+        "tests/hermes_cli/test_auth_seat_belts_nyra_home.py",
+        "tests/hermes_cli/test_nyra_home_process_and_write_gate.py",
+        "tests/hermes_cli/test_plugins_install_scan_nyra_home.py",
+        "tests/hermes_cli/test_ssh_workspace_fs_nyra_home.py",
+        "tests/tools/test_skills_guard_nyra_home.py",
+        "tests/tui_gateway/test_canonical_profile_request_nyra.py",
+        "tests/hermes_cli/test_nyra_command_name.py",
+        "tests/hermes_cli/test_gui_uninstall.py"
       ]
     }
   ]

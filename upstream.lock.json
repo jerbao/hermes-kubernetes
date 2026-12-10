@@ -258,7 +258,7 @@
     },
     {
       "path": "patches/0034-desktop-nyra-name.patch",
-      "sha256": "c1177070a493607f569b7492a336991ef3b3c67ad3ca764f4c48eea2d88a1567",
+      "sha256": "7fa36563e18a2e00342ed3e2c264c77c00d0f1bdcff5d1e7622030e3f7996ddf",
       "description": "Show the Desktop app as Nyra (windows, menu, About, HUD, browser tab, Windows exe description); file names, app id and userData stay Hermes",
       "native_tests": []
     },
@@ -293,7 +293,7 @@
     },
     {
       "path": "patches/0039-nyra-identity.patch",
-      "sha256": "611cb5b1f3cebaec7cd06cb09e829452f4df22ff8c1b5a50fecda653c34ce4b4",
+      "sha256": "47f41fcc96fbd6d245169c23f0fc0e36122d07130d25324691d2414fa3517335",
       "description": "Nyra identity: the default data folder is ~/.nyra (Windows %LOCALAPPDATA%\\nyra), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -307,7 +307,19 @@
         "tests/hermes_cli/test_backup.py",
         "tests/agent/test_redact_credential_stores.py",
         "tests/agent/test_file_safety_sandbox_mirror.py",
-        "tests/gateway/test_status_store_launcher.py"
+        "tests/gateway/test_status_store_launcher.py",
+        "tests/test_nyra_data_folder.py",
+        "tests/agent/test_nyra_home_guards.py",
+        "tests/approval/test_approval_nyra_home.py",
+        "tests/gateway/test_remote_media_fetch_nyra_home.py",
+        "tests/hermes_cli/test_auth_seat_belts_nyra_home.py",
+        "tests/hermes_cli/test_nyra_home_process_and_write_gate.py",
+        "tests/hermes_cli/test_plugins_install_scan_nyra_home.py",
+        "tests/hermes_cli/test_ssh_workspace_fs_nyra_home.py",
+        "tests/tools/test_skills_guard_nyra_home.py",
+        "tests/tui_gateway/test_canonical_profile_request_nyra.py",
+        "tests/hermes_cli/test_nyra_command_name.py",
+        "tests/hermes_cli/test_gui_uninstall.py"
       ]
     }
   ],
@@ -372,6 +384,18 @@
     "tests/hermes_cli/test_backup.py",
     "tests/agent/test_redact_credential_stores.py",
     "tests/agent/test_file_safety_sandbox_mirror.py",
-    "tests/gateway/test_status_store_launcher.py"
+    "tests/gateway/test_status_store_launcher.py",
+    "tests/test_nyra_data_folder.py",
+    "tests/agent/test_nyra_home_guards.py",
+    "tests/approval/test_approval_nyra_home.py",
+    "tests/gateway/test_remote_media_fetch_nyra_home.py",
+    "tests/hermes_cli/test_auth_seat_belts_nyra_home.py",
+    "tests/hermes_cli/test_nyra_home_process_and_write_gate.py",
+    "tests/hermes_cli/test_plugins_install_scan_nyra_home.py",
+    "tests/hermes_cli/test_ssh_workspace_fs_nyra_home.py",
+    "tests/tools/test_skills_guard_nyra_home.py",
+    "tests/tui_gateway/test_canonical_profile_request_nyra.py",
+    "tests/hermes_cli/test_nyra_command_name.py",
+    "tests/hermes_cli/test_gui_uninstall.py"
   ]
 }
