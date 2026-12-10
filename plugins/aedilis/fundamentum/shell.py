@@ -480,6 +480,15 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
         for a in plain:
             plan.file(a, cwd)
         return True
+    if cmd == "touch":
+        plain, _ = _options(args, {"-d", "--date", "-r", "--reference", "-t"})
+        for a in plain:
+            plan.file(a, cwd)
+        return True
+    if cmd == "mkdir":
+        plain, _ = _options(args, {"-m", "--mode", "--context"})
+        plan.tool(plain, cwd, recursive=False, required=False)
+        return True
     if cmd == "dd":
         for a in args:
             if a.startswith("of="):
