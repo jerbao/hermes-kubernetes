@@ -32,7 +32,7 @@
     },
     {
       "path": "patches/0003-anthropic-usage.patch",
-      "sha256": "1df1b1625249fcd8da38e8da48e4ea2382b07f921801fbcf0da9f968990c52f6",
+      "sha256": "9133eb37d9dd19d8575a4a20b2bd6cf05693711b77fe3708b878e005373298bd",
       "description": "Native Anthropic token and cache accounting in the auxiliary adapter",
       "native_tests": [
         "tests/agent/test_anthropic_auxiliary_usage.py"
@@ -48,13 +48,13 @@
     },
     {
       "path": "patches/0005-managed-skills.patch",
-      "sha256": "c6ea029e3ce9caafbbfb5235bc54d452ba98ed652055bd8eac58d77e705dfefd",
+      "sha256": "225b081e954d5d666064a2148bfb44dc70bc8c399c62d553504ffe0336f4fb71",
       "description": "Official skills adapted to the separate runtime and self-management bridge",
       "native_tests": []
     },
     {
       "path": "patches/0006-proxy-subscription-usage.patch",
-      "sha256": "4fe8654b548a82b23d117cb8b741f15f8fe86ef2359ba2ccbe93dab075f4371c",
+      "sha256": "a3cab5d02c10fe090ad046ef245ca0d9e681316cd256805dcb154d7dafeffdaf",
       "description": "Read-only subscription telemetry for custom proxy providers",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py"
@@ -108,7 +108,7 @@
     },
     {
       "path": "patches/0016-skill-catalog-cache-scopes.patch",
-      "sha256": "6e55a30371efd4429ee3de6215a08aeffb983643160382b99ae00ee281adab74",
+      "sha256": "9f3b6db90bdd62b70e8189fd9a32402aa00bce535a5acdbec59e4aefb01ad082",
       "description": "Reuse separate skill catalogs across profile switches and start TTL after discovery",
       "native_tests": [
         "tests/tools/test_skill_catalog_cache_scopes.py"
@@ -124,7 +124,7 @@
     },
     {
       "path": "patches/0018-skill-frontmatter-cache.patch",
-      "sha256": "2134fe6b69aeaa4aa1928973ca158b5326fd957d52b290a4cf7b2f49f078a805",
+      "sha256": "8cabe4cfd1a447b229c9a1dcf9363a9b0f0306d311642d0eb4cb51487ba3a913",
       "description": "Parse each distinct skill frontmatter once per process",
       "native_tests": [
         "tests/agent/test_skill_frontmatter_cache.py"
@@ -148,7 +148,7 @@
     },
     {
       "path": "patches/0021-anthropic-explicit-5m-cache-ttl.patch",
-      "sha256": "a00751994d89de469e927c071d4123162b49bb9e0d315fe4ec2954170622341a",
+      "sha256": "375d81c30a15bc23f8985b8e2aafd9a97e9179afc213e8f0230aab614cc682a8",
       "description": "Write ttl 5m explicitly on native Anthropic cache markers so CLIProxyAPI does not promote subagent caches to 1h",
       "native_tests": [
         "tests/agent/test_prompt_caching.py",
@@ -159,7 +159,7 @@
     },
     {
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
-      "sha256": "851a10e7ac123805289e2f87cc6433f2fccfda6962c71938f193e60e2e67c2ea",
+      "sha256": "1996fe7285149d8f7d379fd7f252b79150c991506f4662620ba499773c9869bd",
       "description": "Name the continuation offset when a refused read_file re-read follows a truncated read",
       "native_tests": [
         "tests/tools/test_file_read_continue_hint.py"
@@ -167,7 +167,7 @@
     },
     {
       "path": "patches/0023-whatsapp-bridge-cluster-bind.patch",
-      "sha256": "000169effc2b1a8061e7c619f221e415b3e56106cd225c526dbc022eca591ed3",
+      "sha256": "bde1ee96ded5766c2f25d36f4cff11903862b7940b0721cf266b2b2de08d59ef",
       "description": "Let the WhatsApp bridge listen beyond loopback and accept named cluster hosts, opt-in by env",
       "native_tests": [
         "tests/gateway/test_whatsapp_bridge_host_env.py"
@@ -175,7 +175,7 @@
     },
     {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
-      "sha256": "4c0a4e290e205195e6c48b0132aad63b907a996f8d81e14215d0c8f2717aa88a",
+      "sha256": "c39e017d54a3430b0f04c27d311e33ae3eddb7e77a8b1081ece98e9434494ba8",
       "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note)",
       "native_tests": [
         "tests/gateway/test_unviewed_completion_notes.py",
@@ -203,7 +203,7 @@
     },
     {
       "path": "patches/0028-remote-cwd-warning.patch",
-      "sha256": "7af0f823a63f56a446e359f5cc638d373ad356cac38e103b7c1b8e7f00352714",
+      "sha256": "d4d4ec572fe87cd542aaf71de190e70bb3e73841934e6b0dc830d46eb56080ff",
       "description": "Do not warn that a remote terminal backend's cwd is missing on the Hermes host",
       "native_tests": [
         "tests/agent/test_runtime_cwd.py"
@@ -211,7 +211,7 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "f8a49e48b4f09038015635edcd208c598d5e197e4cf522cbe400f001b8466af6",
+      "sha256": "45ffc00f67df25fa781b58db2e9433c155928df6a1e0d99300ec1cdfab8c0d51",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
       "native_tests": [
         "tests/tools/test_checkpoint_inheritance.py",
@@ -235,7 +235,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "bddaeba68cf952b5eaaa76590a16db3ae85d2b58f49bfd129b37b5b918ac3067",
+      "sha256": "e6e4162eef82384869d6644f34968532b617aa762e1ee0183cf5f6b0a3c30092",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
@@ -290,6 +290,16 @@
       "sha256": "41dc81122474f84929b8ca5321e64a6f85418bb1d533b76ccf19d06d7505848d",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
+    },
+    {
+      "path": "patches/0039-fallback-compaction-hook.patch",
+      "sha256": "bce396a08207a087e1ef04b434ddb255ca0e18a53814a1911b7cd5de55f4323d",
+      "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch",
+      "native_tests": [
+        "tests/agent/test_engine_preflight_wire.py",
+        "tests/agent/test_fallback_notice_wake_turns.py",
+        "tests/agent/test_fallback_compaction_hook.py"
+      ]
     }
   ],
   "native_tests": [
@@ -341,6 +351,9 @@
     "tests/hermes_cli/test_chat_c_fail_loudly.py",
     "tests/hermes_cli/test_gateway_session_store.py",
     "tests/contracts/authority/test_mutation_commands_contract.py",
-    "tests/hermes_cli/test_resume_quiet_stderr.py"
+    "tests/hermes_cli/test_resume_quiet_stderr.py",
+    "tests/agent/test_engine_preflight_wire.py",
+    "tests/agent/test_fallback_notice_wake_turns.py",
+    "tests/agent/test_fallback_compaction_hook.py"
   ]
 }
