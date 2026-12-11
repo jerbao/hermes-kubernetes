@@ -123,9 +123,9 @@ Clone the shared distribution and generate an independent installation from a
 published stable release:
 
 ```sh
-git clone https://github.com/jerbao/Nyra-Agent.git
-cd Nyra-Agent
-python3 -m hermes_kubernetes.instances.generator --directory ../my-hermes --release v0.2.0
+git clone https://github.com/jerbao/hermes-kubernetes.git
+cd hermes-kubernetes
+python3 -m hermes_kubernetes.instances.generator --directory ../my-hermes --release v0.2.53
 cd ../my-hermes
 python3 hermes.py setup init
 ```
@@ -188,7 +188,7 @@ that owns the change:
 ```mermaid
 flowchart TD
   Official[Stable official Hermes release] --> PublicCheck[Public repository: upstream review]
-  PublicCheck --> PublicPR[PR in Nyra-Agent]
+  PublicCheck --> PublicPR[PR in hermes-kubernetes]
   PublicPR --> PublicMerge[Maintainer reviews and merges]
   PublicMerge --> Publish[Maintainer tags or dispatches a distribution release]
   Publish --> Release[distribution.json and immutable image digests]
@@ -205,7 +205,11 @@ flowchart TD
 |---|---|---|---|
 | [Review official Hermes release](.github/workflows/upstream-release.yml) | Public distribution | Daily at 10:23 UTC, or manual dispatch | Reviews stable official Hermes releases, applies patches, runs candidate checks and opens a public PR when the pin changes |
 | [Publish distribution release](.github/workflows/release.yml) | Public distribution | `v*` tag push, or manual dispatch | Tests/builds Hermes and both MCP images, then publishes a stable release manifest |
-| [Review shared Hermes updates](examples/instance/.github/workflows/update.yml) | Each generated private instance | Daily at 11:43 UTC, or manual dispatch | Checks stable `Nyra-Agent` releases, reconciles private skills and opens a PR in that instance |
+| [CI](.github/workflows/ci.yml) | Public distribution | Push and PR | Validation, plugin checks, unit tests and the Desktop quota build |
+| [Desktop](.github/workflows/desktop.yml) | Public distribution | Push/PR touching `patches/`, `upstream.lock.json` or `hermes_kubernetes/source/` | Builds unsigned Nyra Desktop artifacts: macOS arm64, Linux AppImage, Windows portable exe |
+| [Full upstream tests](.github/workflows/upstream-tests.yml) | Public distribution | Manual dispatch | Runs the full native Hermes test suite against the patched checkout |
+| [Report update status](.github/workflows/update-notification.yml) | Called by the review/publish workflows | `workflow_call` | Opens, updates or closes the incident issue |
+| [Review shared Hermes updates](examples/instance/.github/workflows/update.yml) | Each generated private instance | Daily at 11:43 UTC, or manual dispatch | Checks stable `hermes-kubernetes` releases, reconciles private skills and opens a PR in that instance |
 
 These schedules are GitHub Actions cron triggers, with execution time subject
 to GitHub scheduling. The private workflow is a scaffold here: it only becomes
@@ -239,6 +243,41 @@ its organization name.
 See [update and conflict handling](docs/development/updates.md) and
 [private repository setup](docs/installation/private-instances.md).
 
+## Plugins
+
+`plugins/<name>/` holds Hermes plugins bundled into the image under
+`/opt/hermes/plugins/` (Python dependencies installed at build time). Enable one
+with `hermes plugins enable <name>`. Settings are `<NAME>_*` environment
+variables; rules and the shared `fundamentum/` copy are in
+[plugins/README.md](plugins/README.md).
+
+| Plugin | What it does | Exposes |
+|---|---|---|
+| `aegis` | Gates for the agent's behaviour: blocks edits to existing source it has not read first (CodeGraph or search), reminds it to look facts up, flags answers that claim checks pass when code changed after they ran, refuses foreground `sleep; check` polling, flags test gaps in changed code and suggests skills per turn (keywords + BM25). Each gate is `off`, `shadow` or `on`; decisions go to a small model on OpenRouter with per-minute/day spending brakes | Hooks, `tool_execution` middleware, `/aegis-status`, `/aegis-shadow-on`, `/aegis-shadow-off`, `/aegis-reset` |
+| `concilium` | Background agents for Hermes profiles (like Codex subagents): spawn, steer, wait, bot-to-bot messages, per-agent git worktrees on the terminal, member/isolated profile ACL, budgets and loop detection | Tools `agent_spawn`, `agent_send`, `agent_wait`, `agent_list`, `agent_close`, `agent_integrate`, `agent_inbox`, `agent_request`; `/mesh`, `/review`; skills `delegating`, `receiving-code-review`, `review` |
+| `regula` | Project rules from the terminal host: loads the repo's agent folder (`.claude`, `.agents`, `.nyra`, ...), enforces its permissions and hooks, and gates commit, push and `gh pr create/merge` on the pending ledger and the review/acceptance commit statuses; can subscribe a notifier profile to root Kanban cards | Hooks; skills `brainstorming`, `writing-plans` |
+| `aedilis` | Keeps the terminal host's disk under a threshold: above it, removes build outputs and scratch entries untouched for days and the uv cache, in the background, and reports on the next turn | Hooks, `/aedilis` |
+| `sequela` | Coupling index: rows in [docs/architecture/couplings.md](docs/architecture/couplings.md) with fixed roles, checked against the code (`python3 -m sequela check`, part of `make validate`) and shown as one line after `write_file`, `patch` or `terminal` touches a violating path | Hooks, CLI |
+| `vestigium` | Lets the agent list, diff and safely restore the `/rollback` filesystem checkpoints: only files the agent wrote are reverted. Image-only (needs patch `0029-remote-checkpoints`) | Tools `checkpoint_list`, `checkpoint_diff`, `checkpoint_restore` |
+
+The image also ships the `hermes-self-management` skill
+([skills/](skills/hermes-self-management/SKILL.md)), given to every profile.
+
+## Upstream patches and Desktop
+
+The build downloads the Hermes revision pinned in `upstream.lock.json` and
+applies the ordered patches in `patches/` (listed in `series.json`, each with
+its SHA-256 and native tests). They cover the AlmaLinux runtime, the SSH
+terminal and remote workspace, the external MCP stdio executor, managed skills,
+subscription/quota display, session-control and approval RPCs, skill-catalog
+caches, prompt caching, remote checkpoints, the fallback compaction hook and the
+Nyra name/icon in Desktop and dashboard. See [patches/README.md](patches/README.md)
+for how to export a new one.
+
+`hermes_kubernetes.source.desktop` builds the patched Desktop app (renamed Nyra)
+from the same checkout; the macOS build uses
+`containers/desktop-macos.Dockerfile` and the [macOS SDK](docs/development/macos-sdk.md).
+
 ## Development
 
 ```sh
@@ -260,6 +299,10 @@ are not committed. [Directory guide](docs/structure.md).
 - [Release publication and skill conflict handling](docs/development/updates.md)
 - [macOS SDK for the desktop build](docs/development/macos-sdk.md)
 - [Optional MCP executor deployment](deploy/kubernetes/executors/README.md)
+- [MCP executors](docs/operations/mcp.md), [Desktop/API capabilities](docs/operations/capabilities.md), [state and versioning](docs/operations/versioning.md)
+- [Disposable sandbox](docs/operations/sandbox.md), [SQLite contention](docs/operations/sqlite-contention.md)
+- [Encrypted backups](docs/operations/google-drive-backups.md), [workspace backups](docs/operations/workspace-backups.md)
+- [Plugins](plugins/README.md), [upstream patches](patches/README.md), [coupling map](docs/architecture/couplings.md)
 - [Repository directories and versioned files](docs/structure.md)
 
 Upstream licenses and attribution: [LICENSE](LICENSE), [NOTICE](NOTICE).
