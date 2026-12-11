@@ -497,3 +497,79 @@ def test_go_e_rs_so_formatacao_herdam(tmp_path):
         d.mkdir()
         root, *_ = herdado(d, {nome: a}, {nome: b})
         assert pr(root) is None, nome
+
+
+def bloqueia(tmp_path, antes, depois, *motivo):
+    root, *_ = herdado(tmp_path, antes, depois)
+    msg = pr(root)
+    assert msg and "do not carry over" in msg and all(m in msg for m in motivo), msg
+
+
+def test_yaml_tag_resolvida_diferente_bloqueia(tmp_path):
+    for i, (a, b) in enumerate([("v: 1.10\n", 'v: "1.10"\n'), ("k: on\n", 'k: "on"\n'), ("v: !!str 1\n", "v: 1\n")]):
+        d = tmp_path / str(i)
+        d.mkdir()
+        bloqueia(d, {"c.yaml": a}, {"c.yaml": b}, "c.yaml (content)")
+
+
+def test_yaml_ancora_e_fluxo_para_bloco_herda(tmp_path):
+    root, *_ = herdado(tmp_path, {"c.yaml": "a: &x [1, 2]\nb: *x\n"}, {"c.yaml": "a: &x\n  - 1\n  - 2\nb: *x\n"})
+    assert pr(root) is None
+
+
+def test_chmod_x_sem_mudar_conteudo_bloqueia(tmp_path):
+    root, old = feature(tmp_path, {"a.py": "x = 1\n"})
+    statuses(root, old, revisor="success", homologador="success")
+    git(root, "update-index", "--chmod=+x", "a.py")
+    git(root, "commit", "-qm", "chmod")
+    msg = pr(root)
+    assert msg and "a.py (mode or file type)" in msg
+
+
+def test_py_comentarios_novos_e_shebang_trocado_bloqueiam(tmp_path):
+    casos = [("x = 1\n", "x = 1  # type: ignore\n"), ("x = 1\n", "x = 1  # noqa\n"),
+             ("#!/usr/bin/env python3\nx = 1\n", "#!/usr/bin/env python\nx = 1\n")]
+    for i, (a, b) in enumerate(casos):
+        d = tmp_path / str(i)
+        d.mkdir()
+        bloqueia(d, {"a.py": a}, {"a.py": b}, "a.py (content)")
+
+
+def test_py_so_espaco_antes_do_comentario_herda(tmp_path):
+    root, *_ = herdado(tmp_path, {"a.py": "x = 1 #c\n"}, {"a.py": "x = 1  # c\n"})
+    assert pr(root) is None
+
+
+def test_xml_texto_com_espacos_bloqueia_e_indentacao_herda(tmp_path):
+    bloqueia(tmp_path, {"a.xml": "<a> x </a>\n"}, {"a.xml": "<a>x</a>\n"}, "a.xml (content)")
+    d = tmp_path / "ok"
+    d.mkdir()
+    root, *_ = herdado(d, {"a.xml": "<a><b/></a>\n"}, {"a.xml": "<a>\n  <b/>\n</a>\n"})
+    assert pr(root) is None
+
+
+def test_mensagem_cita_arquivo_e_motivo_sem_leitor(tmp_path):
+    bloqueia(tmp_path, {"x.js": "var a;\n"}, {"x.js": "var b;\n"}, "x.js (no layout-only check for this file type)")
+
+
+def test_dois_ancestrais_herda_do_mais_recente(tmp_path):
+    root, old = feature(tmp_path, {"a.py": "x = 1\n"})
+    statuses(root, old, revisor="success", homologador="success")
+    mid = commit(root, {"a.py": "x = 2\n"})
+    statuses(root, mid, revisor="success", homologador="success")
+    commit(root, {"a.py": "x   =   2\n"})
+    assert pr(root) is None
+
+
+def test_toml_ini_pyi_formato_herda_e_mudanca_bloqueia(tmp_path):
+    pares = [("c.toml", 'a = [1,2]\n', 'a = [ 1, 2 ]\n', 'a = [1,3]\n'),
+             ("c.ini", "[s]\nk=1\n", "[s]\nk = 1\n", "[s]\nk = 2\n"),
+             ("t.pyi", "def f(a:int)->int: ...\n", "def f(a: int) -> int: ...\n", "def f(a: str) -> int: ...\n")]
+    for i, (nome, a, igual, outro) in enumerate(pares):
+        d = tmp_path / f"i{i}"
+        d.mkdir()
+        root, *_ = herdado(d, {nome: a}, {nome: igual})
+        assert pr(root) is None, nome
+        d = tmp_path / f"b{i}"
+        d.mkdir()
+        bloqueia(d, {nome: a}, {nome: outro}, f"{nome} (content)")

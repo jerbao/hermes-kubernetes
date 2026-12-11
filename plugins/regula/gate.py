@@ -199,8 +199,8 @@ SAME = {
 }
 def changed(old, new):
     """The first file that reads differently between two commits, with why; None when only layout moved."""
-    for line in sh("git", "diff", "--raw", "--no-renames", old, new).splitlines():
-        meta, f = line.split("\t", 1)
+    raw = sh("git", "diff", "--raw", "-z", "--no-renames", old, new).split("\0")
+    for meta, f in zip(raw[0::2], raw[1::2]):
         if f.endswith((".md", ".mdx", ".rst")):
             continue
         mode_a, mode_b = meta.lstrip(":").split()[:2]
@@ -233,11 +233,16 @@ if a["mode"] == "pr":
     if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
         status_repo = a["head"].split(":", 1)[0] + "/" + status_repo.rsplit("/", 1)[-1]
     def verdicts(rev):
+        code, text = run("gh", "api", "repos/" + status_repo + "/commits/" + rev + "/status")
+        if code:
+            return None, text
         got = {}
-        for s in json.loads(sh("gh", "api", "repos/" + status_repo + "/commits/" + rev + "/status")).get("statuses") or []:
+        for s in json.loads(text).get("statuses") or []:
             got.setdefault(s["context"], s["state"])
-        return got
-    seen = verdicts(sha)
+        return got, None
+    seen, err = verdicts(sha)
+    if err is not None:
+        raise SystemExit(out(error="gh api status: " + err[:200]))
     inherited = None
     if any(c not in seen for c in a["signers"]):
         from concurrent.futures import ThreadPoolExecutor
@@ -245,7 +250,9 @@ if a["mode"] == "pr":
         # one gh call per ancestor, in parallel: about one round trip instead of up to 20 in a row
         with ThreadPoolExecutor(8) as pool:
             found = list(pool.map(verdicts, revs))
-        for rev, got in zip(revs, found):
+        for rev, (got, err) in zip(revs, found):
+            if err is not None:
+                raise SystemExit(out(error="gh api status: " + err[:200]))
             if got.get(a["signers"][0]) == "success":
                 inherited = {"sha": rev, "statuses": got, "changed": changed(rev, sha), "added": [
                     l[1:] for l in sh("git", "diff", "-U0", "--no-color", rev, sha).splitlines()
