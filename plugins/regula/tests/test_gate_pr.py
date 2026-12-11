@@ -27,11 +27,20 @@ while "-R" in a or "--repo" in a:
 if a[:2] == ["pr", "view"]:
     print(json.dumps(f["pr"][a[2]]))
     sys.exit(0)
-if a[:1] == ["api"]:
-    m = re.search(r"[0-9a-f]{{40}}", " ".join(a))
-    if m:
-        print(json.dumps({{"sha": m.group(), "statuses": f["statuses"].get(m.group(), [])}}))
-        sys.exit(0)
+if a[:2] == ["api", "graphql"]:
+    if f.get("graphql_reply"):
+        print(json.dumps(f["graphql_reply"]))
+        sys.exit(f.get("graphql_exit", 0))
+    q = next(t for t in a if t.startswith("query="))
+    repo = {{}}
+    for i, oid in enumerate(re.findall(r'c\\d+:object\\(oid:"([0-9a-f]{{40}})"\\)', q)):
+        if oid in f.get("absent", []):
+            repo["c%d" % i] = None
+        else:
+            ctxs = [{{"context": s["context"], "state": s["state"].upper()}} for s in f["statuses"].get(oid, [])]
+            repo["c%d" % i] = {{"status": {{"contexts": ctxs}} if ctxs else None}}
+    print(json.dumps({{"data": {{"repository": repo}}}}))
+    sys.exit(0)
 sys.stderr.write("unexpected gh call: %r" % (a,))
 sys.exit(1)
 """
@@ -356,9 +365,9 @@ def test_pr_merge_com_R_repassa_repo_ao_pr_view_e_ao_api(tmp_path):
         return any(c[i:i + 2] in (["--repo", "o/r"], ["-R", "o/r"]) for i in range(len(c)))
 
     assert [c for c in calls if c[0] == "pr" and not has_repo(c)] == []
-    # `gh api` não aceita -R: o repo vai no endpoint
-    assert [c for c in calls if c[0] == "api" and not any(t.startswith("repos/o/r/") for t in c)] == []
-    assert any(c[0] == "pr" for c in calls) and any(c[0] == "api" for c in calls)
+    # `gh api` não aceita -R: o repo vai em -f o=/n=
+    assert _repos_consultados(tmp_path) == {("o", "r")}
+    assert any(c[0] == "pr" for c in calls)
 
 
 def test_status_com_contexto_de_variavel_ou_crase_bloqueia_sem_runner():
@@ -384,9 +393,21 @@ def test_kinds_acha_o_comando_atras_de_wrappers():
         assert "push" in gate.kinds(cmd), cmd
 
 
-def _api_endpoints(tmp_path):
+def _graphql_calls(tmp_path):
     calls = [json.loads(l) for l in (tmp_path / "gh.log").read_text().splitlines()]
-    return [t for c in calls if c[0] == "api" for t in c if t.startswith("repos/")]
+    return [c for c in calls if c[:2] == ["api", "graphql"]]
+
+
+def _repos_consultados(tmp_path):
+    return {(next(t[2:] for t in c if t.startswith("o=")), next(t[2:] for t in c if t.startswith("n=")))
+            for c in _graphql_calls(tmp_path)}
+
+
+def _fixture(tmp_path, **kv):
+    f = tmp_path / "gh.json"
+    d = json.loads(f.read_text())
+    d.update(kv)
+    f.write_text(json.dumps(d))
 
 
 def test_pr_create_com_head_de_fork_consulta_status_no_repo_do_fork(tmp_path):
@@ -398,14 +419,14 @@ def test_pr_create_com_head_de_fork_consulta_status_no_repo_do_fork(tmp_path):
         assert "missing" in pr(root, cmd)
         statuses(root, sha, revisor="success", homologador="success")
         assert pr(root, cmd) is None
-        assert set(_api_endpoints(d)) == {f"repos/jerbao/repo/commits/{sha}/status"}
+        assert _repos_consultados(d) == {("jerbao", "repo")}
 
 
 def test_pr_create_com_head_sem_dono_continua_em_repos_do_upstream(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, revisor="success", homologador="success")
     assert pr(root, "gh pr create -R Up/repo --head x --fill") is None
-    assert set(_api_endpoints(tmp_path)) == {f"repos/Up/repo/commits/{sha}/status"}
+    assert _repos_consultados(tmp_path) == {("Up", "repo")}
 
 
 def herdado(tmp_path, antes, depois, tip=None, **ancestral):
@@ -573,3 +594,76 @@ def test_toml_ini_pyi_formato_herda_e_mudanca_bloqueia(tmp_path):
         d = tmp_path / f"b{i}"
         d.mkdir()
         bloqueia(d, {nome: a}, {nome: outro}, f"{nome} (content)")
+
+
+def test_uma_unica_chamada_graphql_mesmo_com_20_ancestrais(tmp_path):
+    root, _, _ = herdado(tmp_path, {"a.py": "x = 1\n"}, {"n0.md": "0\n"})
+    for i in range(1, 25):
+        commit(root, {f"n{i}.md": f"{i}\n"})
+    pr(root)
+    calls = _graphql_calls(tmp_path)
+    assert len(calls) == 1
+    q = next(t for t in calls[0] if t.startswith("query="))
+    assert q.count("object(oid:") == 20 and "c19:object" in q and "c20:object" not in q
+    assert len((tmp_path / "gh.log").read_text().splitlines()) == 1
+
+
+def test_sem_placeholder_o_repo_vai_com_F_e_com_R_vai_com_f(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, revisor="success", homologador="success")
+    assert pr(root) is None
+    c = _graphql_calls(tmp_path)[0]
+    assert ["-F", "o={owner}", "-F", "n={repo}"] == [c[i] for i in (c.index("o={owner}") - 1, c.index("o={owner}"), c.index("n={repo}") - 1, c.index("n={repo}"))]
+
+
+def test_resposta_com_errors_e_infra(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, revisor="success", homologador="success")
+    _fixture(tmp_path, graphql_reply={"data": {"repository": None}, "errors": [{"message": "Could not resolve"}]}, graphql_exit=1)
+    msg = pr(root)
+    assert msg and msg.startswith(INFRA)
+
+
+def test_repository_null_sem_errors_e_infra(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    _fixture(tmp_path, graphql_reply={"data": {"repository": None}})
+    msg = pr(root)
+    assert msg and msg.startswith(INFRA)
+
+
+def test_errors_com_repository_preenchido_ainda_e_infra(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    ok = {"status": {"contexts": [{"context": "regula/review", "state": "SUCCESS"}, {"context": "regula/acceptance", "state": "SUCCESS"}]}}
+    _fixture(tmp_path, graphql_reply={"data": {"repository": {"c0": ok}}, "errors": [{"message": "partial"}]})
+    msg = pr(root)
+    assert msg and msg.startswith(INFRA)
+
+
+def test_ponta_ausente_no_repo_c0_null_e_infra(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, revisor="success", homologador="success")
+    _fixture(tmp_path, absent=[sha])
+    msg = pr(root)
+    assert msg and msg.startswith(INFRA)
+
+
+def test_estado_em_maiusculas_da_api_libera(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, revisor="success", homologador="success")
+    assert pr(root) is None
+    ok = {"status": {"contexts": [{"context": "regula/review", "state": "SUCCESS"}, {"context": "regula/acceptance", "state": "SUCCESS"}]}}
+    _fixture(tmp_path, graphql_reply={"data": {"repository": {"c0": ok}}})
+    assert pr(root) is None
+
+
+def test_estado_pending_na_ponta_nao_herda(tmp_path):
+    root, _, tip = herdado(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, tip={"revisor": "pending"})
+    msg = pr(root)
+    assert msg and "regula/review (pending)" in msg and tip[:7] in msg
+
+
+def test_ancestral_null_e_sem_status_nao_quebram_e_bloqueiam(tmp_path):
+    root, old, tip = herdado(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"})
+    _fixture(tmp_path, absent=[old])
+    msg = pr(root)
+    assert msg and "regula/review (missing)" in msg and "do not carry over" not in msg
