@@ -148,6 +148,55 @@ def default_branch():
     if not head or not head[0].startswith("ref: refs/heads/"):
         raise SystemExit(out(error="cannot find the default branch of origin; pass --base"))
     return head[0].split("\t")[0].removeprefix("ref: refs/heads/")
+def _typed(o):
+    if isinstance(o, dict):
+        return [(k, _typed(v)) for k, v in o.items()]
+    if isinstance(o, list):
+        return [_typed(v) for v in o]
+    return (type(o).__name__, o)
+def _fmt(cmd, s):
+    import shutil
+    if not shutil.which(cmd[0]):
+        raise ValueError(cmd[0] + " missing")
+    r = subprocess.run(cmd, input=s, capture_output=True, text=True, timeout=20)
+    if r.returncode:
+        raise ValueError(r.stderr[:200])
+    return r.stdout
+def _yaml(s):
+    import yaml
+    return list(yaml.load_all(s, Loader=yaml.BaseLoader))
+def _ini(s):
+    import configparser
+    p = configparser.ConfigParser(interpolation=None)
+    p.optionxform = str
+    p.read_string(s)
+    return [(k, list(v.items())) for k, v in p.items()]
+def _xml(s):
+    import xml.etree.ElementTree as ET
+    return ET.canonicalize(s, strip_text=True)
+# each reader keeps what the consumer sees and drops only layout; YAML stays untyped so `on` is not `true`
+SAME = {
+    ".py": lambda s: __import__("ast").dump(__import__("ast").parse(s)), ".pyi": lambda s: __import__("ast").dump(__import__("ast").parse(s)),
+    ".json": lambda s: json.loads(s, object_pairs_hook=list, parse_float=lambda x: ("f", x), parse_int=lambda x: ("i", x)),
+    ".toml": lambda s: _typed(__import__("tomllib").loads(s)),
+    ".yaml": _yaml, ".yml": _yaml, ".ini": _ini, ".cfg": _ini, ".xml": _xml, ".svg": _xml,
+    ".go": lambda s: _fmt(["gofmt"], s), ".rs": lambda s: _fmt(["rustfmt", "--edition", "2021", "--emit", "stdout", "-q"], s),
+}
+def unchanged(old, new):
+    """Every file changed between two commits reads the same to its consumer: only layout moved."""
+    for f in sh("git", "diff", "--name-only", "--no-renames", old, new).splitlines():
+        if f.endswith((".md", ".mdx", ".rst")):
+            continue
+        norm = SAME.get(os.path.splitext(f)[1].lower())
+        a_, b_ = run("git", "show", old + ":" + f), run("git", "show", new + ":" + f)
+        if norm is None or a_[0] or b_[0]:
+            return False
+        try:
+            if norm(a_[1]) != norm(b_[1]):
+                return False
+        except Exception:
+            return False
+    return True
 if a["mode"] == "pr":
     repo = ["--repo", a["repo"]] if a["repo"] else []
     if a["merge"]:
@@ -164,8 +213,21 @@ if a["mode"] == "pr":
     status_repo = a["repo"] or "{owner}/{repo}"
     if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
         status_repo = a["head"].split(":", 1)[0] + "/" + status_repo.rsplit("/", 1)[-1]
-    for s in json.loads(sh("gh", "api", "repos/" + status_repo + "/commits/" + sha + "/status")).get("statuses") or []:
-        seen.setdefault(s["context"], s["state"])
+    def verdicts(rev):
+        got = {}
+        for s in json.loads(sh("gh", "api", "repos/" + status_repo + "/commits/" + rev + "/status")).get("statuses") or []:
+            got.setdefault(s["context"], s["state"])
+        return got
+    seen = verdicts(sha)
+    inherited = None
+    if any(c not in seen for c in a["signers"]):
+        for rev in sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]:
+            got = verdicts(rev)
+            if got.get(a["signers"][0]) == "success":
+                inherited = {"sha": rev, "statuses": got, "same": unchanged(rev, sha), "added": [
+                    l[1:] for l in sh("git", "diff", "-U0", "--no-color", rev, sha).splitlines()
+                    if l.startswith("+") and not l.startswith("+++")][:5000]}
+                break
     text = None
     for d in [a["agent"]] + AGENTS:
         if d:
@@ -201,7 +263,7 @@ if a["mode"] == "pr":
     book = ledger()
     if book and ignored(book):
         booked += [l for l in disk(book).splitlines() if l.startswith("- [ ]")]
-    raise SystemExit(out(sha=sha, files=files, statuses=seen, homolog=text, body=body, booked=booked))
+    raise SystemExit(out(sha=sha, files=files, statuses=seen, inherited=inherited, homolog=text, body=body, booked=booked))
 origin = run("git", "remote", "get-url", "origin")
 agent = next((d for d in AGENTS if os.path.isdir(os.path.join(root, d))), None)
 # a repo with an agent folder but no ledger yet books into that folder's pending.md
@@ -454,7 +516,7 @@ def _wide(command: str) -> str:
 
 def _remote(run: project.Runner, found: project.Project, mode: str, command: str, cwd: str | None = None) -> dict[str, Any]:
     extra = _pr_args(command) if mode == "pr" else {"wide": _wide(command)} if mode == "commit" else {}
-    args = {"root": found.root, "mode": mode, "agent": found.agent_dir, "cwd": cwd or found.root, **extra}
+    args = {"root": found.root, "mode": mode, "agent": found.agent_dir, "cwd": cwd or found.root, "signers": list(signers()), **extra}
     program = base64.b64encode((f"AGENTS = {list(project.agent_dirs())!r}\nOWN = {project.own_dir()!r}\n" + _REMOTE).encode()).decode()
     code, out = run(
         f"cd {shlex.quote(found.root)} && python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
@@ -493,6 +555,20 @@ def _pr(data: dict[str, Any]) -> str | None:
         need.append(acceptance)
     missing = [f"{c} ({seen.get(c, 'missing')})" for c in need if seen.get(c) != "success"]
     if not missing:
+        return None
+    old = data.get("inherited")
+    if old and all(seen.get(c) == "success" or (c not in seen and old["statuses"].get(c) == "success") for c in need):
+        if not old["same"]:
+            return (
+                f"regula: PR blocked: commit {sha[:7]} lacks {', '.join(missing)}. The verdicts on "
+                f"{old['sha'][:7]} do not carry over: a file changed after it reads differently (or has no "
+                "layout-only check); ask for new verdicts."
+            )
+        if any(MARK.search(l) for l in old["added"]):
+            return (
+                f"regula: PR blocked: commit {sha[:7]} adds a `shortcut:` comment after the verdicts on "
+                f"{old['sha'][:7]}; a comment can change what reviewers accepted, so ask for new verdicts."
+            )
         return None
     return (
         f"regula: PR blocked: commit {sha[:7]} lacks {', '.join(missing)}. The reviewer and the "

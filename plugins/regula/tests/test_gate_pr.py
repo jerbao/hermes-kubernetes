@@ -2,9 +2,12 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN))
@@ -403,3 +406,94 @@ def test_pr_create_com_head_sem_dono_continua_em_repos_do_upstream(tmp_path):
     statuses(root, sha, revisor="success", homologador="success")
     assert pr(root, "gh pr create -R Up/repo --head x --fill") is None
     assert set(_api_endpoints(tmp_path)) == {f"repos/Up/repo/commits/{sha}/status"}
+
+
+def herdado(tmp_path, antes, depois, tip=None, **ancestral):
+    """Ancestral com verdicts (default: os dois success) e uma ponta que só tem `depois`."""
+    root, old = feature(tmp_path, antes)
+    statuses(root, old, **(ancestral or {"revisor": "success", "homologador": "success"}))
+    tip_sha = commit(root, depois)
+    if tip:
+        statuses(root, tip_sha, **tip)
+    return root, old, tip_sha
+
+
+def test_py_so_formatacao_herda(tmp_path):
+    root, *_ = herdado(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [\n    1,\n    2,\n]\n"})
+    assert pr(root) is None
+
+
+def test_py_com_logica_diferente_bloqueia(tmp_path):
+    root, old, tip = herdado(tmp_path, {"a.py": "x = 1\n"}, {"a.py": "x = 2\n"})
+    msg = pr(root)
+    assert msg and "do not carry over" in msg and old[:7] in msg and tip[:7] in msg
+
+
+def test_comentario_shortcut_novo_bloqueia(tmp_path):
+    root, *_ = herdado(tmp_path, {"a.py": "x = 1\n"}, {"a.py": "x = 1  # " + "shortcut: sem cache, medir antes\n"})
+    msg = pr(root)
+    assert msg and "shortcut" in msg and "do not carry over" not in msg
+
+
+def test_yaml_true_virando_on_bloqueia(tmp_path):
+    root, *_ = herdado(tmp_path, {"c.yaml": "k: true\n"}, {"c.yaml": "k: on\n"})
+    msg = pr(root)
+    assert msg and "do not carry over" in msg
+
+
+def test_yaml_so_reformata_herda(tmp_path):
+    root, *_ = herdado(tmp_path, {"c.yaml": "k: [1, 2]\nz: a\n"}, {"c.yaml": "k:\n  - 1\n  - 2\nz:   a\n"})
+    assert pr(root) is None
+
+
+def test_json_1_virando_1_ponto_0_bloqueia(tmp_path):
+    root, *_ = herdado(tmp_path, {"c.json": '{"n": 1}\n'}, {"c.json": '{"n": 1.0}\n'})
+    msg = pr(root)
+    assert msg and "do not carry over" in msg
+
+
+def test_json_reindentado_herda(tmp_path):
+    root, *_ = herdado(tmp_path, {"c.json": '{"a":1,"b":[1,2]}\n'}, {"c.json": '{\n  "a": 1,\n  "b": [\n    1,\n    2\n  ]\n}\n'})
+    assert pr(root) is None
+
+
+def test_js_sem_leitor_bloqueia_mesmo_sem_mudar_o_sentido(tmp_path):
+    root, *_ = herdado(tmp_path, {"a.js": "var x = 1;\n"}, {"a.js": "var x = 1;  \n"})
+    msg = pr(root)
+    assert msg and "do not carry over" in msg
+
+
+def test_failure_na_ponta_com_ancestral_verde_bloqueia(tmp_path):
+    root, _, tip = herdado(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, tip={"revisor": "failure"})
+    msg = pr(root)
+    assert msg and "regula/review (failure)" in msg and tip[:7] in msg
+
+
+def test_ancestral_so_com_review_nao_cobre_acceptance(tmp_path):
+    root, *_ = herdado(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, revisor="success")
+    msg = pr(root)
+    assert msg and "regula/acceptance" in msg
+
+
+def test_ancestral_a_mais_de_20_commits_nao_e_achado(tmp_path):
+    root, _, _ = herdado(tmp_path, {"a.py": "x = 1\n"}, {"n0.md": "0\n"})
+    for i in range(1, 22):
+        commit(root, {f"n{i}.md": f"{i}\n"})
+    msg = pr(root)
+    assert msg and "regula/review (missing)" in msg and "do not carry over" not in msg
+
+
+def test_so_md_junto_com_py_formatado_herda(tmp_path):
+    root, *_ = herdado(tmp_path, {"a.py": "x = [1,2]\n", "R.md": "a\n"}, {"a.py": "x = [1, 2]\n", "R.md": "b\n"})
+    assert pr(root) is None
+
+
+def test_go_e_rs_so_formatacao_herdam(tmp_path):
+    for i, (tool, nome, a, b) in enumerate([("gofmt", "a.go", "package x\nvar v = []int{1,2}\n", "package x\n\nvar v = []int{1, 2}\n"),
+                                            ("rustfmt", "a.rs", "fn f(){let x=1;}\n", "fn f() {\n    let x = 1;\n}\n")]):
+        if not shutil.which(tool):
+            pytest.skip(f"{tool} ausente")
+        d = tmp_path / str(i)
+        d.mkdir()
+        root, *_ = herdado(d, {nome: a}, {nome: b})
+        assert pr(root) is None, nome
