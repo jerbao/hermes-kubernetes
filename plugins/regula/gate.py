@@ -164,7 +164,13 @@ def _fmt(cmd, s):
     return r.stdout
 def _yaml(s):
     import yaml
-    return list(yaml.load_all(s, Loader=yaml.BaseLoader))
+    def node(n):
+        if isinstance(n, yaml.ScalarNode):
+            return (n.tag, n.value)
+        if isinstance(n, yaml.SequenceNode):
+            return (n.tag, [node(x) for x in n.value])
+        return (n.tag, [(node(k), node(v)) for k, v in n.value])
+    return [node(d) for d in yaml.compose_all(s)]
 def _ini(s):
     import configparser
     p = configparser.ConfigParser(interpolation=None)
@@ -173,30 +179,43 @@ def _ini(s):
     return [(k, list(v.items())) for k, v in p.items()]
 def _xml(s):
     import xml.etree.ElementTree as ET
-    return ET.canonicalize(s, strip_text=True)
-# each reader keeps what the consumer sees and drops only layout; YAML stays untyped so `on` is not `true`
+    root = ET.fromstring(ET.canonicalize(s))
+    for e in root.iter():
+        e.text = e.text if e.text and e.text.strip() else None
+        e.tail = e.tail if e.tail and e.tail.strip() else None
+    return ET.tostring(root)
+def _py(s):
+    import ast, io, tokenize
+    notes = [t.string.lstrip("#").strip() for t in tokenize.generate_tokens(io.StringIO(s).readline) if t.type == tokenize.COMMENT]
+    return ast.dump(ast.parse(s)), notes
+# each reader keeps what the consumer sees and drops only layout: YAML keeps resolved tags (`on`, `1.10`),
+# Python keeps comments (shebang, coding, noqa, type: ignore), XML keeps text that is not only whitespace
 SAME = {
-    ".py": lambda s: __import__("ast").dump(__import__("ast").parse(s)), ".pyi": lambda s: __import__("ast").dump(__import__("ast").parse(s)),
+    ".py": _py, ".pyi": _py,
     ".json": lambda s: json.loads(s, object_pairs_hook=list, parse_float=lambda x: ("f", x), parse_int=lambda x: ("i", x)),
     ".toml": lambda s: _typed(__import__("tomllib").loads(s)),
     ".yaml": _yaml, ".yml": _yaml, ".ini": _ini, ".cfg": _ini, ".xml": _xml, ".svg": _xml,
     ".go": lambda s: _fmt(["gofmt"], s), ".rs": lambda s: _fmt(["rustfmt", "--edition", "2021", "--emit", "stdout", "-q"], s),
 }
-def unchanged(old, new):
-    """Every file changed between two commits reads the same to its consumer: only layout moved."""
-    for f in sh("git", "diff", "--name-only", "--no-renames", old, new).splitlines():
+def changed(old, new):
+    """The first file that reads differently between two commits, with why; None when only layout moved."""
+    for line in sh("git", "diff", "--raw", "--no-renames", old, new).splitlines():
+        meta, f = line.split("\t", 1)
         if f.endswith((".md", ".mdx", ".rst")):
             continue
+        mode_a, mode_b = meta.lstrip(":").split()[:2]
+        if mode_a != mode_b or mode_b not in ("100644", "100755"):
+            return f + " (mode or file type)"
         norm = SAME.get(os.path.splitext(f)[1].lower())
+        if norm is None:
+            return f + " (no layout-only check for this file type)"
         a_, b_ = run("git", "show", old + ":" + f), run("git", "show", new + ":" + f)
-        if norm is None or a_[0] or b_[0]:
-            return False
         try:
-            if norm(a_[1]) != norm(b_[1]):
-                return False
-        except Exception:
-            return False
-    return True
+            if a_[0] or b_[0] or norm(a_[1]) != norm(b_[1]):
+                return f + " (content)"
+        except Exception as exc:
+            return f + " (" + type(exc).__name__ + ")"
+    return None
 if a["mode"] == "pr":
     repo = ["--repo", a["repo"]] if a["repo"] else []
     if a["merge"]:
@@ -221,10 +240,14 @@ if a["mode"] == "pr":
     seen = verdicts(sha)
     inherited = None
     if any(c not in seen for c in a["signers"]):
-        for rev in sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]:
-            got = verdicts(rev)
+        from concurrent.futures import ThreadPoolExecutor
+        revs = sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
+        # one gh call per ancestor, in parallel: about one round trip instead of up to 20 in a row
+        with ThreadPoolExecutor(8) as pool:
+            found = list(pool.map(verdicts, revs))
+        for rev, got in zip(revs, found):
             if got.get(a["signers"][0]) == "success":
-                inherited = {"sha": rev, "statuses": got, "same": unchanged(rev, sha), "added": [
+                inherited = {"sha": rev, "statuses": got, "changed": changed(rev, sha), "added": [
                     l[1:] for l in sh("git", "diff", "-U0", "--no-color", rev, sha).splitlines()
                     if l.startswith("+") and not l.startswith("+++")][:5000]}
                 break
@@ -558,16 +581,16 @@ def _pr(data: dict[str, Any]) -> str | None:
         return None
     old = data.get("inherited")
     if old and all(seen.get(c) == "success" or (c not in seen and old["statuses"].get(c) == "success") for c in need):
-        if not old["same"]:
-            return (
-                f"regula: PR blocked: commit {sha[:7]} lacks {', '.join(missing)}. The verdicts on "
-                f"{old['sha'][:7]} do not carry over: a file changed after it reads differently (or has no "
-                "layout-only check); ask for new verdicts."
-            )
         if any(MARK.search(l) for l in old["added"]):
             return (
                 f"regula: PR blocked: commit {sha[:7]} adds a `shortcut:` comment after the verdicts on "
                 f"{old['sha'][:7]}; a comment can change what reviewers accepted, so ask for new verdicts."
+            )
+        if old["changed"]:
+            return (
+                f"regula: PR blocked: commit {sha[:7]} lacks {', '.join(missing)}. The verdicts on "
+                f"{old['sha'][:7]} do not carry over: {old['changed']} changed after it in a way the "
+                "layout-only check cannot rule out; ask for new verdicts."
             )
         return None
     return (
