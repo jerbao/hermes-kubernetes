@@ -232,27 +232,28 @@ if a["mode"] == "pr":
     status_repo = a["repo"] or "{owner}/{repo}"
     if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
         status_repo = a["head"].split(":", 1)[0] + "/" + status_repo.rsplit("/", 1)[-1]
-    def verdicts(rev):
-        code, text = run("gh", "api", "repos/" + status_repo + "/commits/" + rev + "/status")
-        if code:
-            return None, text
+    revs = [sha] + sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
+    owner, name = status_repo.split("/", 1)
+    # one GraphQL call for the head and its ancestors; -F only expands {owner}/{repo}, -f keeps a name like "123" a string
+    query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){" + " ".join(
+        "c%d:object(oid:\"%s\"){...on Commit{status{contexts{context state}}}}" % (i, r) for i, r in enumerate(revs)) + "}}"
+    reply = json.loads(sh("gh", "api", "graphql", "-f", "query=" + query,
+                          "-F" if "{" in owner else "-f", "o=" + owner, "-F" if "{" in name else "-f", "n=" + name))
+    if reply.get("errors") or not (reply.get("data") or {}).get("repository"):
+        raise SystemExit(out(error="gh api graphql: " + json.dumps(reply.get("errors") or reply)[:200]))
+    commits = reply["data"]["repository"]
+    if commits.get("c0") is None:
+        raise SystemExit(out(error="gh api graphql: commit " + sha[:7] + " is not on " + status_repo))
+    def verdicts(i):
         got = {}
-        for s in json.loads(text).get("statuses") or []:
-            got.setdefault(s["context"], s["state"])
-        return got, None
-    seen, err = verdicts(sha)
-    if err is not None:
-        raise SystemExit(out(error="gh api status: " + err[:200]))
+        for s in ((commits.get("c%d" % i) or {}).get("status") or {}).get("contexts") or []:
+            got.setdefault(s["context"], s["state"].lower())
+        return got
+    seen = verdicts(0)
     inherited = None
     if any(c not in seen for c in a["signers"]):
-        from concurrent.futures import ThreadPoolExecutor
-        revs = sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
-        # one gh call per ancestor, in parallel: about one round trip instead of up to 20 in a row
-        with ThreadPoolExecutor(8) as pool:
-            found = list(pool.map(verdicts, revs))
-        for rev, (got, err) in zip(revs, found):
-            if err is not None:
-                raise SystemExit(out(error="gh api status: " + err[:200]))
+        for i, rev in enumerate(revs[1:], 1):
+            got = verdicts(i)
             if got.get(a["signers"][0]) == "success":
                 inherited = {"sha": rev, "statuses": got, "changed": changed(rev, sha), "added": [
                     l[1:] for l in sh("git", "diff", "-U0", "--no-color", rev, sha).splitlines()
