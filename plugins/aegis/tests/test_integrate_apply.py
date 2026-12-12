@@ -96,6 +96,17 @@ class IntegrateApply(Env):
         self.integrate("m.py", "x = 9\n")
         self.assertEqual(plugin._CHECKS["s"], {self.key: False})
 
+    def test_mesh_root_that_does_not_exist_marks_nothing_but_terminal_edits_still_mark(self):
+        with mock.patch.dict(os.environ, {"HERMES_MESH_ROOT": str(self.dir / "no-such-mesh")}):
+            self.fresh_check()
+            self.integrate("m.py", "x = 3\n")
+            self.assertEqual(plugin._CHECKS["s"], {self.key: False})
+            args = {"command": "echo 'x = 4' > m.py", "workdir": self.key}
+            plugin.pre_tool_call("terminal", args, "s", "t", tool_call_id="e")
+            (self.repo / "m.py").write_text("x = 4\n")
+            plugin.post_tool_call("terminal", args, "s", "t", "ok", tool_call_id="e")
+            self.assertEqual(plugin._CHECKS["s"], {self.key: True})
+
 
 if __name__ == "__main__":
     unittest.main()

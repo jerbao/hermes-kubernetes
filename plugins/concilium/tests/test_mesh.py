@@ -282,6 +282,20 @@ def test_worktree_starts_from_uncommitted_state_and_integrates_only_agent_work(m
     assert (repo / "app.py").read_text() == "print('dev wip')\n", "the developer's own changes stay as they were"
 
 
+def test_team_json_contract_read_by_aegis_integrate_repo(mesh, host, settings, tmp_path):
+    """Disk contract read by plugins/aegis/__init__.py:_integrate_repo: team.json found by the
+    `*/*/team.json` glob, open, owned by the spawning session, with agents[id].worktree.repo."""
+    repo = _git_repo(tmp_path / "repo")
+    settings["worktree_root"] = str(tmp_path / "wts")
+    _spawn(mesh, "test-writer", "@work 1", workdir=str(repo))
+    host.finish(team_of(mesh).read()["agents"]["test-writer"]["process_id"])
+    states = [json.loads(p.read_text(encoding="utf-8"))
+              for p in sorted(Path(os.environ["HERMES_MESH_ROOT"]).glob("*/*/team.json"))]
+    open_teams = [s for s in states if s.get("parent_session_id") == "s1" and not s.get("closed_at")]
+    assert len(open_teams) == 1
+    assert open_teams[0]["agents"]["test-writer"]["worktree"]["repo"] == str(repo)
+
+
 def test_worktree_per_agent_integrate_and_cleanup(mesh, host, settings, tmp_path):
     repo = _git_repo(tmp_path / "repo")
     settings["worktree_root"] = str(tmp_path / "wts")
