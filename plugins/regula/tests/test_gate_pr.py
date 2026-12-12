@@ -53,7 +53,7 @@ def git(root, *args):
 
 def _env(root):
     tmp = Path(root).parent
-    return {**os.environ, "PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+    return {**os.environ, "PATH": os.pathsep.join([str(tmp / 'bin'), os.path.dirname(sys.executable), os.environ['PATH']]),
             "GH_FIXTURE": str(tmp / "gh.json"), "GH_LOG": str(tmp / "gh.log"), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 

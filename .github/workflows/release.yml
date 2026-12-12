@@ -107,6 +107,7 @@ jobs:
         run: python hermes_kubernetes/releases/publisher.py --version "$VERSION" --digests .build/release
   desktop:
     uses: ./.github/workflows/desktop.yml
+    secrets: inherit
   # Separate from publish so a slow or failed client build never holds back the images.
   desktop-assets:
     needs: [publish, desktop]
