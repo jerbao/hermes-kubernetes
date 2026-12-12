@@ -177,7 +177,7 @@ Repo: `jerbao/hermes-pessoal`, not this one; its own card on board `hermes-pesso
 ### Task 8: review and acceptance
 
 - [ ] `revisor` card per code task (FOCO: what `check_exec`/`check_put` accept beyond the listed cases; judge state contents).
-- [ ] `homologador` card after Tasks 1-7: ALVO `main..<branch>`, AMBIENTE sandbox instance; DEVE: Desktop shows `quota` on, toggle off applies to a second Desktop, a standalone server plugin starts off and turns on only through `plugin_enable` or the toggle, agent `plugins install --enable` and `runtime put desktop-plugins/...` refused, `runtime get .env` refused, timer versioning still publishes; NÃO DEVE MUDAR: skills' documented `hermes` commands, MCP `updates.py`, backups (`snapshot`/`sqlite-backup`).
+- [ ] `homologador` card after Tasks 1-7: ALVO `main..<branch>`, AMBIENTE sandbox instance; DEVE: Desktop shows `quota` on, toggle off applies to a second Desktop, a standalone server plugin starts off and turns on only through `plugin_enable` or the toggle, agent `plugins install --enable` and `runtime put desktop-plugins/...` refused, `runtime get .env` refused, timer versioning still publishes; NAO DEVE MUDAR: skills' documented `hermes` commands, MCP `updates.py`, backups (`snapshot`/`sqlite-backup`).
 
 ## Decisions the user must make
 
