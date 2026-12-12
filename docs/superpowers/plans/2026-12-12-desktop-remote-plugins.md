@@ -19,7 +19,7 @@
 5. D2 = B: standalone desktop plugins on the server load remotely too, so every PC shows the same set. Their on/off lives on the server (`desktop_plugins.enabled`, Task 6), default off, enabled through the same judge.
 6. D3 = A: in remote mode the server's copy wins; a local copy with the same id shows as shadowed.
 7. D4 = A: `exec` loses `sh`/`cat`/`ls`; hermes-pessoal's skills and docs move to `runtime get/list/stat` or `hermes` commands (Task 7).
-8. D1 open (see *Decisions the user must make*).
+8. D1 (proposed, awaiting OK): only `dashboard.basic_auth.secret` moves, into the Hermes home's own `.env` as `HERMES_DASHBOARD_BASIC_AUTH_SECRET`, with a new value. `load_hermes_dotenv` loads that file at start with override (`gateway/run.py:1452`, `hermes_cli/env_loader.py:986`) and the provider prefers the env (`plugins/dashboard_auth/basic/__init__.py:311`); Task 3 makes `.env` unreadable through `get`/`put`. The session key binds secret, username and password hash (`basic/__init__.py`, `binding`), so `username`/`password_hash` left in `config.yaml` do not forge a session; the app's password change (`hermes_cli/dashboard_password.py:42-72`) keeps writing them there and only adds a `secret` to `config.yaml` when the section has none, which the env then shadows. No SealedSecret change.
 
 ## Global Constraints
 
@@ -181,7 +181,7 @@ Repo: `jerbao/hermes-pessoal`, not this one; its own card on board `hermes-pesso
 
 ## Decisions the user must make
 
-- **D1 dashboard login in `config.yaml`.** `dashboard.basic_auth.{username,password_hash,secret}` live in `/opt/data/config.yaml`; the gateway process has no `HERMES_DASHBOARD_BASIC_AUTH_*` (measured 2026-12-12), and the SealedSecret `.env` holds other keys. `secret` signs the login cookie: whoever reads it can forge a dashboard session. The basic provider already reads all four from env first (`basic/__init__.py:311,345-350`), so no core change is needed. Options: A (recommended) move the four keys into `hermes-runtime-env` (SealedSecret, `manifestos-kubernetes/nyra/hermes-runtime-env-sealed.yaml`), delete them from `config.yaml`, refuse `config set dashboard.*` (Task 1, already in) and keep `get config.yaml` as is; cost: one SealedSecret edit by the user, a pod restart, and the Desktop/CLI "change dashboard password" flow (`hermes_cli/dashboard_password.py`) writes `config.yaml`, which the env then shadows: the password changes only through the SealedSecret. B: `get config.yaml` redacts `dashboard` and `put config.yaml` keeps the server's `dashboard` section; cost: the skill's get-edit-put round trip (`structure.md:55-57`) silently works on a file that differs from the real one.
+- **D1 dashboard login in `config.yaml`.** Proposed in decision 8: the signing secret moves, rotated, to the home's `.env`. Rotation is required regardless: the current value was printed in a working session on 2026-12-12 (a `grep -A6` of `config.yaml`). Steps (production credential, user-authorized): write a new `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to `/opt/data/.env`, restart the gateway, confirm a fresh login works and an old cookie is refused, then delete `secret` from `config.yaml`. The SealedSecret alternative is dropped: it buys nothing over the home `.env` once Task 3 closes `get .env`.
 
 ## What this plan does not cover
 
