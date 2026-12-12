@@ -20,6 +20,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from hermes_kubernetes.operations import policy
 from hermes_kubernetes.operations.protocol import (
     CHUNK,
     Client,
@@ -107,6 +108,9 @@ class Runtime:
     def put(self, connection, request):
         path = self.path(request, writable=True)
         self.reject_database(path)
+        relative = request.get("path", ".")
+        if reason := policy.check_put(relative, request.get("scope", "state")):
+            raise OperationError("put-refused: " + reason)
         expected = request.get("expected")
         if not isinstance(expected, str) or (
             expected != "absent"
@@ -152,6 +156,11 @@ class Runtime:
                 self.path(request, writable=True)
                 if not unchanged():
                     raise OperationError("conflict")
+                old = path.read_bytes() if expected != "absent" else None
+                if reason := policy.check_put(
+                    relative, "state", old=old, new=temporary.read_bytes()
+                ):
+                    raise OperationError("put-refused: " + reason)
                 if expected == "absent":
                     os.link(temporary, path)
                 else:
@@ -303,6 +312,8 @@ class Runtime:
             )
         elif operation == "get":
             path = self.path(request)
+            if reason := policy.check_get(request.get("path", "."), request.get("scope", "state")):
+                raise OperationError("get-refused: " + reason)
             self.reject_database(path)
             self.transfer(connection, path)
         elif operation == "put":
