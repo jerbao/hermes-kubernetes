@@ -289,11 +289,19 @@ def test_team_json_contract_read_by_aegis_integrate_repo(mesh, host, settings, t
     settings["worktree_root"] = str(tmp_path / "wts")
     _spawn(mesh, "test-writer", "@work 1", workdir=str(repo))
     host.finish(team_of(mesh).read()["agents"]["test-writer"]["process_id"])
-    states = [json.loads(p.read_text(encoding="utf-8"))
-              for p in sorted(Path(os.environ["HERMES_MESH_ROOT"]).glob("*/*/team.json"))]
-    open_teams = [s for s in states if s.get("parent_session_id") == "s1" and not s.get("closed_at")]
-    assert len(open_teams) == 1
-    assert open_teams[0]["agents"]["test-writer"]["worktree"]["repo"] == str(repo)
+    def on_disk():
+        return [json.loads(p.read_text(encoding="utf-8"))
+                for p in sorted(Path(os.environ["HERMES_MESH_ROOT"]).glob("*/*/team.json"))]
+
+    def open_teams():
+        return [s for s in on_disk() if s.get("parent_session_id") == "s1" and not s.get("closed_at")]
+
+    assert len(open_teams()) == 1
+    assert open_teams()[0]["agents"]["test-writer"]["worktree"]["repo"] == str(repo)
+    mesh.on_session_finalize(session_id="s1", reason="new_session")
+    states = on_disk()
+    assert len(states) == 1 and states[0]["parent_session_id"] == "s1" and states[0]["closed_at"]
+    assert open_teams() == []
 
 
 def test_worktree_per_agent_integrate_and_cleanup(mesh, host, settings, tmp_path):
