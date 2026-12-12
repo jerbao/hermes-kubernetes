@@ -393,6 +393,11 @@ def _aged_agent(mesh, host, settings, tmp_path, *, task="@write $WT/a.txt one", 
     if status == "done":
         host.finish(team.read()["agents"]["lima"]["process_id"])
         wait_status(team, "lima", {"done"})
+    else:  # the runner writes status=running in _begin/_claim_turn; runs==1 means those writes are over
+        deadline = time.monotonic() + 20
+        while team.read()["agents"]["lima"]["runs"] < 1:
+            assert time.monotonic() < deadline, "runner never claimed its first turn"
+            time.sleep(0.01)
     with team.update() as state:
         record = state["agents"]["lima"]
         record["status"] = status
