@@ -61,7 +61,7 @@ def _integrate_repo(session_id: str, args: Any) -> Optional[str]:
     """The repo agent_integrate(action="apply") writes into, read from the conversation's mesh team."""
     if not isinstance(args, dict) or args.get("action") != "apply" or not session_id:
         return None
-    root = os.environ.get("HERMES_MESH_ROOT", "").strip()   # same lookup as concilium's store.mesh_root()
+    root = os.environ.get("HERMES_MESH_ROOT", "").strip()   # process env, as concilium's store.mesh_root() reads it
     try:
         if not root:
             from hermes_constants import get_default_hermes_root
