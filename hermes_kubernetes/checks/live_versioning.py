@@ -7,7 +7,6 @@ if __name__ == "__main__" and "__file__" in globals():
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
 import base64
-import io
 import json
 import re
 from pathlib import Path
@@ -28,6 +27,14 @@ from hermes_kubernetes.terminal.versioning import (
 )
 from hermes_kubernetes.terminal.guard import guard
 from hermes_kubernetes.terminal.sync import sync_locked
+
+
+def create_fixture(client, relative, body):
+    client.task("fixture-mkdir", {"path": str(Path(relative).parent)})
+    with tempfile.NamedTemporaryFile() as pending:
+        pending.write(body.encode())
+        pending.flush()
+        client.upload(pending.name, relative, expected="absent")
 
 
 def resume_proof(directory, client):
@@ -67,24 +74,7 @@ def resume_proof(directory, client):
         raise RuntimeError("Receive current GitHub main before resuming")
     expected = git("show", "HEAD:" + projected) + "\n"
     relative = "skills/" + name + "/SKILL.md"
-    base = (
-        'import json,os;from pathlib import Path;p=Path(os.environ["HERMES_HOME"])/'
-        + repr(relative)
-        + "\n"
-    )
-
-    def native(code):
-        out, err = io.BytesIO(), io.BytesIO()
-        result = client.execute(
-            ["/opt/hermes/.venv/bin/python", "-c", base + code], out, err, timeout=60
-        )
-        if result["returncode"] or result["timed_out"]:
-            raise RuntimeError("Owned proof recovery failed; fixture retained")
-        return json.loads(out.getvalue())
-
-    checked = native(
-        'print(json.dumps({"sha256":__import__("hashlib").sha256(p.read_bytes()).hexdigest()}))'
-    )
+    checked = client.request("stat", path=relative, sha256=True)
     if checked["sha256"] != digest(expected.encode()):
         raise RuntimeError("Native fixture differs from its published Git edit; preserve both")
     report = {
@@ -98,11 +88,7 @@ def resume_proof(directory, client):
         directory / ".local/versioning/live-proof.json",
         dump({**report, "cleanup_pending": True}),
     )
-    native(
-        "assert p.read_bytes()=="
-        + repr(expected.encode())
-        + ';p.unlink();p.parent.rmdir();print(json.dumps({"removed":True}))'
-    )
+    client.task("fixture-remove", {"path": relative, "sha256": checked["sha256"]})
     reconciled = reconcile(
         directory, SocketRuntime(directory, directory / ".local/runtime/control.sock")
     )
@@ -140,14 +126,6 @@ def main():
         + "\ndescription: Owned versioning acceptance fixture.\n---\n\nNative edit.\n"
     )
 
-    def native(code):
-        out, err = io.BytesIO(), io.BytesIO()
-        result = client.execute(["/opt/hermes/.venv/bin/python", "-c", code], out, err, timeout=240)
-        if result["returncode"] or result["timed_out"]:
-            atomic(directory / ".local/versioning/live-proof-error.log", err.getvalue())
-            raise RuntimeError("Owned fixture operation failed")
-        return json.loads(out.getvalue())
-
     def roundtrip():
         result = reconcile(
             directory,
@@ -160,23 +138,13 @@ def main():
             raise RuntimeError("Publication did not complete")
         return result
 
-    base = (
-        'import json,os;from pathlib import Path;p=Path(os.environ["HERMES_HOME"])/'
-        + repr(relative)
-        + "\n"
-    )
     with guard(directory / "state/workspace-sync.lock", create=True, blocking=False):
         if subprocess.check_output(
             ["git", "-C", str(directory), "status", "--porcelain"], text=True
         ).strip():
             raise RuntimeError("Use a clean project for the live proof")
         try:
-            native(
-                base
-                + "assert not p.exists();p.parent.mkdir();p.write_text("
-                + repr(before)
-                + ');p.chmod(0o600);print(json.dumps({"created":True}))'
-            )
+            create_fixture(client, relative, before)
             report["native_to_git"] = roundtrip()["git"]
             atomic(directory / ".local/versioning/live-proof.json", dump(report))
             if projected.read_text() != before:
@@ -256,21 +224,13 @@ def main():
             if sync_locked(directory) != "updated":
                 raise AssertionError("Published GitHub edit was not received by fast-forward")
             report["git_to_native"] = roundtrip()["to_runtime"]
-            checked = native(
-                base
-                + 'print(json.dumps({"sha256":__import__("hashlib").sha256(p.read_bytes()).hexdigest()}))'
-            )
+            checked = client.request("stat", path=relative, sha256=True)
             if checked["sha256"] != digest(changed.encode()):
                 raise AssertionError("Git edit did not reach native skill")
             report["passed"] = True
         finally:
             # Only this UUID-owned file is removed, with content validation before deletion.
-            native(
-                base
-                + "\nif p.exists():\n text=p.read_text();assert "
-                + repr(name)
-                + ' in text;p.unlink();p.parent.rmdir()\nprint(json.dumps({"removed":True}))'
-            )
+            client.task("fixture-remove", {"path": relative})
             report["cleanup"] = roundtrip()["git"]
             atomic(directory / ".local/versioning/live-proof.json", dump(report))
     print(json.dumps(report))

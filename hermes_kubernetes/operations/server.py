@@ -193,7 +193,32 @@ class Runtime:
             raise OperationError("argv-required")
         if not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
             raise OperationError("invalid-command-timeout")
-        cwd = self.path(request, "cwd")
+        self.run(connection, argv, timeout, self.path(request, "cwd"))
+
+    def task(self, connection, request):
+        from hermes_kubernetes.operations.tasks import TASKS
+
+        name, payload, timeout = (
+            request.get("name"),
+            request.get("payload"),
+            request.get("timeout", 240),
+        )
+        if name not in TASKS:
+            raise OperationError("unknown-task")
+        if not isinstance(payload, dict):
+            raise OperationError("invalid-task-payload")
+        if not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
+            raise OperationError("invalid-command-timeout")
+        script = Path(__file__).resolve().with_name("tasks.py")
+        self.run(
+            connection,
+            [_sys.executable, str(script), name],
+            timeout,
+            self.roots["state"],
+            json.dumps(payload).encode(),
+        )
+
+    def run(self, connection, argv, timeout, cwd, stdin=None):
         env = {
             **os.environ,
             "HOME": str(self.roots["state"]),
@@ -204,13 +229,17 @@ class Runtime:
             argv,
             cwd=cwd,
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
         )
         timed_out = False
         try:
+            if stdin is not None:
+                # Tasks read their whole payload before writing, so this cannot block on stdout.
+                with process.stdin:
+                    process.stdin.write(stdin)
             send_json(connection, {"event": "started", "pid": process.pid})
             deadline = time.monotonic() + timeout
             with selectors.DefaultSelector() as selector:
@@ -323,6 +352,8 @@ class Runtime:
                 self.snapshot_lock.release()
         elif operation == "exec":
             self.execute(connection, request)
+        elif operation == "task":
+            self.task(connection, request)
         else:
             raise OperationError("unknown-operation")
 
