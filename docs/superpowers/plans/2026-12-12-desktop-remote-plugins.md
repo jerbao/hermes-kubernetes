@@ -19,7 +19,7 @@
 5. D2 = B: standalone desktop plugins on the server load remotely too, so every PC shows the same set. Their on/off lives on the server (`desktop_plugins.enabled`, Task 6), default off, enabled through the same judge.
 6. D3 = A: in remote mode the server's copy wins; a local copy with the same id shows as shadowed.
 7. D4 = A: `exec` loses `sh`/`cat`/`ls`; hermes-pessoal's skills and docs move to `runtime get/list/stat` or `hermes` commands (Task 7).
-8. D1 (proposed, awaiting OK): only `dashboard.basic_auth.secret` moves, into the Hermes home's own `.env` as `HERMES_DASHBOARD_BASIC_AUTH_SECRET`, with a new value. `load_hermes_dotenv` loads that file at start with override (`gateway/run.py:1452`, `hermes_cli/env_loader.py:986`) and the provider prefers the env (`plugins/dashboard_auth/basic/__init__.py:311`); Task 3 makes `.env` unreadable through `get`/`put`. The session key binds secret, username and password hash (`basic/__init__.py`, `binding`), so `username`/`password_hash` left in `config.yaml` do not forge a session; the app's password change (`hermes_cli/dashboard_password.py:42-72`) keeps writing them there and only adds a `secret` to `config.yaml` when the section has none, which the env then shadows. No SealedSecret change.
+8. D1: the dashboard login stays in `config.yaml` as it is until Keycloak replaces basic auth (Jerb, 2026-12-12). `get config.yaml` stays readable; Task 1 still refuses `config set dashboard.*` and Task 3 still refuses a `put` that changes `dashboard`. Open: rotating `dashboard.basic_auth.secret` (keeps login and password, ends open sessions), because its value was printed in a working session on 2026-12-12.
 
 ## Global Constraints
 
@@ -116,10 +116,10 @@ Rules:
 1. `put` refuses `desktop-plugins/**` and `plugins/*/desktop/**` (and `profiles/*/plugins/*/desktop/**`).
 2. `put config.yaml` (any profile's) refuses when, after parsing both sides with PyYAML, `plugins.enabled` or `desktop_plugins.enabled` gains a name, `plugins.disabled` loses one, or anything under `dashboard` or `webapp` changes.
 3. `get` and `put` refuse credential files: `webapp/session-token`, `.env` and `profiles/*/.env`, and every path the core's `_is_sensitive_path` (`hermes_cli/web_routers/files.py:137`) flags. Import it when the server can (`/opt/hermes` on `sys.path`); otherwise a copied list that says where it came from.
-4. `get config.yaml`: see decision D1 below; implement the chosen option.
+4. `get config.yaml` stays readable (decision 8).
 
 - [ ] **Step 1: evidence.** Run `python3 hermes.py runtime exec -- hermes config show` and `hermes config get dashboard` in the sandbox and record whether `basic_auth.secret` is printed or redacted. If printed, the Task 1 allowlist must also refuse `config show/get` of `dashboard` (add contract case 8 to Task 1's card).
-- [ ] **Step 2: testador card (RED).** Contract: (1) `put desktop-plugins/x/plugin.js` absent→refused, file absent after; (2) `put plugins/quota/desktop/plugin.js` refused; `put plugins/quota/plugin.yaml` allowed; (3) `put config.yaml` adding `quota` to `plugins.enabled` refused, file unchanged; changing `model` allowed; (4) `get webapp/session-token`, `get .env`, `get profiles/analista/.env` refused, `put .env` refused; `get config.yaml` follows D1; (5) symlink `desktop-plugins -> elsewhere` does not bypass rule 1 (the server already refuses symlinked components, `server.py:62-64`; assert it). Mutations: rule 1 matched on the resolved path only; rule 2 comparing raw text.
+- [ ] **Step 2: testador card (RED).** Contract: (1) `put desktop-plugins/x/plugin.js` absent→refused, file absent after; (2) `put plugins/quota/desktop/plugin.js` refused; `put plugins/quota/plugin.yaml` allowed; (3) `put config.yaml` adding `quota` to `plugins.enabled` refused, file unchanged; changing `model` allowed; (4) `get webapp/session-token`, `get .env`, `get profiles/analista/.env` refused, `put .env` refused; `get config.yaml` allowed; (5) symlink `desktop-plugins -> elsewhere` does not bypass rule 1 (the server already refuses symlinked components, `server.py:62-64`; assert it). Mutations: rule 1 matched on the resolved path only; rule 2 comparing raw text.
 - [ ] **Step 3: Implement.** **Step 4:** `make validate test`. **Step 5: Commit.** `feat(operations): keep plugin halves and credentials out of put/get`.
 
 ### Task 4: aegis `plugin_enable`
@@ -181,7 +181,7 @@ Repo: `jerbao/hermes-pessoal`, not this one; its own card on board `hermes-pesso
 
 ## Decisions the user must make
 
-- **D1 dashboard login in `config.yaml`.** Proposed in decision 8: the signing secret moves, rotated, to the home's `.env`. Rotation is required regardless: the current value was printed in a working session on 2026-12-12 (a `grep -A6` of `config.yaml`). Steps (production credential, user-authorized): write a new `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to `/opt/data/.env`, restart the gateway, confirm a fresh login works and an old cookie is refused, then delete `secret` from `config.yaml`. The SealedSecret alternative is dropped: it buys nothing over the home `.env` once Task 3 closes `get .env`.
+- **Secret rotation.** `dashboard.basic_auth.secret` was printed in a working session (2026-12-12, a `grep -A6` of `config.yaml`). Rotating it keeps username and password; every open dashboard session ends. Steps, user-authorized: new value in `config.yaml` through the app's own writer, gateway restart, a fresh login works, an old cookie is refused.
 
 ## What this plan does not cover
 
