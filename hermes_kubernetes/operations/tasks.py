@@ -166,10 +166,57 @@ def pm_restore(home, payload):
     return report
 
 
+def native_lock(home, payload):
+    import shutil
+    import tempfile
+
+    sys.path.insert(1, str(SOURCE))
+    from hermes_kubernetes.runtime.dependencies import prepare_store
+    from hermes_kubernetes.state.versioning import restore_python_installation
+    from pm.environments import runtime_facts_path
+
+    live = runtime_facts_path(SOURCE)
+    before = live.read_bytes() if live.exists() else None
+    isolated = Path(tempfile.mkdtemp(prefix="hermes-native-lock-")).resolve()
+    previous = os.environ.get("HERMES_RUNTIME_DIR")
+    try:
+        (isolated / "config.yaml").write_text("plugins: {}\n")
+        os.environ["HERMES_RUNTIME_DIR"] = str(prepare_store(isolated))
+        record = {
+            "schema": 1,
+            "extras": [],
+            "lock": (SOURCE / "uv.lock").read_text(),
+            "members": {},
+        }
+        restore_python_installation(isolated, record, SOURCE)
+        key = hashlib.sha256(str(SOURCE.resolve()).encode()).hexdigest()[:16]
+        facts = json.loads((isolated / "installs" / key / "facts.json").read_text())
+        facts = facts["packages"]["venv"]
+        if not Path(facts["environment"], "bin/python").is_file():
+            raise ValueError("native-environment-missing")
+        if Path(facts["resolved_lock"]).read_text() != record["lock"]:
+            raise ValueError("frozen-lock-changed")
+        if (live.read_bytes() if live.exists() else None) != before:
+            raise ValueError("production-facts-changed")
+        return {
+            "passed": True,
+            "frozen_lock_preserved": True,
+            "production_facts_unchanged": True,
+            "native_pm_environment_verified": True,
+        }
+    finally:
+        if previous is None:
+            os.environ.pop("HERMES_RUNTIME_DIR", None)
+        else:
+            os.environ["HERMES_RUNTIME_DIR"] = previous
+        shutil.rmtree(isolated)
+
+
 TASKS = {
     "versioning-capture": versioning_capture,
     "versioning-apply": versioning_apply,
     "pm-restore": pm_restore,
+    "native-lock": native_lock,
     "fixture-mkdir": fixture_mkdir,
     "fixture-remove": fixture_remove,
     "env-inventory": env_inventory,

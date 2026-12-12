@@ -202,6 +202,8 @@ class Runtime:
             raise OperationError("argv-required")
         if not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
             raise OperationError("invalid-command-timeout")
+        if reason := policy.check_exec(argv, request.get("scope", "state")):
+            raise OperationError("exec-refused: " + reason)
         self.run(connection, argv, timeout, self.path(request, "cwd"))
 
     def task(self, connection, request):
@@ -228,8 +230,21 @@ class Runtime:
         )
 
     def run(self, connection, argv, timeout, cwd, stdin=None):
+        # The image's own launch settings stay: without HERMES_MANAGED_DIR the managed policy
+        # would not apply, and the gateway guard would drop. Keys come from HERMES_HOME/.env.
         env = {
-            **os.environ,
+            key: os.environ[key]
+            for key in (
+                "PATH",
+                "TZ",
+                "LANG",
+                "PYTHONPATH",
+                "HERMES_MANAGED_DIR",
+                "HERMES_UNMANAGED_GATEWAY_DISABLED",
+                "HERMES_SUPERVISED_GATEWAY_HOME",
+            )
+            if key in os.environ
+        } | {
             "HOME": str(self.roots["state"]),
             "HERMES_HOME": str(self.roots["state"]),
         }

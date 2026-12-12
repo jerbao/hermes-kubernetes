@@ -1,6 +1,7 @@
-"""What the operations server's put and get accept. Pure functions over relative path parts."""
+"""What the operations server's exec, put and get accept. Pure functions, no I/O."""
 
 import functools
+import re
 from pathlib import PurePosixPath
 
 import yaml
@@ -160,4 +161,100 @@ def check_put(relative, scope, old=None, new=None):
         return "desktop-plugin-path"
     if new is not None and _is_config(parts):
         return _config_change(old, new)
+    return None
+
+
+HERMES = frozenset({"hermes", "/opt/hermes/.venv/bin/hermes"})
+_PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")  # core hermes_constants.PROFILE_ID_RE
+HERMES_COMMANDS = frozenset(
+    {
+        "plugins",
+        "profile",
+        "config",
+        "kanban",
+        "send",
+        "mcp",
+        "skills",
+        "auth",
+        "quota",
+        "cron",
+        "webhook",
+        "delegation",
+        "status",
+        "doctor",
+        "version",
+    }
+)
+ENABLING_CONFIG_PREFIXES = ("plugins.", "dashboard.", "webapp.", "desktop_plugins.")
+# The same settings as environment overrides, which `config set UPPER_KEY` writes to .env.
+_ENABLING_ENV_PREFIXES = ("hermes_dashboard", "hermes_webapp")
+_UPDATES = [
+    "/opt/hermes/.venv/bin/python",
+    "/opt/hermes-personal/hermes_kubernetes/mcp/updates.py",
+]
+
+
+def _positionals(tokens):
+    """Tokens that are not options, without the ``-p/--profile`` pairs the core strips anywhere."""
+    skip = False
+    for token in tokens:
+        if skip:
+            skip = False
+        elif token in {"-p", "--profile"}:
+            skip = True
+        elif not token.startswith("-"):
+            yield token
+
+
+def check_exec(argv, scope):
+    """None when ``exec`` may run *argv*, else the reason."""
+    if argv[:2] == _UPDATES and argv[2:3] in (["plan"], ["apply"]):
+        return None if scope == "integration" else "updates-needs-integration-scope"
+    if argv[0] not in HERMES:
+        return "not-a-hermes-command"
+    rest = argv[1:]
+    while rest and rest[0].startswith("-"):
+        if rest[0] in {"-p", "--profile"} and len(rest) > 1:
+            profile, rest = rest[1], rest[2:]
+        elif rest[0].startswith("--profile="):
+            profile, rest = rest[0].partition("=")[2], rest[1:]
+        elif rest[0] in {"--ignore-user-config", "--safe-mode"}:
+            profile, rest = "default", rest[1:]
+        else:
+            return "hermes-option-not-allowed"
+        # An invalid name is not consumed by the core, so the next token would become an option.
+        if not _PROFILE.fullmatch(profile.strip().casefold()):
+            return "invalid-profile"
+    if not rest:
+        return "hermes-command-required"
+    command, rest = rest[0], rest[1:]
+    # argparse prints help and exits before any action; tokens after `--` are positionals.
+    asks_help = bool({"-h", "--help"} & set(rest[: rest.index("--")] if "--" in rest else rest))
+    if command == "webapp" and asks_help:
+        return None
+    if command not in HERMES_COMMANDS:
+        return "hermes-command-not-allowed"
+    if asks_help:
+        return None
+    words = list(_positionals(rest))
+    action = words[0] if words else None
+    if command == "plugins":
+        if action == "enable" or words[:2] == ["pack", "install"]:
+            return "plugin-enable"
+        # Neither flag is an interactive prompt a non-tty may answer; any --e… abbreviates --enable.
+        if action == "install" and (
+            "--no-enable" not in rest or any(t.startswith("--e") for t in rest)
+        ):
+            return "plugin-install-needs-no-enable"
+    if command == "config":
+        if action == "edit":
+            return "config-edit"
+        if action in {"set", "unset"}:
+            key = words[1].strip().lower() if len(words) > 1 else ""
+            if not key:
+                return "config-key-required"
+            if key.startswith(_ENABLING_ENV_PREFIXES) or any(
+                key == prefix[:-1] or key.startswith(prefix) for prefix in ENABLING_CONFIG_PREFIXES
+            ):
+                return "config-key-not-allowed"
     return None
