@@ -413,8 +413,8 @@ class RemoteRunSkipsFileSync(Env):
         class Ops:
             env = types.SimpleNamespace(cwd="/r")
 
-            def _exec(self, command, timeout):
-                log.append(("exec", command, timeout))
+            def _exec(self, command, timeout, stdin_data=None):
+                log.append(("exec", command, timeout, stdin_data))
                 return types.SimpleNamespace(exit_code=3, stdout="out")
 
         def mod(name, **attrs):
@@ -450,12 +450,12 @@ class RemoteRunSkipsFileSync(Env):
     def test_exec_runs_inside_without_file_sync(self):
         log = []
         self.assertEqual(self.remote_run(log, file_sync=True), (3, "out"))
-        self.assertEqual(log, [("enter",), ("exec", "ls", 7), ("exit",)])
+        self.assertEqual(log, [("enter",), ("exec", "ls", 7, None), ("exit",)])
 
     def test_exec_still_runs_on_a_hermes_without_the_opt_out(self):
         log = []
         self.assertEqual(self.remote_run(log, file_sync=False), (3, "out"))
-        self.assertEqual(log, [("exec", "ls", 7)])
+        self.assertEqual(log, [("exec", "ls", 7, None)])
 
 
 class ProfileConfig(Env):
