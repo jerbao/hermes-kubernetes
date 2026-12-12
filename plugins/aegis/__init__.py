@@ -210,7 +210,8 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
             _LOOKED.add(session_id)
     moved: List[str] = []
     if before and before.get("shot") is not None:
-        moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"]))
+        moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"],
+                                                               track=before["shot"]))
         unseen = [p for p in moved if not evidence.covers(evidence.seen(session_id, turn_id), "codegraph", p)]
         if unseen:
             audit.write("verify", {"ev": "uncovered_change", "n": len(unseen), "s": session_id, "t": turn_id})
