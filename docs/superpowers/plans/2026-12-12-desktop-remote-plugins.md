@@ -16,6 +16,10 @@
 2. On/off of a remote plugin comes from the server (`plugins.enabled`). There is no per-PC choice for it; the Desktop toggle writes to the server, so one click applies to every PC.
 3. The agent installs plugins disabled (`--no-enable`). Enabling goes through an aegis tool whose System One judge answers "did the user ask to enable plugin `<name>`?" from the user's messages only, never from tool results. The judge runs only when the tool is called.
 4. The fix belongs to this distribution (operations server, aegis, core patch), not to a new plugin. The cluster-admin kubeconfig on the terminal is out of scope (later topic).
+5. D2 = B: standalone desktop plugins on the server load remotely too, so every PC shows the same set. Their on/off lives on the server (`desktop_plugins.enabled`, Task 6), default off, enabled through the same judge.
+6. D3 = A: in remote mode the server's copy wins; a local copy with the same id shows as shadowed.
+7. D4 = A: `exec` loses `sh`/`cat`/`ls`; hermes-pessoal's skills and docs move to `runtime get/list/stat` or `hermes` commands (Task 7).
+8. D1 open (see *Decisions the user must make*).
 
 ## Global Constraints
 
@@ -31,7 +35,9 @@
 - `exec` callers in the distribution: `terminal/versioning.py:66,109` (`python -c` mkdir + capture/apply), `source/features.py:95` (`python -c` exec of an uploaded file), `checks/live_versioning.py:78,145`, `checks/timer_versioning.py:57`, `checks/audit_versioning_activation.py:71`, `checks/self_management_skill.py:41,54,160`.
 - `exec` uses documented for the agent (skills `hermes-self-management`, hermes-pessoal skills/docs, `scripts/.../triage.sh`): `hermes` subcommands `plugins`, `profile`, `config`, `kanban`, `send`, `mcp`, `skills`, `auth`, `quota`, `cron`, `webhook`, `delegation`, `webapp`; `python …/hermes_kubernetes/mcp/updates.py plan|apply` with `--scope integration`; plus ad-hoc `sh`/`cat`/`ls`/`find`/`python3` diagnostics (47 `sh` uses in hermes-pessoal docs and skills).
 - `hermes plugins install --enable|--no-enable` (tri-state; neither = interactive prompt, `hermes_cli/plugins_cmd.py:1185-1190`). Skill line `skills/hermes-self-management/SKILL.md:41` uses `--enable`.
-- Webapp credential: `/opt/data/webapp/session-token` (`gateway/webapp_listener.py:35`); dashboard cookie signing secret: `dashboard.basic_auth.secret` in `config.yaml`.
+- Webapp credential: `/opt/data/webapp/session-token` (`gateway/webapp_listener.py:35`). Dashboard login: `dashboard.basic_auth.{username,password_hash,secret}` in `/opt/data/config.yaml`; the pod's process env has no `HERMES_DASHBOARD_BASIC_AUTH_*` (measured 2026-12-12). The basic provider already prefers those env vars when set, `secret` included (`plugins/dashboard_auth/basic/__init__.py:311` `resolve_env_or_cfg("HERMES_DASHBOARD_BASIC_AUTH_SECRET", …)`, `:345-350`).
+- `/opt/data/.env` (225 keys: provider API keys, `HERMES_DASHBOARD_SESSION_TOKEN`, which the `session_token` auth provider accepts, `plugins/dashboard_auth/session_token/__init__.py:94`) and every `profiles/*/.env` are readable through `get` today. No distribution or hermes-pessoal caller reads them through `get` (grep 2026-12-12). The core already has a sensitive-path rule for its own file routes: `hermes_cli/web_routers/files.py:137` `_is_sensitive_path`.
+- `exec` children inherit the operations server's whole environment (`server.py:197` `**os.environ`).
 - Native Desktop reads plugins from its own disk only (`electron/fs-ipc.ts` `desktopPluginsRoot`, "NOT from the connected backend", #66899). The Webapp reads `/api/desktop-plugins/*` (`src/lib/browser-desktop-plugins.ts`), served only on the `webapp` surface (`hermes_cli/web_server_surface.py:59-76`). The Nyra gateway listener is `webapp` (`gateway/run_api.py:119`, `webapp.enabled: true`).
 - Desktop on/off: `localStorage` key `hermes.desktop.pluginDecisions.v2` (`src/contrib/plugins-store.ts:47`), `setPluginEnabled` (`:176`). A package half defaults off (`runtime-loader.ts` `readFolderIdentity`, GHSA-mcfc-hp25-cjv7). The agent half's state comes from `plugins.manage list` (`status: 'enabled' | 'disabled' | 'not enabled'`, `src/store/agent-plugins.ts:50`) and changes through `toggleAgentPlugin` (`:255`).
 
@@ -62,6 +68,8 @@ Rules (`argv[0]` taken literally, no PATH resolution games: `hermes` or `/opt/he
 3. `config set|unset|edit|migrate`: refused for keys starting with `plugins.`, `dashboard.`, `webapp.`; `edit` always refused (whole-file write).
 4. `/opt/hermes/.venv/bin/python /opt/hermes-personal/hermes_kubernetes/mcp/updates.py plan|apply …` with `scope == "integration"`: allowed exactly in this shape.
 5. Everything else refused, `sh`/`bash`/`python -c`/`cat`/`ls` included. Diagnostics move to `get`/`list`/`stat` (already in the protocol) or to `hermes … --help`.
+6. `config set|unset` also refused for keys starting with `desktop_plugins.` (decision 5).
+7. The child gets `PATH`, `HOME`, `HERMES_HOME`, `TZ`, `LANG` only, not the server's whole environment (`server.py:197`); `hermes` reads its keys from `HERMES_HOME/.env` itself.
 
 - [ ] **Step 1: testador card (RED).** Behavior contract, one test each, through a real `Server`+`Client` pair like `tests/operations/test_runtime_operations.py:30-48`:
   1. `["hermes","--profile","default","plugins","list","--user","--json"]` is allowed (use a fake `hermes` on PATH that prints its argv; assert it ran).
@@ -71,6 +79,8 @@ Rules (`argv[0]` taken literally, no PATH resolution games: `hermes` or `/opt/he
   5. `["hermes","config","set","plugins.enabled","[x]"]` and `["hermes","config","set","dashboard.basic_auth.secret","x"]` → refused; `["hermes","config","set","model","x"]` → allowed.
   6. `["sh","-c","true"]`, `[sys.executable,"-c","print(1)"]`, `["hermes","-z","hi"]`, `["hermes","chat"]` → refused.
   7. updates.py shape allowed only with `scope="integration"`; with `scope="state"` refused.
+  8. `["hermes","config","set","desktop_plugins.enabled","[x]"]` refused.
+  9. With `FAKE_SECRET=x` in the server's environment, the fake `hermes` does not see `FAKE_SECRET`; it sees `HERMES_HOME`.
   Non-vacuity: each refusal test also asserts the fake binary's marker file is absent. Mutations that must die: dropping the `--no-enable` requirement; matching `plugins enable` only after `--profile`; allowing `argv[0]` by basename (`/tmp/x/hermes`). Lint: `ruff check`, `ruff format --check`.
 - [ ] **Step 2: Implement** `policy.check_exec` and the call in `execute`.
 - [ ] **Step 3:** `make validate test`. Existing `test_exec_uses_live_home_preserves_streams_and_returns_status` and `test_exec_timeout_does_not_stop_an_unrelated_process` use `sys.executable -c`: they move to a fake `hermes` in the same card (testador), not weakened.
@@ -104,12 +114,12 @@ The task runs the image's own module (`/opt/hermes-personal/hermes_kubernetes/..
 
 Rules:
 1. `put` refuses `desktop-plugins/**` and `plugins/*/desktop/**` (and `profiles/*/plugins/*/desktop/**`).
-2. `put config.yaml` (any profile's) refuses when, after parsing both sides with PyYAML, `plugins.enabled` gains a name, `plugins.disabled` loses one, or anything under `dashboard` or `webapp` changes.
-3. `get` refuses `webapp/session-token`.
+2. `put config.yaml` (any profile's) refuses when, after parsing both sides with PyYAML, `plugins.enabled` or `desktop_plugins.enabled` gains a name, `plugins.disabled` loses one, or anything under `dashboard` or `webapp` changes.
+3. `get` and `put` refuse credential files: `webapp/session-token`, `.env` and `profiles/*/.env`, and every path the core's `_is_sensitive_path` (`hermes_cli/web_routers/files.py:137`) flags. Import it when the server can (`/opt/hermes` on `sys.path`); otherwise a copied list that says where it came from.
 4. `get config.yaml`: see decision D1 below; implement the chosen option.
 
 - [ ] **Step 1: evidence.** Run `python3 hermes.py runtime exec -- hermes config show` and `hermes config get dashboard` in the sandbox and record whether `basic_auth.secret` is printed or redacted. If printed, the Task 1 allowlist must also refuse `config show/get` of `dashboard` (add contract case 8 to Task 1's card).
-- [ ] **Step 2: testador card (RED).** Contract: (1) `put desktop-plugins/x/plugin.js` absent→refused, file absent after; (2) `put plugins/quota/desktop/plugin.js` refused; `put plugins/quota/plugin.yaml` allowed; (3) `put config.yaml` adding `quota` to `plugins.enabled` refused, file unchanged; changing `model` allowed; (4) `get webapp/session-token` refused; (5) symlink `desktop-plugins -> elsewhere` does not bypass rule 1 (the server already refuses symlinked components, `server.py:62-64`; assert it). Mutations: rule 1 matched on the resolved path only; rule 2 comparing raw text.
+- [ ] **Step 2: testador card (RED).** Contract: (1) `put desktop-plugins/x/plugin.js` absent→refused, file absent after; (2) `put plugins/quota/desktop/plugin.js` refused; `put plugins/quota/plugin.yaml` allowed; (3) `put config.yaml` adding `quota` to `plugins.enabled` refused, file unchanged; changing `model` allowed; (4) `get webapp/session-token`, `get .env`, `get profiles/analista/.env` refused, `put .env` refused; `get config.yaml` follows D1; (5) symlink `desktop-plugins -> elsewhere` does not bypass rule 1 (the server already refuses symlinked components, `server.py:62-64`; assert it). Mutations: rule 1 matched on the resolved path only; rule 2 comparing raw text.
 - [ ] **Step 3: Implement.** **Step 4:** `make validate test`. **Step 5: Commit.** `feat(operations): keep plugin halves and credentials out of put/get`.
 
 ### Task 4: aegis `plugin_enable`
@@ -143,27 +153,35 @@ Behavior:
 **Files (core, exported to `patches/0040-desktop-remote-plugins.patch`):**
 - Modify: `hermes_cli/web_server_surface.py:68-71` (`gateway` surface: `desktop_plugins=True`; the routes are read-only and behind the same auth as every other gateway route)
 - Create: `apps/desktop/src/lib/remote-desktop-plugins.ts`: in a native window whose connection is `mode: 'remote'` (`$connection`, `src/store/session.ts:986`; read the same way as `app/capabilities/plugins/plugins-tab.tsx` does), wrap `window.hermesDesktop` with `createBrowserDesktopPluginsBridge({ api: window.hermesDesktop.api, files: window.hermesDesktop })` before `watchRuntimePlugins()` runs
-- Modify: `apps/desktop/src/contrib/runtime-loader.ts` `scanOnce`/`readFolderIdentity`: in remote mode load only folders with `PACKAGE_MARKER`; record `remote: true` on the `PluginRecord`
-- Modify: `apps/desktop/src/contrib/plugins-store.ts:75` `pluginActive` and `:176` `setPluginEnabled`: for a `remote` record, active = agent row `status === 'enabled'` for `packageName` (`$agentPlugins`), the per-PC decision is ignored; toggle calls `toggleAgentPlugin` (`store/agent-plugins.ts:255`) and reloads the agent rows
+- Modify: `apps/desktop/src/contrib/runtime-loader.ts` `scanOnce`/`readFolderIdentity`: in remote mode load every folder of the server root (package halves and standalone plugins, decision 5); record `remote: true` on the `PluginRecord`. Duplicate id (decision 6): in remote mode the remote record owns the id and the local copy is published as `<id>:disk-shadowed`, the pattern `runtime-loader.ts` already uses for a bundled twin
+- Modify: `apps/desktop/src/contrib/plugins-store.ts:75` `pluginActive` and `:176` `setPluginEnabled`: for a `remote` record the per-PC decision is ignored. Package half: active = agent row `status === 'enabled'` for `packageName` (`$agentPlugins`); toggle calls `toggleAgentPlugin` (`store/agent-plugins.ts:255`) and reloads the agent rows. Standalone: active = id in the server's `desktop_plugins.enabled`; toggle calls `plugins.manage` action `toggle_desktop` (below)
+- Modify: `tui_gateway/methods_tools.py` `_PLUGINS_ACTIONS` (`:1893`): `list` rows gain `desktop_enabled` for standalone folders of `desktop-plugins/`; new action `toggle_desktop {name, enable}` writes `desktop_plugins.enabled` in `config.yaml` (default empty = every standalone remote plugin off)
+- Modify: `plugins/aegis/gates/activation.py` (Task 4): `plugin_enable` also enables a standalone desktop plugin through `toggle_desktop`, behind the same judge
 - Test: vitest cases next to `runtime-loader.test.ts`, `plugins-store` tests, `tests/hermes_cli/test_web_server_surface*.py` (testador card)
 
 - [ ] **Step 1: evidence.** In the sandbox, from a native Desktop pointed at the sandbox gateway, call `window.hermesDesktop.api({path: '/api/desktop-plugins/root'})` and record status and body. Proves the native grant reaches the route on a `webapp` listener; repeat with `webapp.enabled: false` (surface `gateway`) before and after the surface change.
-- [ ] **Step 2: testador card (RED).** Contract: (1) remote mode, server root holds `quota/` with marker and `loose/` without → only `quota` loads; (2) `quota` agent row `enabled` → loaded active with no localStorage entry; `disabled` → loaded inactive even with a stored per-PC `true`; (3) toggling a remote record calls `plugins.manage` toggle with `enable` and writes nothing to `pluginDecisions.v2`; (4) local mode unchanged (existing `runtime-loader.test.ts` green, disk read used); (5) Python: `gateway` surface serves `/api/desktop-plugins/root`, `dashboard` and `serve` still 404. Mutations: marker filter removed; per-PC decision still consulted for remote records; surface flag flipped for `dashboard`.
+- [ ] **Step 2: testador card (RED).** Contract: (1) remote mode, server root holds `quota/` with marker and `loose/` without → both load; `loose` inactive until `desktop_plugins.enabled` has it, then active; `toggle_desktop` writes the list and nothing to `pluginDecisions.v2`; (1b) same id on local disk and server → remote active, local row `<id>:disk-shadowed` disabled; (2) `quota` agent row `enabled` → loaded active with no localStorage entry; `disabled` → loaded inactive even with a stored per-PC `true`; (3) toggling a remote record calls `plugins.manage` toggle with `enable` and writes nothing to `pluginDecisions.v2`; (4) local mode unchanged (existing `runtime-loader.test.ts` green, disk read used); (5) Python: `gateway` surface serves `/api/desktop-plugins/root`, `dashboard` and `serve` still 404. Mutations: standalone default flipped to on; per-PC decision still consulted for remote records; local copy winning in remote mode; surface flag flipped for `dashboard`.
 - [ ] **Step 3: Implement**, export with the repo's patch exporter into `patches/0040-…` + `series.json` entry with its `native_tests`.
 - [ ] **Step 4:** `make validate test test-hermes`; desktop build via `.github/workflows/desktop.yml` on the branch.
 - [ ] **Step 5: Commit.** `feat(desktop): load a remote gateway's plugin halves (patch 0040)`.
 
-### Task 7: review and acceptance
+### Task 7: hermes-pessoal skills and docs off `sh` (decision 7)
+
+Repo: `jerbao/hermes-pessoal`, not this one; its own card on board `hermes-pessoal`, child of Task 1.
+
+- [ ] **Step 1:** list every `runtime exec -- sh|bash|cat|ls|find|grep|python3|ps|env|timeout|scp` in `customizations/` and `docs/` (`git grep -n "runtime exec"`; 47 `sh` uses counted 2026-12-12), skipping `skills/.archive/`.
+- [ ] **Step 2:** rewrite each as `runtime get|list|stat` (file reads), a `hermes` command, or a named task from Task 2 when one fits; a use with no equivalent is listed in the card for the user, not kept.
+- [ ] **Step 3:** `customizations/default/skills/devops/deciding-kanban-blocked-cards/scripts/triage.sh` already uses `hermes kanban` only: confirm it still runs against the sandbox.
+- [ ] **Step 4: Commit** in hermes-pessoal. `docs(skills): read the pod through runtime get, not exec sh`.
+
+### Task 8: review and acceptance
 
 - [ ] `revisor` card per code task (FOCO: what `check_exec`/`check_put` accept beyond the listed cases; judge state contents).
-- [ ] `homologador` card after Tasks 1-6: ALVO `main..<branch>`, AMBIENTE sandbox instance; DEVE: Desktop shows `quota` on, toggle off applies to a second Desktop, agent `plugins install --enable` and `runtime put desktop-plugins/...` refused, timer versioning still publishes; NÃO DEVE MUDAR: skills' documented `hermes` commands, MCP `updates.py`, backups (`get`/`snapshot`/`sqlite-backup`).
+- [ ] `homologador` card after Tasks 1-7: ALVO `main..<branch>`, AMBIENTE sandbox instance; DEVE: Desktop shows `quota` on, toggle off applies to a second Desktop, a standalone server plugin starts off and turns on only through `plugin_enable` or the toggle, agent `plugins install --enable` and `runtime put desktop-plugins/...` refused, `runtime get .env` refused, timer versioning still publishes; NÃO DEVE MUDAR: skills' documented `hermes` commands, MCP `updates.py`, backups (`snapshot`/`sqlite-backup`).
 
 ## Decisions the user must make
 
-- **D1 `get config.yaml`.** It carries `dashboard.basic_auth.secret` (cookie signing). Options: A (recommended) move the secret out of `config.yaml` into an env var from the SealedSecret and refuse `config set dashboard.*` (Task 1); `get` stays as is. Cost: core reads `secret` only from `config.yaml` today (`hermes_cli/dashboard_password.py:28-30` lists env names for username/password/hash, not `secret`): a one-line core addition to patch 0040. B: `get config.yaml` redacts the `dashboard` section; `put` keeps the server's section. Cost: a skill round-trip (`structure.md:55-57`) silently differs from the file.
-- **D2 standalone server plugins.** Folders without the package marker (installed with `install_desktop`, desktop-only) are not loaded remotely by Task 6. Load them too (they have no `plugins.enabled` entry, so they would need their own server-side on/off), or leave them local-only (recommended: none exist on Nyra today, `ls /opt/data/desktop-plugins` shows only `quota`, a package half).
-- **D3 same id local and remote.** A plugin both on the PC's disk and on the server: today the first loaded wins (`runtime-loader.ts` duplicate-id rule). Recommended: remote wins in remote mode, local copy shown as shadowed (the bundled-shadow pattern at the same place).
-- **D4 ad-hoc diagnostics.** Task 1 removes `sh`/`cat`/`ls` through `exec`; 47 `sh` uses in hermes-pessoal skills and docs must move to `runtime get/list/stat` or `hermes` commands. Accept, or keep a read-only `exec` tier (no such thing exists for arbitrary binaries; would be a fixed list of readers like `cat`, `ls`, `ps`, still able to read the credentials Task 3 guards).
+- **D1 dashboard login in `config.yaml`.** `dashboard.basic_auth.{username,password_hash,secret}` live in `/opt/data/config.yaml`; the gateway process has no `HERMES_DASHBOARD_BASIC_AUTH_*` (measured 2026-12-12), and the SealedSecret `.env` holds other keys. `secret` signs the login cookie: whoever reads it can forge a dashboard session. The basic provider already reads all four from env first (`basic/__init__.py:311,345-350`), so no core change is needed. Options: A (recommended) move the four keys into `hermes-runtime-env` (SealedSecret, `manifestos-kubernetes/nyra/hermes-runtime-env-sealed.yaml`), delete them from `config.yaml`, refuse `config set dashboard.*` (Task 1, already in) and keep `get config.yaml` as is; cost: one SealedSecret edit by the user, a pod restart, and the Desktop/CLI "change dashboard password" flow (`hermes_cli/dashboard_password.py`) writes `config.yaml`, which the env then shadows: the password changes only through the SealedSecret. B: `get config.yaml` redacts `dashboard` and `put config.yaml` keeps the server's `dashboard` section; cost: the skill's get-edit-put round trip (`structure.md:55-57`) silently works on a file that differs from the real one.
 
 ## What this plan does not cover
 
@@ -173,6 +191,6 @@ Behavior:
 
 ## Self-review
 
-- Spec coverage: decision 1 → Task 6; 2 → Task 6 steps 2(2)-(3); 3 → Tasks 1, 4, 5; 4 → all tasks live in this repo.
+- Spec coverage: decision 1 → Task 6; 2 → Task 6 steps 2(2)-(3); 3 → Tasks 1, 4, 5; 4 → Tasks 1-6 live in this repo; 5 → Task 6 (`toggle_desktop`, standalone default off) and Task 4; 6 → Task 6 (shadowed local copy); 7 → Task 7; 8 → D1.
 - Placeholders: none; evidence-first steps where behaviour was not observed (Task 2 step 1, Task 3 step 1, Task 6 step 1).
-- Names: `check_exec`, `check_put`, `check_get`, `TASKS`, `Client.task`, `record_user`, `asked`, `plugin_enable` used consistently.
+- Names: `check_exec`, `check_put`, `check_get`, `TASKS`, `Client.task`, `record_user`, `asked`, `plugin_enable`, `toggle_desktop`, `desktop_plugins.enabled` used consistently.
