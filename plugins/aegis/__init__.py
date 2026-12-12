@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
 import posixpath
 import re
 import subprocess
 import threading
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .core import limits, switches
@@ -55,6 +57,25 @@ def _text(message: Any) -> str:
 
 # -- where the files are ----------------------------------------------------------------------
 
+def _integrate_repo(session_id: str, args: Any) -> Optional[str]:
+    """The repo agent_integrate(action="apply") writes into, read from the conversation's mesh team."""
+    if not isinstance(args, dict) or args.get("action") != "apply" or not session_id:
+        return None
+    root = os.environ.get("HERMES_MESH_ROOT", "").strip()   # same lookup as concilium's store.mesh_root()
+    try:
+        if not root:
+            from hermes_constants import get_default_hermes_root
+            root = str(get_default_hermes_root() / "mesh")
+        for path in sorted(Path(root).glob("*/*/team.json")):
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if state.get("parent_session_id") == session_id and not state.get("closed_at"):
+                wt = ((state.get("agents") or {}).get(str(args.get("id") or "")) or {}).get("worktree") or {}
+                return wt.get("repo") if isinstance(wt.get("repo"), str) else None
+    except (ImportError, OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
 def _space(task_id: str) -> workspace.Lazy:
     factory = _WORKSPACE
     return workspace.Lazy(lambda: factory(task_id) if factory else workspace.LocalWorkspace())
@@ -76,12 +97,15 @@ def _gate_call(tool_name: str, args: Any, session_id: str, turn_id: str, task_id
         try:
             host = space.get()
             workdir = args.get("workdir") if isinstance(args.get("workdir"), str) else ""
+            if tool_name == "agent_integrate":
+                workdir = _integrate_repo(session_id, args) or ""
             cwd = workdir if workdir.startswith("/") else posixpath.normpath(posixpath.join(host.cwd, workdir or "."))
-            pending = {"cwd": cwd, "host": host, "shot": verify.snapshot(cwd, workspace=host)}
+            shot = verify.snapshot(cwd, workspace=host) if workdir or tool_name == "terminal" else None
+            pending = {"cwd": cwd, "host": host, "shot": shot}
         except workspace.ProbeError:
             pending = None
         with _LOCK:
-            _PENDING[(session_id, turn_id, tool_call_id or "terminal")] = pending
+            _PENDING[(session_id, turn_id, tool_call_id or tool_name)] = pending
             while len(_PENDING) > 256:
                 _PENDING.pop(next(iter(_PENDING)))
     return None
@@ -109,7 +133,7 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
             audit.write("gates", {"ev": "block", "tool": tool_name, "reason": "polling", "s": session_id, "t": turn_id})
             return {"action": "block", "message": refusal}
     mode = _mode("gates")
-    watch = tool_name == "terminal" and isinstance(args, dict) and _mode("verify") == "on"
+    watch = tool_name in ("terminal", "agent_integrate") and isinstance(args, dict) and _mode("verify") == "on"
     if mode == "off" and not watch:
         return None
     with _LOCK:
@@ -194,9 +218,9 @@ def _record_evidence(tool_name: str, args: Any, session_id: str, turn_id: str, t
 def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", turn_id: str = "",
                    status: Optional[str] = None, task_id: str = "", tool_call_id: str = "",
                    result: Any = None, **_: Any) -> None:
-    if tool_name == "terminal":
+    if tool_name in ("terminal", "agent_integrate"):
         with _LOCK:
-            before = _PENDING.pop((session_id, turn_id, tool_call_id or "terminal"), None)
+            before = _PENDING.pop((session_id, turn_id, tool_call_id or tool_name), None)
     else:
         before = None
     if status != "ok" or not session_id or not turn_id or not isinstance(tool_name, str):
@@ -234,6 +258,8 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
         edited = [args["path"]]
     elif command:
         edited = shell.parse(command, before["cwd"] if before else None).files + moved   # moved: what it really wrote
+    elif tool_name == "agent_integrate":
+        edited = moved
     edited = [p for p in edited if gate._is_source(p)]   # docs and data do not make a test run stale
     if not edited and not (command and verify.is_check(command)):
         return
