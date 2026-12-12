@@ -16,6 +16,11 @@ on:
   workflow_dispatch:
   # release.yml builds the clients for each v* tag and attaches them to the release.
   workflow_call:
+    secrets:
+      HARBOR_USERNAME:
+        required: true
+      HARBOR_PASSWORD:
+        required: true
 permissions:
   contents: read
 concurrency:

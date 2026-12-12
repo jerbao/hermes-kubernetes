@@ -53,7 +53,7 @@ def git(root, *args):
 
 def _env(root):
     tmp = Path(root).parent
-    return {**os.environ, "PATH": f"{tmp / 'bin'}{os.pathsep}{os.environ['PATH']}",
+    return {**os.environ, "PATH": os.pathsep.join([str(tmp / 'bin'), os.path.dirname(sys.executable), os.environ['PATH']]),
             "GH_FIXTURE": str(tmp / "gh.json"), "GH_LOG": str(tmp / "gh.log"), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
@@ -465,6 +465,17 @@ def test_yaml_true_virando_on_bloqueia(tmp_path):
 def test_yaml_so_reformata_herda(tmp_path):
     root, *_ = herdado(tmp_path, {"c.yaml": "k: [1, 2]\nz: a\n"}, {"c.yaml": "k:\n  - 1\n  - 2\nz:   a\n"})
     assert pr(root) is None
+
+
+def test_python3_do_host_sem_pyyaml_bloqueia_herdado_em_yaml(tmp_path):
+    root, *_ = herdado(tmp_path, {"c.yaml": "k: [1, 2]\n"}, {"c.yaml": "k:\n  - 1\n  - 2\n"})
+    assert pr(root) is None  # com yaml o mesmo par herda: só o python3 muda abaixo
+    py = tmp_path / "bin" / "python3"
+    py.write_text(f'#!/bin/sh\nexec {sys.executable} -S "$@"\n')  # -S: sem site-packages, logo sem yaml
+    py.chmod(0o755)
+    assert subprocess.run([str(py), "-c", "import yaml"], capture_output=True, env=_env(root)).returncode != 0
+    msg = pr(root)
+    assert msg and "do not carry over" in msg and "c.yaml (ModuleNotFoundError)" in msg, msg
 
 
 def test_json_1_virando_1_ponto_0_bloqueia(tmp_path):
