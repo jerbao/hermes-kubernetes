@@ -1,5 +1,5 @@
 diff --git a/agent/skill_utils.py b/agent/skill_utils.py
-index 0ea41f12..c95db539 100644
+index 9d30becb..148d7d5c 100644
 --- a/agent/skill_utils.py
 +++ b/agent/skill_utils.py
 @@ -2,6 +2,7 @@

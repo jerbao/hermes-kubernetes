@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Tuple
 
 Runner = Callable[[str, int], Tuple[int, str]]
-Check = Callable[[str, str], Dict[str, Any]]
+Check = Callable[[str, str, bool], Dict[str, Any]]
 PREFIX = "/tmp/aegis-spawn."
 TIMEOUT = 15
 _SOURCE = base64.b64encode((Path(__file__).with_name("spawn_hook.py").read_text(encoding="utf-8")).encode()).decode()
@@ -26,7 +26,7 @@ FAILED = {"allow": False, "reason": "Aegis: the subprocess gate failed; command 
 def prelude(channel: str) -> str:
     tail = f"\ninstall({channel!r})"
     return (f"__import__('builtins').exec(__import__('base64').b64decode({_SOURCE!r}).decode() "
-            f"+ {tail!r}, {{'__name__': 'aegis_spawn'}})\n")
+            f"+ {tail!r}, {{'__name__': 'aegis_spawn', '_SRC': {_SOURCE!r}}})\n")
 
 
 def inject(code: str, channel: str) -> str:
@@ -61,7 +61,7 @@ def answer(lines: str, check: Check) -> Dict[str, Dict[str, Any]]:
             continue
         try:
             req = json.loads(base64.b64decode(body))
-            verdict = check(req["command"], req["cwd"])
+            verdict = check(req["command"], req["cwd"], bool(req.get("refuse")))
         except Exception:
             verdict = FAILED
         out["res_" + name[4:]] = verdict

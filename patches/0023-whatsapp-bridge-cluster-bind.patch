@@ -1,5 +1,5 @@
 diff --git a/plugins/platforms/whatsapp/adapter.py b/plugins/platforms/whatsapp/adapter.py
-index 2b1fcbd8..9f2f9299 100644
+index bacdde23..c90c8f14 100644
 --- a/plugins/platforms/whatsapp/adapter.py
 +++ b/plugins/platforms/whatsapp/adapter.py
 @@ -604,6 +604,7 @@ _BRIDGE_PASSTHROUGH_ENV = (
@@ -126,10 +126,10 @@ index 00000000..3eef3217
 +  });
 +});
 diff --git a/scripts/whatsapp-bridge/bridge.js b/scripts/whatsapp-bridge/bridge.js
-index 3bff23ae..fd4f327e 100644
+index a7413dfe..244ed53e 100644
 --- a/scripts/whatsapp-bridge/bridge.js
 +++ b/scripts/whatsapp-bridge/bridge.js
-@@ -928,8 +928,18 @@ const _ACCEPTED_HOST_VALUES = new Set([
+@@ -955,8 +955,18 @@ const _ACCEPTED_HOST_VALUES = new Set([
    '127.0.0.1',
    '[::1]',
    '::1',
@@ -148,7 +148,7 @@ index 3bff23ae..fd4f327e 100644
  app.use((req, res, next) => {
    const raw = (req.headers.host || '').trim();
    if (!raw) {
-@@ -960,12 +970,24 @@ app.get('/auth-proof', (req, res) => {
+@@ -987,12 +997,24 @@ app.get('/auth-proof', (req, res) => {
    res.json({ authProof: bridgeAuthProof(BRIDGE_TOKEN, challenge) });
  });
  
@@ -178,7 +178,7 @@ index 3bff23ae..fd4f327e 100644
  // Poll for new messages (long-poll style)
  app.get('/messages', (req, res) => {
    const msgs = messageQueue.splice(0, messageQueue.length).concat(deliveryQueue.splice(0, deliveryQueue.length));
-@@ -1299,7 +1321,7 @@ if (PAIR_ONLY) {
+@@ -1331,7 +1353,7 @@ if (PAIR_ONLY) {
      console.error('HERMES_WHATSAPP_BRIDGE_TOKEN is required; start the bridge through `hermes gateway`.');
      process.exit(1);
    }
@@ -187,7 +187,7 @@ index 3bff23ae..fd4f327e 100644
      console.log(`🌉 WhatsApp bridge listening on port ${PORT} (mode: ${WHATSAPP_MODE})`);
      console.log(`📁 Session stored in: ${SESSION_DIR}`);
      if (ALLOWED_USERS.size > 0) {
-@@ -1323,7 +1345,7 @@ if (PAIR_ONLY) {
+@@ -1355,7 +1377,7 @@ if (PAIR_ONLY) {
    // with a bare stack trace; the adapter's reconnect loop retried blind. Fail loudly and fast.
    server.on('error', (err) => {
      if (err && err.code === 'EADDRINUSE') {

@@ -7,7 +7,6 @@ if __name__ == "__main__" and "__file__" in globals():
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
 import base64
-import io
 import json
 from pathlib import Path
 import subprocess
@@ -56,24 +55,7 @@ def main():
                     ),
                     "servers": len(record["servers"]),
                 }
-        code = r"""
-import json,os,pathlib
-home=pathlib.Path(os.environ['HERMES_HOME']);roots={'default':home}
-roots.update({p.name:p for p in (home/'profiles').iterdir() if p.is_dir() and not p.is_symlink() and (p/'config.yaml').is_file()})
-identities=[];valid=True
-for root in roots.values():
- path=root/'.env'
- valid=valid and path.is_file() and not path.is_symlink()
- if path.is_file():identities.append((path.stat().st_dev,path.stat().st_ino))
-print(json.dumps({'profiles':sorted(roots),'independent_envs':valid and len(set(identities))==len(roots),'private_vault_present':(home/'state/versioning/secrets.json').is_file()}))
-"""
-        out, err = io.BytesIO(), io.BytesIO()
-        result = backend.client.execute(
-            ["/opt/hermes/.venv/bin/python", "-c", code], out, err, timeout=30
-        )
-        if result["returncode"]:
-            raise RuntimeError("Native environment inventory failed")
-        environment = json.loads(out.getvalue())
+        environment = backend.client.task("env-inventory", {}, timeout=30)
         status = subprocess.check_output(
             ["git", "-C", str(directory), "status", "--porcelain"], text=True
         ).strip()
