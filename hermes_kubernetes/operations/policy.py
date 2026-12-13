@@ -185,6 +185,8 @@ HERMES_COMMANDS = frozenset(
         "version",
     }
 )
+# Actions that start an agent or a dispatcher in the pod (core main.py _AGENT_SUBCOMMANDS, kanban_parser.py).
+AGENT_ACTIONS = {"cron": {"run", "tick"}, "kanban": {"dispatch", "daemon"}}
 ENABLING_CONFIG_PREFIXES = ("plugins.", "dashboard.", "webapp.", "desktop_plugins.")
 # The same settings as environment overrides, which `config set UPPER_KEY` writes to .env.
 _ENABLING_ENV_PREFIXES = ("hermes_dashboard", "hermes_webapp")
@@ -195,12 +197,14 @@ _UPDATES = [
 
 
 def _positionals(tokens):
-    """Tokens that are not options, without the ``-p/--profile`` pairs the core strips anywhere."""
+    """Tokens that are not options, without the ``-p/--profile`` pairs the core strips anywhere
+    nor the slug of ``kanban --board``."""
     skip = False
     for token in tokens:
         if skip:
             skip = False
-        elif token in {"-p", "--profile"}:
+        # argparse also takes an abbreviation of --board (--b, --bo...).
+        elif token in {"-p", "--profile"} or (len(token) > 2 and "--board".startswith(token)):
             skip = True
         elif not token.startswith("-"):
             yield token
@@ -238,6 +242,8 @@ def check_exec(argv, scope):
         return None
     words = list(_positionals(rest))
     action = words[0] if words else None
+    if action in AGENT_ACTIONS.get(command, ()):
+        return "runs-an-agent"
     if command == "plugins":
         if action == "enable" or words[:2] == ["pack", "install"]:
             return "plugin-enable"
