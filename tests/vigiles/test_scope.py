@@ -64,11 +64,22 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(plan(timeout=bad), ("fg", 240), bad)
 
     def test_no_command_is_not_wrapped(self):
-        for args in ({}, {"command": ""}, {"command": "  \n"}, {"command": 7}, {"command": None}, None, "ls", []):
+        for args in (
+            {},
+            {"command": ""},
+            {"command": "  \n"},
+            {"command": 7},
+            {"command": None},
+            None,
+            "ls",
+            [],
+        ):
             self.assertIsNone(scope.plan(args, "on", 180, CAP, AMP), args)
 
 
-@unittest.skipUnless(HERMES and Path(HERMES, "tools/terminal_tool_guards.py").is_file(), "HERMES_SOURCE_DIR missing")
+@unittest.skipUnless(
+    HERMES and Path(HERMES, "tools/terminal_tool_guards.py").is_file(), "HERMES_SOURCE_DIR missing"
+)
 class PrefixIdentityTest(unittest.TestCase):
     """The core classifies the command it receives: the prefix must not change what it sees."""
 
@@ -77,13 +88,25 @@ class PrefixIdentityTest(unittest.TestCase):
         sys.path.insert(0, HERMES)
         cls.addClassCleanup(sys.path.remove, HERMES)
         from tools import terminal_tool_guards as guards
+
         cls.guards = guards
-        cls.prefix = scope.prefix("/run/user/1000/vigiles/0123abcd", "hx-0a1b2c3d-9f8e7d6c", 660, "on", "fg")
+        cls.prefix = scope.prefix(
+            "/run/user/1000/vigiles/0123abcd", "hx-0a1b2c3d-9f8e7d6c", 660, "on", "fg"
+        )
 
     def test_approval_identity_unchanged(self):
-        for c in ("ls -la", "rm -rf /tmp/x", "python server.py &", "git push --force", "hermes gateway run &"):
+        for c in (
+            "ls -la",
+            "rm -rf /tmp/x",
+            "python server.py &",
+            "git push --force",
+            "hermes gateway run &",
+        ):
             with self.subTest(c):
-                self.assertEqual(self.guards._approval_identity(c), self.guards._approval_identity(self.prefix + c))
+                self.assertEqual(
+                    self.guards._approval_identity(c),
+                    self.guards._approval_identity(self.prefix + c),
+                )
 
     def test_core_still_strips_trailing_amp(self):
         self.assertIsNotNone(self.guards.trailing_amp_background_command(self.prefix + "sleep 1 &"))
@@ -96,8 +119,11 @@ class PrefixTest(unittest.TestCase):
         self.assertEqual(p, ". '/run/u 1/vigiles/t/v.sh' hx-1 90 shadow bg 2>/dev/null || true && ")
 
     def test_runs_the_command_even_when_v_sh_fails(self):
-        done = subprocess.run(["bash", "-c", scope.prefix("/nonexistent", "hx-1", 0, "on", "fg") + "echo ran"],
-                              capture_output=True, text=True)
+        done = subprocess.run(
+            ["bash", "-c", scope.prefix("/nonexistent", "hx-1", 0, "on", "fg") + "echo ran"],
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual((done.stdout, done.returncode), ("ran\n", 0))
 
 
@@ -118,7 +144,9 @@ class InjectTest(unittest.TestCase):
         self.assertLess(out.index("LINE = 1"), out.index("print(1)"))
 
     def test_future_import_stays_before_the_line(self):
-        out = self.run_code('"""doc"""\nfrom __future__ import annotations\nfrom __future__ import division\nprint(1)\n')
+        out = self.run_code(
+            '"""doc"""\nfrom __future__ import annotations\nfrom __future__ import division\nprint(1)\n'
+        )
         self.assertLess(out.index("from __future__ import division"), out.index("LINE = 1"))
         self.assertLess(out.index("LINE = 1"), out.index("print(1)"))
         ns = {}
@@ -130,7 +158,9 @@ class InjectTest(unittest.TestCase):
         self.assertLess(out.index("LINE = 1"), out.index("x = 1"))
 
     def test_docstring_not_first_statement_is_code(self):
-        self.assertEqual(self.run_code('x = 1\n"""not a doc"""\n'), self.LINE + 'x = 1\n"""not a doc"""\n')
+        self.assertEqual(
+            self.run_code('x = 1\n"""not a doc"""\n'), self.LINE + 'x = 1\n"""not a doc"""\n'
+        )
 
     def test_multiline_docstring_and_semicolon_tail(self):
         out = self.run_code('"""a\nb"""; x = 2\nprint(x)\n')
@@ -146,13 +176,18 @@ class InjectTest(unittest.TestCase):
         self.assertEqual(scope.inject("def (:\n", self.LINE), self.LINE + "def (:\n")
 
     def test_exact_cut_after_docstring(self):
-        self.assertEqual(scope.inject('"""doc"""\nprint(1)\n', self.LINE), '"""doc"""\nLINE = 1\n\nprint(1)\n')
+        self.assertEqual(
+            scope.inject('"""doc"""\nprint(1)\n', self.LINE), '"""doc"""\nLINE = 1\n\nprint(1)\n'
+        )
 
     def test_leading_number_is_not_a_docstring(self):
         self.assertEqual(self.run_code("5\nprint(1)\n"), self.LINE + "5\nprint(1)\n")
 
     def test_other_from_import_is_not_future(self):
-        self.assertEqual(self.run_code("from os import path\nx = 1\n"), self.LINE + "from os import path\nx = 1\n")
+        self.assertEqual(
+            self.run_code("from os import path\nx = 1\n"),
+            self.LINE + "from os import path\nx = 1\n",
+        )
 
 
 class BundleTest(unittest.TestCase):
@@ -204,21 +239,30 @@ class InstallCommandTest(unittest.TestCase):
     def test_unpacks_bundle_from_stdin_and_prints_home(self):
         with self.subTest("real shell"):
             import tempfile
+
             with tempfile.TemporaryDirectory() as run:
                 env = {**os.environ, "XDG_RUNTIME_DIR": run}
                 cmd = scope.install_command("t1")
-                done = subprocess.run(["sh", "-c", cmd], input=scope.bundle(), capture_output=True, text=True, env=env)
+                done = subprocess.run(
+                    ["sh", "-c", cmd], input=scope.bundle(), capture_output=True, text=True, env=env
+                )
                 home = Path(run, "vigiles", "t1")
                 for name in ("v.sh", "reap", "cell-end", "bin/docker"):
                     self.assertTrue((home / name).is_file(), name)
                 self.assertTrue((home / "cells").is_dir())
                 self.assertTrue(os.access(home / "cell-end", os.X_OK))
-                has_bus = subprocess.run(["busctl", "--user", "status"], capture_output=True).returncode == 0 \
-                    if subprocess.run(["which", "busctl"], capture_output=True).returncode == 0 else False
+                has_bus = (
+                    subprocess.run(["busctl", "--user", "status"], capture_output=True).returncode
+                    == 0
+                    if subprocess.run(["which", "busctl"], capture_output=True).returncode == 0
+                    else False
+                )
                 self.assertEqual(done.stdout.strip(), f"VIGILES-HOME {home}" if has_bus else "")
                 # second run: already installed, stdin is drained and nothing is rewritten
                 stamp = (home / "cell-end").stat().st_mtime_ns
-                subprocess.run(["sh", "-c", cmd], input=scope.bundle(), capture_output=True, text=True, env=env)
+                subprocess.run(
+                    ["sh", "-c", cmd], input=scope.bundle(), capture_output=True, text=True, env=env
+                )
                 self.assertEqual((home / "cell-end").stat().st_mtime_ns, stamp)
 
     def test_tag_is_part_of_the_path(self):
@@ -244,9 +288,13 @@ class NamesTest(unittest.TestCase):
 class MiddlewarePassThroughTest(unittest.TestCase):
     def call(self, tool, args, mode):
         seen = []
-        with patch.object(vigiles, "_mode", return_value=mode), \
-                patch.object(vigiles, "_home", side_effect=AssertionError("must not touch the host")):
-            out = vigiles.tool_execution(tool_name=tool, args=args, next_call=lambda a: seen.append(a) or "result")
+        with (
+            patch.object(vigiles, "_mode", return_value=mode),
+            patch.object(vigiles, "_home", side_effect=AssertionError("must not touch the host")),
+        ):
+            out = vigiles.tool_execution(
+                tool_name=tool, args=args, next_call=lambda a: seen.append(a) or "result"
+            )
         return out, seen
 
     def test_off_passes_args_unchanged(self):
@@ -272,10 +320,18 @@ class MiddlewarePassThroughTest(unittest.TestCase):
                 self.assertEqual(vigiles._mode(), want, value)
 
     def test_blank_command_runs_unwrapped_without_touching_the_host(self):
-        tt = types.SimpleNamespace(FOREGROUND_MAX_TIMEOUT=CAP, _get_env_config=lambda: {"timeout": 180})
+        tt = types.SimpleNamespace(
+            FOREGROUND_MAX_TIMEOUT=CAP, _get_env_config=lambda: {"timeout": 180}
+        )
         guards = types.SimpleNamespace(trailing_amp_background_command=AMP)
-        with patch.dict(sys.modules, {"tools": types.ModuleType("tools"), "tools.terminal_tool": tt,
-                                      "tools.terminal_tool_guards": guards}):
+        with patch.dict(
+            sys.modules,
+            {
+                "tools": types.ModuleType("tools"),
+                "tools.terminal_tool": tt,
+                "tools.terminal_tool_guards": guards,
+            },
+        ):
             out, seen = self.call("terminal", {"command": "  "}, "on")
         self.assertEqual(seen, [{"command": "  "}])
 
