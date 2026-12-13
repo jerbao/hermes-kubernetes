@@ -20,7 +20,7 @@ KEYS = {"ts", "profile", "plugin", "ev", "mode", "tool", "reason", "detail", "s"
 DAY = 86400
 
 
-FAKE = "import os\nfrom pathlib import Path\n\n\ndef get_hermes_home():\n    return Path(os.environ[\"HERMES_HOME\"])\n"
+FAKE = 'import os\nfrom pathlib import Path\n\n\ndef get_hermes_home():\n    return Path(os.environ["HERMES_HOME"])\n'
 
 
 class Base(unittest.TestCase):
@@ -34,7 +34,11 @@ class Base(unittest.TestCase):
         shim = Path(tmp.name) / "shim"
         shim.mkdir()
         (shim / "hermes_constants.py").write_text(FAKE)
-        self.env = {**os.environ, "HERMES_HOME": str(self.root), "PYTHONPATH": f"{shim}{os.pathsep}{ROOT}"}
+        self.env = {
+            **os.environ,
+            "HERMES_HOME": str(self.root),
+            "PYTHONPATH": f"{shim}{os.pathsep}{ROOT}",
+        }
         self.env.pop("HERMES_KANBAN_TASK", None)
         sys.path.insert(0, str(shim))
         self.addCleanup(sys.path.remove, str(shim))
@@ -58,9 +62,13 @@ class LineTest(Base):
         (line,) = self.lines()
         self.assertEqual(set(line), KEYS)
         self.assertIsNotNone(datetime.datetime.fromisoformat(line["ts"]).utcoffset())
-        self.assertEqual((line["plugin"], line["ev"], line["mode"], line["tool"], line["reason"]),
-                         ("regula", "block", "on", "terminal", "gate_infra"))
-        self.assertEqual((line["s"], line["call"], line["detail"], line["card"]), ("s1", "c1", "", ""))
+        self.assertEqual(
+            (line["plugin"], line["ev"], line["mode"], line["tool"], line["reason"]),
+            ("regula", "block", "on", "terminal", "gate_infra"),
+        )
+        self.assertEqual(
+            (line["s"], line["call"], line["detail"], line["card"]), ("s1", "c1", "", "")
+        )
 
     def test_card_comes_from_the_process_env(self):
         with patch.dict(os.environ, {"HERMES_KANBAN_TASK": "t_10b55f9b"}):
@@ -83,7 +91,13 @@ class LineTest(Base):
         self.assertEqual(self.lines()[0]["profile"], "default")
 
     def test_detail_that_fails_the_pattern_is_dropped_and_the_text_is_in_no_line(self):
-        audit.refusal("regula", "block", "t", "rule", detail="regula: Blocked by project rule X: rm -rf $TOKEN")
+        audit.refusal(
+            "regula",
+            "block",
+            "t",
+            "rule",
+            detail="regula: Blocked by project rule X: rm -rf $TOKEN",
+        )
         self.assertEqual(self.lines()[0]["detail"], "")
         self.assertNotIn("TOKEN", self.files()[0].read_text())
 
@@ -99,8 +113,9 @@ class LineTest(Base):
     def test_identifiers_that_fail_the_pattern_become_invalid(self):
         audit.refusal("a b", "block", "a b", "a\nb", mode="x y")
         (line,) = self.lines()
-        self.assertEqual((line["plugin"], line["tool"], line["reason"], line["mode"]),
-                         ("invalid",) * 4)
+        self.assertEqual(
+            (line["plugin"], line["tool"], line["reason"], line["mode"]), ("invalid",) * 4
+        )
 
     def test_event_outside_the_list_becomes_invalid_and_every_listed_one_is_kept(self):
         audit.refusal("p", "nope", "t", "x")
@@ -169,13 +184,19 @@ for i in range(200):
 
 class ConcurrencyTest(Base):
     def test_8_processes_x_200_calls_give_1600_whole_lines(self):
-        procs = [subprocess.Popen([sys.executable, "-c", WRITER, str(n)], env=self.env, cwd=ROOT) for n in range(8)]
+        procs = [
+            subprocess.Popen([sys.executable, "-c", WRITER, str(n)], env=self.env, cwd=ROOT)
+            for n in range(8)
+        ]
         self.assertEqual([p.wait(timeout=120) for p in procs], [0] * 8)
         (file,) = self.files()
         text = file.read_text().splitlines()
         self.assertEqual(len(text), 1600)
         got = [json.loads(x) for x in text]
-        self.assertEqual({(x["s"], x["call"]) for x in got}, {(f"w{n}", str(i)) for n in range(8) for i in range(200)})
+        self.assertEqual(
+            {(x["s"], x["call"]) for x in got},
+            {(f"w{n}", str(i)) for n in range(8) for i in range(200)},
+        )
 
 
 class ReadTest(Base):
@@ -206,7 +227,9 @@ class ReadTest(Base):
         self.assertEqual(got, [{"n": 1}])
 
     def test_no_folder_reads_nothing(self):
-        self.assertEqual(list(audit.read(datetime.date(2026, 1, 1), datetime.date(2026, 12, 31))), [])
+        self.assertEqual(
+            list(audit.read(datetime.date(2026, 1, 1), datetime.date(2026, 12, 31))), []
+        )
 
 
 class MainTest(Base):
@@ -227,8 +250,10 @@ class MainTest(Base):
     def test_counts_per_day_plugin_ev_reason(self):
         code, out = self.run_main("--since", "2026-12-08", "--until", "2026-12-08")
         self.assertEqual(code, 0)
-        self.assertEqual(out.splitlines(),
-                         ["2026-12-08 aegis would_block uncovered 1", "2026-12-08 regula block gate_infra 2"])
+        self.assertEqual(
+            out.splitlines(),
+            ["2026-12-08 aegis would_block uncovered 1", "2026-12-08 regula block gate_infra 2"],
+        )
 
     def test_until_is_inclusive_and_since_is_too(self):
         _, out = self.run_main("--since", "2026-12-08", "--until", "2026-12-10")
@@ -236,13 +261,19 @@ class MainTest(Base):
         self.assertIn("2026-12-10 aegis block polling 1", out)
 
     def test_plugin_filter(self):
-        _, out = self.run_main("--since", "2026-12-08", "--until", "2026-12-10", "--plugin", "regula")
+        _, out = self.run_main(
+            "--since", "2026-12-08", "--until", "2026-12-10", "--plugin", "regula"
+        )
         self.assertEqual(out.splitlines(), ["2026-12-08 regula block gate_infra 2"])
 
     def test_lines_prints_the_raw_json_lines(self):
-        _, out = self.run_main("--since", "2026-12-08", "--until", "2026-12-08", "--lines", "--plugin", "aegis")
+        _, out = self.run_main(
+            "--since", "2026-12-08", "--until", "2026-12-08", "--lines", "--plugin", "aegis"
+        )
         (row,) = [json.loads(x) for x in out.splitlines()]
-        self.assertEqual((row["plugin"], row["ev"], row["mode"]), ("aegis", "would_block", "shadow"))
+        self.assertEqual(
+            (row["plugin"], row["ev"], row["mode"]), ("aegis", "would_block", "shadow")
+        )
 
     def test_default_window_is_the_last_7_days(self):
         audit.refusal("p", "block", "t", "today")
@@ -258,8 +289,21 @@ class MainTest(Base):
             self.assertEqual(self.run_main(), (0, ""))
 
     def test_module_entry_point_runs(self):
-        got = subprocess.run([sys.executable, "-m", "fundamentum.audit", "--since", "2026-12-08",
-                              "--until", "2026-12-08"], env=self.env, cwd=ROOT, capture_output=True, text=True)
+        got = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "fundamentum.audit",
+                "--since",
+                "2026-12-08",
+                "--until",
+                "2026-12-08",
+            ],
+            env=self.env,
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
         self.assertEqual(got.returncode, 0, got.stderr)
         self.assertIn("2026-12-08 regula block gate_infra 2", got.stdout)
 
