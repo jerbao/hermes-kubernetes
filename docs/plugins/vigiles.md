@@ -22,7 +22,8 @@ All of it goes through `tool_execution` middleware. There is no patch to the cor
 
 - **terminal, foreground**: the command gets the prefix `. <home>/v.sh <unit> <deadline> <mode> fg && `.
   The shell that Hermes already runs joins a transient systemd user scope
-  `hx-<session>-<n>.scope` through D-Bus (`StartTransientUnit`, `PIDs=[$$]`),
+  `hx-<session>-<n>.scope` through D-Bus (`StartTransientUnit`, `PIDs=[$BASHPID]`: on ssh the core runs the command
+  in a subshell, which is the one that must join),
   so cwd, environment and the core's wrapper are unchanged. At exit, a trap
   sends TERM and then KILL to whatever is still in the scope and writes
   `vigiles: stopped at the end of the command: pid:comm …` to stderr. The scope
