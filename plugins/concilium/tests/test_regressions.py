@@ -409,12 +409,17 @@ def _listed(repo, path):
     return str(Path(path).resolve()) in out
 
 
+def _gone(path):
+    # under ~/mesh-worktrees the host's codegraph recreates `<path>/.codegraph` right after the removal; a checkout is gone when its `.git` is
+    return not (Path(path) / ".git").exists()
+
+
 def test_gc_removes_worktree_of_agent_done_for_4_days(mesh, host, settings, tmp_path):
     # kills: gc never closing idle worktrees (no _close_one, or comparison inverted)
     repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
     assert Path(wt["path"]).exists() and _listed(repo, wt["path"])
     _next_spawn_gcs(mesh)
-    assert not Path(wt["path"]).exists()
+    assert _gone(wt["path"])
     assert team.read()["agents"]["lima"]["worktree"]["removed"] is True
     assert not _listed(repo, wt["path"])
 
@@ -424,7 +429,7 @@ def test_gc_keeps_unintegrated_work_on_the_branch(mesh, host, settings, tmp_path
     repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
     assert (Path(wt["path"]) / "a.txt").read_text().strip() == "one"
     _next_spawn_gcs(mesh)
-    assert not Path(wt["path"]).exists()
+    assert _gone(wt["path"])
     shown = subprocess.run(["git", "show", f"{wt['branch']}:a.txt"], cwd=repo, capture_output=True, text=True)
     assert wt["branch"].startswith("mesh/") and shown.stdout.strip() == "one", shown.stderr
     assert team.read()["agents"]["lima"]["worktree"]["branch_kept"]
@@ -454,7 +459,7 @@ def test_gc_commit_failure_cannot_lose_work_pre_commit_hook_is_bypassed(mesh, ho
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
     _next_spawn_gcs(mesh)
-    assert not Path(wt["path"]).exists()
+    assert _gone(wt["path"])
     shown = subprocess.run(["git", "show", f"{wt['branch']}:a.txt"], cwd=repo, capture_output=True, text=True)
     assert shown.stdout.strip() == "one", shown.stderr
 
@@ -481,7 +486,7 @@ def test_gc_leaves_undelivered_result_collectable(mesh, host, settings, tmp_path
     with team.update() as state:
         state["agents"]["lima"]["result_delivered"] = False
     _next_spawn_gcs(mesh)
-    assert not Path(wt["path"]).exists()
+    assert _gone(wt["path"])
     assert team.read()["agents"]["lima"]["status"] == "done"
     waited = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
     assert len(waited["finished"]) == 1, waited
