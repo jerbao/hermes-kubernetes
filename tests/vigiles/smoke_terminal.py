@@ -77,9 +77,49 @@ def labelled():
     return sh("docker", "ps", "-aq", "--filter", "label=vigiles.unit")
 
 
+def refuse(msg):
+    print("REFUSED: " + msg, file=sys.stderr)
+    sys.exit(2)
+
+
+def guard():
+    """The reaper and its mutants run `docker rm -f`: only ever against a daemon that holds nothing but ours."""
+    host = os.environ.get("DOCKER_HOST", "")
+    if not host.startswith("unix://"):
+        refuse("DOCKER_HOST must name the isolated test daemon (run tests/vigiles/smoke_terminal.sh)")
+    # the reaper runs under systemd --user, which does not inherit this process' environment
+    env = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True).stdout.split("\n")
+    if f"DOCKER_HOST={host}" not in env:
+        refuse("systemd --user has another DOCKER_HOST: the reaper would hit another daemon")
+    ps = subprocess.run(["docker", "ps", "-a", "--format", '{{.Names}}|{{.Label "vigiles.unit"}}'], capture_output=True, text=True)
+    if ps.returncode:
+        refuse("docker does not answer on " + host)
+    strangers = [r for r in ps.stdout.split() if not r.startswith("vgsmoke-") and r.endswith("|")]
+    if strangers:
+        refuse(f"the daemon has containers that are neither vgsmoke-* nor labelled vigiles.unit: {strangers}")
+
+
+def unit_of(cid):
+    return subprocess.run(["docker", "inspect", "-f", '{{index .Config.Labels "vigiles.unit"}}', cid], capture_output=True, text=True).stdout.strip()
+
+
+def state(cid):
+    return subprocess.run(["docker", "inspect", "-f", "{{.State.Status}}", cid], capture_output=True, text=True).stdout.strip() or "gone"
+
+
+def wait_gone(cid, secs=15):
+    for _ in range(secs * 5):
+        if state(cid) == "gone":
+            return True
+        time.sleep(0.2)
+    return False
+
+
 def unlabelled():
-    names = sh("docker", "ps", "--format", "{{.ID}}={{.Names}}")
-    return sorted(i for i, n in (x.split("=", 1) for x in names) if n.startswith(("krosm-", "hermes-sandbox-", "vgsmoke-ctl")))
+    return sorted(sh("docker", "ps", "-q", "--filter", "name=vgsmoke-ctl-"))
+
+
+guard()
 
 
 def project(name):
@@ -95,11 +135,16 @@ work = tempfile.mkdtemp(prefix="vigiles-smoke-")
 old, new = "vgsmoke-old", "vgsmoke-new"
 compose = f"docker compose -f {work}/compose.yaml"
 subprocess.run(f"{compose} -p {old} up -d", shell=True, capture_output=True)
-subprocess.run(["docker", "run", "-d", "--name", "vgsmoke-ctl", "busybox:1.37", "sleep", "317"], capture_output=True)
+for n in ("vgsmoke-ctl-a", "vgsmoke-ctl-b"):
+    subprocess.run(["docker", "run", "-d", "--name", n, "busybox:1.37", "sleep", "317"], capture_output=True)
 others = unlabelled()
 print(f"== mode {MODE}; pre-existing unlabelled containers: {len(others)}", flush=True)
 check("setup: the pre-existing compose project is up", len(project(old)) == 1)
-check("setup: there are unlabelled containers to protect", len(others) >= 2, str(len(others)))
+check("setup: there are unlabelled containers to protect", len(others) == 2, str(others))
+
+
+def intact():
+    return len(others) == 2 and all(state(c) == "running" for c in others)
 
 try:
     # 1. terminal orphan
@@ -125,22 +170,34 @@ try:
               r.get("vigiles"))
 
     # 3. docker run -d from the terminal and from a cell
-    r = call("terminal", {"command": "docker run -d busybox:1.37 sleep 313 >/dev/null; echo started"})
+    # the shim must label the container while the command still runs; then it must leave by ID, not by "no label found"
+    r = call("terminal", {"command": "id=$(docker run -d busybox:1.37 sleep 313); echo unit=$VIGILES_UNIT id=$id; "
+                                     "echo label=$(docker inspect -f '{{index .Config.Labels \"vigiles.unit\"}}' $id)"})
     time.sleep(3)
+    fields = dict(x.split("=", 1) for x in r["output"].split() if "=" in x)
+    cid = fields.get("id", "")
+    check("docker run: the container carried vigiles.unit=<its unit> during the command",
+          bool(cid) and bool(fields.get("unit")) and fields.get("label") == fields.get("unit"), r["output"].strip().replace("\n", " | "))
     if ON:
-        check("docker run: no labelled container left", not labelled(), str(labelled()))
+        check("docker run: that container (by id) is gone", bool(cid) and state(cid) == "gone", state(cid))
     else:
-        check("docker run (shadow): labelled container kept, says would remove", len(labelled()) == 1 and "would remove the container" in r["output"],
-              f"{labelled()} {r['output'].strip()}")
-        subprocess.run(["docker", "rm", "-f", *labelled()], capture_output=True)
-    r = call("execute_code", {"code": "import subprocess\nsubprocess.run(['docker','run','-d','busybox:1.37','sleep','314'], capture_output=True)\nprint('c2')"})
+        check("docker run (shadow): that container is kept, says would remove", state(cid) == "running" and "would remove the container" in r["output"],
+              f"{state(cid)} {r['output'].strip()}")
+        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+    r = call("execute_code", {"code": "import subprocess\n"
+                                      "i = subprocess.run(['docker','run','-d','busybox:1.37','sleep','314'], capture_output=True, text=True).stdout.strip()\n"
+                                      "l = subprocess.run(['docker','inspect','-f','{{index .Config.Labels \"vigiles.unit\"}}',i], capture_output=True, text=True).stdout.strip()\n"
+                                      "print('id=' + i, 'label=' + l)"})
     time.sleep(1)
+    fields = dict(x.split("=", 1) for x in r["output"].split() if "=" in x)
+    cid = fields.get("id", "")
+    check("cell docker run: the container carried a vigiles.unit label during the cell", bool(cid) and bool(fields.get("label")), r["output"].strip())
     if ON:
-        check("cell docker run: no labelled container left", not labelled(), str(labelled()))
+        check("cell docker run: that container (by id) is gone", bool(cid) and state(cid) == "gone", state(cid))
     else:
-        check("cell docker run (shadow): kept, says would remove", len(labelled()) == 1, f"{labelled()}")
-        subprocess.run(["docker", "rm", "-f", *labelled()], capture_output=True)
-    check("unlabelled containers intact", all(c in unlabelled() for c in others))
+        check("cell docker run (shadow): kept", state(cid) == "running", state(cid))
+        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+    check("unlabelled containers intact", intact(), str([state(c) for c in others]))
 
     # 4. background command with a deadline
     call("terminal", {"command": "VIGILES_MAX_SEC=4 sleep 315", "background": True})
@@ -161,12 +218,21 @@ try:
         check("compose (shadow): new project kept, says would remove", bool(project(new)) and f"would remove compose project {new}" in r["output"],
               r["output"].strip().replace("\n", " | ")[-200:])
     check("compose: the project that existed before is not removed", len(project(old)) == 1, str(project(old)))
-    check("unlabelled containers still intact", all(c in unlabelled() for c in others))
+    check("unlabelled containers still intact", intact(), str([state(c) for c in others]))
+
+    # 6. compose run does not mark the project (only up/create do): the project is not taken down
+    run = "vgsmoke-run"
+    call("terminal", {"command": f"{compose} -p {run} run -d s"})
+    time.sleep(4)
+    check("compose run: the project is not removed", len(project(run)) == 1, str(project(run)))
+    check("unlabelled containers intact after compose run", intact(), str([state(c) for c in others]))
 finally:
     KERNEL.stdin.close()
     KERNEL.wait()
-    subprocess.run(f"{compose} -p {old} down -t 0; {compose} -p {new} down -t 0", shell=True, capture_output=True)
-    subprocess.run(["docker", "rm", "-f", "vgsmoke-ctl"], capture_output=True)
+    subprocess.run(f"{compose} -p {old} down -t 0; {compose} -p {new} down -t 0; {compose} -p vgsmoke-run down -t 0", shell=True, capture_output=True)
+    if project("vgsmoke-run"):   # down leaves the one-off containers of `compose run`
+        subprocess.run(["docker", "rm", "-f", *project("vgsmoke-run")], capture_output=True)
+    subprocess.run(["docker", "rm", "-f", "vgsmoke-ctl-a", "vgsmoke-ctl-b"], capture_output=True)
     subprocess.run(["pkill", "-f", r"^sleep 31[0-9]$"])
     if labelled():
         subprocess.run(["docker", "rm", "-f", *labelled()], capture_output=True)
