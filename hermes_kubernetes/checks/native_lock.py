@@ -6,35 +6,9 @@ from pathlib import Path as _Path
 if __name__ == "__main__" and "__file__" in globals():
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
-import json
 from pathlib import Path
 import shlex
 import subprocess
-
-PROBE = r"""
-import hashlib,json,os,pathlib,shutil,tempfile
-home=pathlib.Path(os.environ['HERMES_HOME']);source=pathlib.Path('/opt/hermes')
-from pm.environments import runtime_facts_path
-live=runtime_facts_path(source);before=live.read_bytes() if live.exists() else None
-isolated=pathlib.Path(tempfile.mkdtemp(prefix='hermes-native-lock-')).resolve()
-previous=os.environ.get('HERMES_RUNTIME_DIR')
-try:
- (isolated/'config.yaml').write_text('plugins: {}\n')
- from hermes_kubernetes.runtime.dependencies import prepare_store
- os.environ['HERMES_RUNTIME_DIR']=str(prepare_store(isolated))
- record={'schema':1,'extras':[],'lock':(source/'uv.lock').read_text(),'members':{}}
- restore_python_installation(isolated,record,source)
- key=hashlib.sha256(str(source.resolve()).encode()).hexdigest()[:16]
- facts=json.loads((isolated/'installs'/key/'facts.json').read_text())['packages']['venv']
- assert pathlib.Path(facts['environment'],'bin/python').is_file()
- assert pathlib.Path(facts['resolved_lock']).read_text()==record['lock']
- assert (live.read_bytes() if live.exists() else None)==before
- print(json.dumps({'passed':True,'frozen_lock_preserved':True,'production_facts_unchanged':True,'native_pm_environment_verified':True}))
-finally:
- if previous is None:os.environ.pop('HERMES_RUNTIME_DIR',None)
- else:os.environ['HERMES_RUNTIME_DIR']=previous
- shutil.rmtree(isolated)
-"""
 
 
 def main():
@@ -51,16 +25,6 @@ def main():
         default=Path(__file__).resolve().parents[2] / ".local/versioning/native-lock-check.json",
     )
     a = p.parse_args()
-    root = Path(__file__).resolve().parents[2]
-    source = (
-        (root / "hermes_kubernetes/state/versioning.py")
-        .read_text()
-        .replace("from __future__ import annotations\n", "")
-        .replace("if __name__=='__main__':main()", "")
-    )
-    code = (
-        'import sys;sys.path[:0]=["/opt/hermes-personal","/opt/hermes"]\n' + source + "\n" + PROBE
-    )
     remote = [
         "runuser",
         "-u",
@@ -70,13 +34,10 @@ def main():
         "HOME=" + a.terminal_home,
         "python3",
         a.terminal_home + "/.hermes/hermes_kubernetes/operations/client.py",
-        "exec",
+        "task",
+        "native-lock",
         "--timeout",
         "540",
-        "--",
-        "/opt/hermes/.venv/bin/python",
-        "-c",
-        code,
     ]
     command = [
         "ssh",

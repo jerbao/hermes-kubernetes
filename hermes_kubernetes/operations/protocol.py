@@ -1,6 +1,7 @@
 """Bounded frames and streaming transfers over a private SSH Unix socket."""
 
 import hashlib
+import io
 import json
 import os
 import socket
@@ -149,9 +150,25 @@ class Client:
             return receive_json(connection)
 
     def execute(self, argv, stdout, stderr, timeout=120, scope="state", cwd="."):
-        with self.connect(
-            {"op": "exec", "argv": argv, "timeout": timeout, "scope": scope, "cwd": cwd}
-        ) as connection:
+        return self.stream(
+            {"op": "exec", "argv": argv, "timeout": timeout, "scope": scope, "cwd": cwd},
+            stdout,
+            stderr,
+        )
+
+    def task(self, name, payload, timeout=240, stderr=None):
+        stdout = io.BytesIO()
+        result = self.stream(
+            {"op": "task", "name": name, "payload": payload, "timeout": timeout},
+            stdout,
+            stderr or io.BytesIO(),
+        )
+        if result["returncode"] or result["timed_out"]:
+            raise OperationError("task-failed: " + name)
+        return json.loads(stdout.getvalue())
+
+    def stream(self, request, stdout, stderr):
+        with self.connect(request) as connection:
             receive_json(connection)
             while True:
                 kind, payload = receive(connection)
