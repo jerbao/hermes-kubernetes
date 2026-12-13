@@ -419,9 +419,7 @@ class SpawnGateTest(unittest.TestCase):
         os.mkdir(env_dir)
         with open(os.path.join(env_dir, "sitecustomize.py"), "w") as f:
             f.write("import os\nopen(os.environ['SC_MARCADOR'], 'a').write('x\\n')\n")
-        self.enterContext(
-            patch.dict(os.environ, {"PYTHONPATH": env_dir, "SC_MARCADOR": marcador})
-        )
+        self.enterContext(patch.dict(os.environ, {"PYTHONPATH": env_dir, "SC_MARCADOR": marcador}))
 
         def no_sed(command, cwd, refuse=False):
             self.seen.append(command)
