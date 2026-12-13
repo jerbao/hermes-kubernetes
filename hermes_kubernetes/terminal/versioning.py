@@ -23,7 +23,7 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
-from hermes_kubernetes.operations.protocol import Client
+from hermes_kubernetes.operations.protocol import Client, OperationError
 from hermes_kubernetes.project.files import allowed, layout
 from hermes_kubernetes.state.versioning import (
     atomic,
@@ -50,72 +50,28 @@ class SocketRuntime:
 
     def run(self, operation, changes=None):
         (self.root / ".local/versioning").mkdir(mode=0o700, parents=True, exist_ok=True)
-        source = (
-            '__name__ = "hermes_versioning_export"\nimport sys\nsys.path.insert(0,"/opt/hermes-personal")\n'
-            + (self.bundle / "hermes_kubernetes/state/versioning.py")
-            .read_text()
-            .replace("from __future__ import annotations\n", "")
-        )
-        request = None
         if operation == "capture":
             changes = {name: item["sha256"] for name, item in projection(self.root).items()}
-        if changes is not None:
-            # The transfer protocol deliberately does not create destination parents.
-            # Bootstrap only this private directory through the authenticated socket.
-            out, err = io.BytesIO(), io.BytesIO()
-            bootstrap = self.client.execute(
-                [
-                    "/opt/hermes/.venv/bin/python",
-                    "-c",
-                    'import os; from pathlib import Path; p=Path(os.environ["HERMES_HOME"])/"state/versioning"; '
-                    "assert not any(x.is_symlink() for x in [p,*p.parents]); p.mkdir(parents=True,exist_ok=True,mode=0o700)",
-                ],
-                out,
-                err,
-            )
-            if bootstrap["returncode"] or bootstrap["timed_out"]:
-                raise RuntimeError("Cannot initialize private versioning directory")
-            # Native state snapshots already exclude *.tmp. A short-lived
-            # transport payload must not race the durable-state backup walker.
-            request = "state/versioning/request-" + uuid.uuid4().hex + ".tmp"
-            with tempfile.NamedTemporaryFile(dir=self.root / ".local/versioning") as pending:
-                pending.write(dump(changes))
-                pending.flush()
-                self.client.upload(pending.name, request, expected="absent")
-        expression = (
-            'capture(Path(os.environ["HERMES_HOME"]), known=json.loads((Path(os.environ["HERMES_HOME"])/'
-            + repr(request)
-            + ").read_text()))"
-            if operation == "capture"
-            else 'apply(Path(os.environ["HERMES_HOME"]), json.loads((Path(os.environ["HERMES_HOME"])/'
-            + repr(request)
-            + ").read_text()))"
-        )
-        code = (
-            source
-            + "\ntry:\n print(json.dumps("
-            + expression
-            + "))\nfinally:\n "
-            + (
-                '(Path(os.environ["HERMES_HOME"])/' + repr(request) + ").unlink(missing_ok=True)"
-                if request
-                else "pass"
-            )
-            + "\n"
-        )
-        # Execute the versioned exporter on the active PVC via the existing private socket.
-        # The exporter runs under a module name, so its CLI guard stays inactive.
-        stdout, stderr = io.BytesIO(), io.BytesIO()
-        result = self.client.execute(
-            ["/opt/hermes/.venv/bin/python", "-c", code], stdout, stderr, timeout=240
-        )
-        if result["returncode"] or result["timed_out"]:
+        self.client.task("fixture-mkdir", {"path": "state/versioning"})
+        # Native state snapshots already exclude *.tmp. A short-lived
+        # transport payload must not race the durable-state backup walker.
+        request = "state/versioning/request-" + uuid.uuid4().hex + ".tmp"
+        with tempfile.NamedTemporaryFile(dir=self.root / ".local/versioning") as pending:
+            pending.write(dump(changes))
+            pending.flush()
+            self.client.upload(pending.name, request, expected="absent")
+        stderr = io.BytesIO()
+        try:
+            return self.client.task("versioning-" + operation, {"request": request}, stderr=stderr)
+        except OperationError as error:
             private = self.root / ".local/versioning/runtime-error.log"
             atomic(private, stderr.getvalue())
-            raise RuntimeError("Native projection failed; private diagnostics in " + str(private))
-        return json.loads(stdout.getvalue())
+            raise RuntimeError(
+                "Native projection failed; private diagnostics in " + str(private)
+            ) from error
 
     def capture(self):
+        from hermes_kubernetes.source.prepare import project_revision
         from hermes_kubernetes.source.upstream import inputs_digest
         from hermes_kubernetes.state.skills import distribution_digest
 
@@ -126,6 +82,8 @@ class SocketRuntime:
         if (
             provenance.get("source_inputs_sha256") != inputs_digest(self.bundle)
             or provenance.get("distribution_skills_sha256") != expected_distribution
+            # The image's own exporter runs now; never pair it with another revision's reconcile.
+            or provenance.get("project_revision") != project_revision(self.bundle)
         ):
             raise PendingRuntime("Waiting for the image matching managed skill sources")
         return self.run("capture")

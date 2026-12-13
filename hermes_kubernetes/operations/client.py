@@ -51,6 +51,10 @@ def main():
     command.add_argument("--scope", choices=["state", "source", "integration"], default="state")
     command.add_argument("--cwd", default=".")
     command.add_argument("argv", nargs=argparse.REMAINDER)
+    command = commands.add_parser("task")
+    command.add_argument("name")
+    command.add_argument("--input", help="JSON object file; default {}")
+    command.add_argument("--timeout", type=float, default=240)
     arguments = vars(parser.parse_args())
     client = Client(
         arguments.pop("socket"),
@@ -71,6 +75,12 @@ def main():
                 print("Runtime command timed out", file=sys.stderr)
                 return 124
             return result["returncode"] if result["returncode"] >= 0 else 128 - result["returncode"]
+        elif operation == "task":
+            source = arguments.pop("input")
+            payload = json.loads(Path(source).read_text()) if source else {}
+            result = client.task(
+                arguments["name"], payload, arguments["timeout"], sys.stderr.buffer
+            )
         else:
             result = client.request(operation, **arguments)
         print(json.dumps(result, ensure_ascii=False, indent=2))

@@ -68,7 +68,7 @@
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "sha256": "dd49a5c70f869810569764c040f8d8d18e984e0246546b3425cae06dbd9d5326",
+      "sha256": "d32b7eb1dc9a690a39581c37177c38b61abac085f3cae4449ac3dfc733499383",
       "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
@@ -300,6 +300,18 @@
         "tests/agent/test_fallback_notice_wake_turns.py",
         "tests/agent/test_fallback_compaction_hook.py"
       ]
+    },
+    {
+      "path": "patches/0040-desktop-remote-plugins.patch",
+      "sha256": "6edfbd6f63a0a17c8bc53390fa479caf46cfc7ea133a2d10414bb48d3e1f27f5",
+      "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
+      "native_tests": [
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tests/tui_gateway/test_plugins_manage_remove.py"
+      ]
     }
   ],
   "native_tests": [
@@ -354,6 +366,11 @@
     "tests/hermes_cli/test_resume_quiet_stderr.py",
     "tests/agent/test_engine_preflight_wire.py",
     "tests/agent/test_fallback_notice_wake_turns.py",
-    "tests/agent/test_fallback_compaction_hook.py"
+    "tests/agent/test_fallback_compaction_hook.py",
+    "tests/hermes_cli/test_web_server_surface.py",
+    "tests/hermes_cli/test_webapp_desktop_plugins.py",
+    "tests/hermes_cli/test_desktop_plugin_install.py",
+    "tests/tui_gateway/test_plugins_manage_settings.py",
+    "tests/tui_gateway/test_plugins_manage_remove.py"
   ]
 }

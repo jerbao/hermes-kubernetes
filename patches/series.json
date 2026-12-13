@@ -497,6 +497,33 @@
         "tests/agent/test_fallback_notice_wake_turns.py",
         "tests/agent/test_fallback_compaction_hook.py"
       ]
+    },
+    {
+      "path": "patches/0040-desktop-remote-plugins.patch",
+      "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
+      "files": [
+        "apps/desktop/src/app/capabilities/plugins/plugin-uninstall.ts",
+        "apps/desktop/src/contrib/plugins-store.ts",
+        "apps/desktop/src/contrib/runtime-loader.remote.test.ts",
+        "apps/desktop/src/contrib/runtime-loader.ts",
+        "apps/desktop/src/lib/remote-desktop-plugins.ts",
+        "hermes_cli/desktop_plugin_install.py",
+        "hermes_cli/web_routers/desktop_plugins.py",
+        "hermes_cli/web_server_surface.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tui_gateway/contracts/tools_mcp_plugins.py",
+        "tui_gateway/methods_tools.py"
+      ],
+      "native_tests": [
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tests/tui_gateway/test_plugins_manage_remove.py"
+      ]
     }
   ]
 }
