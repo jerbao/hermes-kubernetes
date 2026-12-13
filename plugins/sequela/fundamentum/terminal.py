@@ -17,8 +17,8 @@ from . import probe
 
 MARKER = "FUNDAMENTUM-PROBE "
 TIMEOUT = 15
-# runs a shell command on the terminal host: (command, timeout) -> (exit code, output)
-Runner = Callable[[str, int], Tuple[int, str]]
+# runs a shell command on the terminal host: (command, timeout, stdin) -> (exit code, output)
+Runner = Callable[..., Tuple[int, str]]
 
 
 class ProbeError(RuntimeError):
@@ -47,18 +47,22 @@ class LocalWorkspace(Workspace):
             raise ProbeError(f"local probe failed: {type(exc).__name__}") from None
 
 
-_SOURCE: Optional[str] = None
+_COMMAND: Optional[str] = None
 
 
-def _snippet(request: Dict[str, Any]) -> str:
-    global _SOURCE
-    if _SOURCE is None:
-        _SOURCE = Path(probe.__file__).read_text(encoding="utf-8")
-    payload = base64.b64encode(json.dumps(request).encode("utf-8")).decode("ascii")
-    program = f"{_SOURCE}\nmain({payload!r})\n"
-    encoded = base64.b64encode(program.encode("utf-8")).decode("ascii")
-    # base64 survives every quoting layer between here and the remote shell
-    return f"python3 -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
+def _command() -> str:
+    global _COMMAND
+    if _COMMAND is None:
+        program = Path(probe.__file__).read_text(encoding="utf-8") + "\nimport sys\nmain(sys.stdin.read())\n"
+        encoded = base64.b64encode(program.encode("utf-8")).decode("ascii")
+        # base64 survives every quoting layer between here and the remote shell
+        _COMMAND = f"python3 -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
+    return _COMMAND
+
+
+def _payload(request: Dict[str, Any]) -> str:
+    # stdin, not argv: the request grows with the repo and one argv string caps near 128 KB
+    return base64.b64encode(json.dumps(request).encode("utf-8")).decode("ascii")
 
 
 class RemoteWorkspace(Workspace):
@@ -76,7 +80,7 @@ class RemoteWorkspace(Workspace):
 
     def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            code, output = self._run(_snippet({**request, "cwd": request.get("cwd") or self.cwd}), TIMEOUT)
+            code, output = self._run(_command(), TIMEOUT, _payload({**request, "cwd": request.get("cwd") or self.cwd}))
         except ProbeError:
             raise
         except Exception as exc:
@@ -122,11 +126,11 @@ def for_task(task_id: str) -> Workspace:
     if (_get_env_config().get("env_type") or "local") == "local":
         return LocalWorkspace(cwd)
 
-    def run(command: str, timeout: int) -> Tuple[int, str]:
+    def run(command: str, timeout: int, stdin: Optional[str] = None) -> Tuple[int, str]:
         # No cwd argument: the environment adopts the cwd a command ends in, and this must not move it.
         # The probe reads only the repo, never the synced ~/.hermes tree, so it skips the pre-command sync.
         with _without_file_sync():
-            result = ops._exec(command, timeout=timeout)
+            result = ops._exec(command, timeout=timeout, stdin_data=stdin)
         return result.exit_code, result.stdout
 
     return RemoteWorkspace(cwd, run)

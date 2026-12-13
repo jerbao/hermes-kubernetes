@@ -61,14 +61,15 @@ def _fingerprint(path, max_bytes):
         return None
 
 
-def _snapshot(directory, suffixes, names, scratch, max_files, max_bytes):
+def _snapshot(directory, suffixes, names, scratch, max_files, max_bytes, track=()):
     top = _toplevel(directory)
     if not top:
         return None
     listed = _git(top, "ls-files", "-m", "-o", "--exclude-standard", "-z")
     if listed is None:
         return None
-    out = {}
+    # a file that left the list may be committed (same content) or reverted (new content): hash it
+    out = {path: _fingerprint(path, max_bytes) for path in track}
     for raw in listed.split(b"\0"):
         if not raw:
             continue
@@ -159,7 +160,8 @@ def inspect(request):
         "roots": roots,
         "scratch": scratch,
         "snapshot": _snapshot(absolute(snapshot), suffixes, names, scratch, int(request.get("max_files") or 3000),
-                              int(request.get("max_hash_bytes") or 2_000_000)) if snapshot else None,
+                              int(request.get("max_hash_bytes") or 2_000_000),
+                              request.get("track") or ()) if snapshot else None,
     }
 
 
