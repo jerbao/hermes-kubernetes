@@ -20,6 +20,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
+from hermes_kubernetes.operations import policy
 from hermes_kubernetes.operations.protocol import (
     CHUNK,
     Client,
@@ -107,6 +108,9 @@ class Runtime:
     def put(self, connection, request):
         path = self.path(request, writable=True)
         self.reject_database(path)
+        relative = request.get("path", ".")
+        if reason := policy.check_put(relative, request.get("scope", "state")):
+            raise OperationError("put-refused: " + reason)
         expected = request.get("expected")
         if not isinstance(expected, str) or (
             expected != "absent"
@@ -152,6 +156,11 @@ class Runtime:
                 self.path(request, writable=True)
                 if not unchanged():
                     raise OperationError("conflict")
+                old = path.read_bytes() if expected != "absent" else None
+                if reason := policy.check_put(
+                    relative, "state", old=old, new=temporary.read_bytes()
+                ):
+                    raise OperationError("put-refused: " + reason)
                 if expected == "absent":
                     os.link(temporary, path)
                 else:
@@ -193,9 +202,49 @@ class Runtime:
             raise OperationError("argv-required")
         if not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
             raise OperationError("invalid-command-timeout")
-        cwd = self.path(request, "cwd")
+        if reason := policy.check_exec(argv, request.get("scope", "state")):
+            raise OperationError("exec-refused: " + reason)
+        self.run(connection, argv, timeout, self.path(request, "cwd"))
+
+    def task(self, connection, request):
+        from hermes_kubernetes.operations.tasks import TASKS
+
+        name, payload, timeout = (
+            request.get("name"),
+            request.get("payload"),
+            request.get("timeout", 240),
+        )
+        if name not in TASKS:
+            raise OperationError("unknown-task")
+        if not isinstance(payload, dict):
+            raise OperationError("invalid-task-payload")
+        if not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
+            raise OperationError("invalid-command-timeout")
+        script = Path(__file__).resolve().with_name("tasks.py")
+        self.run(
+            connection,
+            [_sys.executable, str(script), name],
+            timeout,
+            self.roots["state"],
+            json.dumps(payload).encode(),
+        )
+
+    def run(self, connection, argv, timeout, cwd, stdin=None):
+        # The image's own launch settings stay: without HERMES_MANAGED_DIR the managed policy
+        # would not apply, and the gateway guard would drop. Keys come from HERMES_HOME/.env.
         env = {
-            **os.environ,
+            key: os.environ[key]
+            for key in (
+                "PATH",
+                "TZ",
+                "LANG",
+                "PYTHONPATH",
+                "HERMES_MANAGED_DIR",
+                "HERMES_UNMANAGED_GATEWAY_DISABLED",
+                "HERMES_SUPERVISED_GATEWAY_HOME",
+            )
+            if key in os.environ
+        } | {
             "HOME": str(self.roots["state"]),
             "HERMES_HOME": str(self.roots["state"]),
         }
@@ -204,13 +253,17 @@ class Runtime:
             argv,
             cwd=cwd,
             env=env,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
         )
         timed_out = False
         try:
+            if stdin is not None:
+                # Tasks read their whole payload before writing, so this cannot block on stdout.
+                with process.stdin:
+                    process.stdin.write(stdin)
             send_json(connection, {"event": "started", "pid": process.pid})
             deadline = time.monotonic() + timeout
             with selectors.DefaultSelector() as selector:
@@ -303,6 +356,8 @@ class Runtime:
             )
         elif operation == "get":
             path = self.path(request)
+            if reason := policy.check_get(request.get("path", "."), request.get("scope", "state")):
+                raise OperationError("get-refused: " + reason)
             self.reject_database(path)
             self.transfer(connection, path)
         elif operation == "put":
@@ -323,6 +378,8 @@ class Runtime:
                 self.snapshot_lock.release()
         elif operation == "exec":
             self.execute(connection, request)
+        elif operation == "task":
+            self.task(connection, request)
         else:
             raise OperationError("unknown-operation")
 

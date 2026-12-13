@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .core import limits, switches
 from .fundamentum import shell, terminal as workspace
 from .fundamentum.config import setting
-from .gates import audit, evidence, gaps, gate, handoff, polling, research, skills, spawn, verify, waiting
+from .gates import activation, audit, evidence, gaps, gate, handoff, polling, research, skills, spawn, verify, waiting
 
 FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps", "handoff", "skills")
 _MIDDLEWARE = threading.Event()   # set by register() once Hermes took the tool_execution middleware
@@ -385,7 +385,7 @@ def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any
 
 
 # Hermes and agent-mesh deliver their notices as user messages; nobody asked anything.
-_RUNTIME_NOTICE = ("[IMPORTANT", "[agent-mesh]", "[ASYNC DELEGATION", "[System:", "[STILL IN PROGRESS")
+_RUNTIME_NOTICE = activation.NOT_USER
 
 
 def _history(history: Any, turns: int = 2) -> List[Tuple[str, str]]:
@@ -422,6 +422,7 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
             _LOOKED.discard(session_id)
     if not text or text.startswith(_RUNTIME_NOTICE):
         return None
+    activation.record_user(session_id, text)
     with _LOCK:
         if session_id in _REMINDED:
             _REMINDED[session_id] += 1
@@ -610,6 +611,9 @@ def register(ctx: Any) -> None:
     ctx.register_hook("subagent_start", subagent_start)
     ctx.register_hook("transform_llm_output", transform_llm_output)
     ctx.register_hook("pre_verify", pre_verify)
+    if hasattr(ctx, "register_tool"):
+        ctx.register_tool(name="plugin_enable", toolset="aegis", schema=activation.SCHEMA, handler=activation.tool,
+                          emoji="🔌", description=activation.SCHEMA["description"])
     model = ctx.get_config("skills_model") if hasattr(ctx, "get_config") else None
     model = model.strip() if isinstance(model, str) else ""
     if hasattr(ctx, "register_auxiliary_task"):
