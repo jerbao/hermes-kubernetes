@@ -1,0 +1,799 @@
+diff --git a/apps/desktop/src/app/capabilities/plugins/plugin-uninstall.ts b/apps/desktop/src/app/capabilities/plugins/plugin-uninstall.ts
+index 8a99eb62..10d108eb 100644
+--- a/apps/desktop/src/app/capabilities/plugins/plugin-uninstall.ts
++++ b/apps/desktop/src/app/capabilities/plugins/plugin-uninstall.ts
+@@ -82,10 +82,10 @@ export async function runAgentPluginUninstall(
+ }
+ 
+ /** Uninstall an app-wide desktop plugin after the user confirms. A browser-hosted tab has no
+- *  Electron to delete the folder: the host that serves it does. */
++ *  Electron to delete the folder, and a remote gateway's plugin is not on this PC: the gateway does. */
+ export async function runDesktopPluginUninstall(
+   request: GatewayRequest,
+-  record: Pick<PluginRecord, 'id' | 'name'>,
++  record: Pick<PluginRecord, 'id' | 'name' | 'remote'>,
+   scope: null | string,
+   p: PluginsCopy
+ ): Promise<boolean> {
+@@ -102,7 +102,10 @@ export async function runDesktopPluginUninstall(
+ 
+   const result = await uninstallDiskPlugin(
+     record.id,
+-    isBrowserHostedDesktop() ? ({ name }) => removeDesktopPluginHalf(request, { name, profile: scope }) : undefined
++    // The gateway's own folder, never this PC's folder of the same name.
++    isBrowserHostedDesktop() || record.remote
++      ? ({ name }) => removeDesktopPluginHalf(request, { name, profile: scope })
++      : undefined
+   )
+ 
+   if (result.ok) {
+diff --git a/apps/desktop/src/contrib/plugins-store.ts b/apps/desktop/src/contrib/plugins-store.ts
+index 714946a8..7038a745 100644
+--- a/apps/desktop/src/contrib/plugins-store.ts
++++ b/apps/desktop/src/contrib/plugins-store.ts
+@@ -30,6 +30,8 @@ export interface PluginRecord {
+   packageName?: string
+   /** Where that package came from (catalog sidecar or git remote), when known. */
+   packageOrigin?: PackageOrigin
++  /** Loaded from the remote gateway's `desktop-plugins/`: on/off is that gateway's, never this PC's choice. */
++  remote?: boolean
+ }
+ 
+ /** Where a disk plugin came from: a package half's marker origin, or the catalog entry a standalone plugin's
+@@ -90,10 +92,12 @@ function saveDecisions(next: Record<string, boolean>) {
+ 
+ export const $pluginRecords = atom<Record<string, PluginRecord>>({})
+ 
+-/** Loader-owned lifecycle controls for a plugin (activate/deactivate). */
++/** Loader-owned lifecycle controls for a plugin (activate/deactivate). A remote record also carries
++ *  `setEnabled`: the switch on its gateway, resolving to the state the gateway now holds. */
+ interface PluginHandle {
+   activate: () => Promise<void> | void
+   deactivate: () => void
++  setEnabled?: (enabled: boolean) => Promise<boolean>
+ }
+ 
+ /** Loader-owned lifecycle handles, keyed by plugin id. */
+@@ -172,17 +176,30 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean,
+   }
+ }
+ 
+-/** Live toggle: deactivate + remember, or forget + reactivate. */
++/** Live toggle: deactivate + remember, or forget + reactivate. A remote record's switch lives on its
++ *  gateway, so nothing is remembered on this PC. */
+ export async function setPluginEnabled(id: string, enabled: boolean): Promise<void> {
++  const handle = handles.get(id)
++
++  if (handle?.setEnabled) {
++    await applyPluginActive(id, await handle.setEnabled(enabled))
++
++    return
++  }
++
+   saveDecisions({ ...$pluginDecisions.get(), [id]: enabled })
++  await applyPluginActive(id, enabled)
++}
+ 
++/** Bring a loaded plugin to *active* without recording a choice. */
++export async function applyPluginActive(id: string, active: boolean): Promise<void> {
+   const handle = handles.get(id)
+ 
+   if (!handle) {
+     return
+   }
+ 
+-  if (enabled) {
++  if (active) {
+     await handle.activate()
+   } else {
+     handle.deactivate()
+diff --git a/apps/desktop/src/contrib/runtime-loader.ts b/apps/desktop/src/contrib/runtime-loader.ts
+index a89ae9b6..7f8b3fd5 100644
+--- a/apps/desktop/src/contrib/runtime-loader.ts
++++ b/apps/desktop/src/contrib/runtime-loader.ts
+@@ -39,14 +39,25 @@ import { INSTALL_ORIGIN, PACKAGE_MARKER } from '@hermes/shared'
+ import { atom } from 'nanostores'
+ 
+ import { isReadFileErrorResult } from '@/lib/desktop-fs'
++import {
++  type PluginDoor,
++  refreshRemoteSwitches,
++  remoteDoorKey,
++  remotePluginDoor,
++  remoteSwitchOn,
++  type RemoteSwitchTarget,
++  setRemoteSwitch
++} from '@/lib/remote-desktop-plugins'
+ import { installPluginSdk, sdkImportMap } from '@/sdk/runtime'
+ import { notifyError } from '@/store/notifications'
+ import { forgetPluginPreviewAccess } from '@/store/plugin-preview-grants'
++import { $connection } from '@/store/session'
+ 
+ import { trackGatewayEventDisposers } from './events'
+ import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
+ import {
+   $pluginRecords,
++  applyPluginActive,
+   dropPlugin,
+   type PackageOrigin,
+   pluginActive,
+@@ -67,6 +78,8 @@ interface LoadOptions {
+   /** Agent package whose desktop half this is (unified packages). */
+   packageName?: string
+   packageOrigin?: PackageOrigin
++  /** Read from the remote gateway's `desktop-plugins/`: its on/off is that gateway's, not this PC's. */
++  remote?: RemoteSwitchTarget
+ }
+ 
+ /** Live runtime plugins: id -> disposers (unload/reload support). */
+@@ -444,12 +457,17 @@ export async function loadRuntimePlugin(
+     // undiscoverable while (on shells without the bundled twin) the same
+     // folder actively breaks the feature it shadows. The inventory row
+     // carries the file path so Capabilities → Plugins can reveal it for deletion.
+-    if ($pluginRecords.get()[plugin.id]?.kind === 'bundled') {
+-      console.info(`[plugins] ${origin} skipped — "${plugin.id}" already ships bundled with the app`)
++    // A local copy of a plugin the connected gateway serves is shadowed the same way: the gateway's wins.
++    const owner = $pluginRecords.get()[plugin.id]
++
++    if (owner?.kind === 'bundled' || (owner?.remote && !options.remote)) {
++      console.info(`[plugins] ${origin} skipped — "${plugin.id}" is already loaded from ${owner.file ?? owner.kind}`)
+       publishPlugin({
+         id: `${plugin.id}:disk-shadowed`,
+         name: `${plugin.name ?? plugin.id} (stale disk copy)`,
+-        description: `Shadowed by the bundled "${plugin.id}" plugin — this folder is no longer used and can be deleted.`,
++        description: owner.remote
++          ? `Shadowed by the connected gateway's "${plugin.id}" plugin — this local folder is not used while connected to it.`
++          : `Shadowed by the bundled "${plugin.id}" plugin — this folder is no longer used and can be deleted.`,
+         kind: options.kind ?? 'disk',
+         file: options.file,
+         status: 'disabled'
+@@ -462,9 +480,7 @@ export async function loadRuntimePlugin(
+     // copy): the FIRST loaded owns the id. Silently letting the second win
+     // disposed the first's registrations and made each file's hot-reload flip
+     // ownership; instead the later file errors on its own folder row.
+-    const owner = $pluginRecords.get()[plugin.id]
+-
+-    if (owner && owner.file !== options.file) {
++    if (owner && (owner.file !== options.file || Boolean(owner.remote) !== Boolean(options.remote))) {
+       throw new Error(`duplicate id "${plugin.id}", already loaded from ${owner.file ?? owner.kind}`)
+     }
+ 
+@@ -478,7 +494,8 @@ export async function loadRuntimePlugin(
+       kind: options.kind ?? 'disk',
+       file: options.file,
+       packageName: options.packageName,
+-      packageOrigin: options.packageOrigin
++      packageOrigin: options.packageOrigin,
++      ...(options.remote ? { remote: true } : {})
+     }
+ 
+     const failRegistration = (error: unknown) => {
+@@ -529,13 +546,26 @@ export async function loadRuntimePlugin(
+       }
+     }
+ 
+-    publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate: () => unloadRuntimePlugin(plugin.id) })
++    const deactivate = () => unloadRuntimePlugin(plugin.id)
++    const remote = options.remote
++
++    publishPlugin(
++      { ...record, status: 'disabled' },
++      remote
++        ? { activate, deactivate, setEnabled: on => setRemoteSwitch(remote, on) }
++        : { activate, deactivate }
++    )
+ 
+     // A disabled plugin still inventories (settings shows it, toggle
+     // reactivates via the handle above) — it just never registers. A root-level
+     // `defaultEnabled: false` caps the plugin's own default: the user's explicit
+     // enable still wins, a plugin can't self-enable past its root's posture.
+-    if (pluginActive(plugin.id, (plugin.defaultEnabled ?? true) && (options.defaultEnabled ?? true))) {
++    // A gateway's plugin is on exactly when that gateway says so; this PC's choices are not consulted.
++    if (
++      remote
++        ? remoteSwitchOn(remote)
++        : pluginActive(plugin.id, (plugin.defaultEnabled ?? true) && (options.defaultEnabled ?? true))
++    ) {
+       activate()
+     }
+ 
+@@ -581,17 +611,37 @@ const DISK_POLL_MS = 5_000
+ 
+ interface DiskRoot {
+   dir: string
++  /** What the root is read through: Electron's disk, or the connected gateway's routes. */
++  door: PluginDoor
+   /** Path segments below each scanned folder to the entry file. */
+   entrySegments: readonly string[]
++  /** The connected remote gateway this root belongs to ('' = this PC): on/off comes from that gateway,
++   *  and its files are never watched here. */
++  scope: string
+ }
+ 
+ /** The app-level root, resolved fresh each pass (Electron-local, never the
+  *  backend's hermes_home — #66899). Resolving it also runs Electron's
+- *  reconcile, so unified packages' desktop halves are current before we scan. */
++ *  reconcile, so unified packages' desktop halves are current before we scan.
++ *  A native window connected to a remote gateway also reads THAT gateway's root
++ *  over its own routes, first, so the gateway's copy of a plugin owns its id. */
+ async function diskRoots(): Promise<DiskRoot[]> {
+-  const root = await window.hermesDesktop?.desktopPluginsRoot?.()
++  const roots: DiskRoot[] = []
++  const scope = remoteDoorKey()
++  const remoteDoor = remotePluginDoor()
++
++  if (scope && remoteDoor) {
++    const dir = await remoteDoor.desktopPluginsRoot?.().catch(() => '')
++
++    if (dir) {
++      roots.push({ dir, door: remoteDoor, entrySegments: ['plugin.js'], scope })
++    }
++  }
+ 
+-  return root ? [{ dir: root, entrySegments: ['plugin.js'] }] : []
++  const desktop = window.hermesDesktop
++  const root = await desktop?.desktopPluginsRoot?.()
++
++  return root ? [...roots, { dir: root, door: desktop, entrySegments: ['plugin.js'], scope: '' }] : roots
+ }
+ 
+ /** Marker Electron writes beside a materialized unified-package half (`PACKAGE_MARKER`). Its presence
+@@ -609,7 +659,7 @@ interface PackageMarker {
+ /** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
+  *  listing of the folder. */
+ async function readFolderJson(
+-  desktop: Window['hermesDesktop'],
++  desktop: PluginDoor,
+   folder: string,
+   names: readonly string[]
+ ): Promise<(null | Record<string, unknown>)[]> {
+@@ -665,7 +715,7 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
+  *  standalone plugin, which carries the catalog entry it was installed from, if any. A scan reads this for a
+  *  new folder and, on a reload, again for a known one: an install can change what a loaded folder is. */
+ async function readFolderIdentity(
+-  desktop: Window['hermesDesktop'],
++  desktop: PluginDoor,
+   folder: string
+ ): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'sourceFile'>> {
+   const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
+@@ -684,6 +734,8 @@ async function readFolderIdentity(
+ interface DiskPlugin {
+   /** Root posture, forwarded on every (re)load of this entry. */
+   defaultEnabled?: boolean
++  /** What this entry's root is read through. */
++  door: PluginDoor
+   file: string
+   /** Agent package this folder is the desktop half of (unified packages). */
+   packageName?: string
+@@ -692,6 +744,8 @@ interface DiskPlugin {
+   id: null | string
+   /** Origin label (folder name) — the toast/inventory name for load errors. */
+   origin: string
++  /** From the connected remote gateway: whose switch turns it on. */
++  remote?: RemoteSwitchTarget
+   /** Linked dev package only: the SOURCE `desktop/plugin.js` this copy came from. */
+   sourceFile?: string
+   /** Watch on `sourceFile` — a save re-syncs the copy, then reloads it. */
+@@ -727,9 +781,7 @@ class PluginSourceOversizeError extends Error {}
+  *  IPC (16 MiB cap, no truncation). Older shells predate it and only offer
+  *  the preview read, which silently truncates at 512 KiB — there the read
+  *  fails loudly instead of handing a partial file to the evaluator. */
+-async function readPluginSourceText(file: string): Promise<string> {
+-  const desktop = window.hermesDesktop!
+-
++async function readPluginSourceText(desktop: PluginDoor, file: string): Promise<string> {
+   if (desktop.readPluginSource) {
+     return (await desktop.readPluginSource(file)).text
+   }
+@@ -756,13 +808,14 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+   const prevId = entry.id
+ 
+   try {
+-    const text = await readPluginSourceText(entry.file)
++    const text = await readPluginSourceText(entry.door, entry.file)
+ 
+     const id = await loadRuntimePlugin(text, entry.origin, {
+       defaultEnabled: entry.defaultEnabled,
+       file: entry.file,
+       packageName: entry.packageName,
+-      packageOrigin: entry.packageOrigin
++      packageOrigin: entry.packageOrigin,
++      remote: entry.remote
+     })
+ 
+     // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
+@@ -811,7 +864,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+ }
+ 
+ async function resolveDiskPluginEntry(
+-  desktop: Window['hermesDesktop'],
++  desktop: PluginDoor,
+   folderPath: string,
+   segments: readonly string[]
+ ): Promise<string | null> {
+@@ -943,13 +996,21 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+       return
+     }
+ 
++    if (roots.some(root => root.scope)) {
++      await refreshRemoteSwitches(reloadKnown)
++    }
++
+     const seen = new Set<string>()
++    let retiredRemote = false
+ 
+     for (const root of roots) {
++      const door = root.door
++      // A remote root's paths name the gateway's disk: Electron must never watch them here.
++      const watcher = root.scope ? null : desktop
+       let entries
+ 
+       try {
+-        ;({ entries } = await desktop.readDir(root.dir))
++        ;({ entries } = await door.readDir(root.dir))
+       } catch {
+         continue // Root missing (no plugins yet) — the poll/watch reconciles.
+       }
+@@ -962,7 +1023,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+         let file: string | null
+ 
+         try {
+-          file = await resolveDiskPluginEntry(desktop, dir.path, root.entrySegments)
++          file = await resolveDiskPluginEntry(door, dir.path, root.entrySegments)
+         } catch {
+           continue // Folder changed during the metadata walk; the next tick reconciles.
+         }
+@@ -971,45 +1032,59 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+           continue // Ordinary agent package with no Desktop half — not an error.
+         }
+ 
+-        seen.add(file)
++        // Keyed by root too: the gateway's and this PC's roots can share a path.
++        const key = root.scope ? `${root.scope}\n${file}` : file
++
++        seen.add(key)
+ 
+-        const known = disk.get(file)
++        const known = disk.get(key)
+ 
+         if (known) {
+           if (reloadKnown) {
+             // An install can change what a loaded folder is after it loaded (a catalog install adopting a
+             // copy an older build left, a Force reinstall that makes it a package's half or a standalone
+             // plugin): re-read it, or the card keeps offering Install until restart.
+-            Object.assign(known, await readFolderIdentity(desktop, dir.path))
++            const identity = await readFolderIdentity(door, dir.path)
+ 
+-            if (await loadDiskPlugin(known)) {
+-              await watchDiskPluginFile(desktop, known)
+-              await watchDiskPluginSource(desktop, known)
++            Object.assign(known, identity, root.scope ? { remote: remoteTarget(dir.name, identity) } : {})
++
++            if ((await loadDiskPlugin(known)) && watcher) {
++              await watchDiskPluginFile(watcher, known)
++              await watchDiskPluginSource(watcher, known)
+             }
++          } else if (known.remote && known.id && remoteSwitchOn(known.remote) !== isLoadedActive(known.id)) {
++            // The gateway's switch moved (another Desktop, the agent) since this entry loaded.
++            await applyPluginActive(known.id, remoteSwitchOn(known.remote))
+           }
+ 
+           continue
+         }
+ 
++        const identity = await readFolderIdentity(door, dir.path)
++
+         const record: DiskPlugin = {
++          door,
+           file,
+           id: null,
+           origin: dir.name,
+-          ...(await readFolderIdentity(desktop, dir.path)),
++          ...identity,
++          ...(root.scope ? { remote: remoteTarget(dir.name, identity) } : {}),
+           sourceWatchId: null,
+           watchId: null
+         }
+ 
+-        disk.set(file, record)
++        disk.set(key, record)
+ 
+         if (!(await loadDiskPlugin(record))) {
+-          disk.delete(file)
++          disk.delete(key)
+ 
+           continue
+         }
+ 
+-        await watchDiskPluginFile(desktop, record)
+-        await watchDiskPluginSource(desktop, record)
++        if (watcher) {
++          await watchDiskPluginFile(watcher, record)
++          await watchDiskPluginSource(watcher, record)
++        }
+       }
+     }
+ 
+@@ -1019,13 +1094,25 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+         continue
+       }
+ 
++      retiredRemote ||= Boolean(record.remote)
+       retireDiskPlugin(file, record)
+     }
++
++    // A gateway's plugin went away (removed there, or this window left that gateway): a local copy it
++    // shadowed loads again.
++    if (retiredRemote) {
++      void Promise.resolve().then(() => scanDiskPlugins(true))
++    }
+   } catch {
+     // No plugin roots (or no gateway yet) — nothing to reconcile.
+   }
+ }
+ 
++const isLoadedActive = (id: string) => $pluginRecords.get()[id]?.status === 'loaded'
++
++const remoteTarget = (folder: string, { packageName }: { packageName?: string }): RemoteSwitchTarget =>
++  packageName ? { folder, packageName } : { folder }
++
+ /** Forget a disk entry whose folder is gone: unload its registration, drop
+  *  its inventory rows and its preview-script grants, stop its file watch. */
+ function retireDiskPlugin(file: string, record: DiskPlugin): void {
+@@ -1156,7 +1243,7 @@ export function watchRuntimePlugins(): void {
+       return false
+     }
+ 
+-    const roots = await diskRoots()
++    const roots = (await diskRoots()).filter(root => !root.scope)
+ 
+     if (roots.length === 0) {
+       return false
+@@ -1181,26 +1268,36 @@ export function watchRuntimePlugins(): void {
+     return all
+   }
+ 
++  // Joining or leaving a remote gateway swaps whose plugins this window runs.
++  let connectedTo = remoteDoorKey()
++
++  $connection.listen(() => {
++    if (remoteDoorKey() !== connectedTo) {
++      connectedTo = remoteDoorKey()
++      void scanDiskPlugins(true)
++    }
++  })
++
++  let localWatched = false
++
+   void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
+   void startDirWatches().then(watched => {
+-    if (watched) {
++    localWatched = watched
++  })
++
++  // The poll covers what no fs watch can: unwatched local roots, and a remote gateway's root.
++  window.setInterval(() => {
++    if (document.visibilityState !== 'visible' || (localWatched && !remoteDoorKey())) {
+       return
+     }
+ 
+-    const timer = window.setInterval(() => {
+-      if (document.visibilityState !== 'visible') {
+-        return
+-      }
+-
+-      void scanDiskPlugins()
++    void scanDiskPlugins()
+ 
+-      // A root may have appeared since — upgrade to the watches and retire
+-      // this poll once every root is covered.
+-      void startDirWatches().then(upgraded => {
+-        if (upgraded) {
+-          window.clearInterval(timer)
+-        }
++    // A root may have appeared since — upgrade to the watches once every local root is covered.
++    if (!localWatched) {
++      void startDirWatches().then(watched => {
++        localWatched = watched
+       })
+-    }, DISK_POLL_MS)
+-  })
++    }
++  }, DISK_POLL_MS)
+ }
+diff --git a/apps/desktop/src/lib/remote-desktop-plugins.ts b/apps/desktop/src/lib/remote-desktop-plugins.ts
+new file mode 100644
+index 00000000..7a5c7c82
+--- /dev/null
++++ b/apps/desktop/src/lib/remote-desktop-plugins.ts
+@@ -0,0 +1,136 @@
++import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
++import { isBrowserHostedDesktop } from '@/lib/platform'
++import { activeGateway } from '@/store/gateway'
++import { $connection } from '@/store/session'
++
++/** What the disk scanner reads a plugin root through. */
++export type PluginDoor = Pick<
++  NonNullable<Window['hermesDesktop']>,
++  'desktopPluginsRoot' | 'readDir' | 'readFileText' | 'readPluginSource' | 'reconcileDesktopPlugins'
++>
++
++/** Who turns a gateway's plugin on: its package's agent row, or the gateway's `desktop_plugins.enabled`. */
++export interface RemoteSwitchTarget {
++  /** Folder name in the gateway's `desktop-plugins/`. */
++  folder: string
++  packageName?: string
++}
++
++interface Switches {
++  agent: Map<string, boolean>
++  desktop: Set<string>
++  readAt: number
++}
++
++/** How stale a background scan may let the gateway's switches get (another Desktop or the agent moved one):
++ *  `plugins.manage list` resolves the live catalog, too heavy for every 5 s poll. */
++const SWITCHES_MAX_AGE_MS = 30_000
++
++let door: { key: string; value: PluginDoor } | null = null
++let switches: Switches | null = null
++
++/** The connected gateway in a native window whose connection is remote, else null. A browser tab already
++ *  reads its serving host through its own bridge, and a local window reads this machine's disk. */
++export function remoteDoorKey(): null | string {
++  const connection = $connection.get()
++
++  return window.hermesDesktop && !isBrowserHostedDesktop() && connection?.mode === 'remote'
++    ? connection.baseUrl || 'remote'
++    : null
++}
++
++/** That gateway's `desktop-plugins/`, read over its `/api/desktop-plugins/*` routes with the window's own
++ *  authenticated `api`. Paths it returns name the gateway's disk, so they are never watched here. */
++export function remotePluginDoor(): null | PluginDoor {
++  const key = remoteDoorKey()
++  const desktop = window.hermesDesktop
++
++  if (!key || !desktop) {
++    door = null
++    switches = null
++
++    return null
++  }
++
++  if (door?.key !== key) {
++    switches = null
++    door = { key, value: createBrowserDesktopPluginsBridge({ api: desktop.api, files: desktop }) }
++  }
++
++  return door.value
++}
++
++/** Re-read the gateway's switches when *force* or older than {@link SWITCHES_MAX_AGE_MS}. A gateway that
++ *  cannot answer keeps the last answer; with none, every remote plugin stays off. */
++export async function refreshRemoteSwitches(force: boolean): Promise<void> {
++  const gateway = activeGateway()
++
++  if (!gateway || (!force && switches && Date.now() - switches.readAt < SWITCHES_MAX_AGE_MS)) {
++    return
++  }
++
++  try {
++    const result = await gateway.request<{
++      desktop_enabled?: null | string[]
++      plugins?: { key?: string; name: string; status: string }[]
++    }>('plugins.manage', { action: 'list' })
++
++    const agent = new Map<string, boolean>()
++
++    for (const row of result?.plugins ?? []) {
++      for (const name of [row.name, row.key]) {
++        if (name) {
++          agent.set(name, row.status === 'enabled')
++        }
++      }
++    }
++
++    switches = { agent, desktop: new Set(result?.desktop_enabled ?? []), readAt: Date.now() }
++  } catch {
++    // Kept: the next scan asks again.
++  }
++}
++
++export function remoteSwitchOn({ folder, packageName }: RemoteSwitchTarget): boolean {
++  return packageName ? switches?.agent.get(packageName) === true : Boolean(switches?.desktop.has(folder))
++}
++
++/** Flip a gateway plugin's switch on that gateway, for every Desktop connected to it, and resolve to the
++ *  state the gateway now holds. Nothing is written to this PC's choices. */
++export async function setRemoteSwitch({ folder, packageName }: RemoteSwitchTarget, on: boolean): Promise<boolean> {
++  const gateway = activeGateway()
++
++  if (!gateway) {
++    throw new Error('Hermes gateway unavailable')
++  }
++
++  if (packageName) {
++    const result = await gateway.request<{ ok?: boolean }>('plugins.manage', {
++      action: 'toggle',
++      enable: on,
++      key: packageName
++    })
++
++    if (!result?.ok) {
++      throw new Error(`Could not turn ${packageName} ${on ? 'on' : 'off'}`)
++    }
++
++    switches?.agent.set(packageName, on)
++
++    return on
++  }
++
++  const result = await gateway.request<{ desktop_enabled?: string[] }>('plugins.manage', {
++    action: 'toggle_desktop',
++    enable: on,
++    name: folder
++  })
++
++  const enabled = new Set(result?.desktop_enabled ?? [])
++
++  if (switches) {
++    switches.desktop = enabled
++  }
++
++  return enabled.has(folder)
++}
+diff --git a/hermes_cli/desktop_plugin_install.py b/hermes_cli/desktop_plugin_install.py
+index 4d85e1ee..ea347463 100644
+--- a/hermes_cli/desktop_plugin_install.py
++++ b/hermes_cli/desktop_plugin_install.py
+@@ -176,6 +176,44 @@ def _desktop_tree(plugin_root: Path) -> Path:
+     return source
+ 
+ 
++def _standalone(folder: str) -> bool:
++    """*folder* is a plain plugin folder in the root that no package owns (a package's half follows its
++    agent row instead)."""
++    target = desktop_plugins_root() / folder
++    return (target / "plugin.js").is_file() and not os.path.lexists(target / halves.PACKAGE_MARKER)
++
++
++def desktop_enabled() -> list[str]:
++    """``desktop_plugins.enabled``: the standalone desktop plugins of this host a remote Desktop loads on.
++    Absent = none, so a folder planted in ``desktop-plugins/`` loads off."""
++    from hermes_cli.config import load_config
++    section = load_config().get("desktop_plugins")
++    value = section.get("enabled") if isinstance(section, dict) else None
++    return [name for name in value if isinstance(name, str)] if isinstance(value, list) else []
++
++
++def set_desktop_enabled(name: str, enable: bool) -> dict[str, Any]:
++    """Turn the standalone desktop plugin folder *name* on or off for every Desktop connected remotely."""
++    try:
++        folder = _checked_name(name)
++    except _pc().PluginOperationError as exc:
++        return _failure(str(exc))
++    if enable and not _standalone(folder):
++        return _failure(f"No standalone desktop plugin named '{folder}' is installed on this host.")
++    from hermes_cli.config import load_config, save_config
++    current = desktop_enabled()
++    if enable:
++        wanted = current if folder in current else [*current, folder]
++    else:
++        wanted = [entry for entry in current if entry != folder]
++    if wanted != current:
++        config = load_config()
++        section = config.get("desktop_plugins") if isinstance(config.get("desktop_plugins"), dict) else {}
++        config["desktop_plugins"] = {**section, "enabled": wanted}
++        save_config(config)
++    return {"ok": True, "name": folder, "enabled": enable, "desktop_enabled": wanted}
++
++
+ def remove_desktop_plugin(name: str, *, force: bool = False) -> dict[str, Any]:
+     """Delete one installed desktop plugin folder from this host.
+ 
+diff --git a/hermes_cli/web_routers/desktop_plugins.py b/hermes_cli/web_routers/desktop_plugins.py
+index 131e0ad6..acc30e01 100644
+--- a/hermes_cli/web_routers/desktop_plugins.py
++++ b/hermes_cli/web_routers/desktop_plugins.py
+@@ -9,8 +9,9 @@ The routes answer only what the loader reads: the root, its plugin folders, and
+ symlinks are followed as Electron's ``readDir`` does, so ``desktop-plugins/foo -> ~/src/foo`` loads
+ here too. They never go through ``/api/fs``, which follows the profile's SSH workspace and truncates
+ at the preview cap. Like Electron, resolving the root first copies agent+desktop packages' desktop
+-halves into it (``desktop_plugin_halves.py``), the one write these routes make. Webapp only
+-(``SurfacePolicy.desktop_plugins``; 404 elsewhere).
++halves into it (``desktop_plugin_halves.py``), the one write these routes make. Served by the Webapp
++and the gateway listener, where a remote native Desktop reads them too (``SurfacePolicy.desktop_plugins``;
++404 elsewhere).
+ """
+ 
+ from __future__ import annotations
+diff --git a/hermes_cli/web_server_surface.py b/hermes_cli/web_server_surface.py
+index d98e6937..7a7e107c 100644
+--- a/hermes_cli/web_server_surface.py
++++ b/hermes_cli/web_server_surface.py
+@@ -41,8 +41,8 @@ class SurfacePolicy:
+     #: ``/api/files/ticket`` mints the path-bound tickets for downloads and media links, and chat
+     #: upload bodies are capped before they are parsed (``web_upload_limit``).
+     browser_files: bool
+-    #: ``/api/desktop-plugins/*`` serves this host's desktop plugins to the browser's plugin loader;
+-    #: native Desktop reads its own disk.
++    #: ``/api/desktop-plugins/*`` serves this host's desktop plugins to the browser's plugin loader and
++    #: to a native Desktop connected to this gateway remotely; a local native Desktop reads its own disk.
+     desktop_plugins: bool
+     #: ``/api/ui-preferences`` serves: the browser's door to this machine's UI preferences store
+     #: (native Desktop reaches the same file through its preload capability, not over HTTP).
+@@ -68,7 +68,7 @@ POLICIES: dict[str, SurfacePolicy] = {
+     "gateway": SurfacePolicy(
+         serves_spa=True, html_token=True, host_terminal=False, launch_link=False, gateway_ticket=False,
+         own_origin_cookie_writes=False, web_access=True, browser_files=False,
+-        desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
++        desktop_plugins=True, ui_preferences=False, client_direct_voice=True),
+     "webapp": SurfacePolicy(
+         serves_spa=True, html_token=False, host_terminal=True, launch_link=True, gateway_ticket=True,
+         own_origin_cookie_writes=True, web_access=True, browser_files=True,
+diff --git a/tui_gateway/contracts/tools_mcp_plugins.py b/tui_gateway/contracts/tools_mcp_plugins.py
+index 56d0d149..337953b2 100644
+--- a/tui_gateway/contracts/tools_mcp_plugins.py
++++ b/tui_gateway/contracts/tools_mcp_plugins.py
+@@ -637,6 +637,7 @@ class PluginsAction(WireEnum):
+     inspect = "inspect"
+     install_desktop = "install_desktop"
+     remove_desktop = "remove_desktop"
++    toggle_desktop = "toggle_desktop"
+     update = "update"
+     remove = "remove"
+     settings = "settings"
+@@ -654,7 +655,8 @@ class PluginsManageParams(ProfileParams):
+     ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always
+     with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto
+     the host that serves this client; ``remove_desktop``: ``name``
+-    (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
++    (+ ``force`` for a package's own half); ``toggle_desktop``: ``name`` + ``enable`` (a standalone desktop
++    plugin of this host, on or off for every remote Desktop, in ``desktop_plugins.enabled``); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
+     that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
+     security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
+     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
+@@ -944,6 +946,9 @@ class PluginsManageResult(Result):
+     # ``auto_update`` → the profile's ``plugins.auto_apply`` and ``plugins.auto_update_check_hours``.
+     auto_apply: bool | None = None
+     check_hours: float | None = None
++    # ``list``/``toggle_desktop`` → ``desktop_plugins.enabled``: the standalone desktop plugins of this host a
++    # remote Desktop loads on (absent = none).
++    desktop_enabled: list[str] | None = None
+ 
+ 
+ method("plugins.manage", params=PluginsManageParams, result=PluginsManageResult,
+diff --git a/tui_gateway/methods_tools.py b/tui_gateway/methods_tools.py
+index 77bd120d..f3c4a8c0 100644
+--- a/tui_gateway/methods_tools.py
++++ b/tui_gateway/methods_tools.py
+@@ -1692,7 +1692,19 @@ def _with_activation(result: dict, name: str) -> dict:
+ def _plugins_list(rid, params):
+     rows = _plugin_rows()
+     user_count = sum(1 for r in rows if r["source"] != "bundled")
+-    return _ok(rid, {"plugins": rows, "user_count": user_count, "bundled_count": len(rows) - user_count})
++    desktop_enabled = _tools_mod("hermes_cli.desktop_plugin_install").desktop_enabled()
++    return _ok(rid, {"plugins": rows, "user_count": user_count, "bundled_count": len(rows) - user_count,
++                     "desktop_enabled": desktop_enabled})
++
++
++def _plugins_toggle_desktop(rid, params):
++    """Turn one standalone desktop plugin of this host on or off for every remote Desktop
++    (``desktop_plugins.enabled``). A package's half follows its agent row instead (``toggle``)."""
++    name = (params.get("name") or "").strip()
++    if not name:
++        return _err(rid, 4019, "plugins.manage toggle_desktop requires a 'name'")
++    result = _tools_mod("hermes_cli.desktop_plugin_install").set_desktop_enabled(name, bool(params.get("enable")))
++    return _ok(rid, result) if result.get("ok") else _err(rid, 5026, result.get("error") or "desktop toggle failed")
+ 
+ 
+ def _plugins_toggle(rid, params):
+@@ -1892,6 +1904,7 @@ def _plugins_presence(rid, params):
+ _PLUGINS_ACTIONS = {"list": _plugins_list, "onboarding": _plugins_onboarding, "presence": _plugins_presence,
+                     "toggle": _plugins_toggle, "install": _plugins_install, "inspect": _plugins_inspect,
+                     "install_desktop": _plugins_install_desktop, "remove_desktop": _plugins_remove_desktop,
++                    "toggle_desktop": _plugins_toggle_desktop,
+                     "update": _plugins_update, "remove": _plugins_remove, "settings": _plugins_settings,
+                     "update_all": _plugins_update_all, "auto_update": _plugins_auto_update, "check": _plugins_check}
+ 
