@@ -438,9 +438,14 @@ def python_installation(home, source):
 
     members = {}
     for path in enabled_member_dirs():
-        if not path.resolve().is_relative_to(home.resolve()):
+        resolved = path.resolve()
+        if resolved.is_relative_to(home.resolve()):
+            relative = resolved.relative_to(home.resolve()).as_posix()
+        elif resolved.is_relative_to(source.resolve()):
+            relative = "${HERMES_SOURCE}/" + resolved.relative_to(source.resolve()).as_posix()
+        else:
             raise ValueError("PM plugin dependency is outside the selected home")
-        members[path.resolve().relative_to(home.resolve()).as_posix()] = _member_key(path)
+        members[relative] = _member_key(path)
     text = (
         lock.read_text()
         .replace(str(home.resolve()), "${HERMES_HOME}")
@@ -459,12 +464,18 @@ def portable_python_lock(home, source, record):
 
     text = record["lock"]
     for relative, old_key in record.get("members", {}).items():
-        parts = PurePosixPath(relative).parts
-        if not parts or ".." in parts or PurePosixPath(relative).is_absolute():
+        prefix = "${HERMES_SOURCE}/"
+        base, name = (
+            (source, relative[len(prefix) :]) if relative.startswith(prefix) else (home, relative)
+        )
+        parts = PurePosixPath(name).parts
+        if not parts or ".." in parts or PurePosixPath(name).is_absolute():
             raise ValueError("Invalid PM member path")
-        path = home / relative
-        if not path.resolve().is_relative_to(home.resolve()):
-            raise ValueError("PM member outside home")
+        path = base / name
+        if not path.resolve().is_relative_to(base.resolve()):
+            raise ValueError(
+                "PM member outside home" if base is home else "PM member outside source"
+            )
         text = text.replace(old_key, _member_key(path))
     return text.replace("${HERMES_HOME}", str(home.resolve())).replace(
         "${HERMES_SOURCE}", str(source.resolve())
