@@ -527,7 +527,7 @@ def restore_python_installation(home, record, source=Path("/opt/hermes")):
                     environment=environment,
                     frozen=True,
                 )
-                environment.check()
+                environment.check(generation / "workspace/uv.lock")
                 (generation / ".lease-managed").touch()
                 stamp = Venv().expected_stamp(record["extras"], plugin_dirs=members)
                 Facts(runtime_facts_path(source)).record_state(
