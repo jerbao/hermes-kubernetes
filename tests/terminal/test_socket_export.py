@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 
+from hermes_kubernetes.operations.protocol import OperationError
 from hermes_kubernetes.terminal.versioning import SocketRuntime
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -23,16 +24,19 @@ class SocketExportTests(unittest.TestCase):
             (home / "config.yaml").write_text("{}\n")
 
             class Client:
-                def execute(self, command, stdout, stderr, **kwargs):
+                def task(self, name, payload, timeout=240, stderr=None):
                     result = subprocess.run(
-                        [sys.executable, *command[1:]],
+                        [sys.executable, str(ROOT / "hermes_kubernetes/operations/tasks.py"), name],
+                        input=json.dumps(payload).encode(),
                         env={**os.environ, "HERMES_HOME": str(home), "PYTHONPATH": str(ROOT)},
                         capture_output=True,
                         timeout=30,
                     )
-                    stdout.write(result.stdout)
-                    stderr.write(result.stderr)
-                    return {"returncode": result.returncode, "timed_out": False}
+                    if stderr:
+                        stderr.write(result.stderr)
+                    if result.returncode:
+                        raise OperationError("task-failed: " + name)
+                    return json.loads(result.stdout)
 
                 def upload(self, source, destination, **kwargs):
                     shutil.copyfile(source, home / destination)

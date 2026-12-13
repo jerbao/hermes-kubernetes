@@ -38,12 +38,13 @@ Use the native interface or the operations bridge for production administration:
 
 ```sh
 python3 hermes.py runtime exec --timeout 3600 -- \
-  hermes --profile default plugins install IDENTIFIER --yes-deps --enable
+  hermes --profile default plugins install IDENTIFIER --yes-deps --no-enable
 ```
 
 Read [plugin management](references/plugins.md) before operating through chat.
-Preserve native prompts and approvals. Use `--no-enable` when only installation
-was requested, and inspect results in the same profile. Desktop-local components
+Preserve native prompts and approvals. Install disabled and inspect results in the
+same profile; enable with the `plugin_enable` tool only after the user asks for
+it. Desktop-local components
 still require installation on the user's Desktop.
 
 Manage profile identity and lifecycle with Hermes' native profile commands. These

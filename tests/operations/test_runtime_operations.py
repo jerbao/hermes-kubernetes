@@ -41,6 +41,12 @@ class RuntimeOperationsTests(unittest.TestCase):
         self.thread.start()
         self.client = Client(self.base / "socket")
 
+    def fake_hermes(self, code):
+        fake = self.source / ".venv/bin/hermes"
+        fake.parent.mkdir(parents=True, exist_ok=True)
+        fake.write_text(f"#!{sys.executable}\n{code}\n")
+        fake.chmod(0o755)
+
     def tearDown(self):
         self.server.shutdown()
         self.thread.join()
@@ -122,13 +128,12 @@ class RuntimeOperationsTests(unittest.TestCase):
         self.assertEqual(result["sha256"], file_hash(destination))
 
     def test_exec_uses_live_home_preserves_streams_and_returns_status(self):
+        self.fake_hermes(
+            "import os,sys; print(os.environ['HERMES_HOME']); print('error stream',file=sys.stderr); sys.exit(7)"
+        )
         stdout, stderr = io.BytesIO(), io.BytesIO()
         result = self.client.execute(
-            [
-                sys.executable,
-                "-c",
-                "import os,sys; print(os.environ['HERMES_HOME']); print('error stream',file=sys.stderr); sys.exit(7)",
-            ],
+            ["hermes", "status"],
             stdout,
             stderr,
         )
@@ -138,10 +143,11 @@ class RuntimeOperationsTests(unittest.TestCase):
         self.assertEqual(stderr.getvalue(), b"error stream\n")
 
     def test_exec_timeout_does_not_stop_an_unrelated_process(self):
+        self.fake_hermes("import time; time.sleep(20)")
         unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
         try:
             result = self.client.execute(
-                [sys.executable, "-c", "import time; time.sleep(20)"],
+                ["hermes", "status"],
                 io.BytesIO(),
                 io.BytesIO(),
                 timeout=0.2,

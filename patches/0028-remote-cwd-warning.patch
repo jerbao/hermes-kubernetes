@@ -1,5 +1,5 @@
 diff --git a/agent/runtime_cwd.py b/agent/runtime_cwd.py
-index e56872ce..e8f583f7 100644
+index 831c8b3c..65b96bb9 100644
 --- a/agent/runtime_cwd.py
 +++ b/agent/runtime_cwd.py
 @@ -21,6 +21,10 @@ _UNSET: Any = object()
