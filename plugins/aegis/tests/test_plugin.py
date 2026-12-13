@@ -718,6 +718,34 @@ class StaleTestClaim(Env):
         self.write("m.py")
         self.assertEqual(self.echoed(), self.ANSWER)
 
+    def reply(self, text):
+        return plugin.transform_llm_output(response_text=text, session_id="s", turn_id="t9")
+
+    def test_paraphrased_flag_line_is_stripped_and_the_answer_loses_the_trailing_blank(self):
+        self.term("ls")
+        self.assertEqual(self.reply(self.ANSWER + "\n\n⚠️ Aegis: o código mudou depois do último teste.\n"), self.ANSWER)
+
+    def test_flag_line_without_the_variation_selector_is_stripped(self):
+        self.term("ls")
+        self.assertEqual(self.reply(self.ANSWER + "\n\n⚠ Aegis: changed after the last run"), self.ANSWER)
+
+    def test_an_answer_that_is_only_the_warning_gets_the_placeholder(self):
+        self.term("ls")
+        out = self.reply("⚠️ Aegis: aviso copiado")
+        self.assertEqual(out, plugin.FLAG_ONLY_REPLY)
+        self.assertTrue(out.strip())
+
+    def test_aegis_prefix_inside_a_sentence_is_kept(self):
+        self.term("ls")
+        self.assertIsNone(self.reply("O prefixo ⚠️ Aegis: aparece no meio da frase."))
+
+    def test_paraphrased_copy_on_a_stale_turn_leaves_one_true_flag(self):
+        self.term("pytest")
+        self.write("m.py")
+        out = self.reply(self.ANSWER + "\n\n⚠️ Aegis: o código mudou depois dos testes.")
+        self.assertEqual(out, self.ANSWER + verify.FLAG)
+        self.assertEqual(out.count("Aegis:"), 1)
+
     def test_is_check_takes_runners_of_several_languages_and_refuses_a_grep(self):
         for yes in ("pytest -q", "python -m pytest", "go test ./...", "cargo test", "cargo clippy",
                     "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check ."):
