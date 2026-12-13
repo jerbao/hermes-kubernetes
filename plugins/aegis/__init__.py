@@ -13,16 +13,18 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
 import posixpath
 import re
 import subprocess
 import threading
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .core import limits, switches
 from .fundamentum import shell, terminal as workspace
 from .fundamentum.config import setting
-from .gates import audit, evidence, gaps, gate, handoff, polling, research, skills, spawn, verify, waiting
+from .gates import activation, audit, evidence, gaps, gate, handoff, polling, research, skills, spawn, verify, waiting
 
 FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps", "handoff", "skills")
 _MIDDLEWARE = threading.Event()   # set by register() once Hermes took the tool_execution middleware
@@ -55,6 +57,25 @@ def _text(message: Any) -> str:
 
 # -- where the files are ----------------------------------------------------------------------
 
+def _integrate_repo(session_id: str, args: Any) -> Optional[str]:
+    """The repo agent_integrate(action="apply") writes into, read from the conversation's mesh team."""
+    if not isinstance(args, dict) or args.get("action") != "apply" or not session_id:
+        return None
+    root = os.environ.get("HERMES_MESH_ROOT", "").strip()   # process env, as concilium's store.mesh_root() reads it
+    try:
+        if not root:
+            from hermes_constants import get_default_hermes_root
+            root = str(get_default_hermes_root() / "mesh")
+        for path in sorted(Path(root).glob("*/*/team.json")):
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if state.get("parent_session_id") == session_id and not state.get("closed_at"):
+                wt = ((state.get("agents") or {}).get(str(args.get("id") or "")) or {}).get("worktree") or {}
+                return wt.get("repo") if isinstance(wt.get("repo"), str) else None
+    except (ImportError, OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
 def _space(task_id: str) -> workspace.Lazy:
     factory = _WORKSPACE
     return workspace.Lazy(lambda: factory(task_id) if factory else workspace.LocalWorkspace())
@@ -76,12 +97,15 @@ def _gate_call(tool_name: str, args: Any, session_id: str, turn_id: str, task_id
         try:
             host = space.get()
             workdir = args.get("workdir") if isinstance(args.get("workdir"), str) else ""
+            if tool_name == "agent_integrate":
+                workdir = _integrate_repo(session_id, args) or ""
             cwd = workdir if workdir.startswith("/") else posixpath.normpath(posixpath.join(host.cwd, workdir or "."))
-            pending = {"cwd": cwd, "host": host, "shot": verify.snapshot(cwd, workspace=host)}
+            shot = verify.snapshot(cwd, workspace=host) if workdir or tool_name == "terminal" else None
+            pending = {"cwd": cwd, "host": host, "shot": shot}
         except workspace.ProbeError:
             pending = None
         with _LOCK:
-            _PENDING[(session_id, turn_id, tool_call_id or "terminal")] = pending
+            _PENDING[(session_id, turn_id, tool_call_id or tool_name)] = pending
             while len(_PENDING) > 256:
                 _PENDING.pop(next(iter(_PENDING)))
     return None
@@ -109,7 +133,7 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
             audit.write("gates", {"ev": "block", "tool": tool_name, "reason": "polling", "s": session_id, "t": turn_id})
             return {"action": "block", "message": refusal}
     mode = _mode("gates")
-    watch = tool_name == "terminal" and isinstance(args, dict) and _mode("verify") == "on"
+    watch = tool_name in ("terminal", "agent_integrate") and isinstance(args, dict) and _mode("verify") == "on"
     if mode == "off" and not watch:
         return None
     with _LOCK:
@@ -194,9 +218,9 @@ def _record_evidence(tool_name: str, args: Any, session_id: str, turn_id: str, t
 def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", turn_id: str = "",
                    status: Optional[str] = None, task_id: str = "", tool_call_id: str = "",
                    result: Any = None, **_: Any) -> None:
-    if tool_name == "terminal":
+    if tool_name in ("terminal", "agent_integrate"):
         with _LOCK:
-            before = _PENDING.pop((session_id, turn_id, tool_call_id or "terminal"), None)
+            before = _PENDING.pop((session_id, turn_id, tool_call_id or tool_name), None)
     else:
         before = None
     if status != "ok" or not session_id or not turn_id or not isinstance(tool_name, str):
@@ -210,7 +234,8 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
             _LOOKED.add(session_id)
     moved: List[str] = []
     if before and before.get("shot") is not None:
-        moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"]))
+        moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"],
+                                                               track=before["shot"]))
         unseen = [p for p in moved if not evidence.covers(evidence.seen(session_id, turn_id), "codegraph", p)]
         if unseen:
             audit.write("verify", {"ev": "uncovered_change", "n": len(unseen), "s": session_id, "t": turn_id})
@@ -233,6 +258,8 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
         edited = [args["path"]]
     elif command:
         edited = shell.parse(command, before["cwd"] if before else None).files + moved   # moved: what it really wrote
+    elif tool_name == "agent_integrate":
+        edited = moved
     edited = [p for p in edited if gate._is_source(p)]   # docs and data do not make a test run stale
     if not edited and not (command and verify.is_check(command)):
         return
@@ -358,7 +385,7 @@ def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any
 
 
 # Hermes and agent-mesh deliver their notices as user messages; nobody asked anything.
-_RUNTIME_NOTICE = ("[IMPORTANT", "[agent-mesh]", "[ASYNC DELEGATION", "[System:", "[STILL IN PROGRESS")
+_RUNTIME_NOTICE = activation.NOT_USER
 
 
 def _history(history: Any, turns: int = 2) -> List[Tuple[str, str]]:
@@ -395,6 +422,7 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
             _LOOKED.discard(session_id)
     if not text or text.startswith(_RUNTIME_NOTICE):
         return None
+    activation.record_user(session_id, text)
     with _LOCK:
         if session_id in _REMINDED:
             _REMINDED[session_id] += 1
@@ -583,6 +611,9 @@ def register(ctx: Any) -> None:
     ctx.register_hook("subagent_start", subagent_start)
     ctx.register_hook("transform_llm_output", transform_llm_output)
     ctx.register_hook("pre_verify", pre_verify)
+    if hasattr(ctx, "register_tool"):
+        ctx.register_tool(name="plugin_enable", toolset="aegis", schema=activation.SCHEMA, handler=activation.tool,
+                          emoji="🔌", description=activation.SCHEMA["description"])
     model = ctx.get_config("skills_model") if hasattr(ctx, "get_config") else None
     model = model.strip() if isinstance(model, str) else ""
     if hasattr(ctx, "register_auxiliary_task"):

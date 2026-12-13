@@ -21,12 +21,14 @@ MAX_HASH_BYTES = 2_000_000
 Snapshot = Dict[str, Optional[str]]   # absolute path -> fingerprint (None: deleted)
 
 
-def snapshot(cwd: str, workspace: Optional[spaces.Workspace] = None) -> Optional[Snapshot]:
-    """Fingerprints of modified and untracked source files, or None if cwd is not a usable repo."""
+def snapshot(cwd: str, workspace: Optional[spaces.Workspace] = None,
+             track: Optional[Snapshot] = None) -> Optional[Snapshot]:
+    """Fingerprints of modified and untracked source files, plus the ``track`` paths even when clean,
+    or None if cwd is not a usable repo."""
     space = workspace or spaces.LocalWorkspace(cwd)
     try:
         facts = space.inspect(gate.request(cwd=cwd, snapshot=cwd, max_files=MAX_FILES,
-                                           max_hash_bytes=MAX_HASH_BYTES))
+                                           max_hash_bytes=MAX_HASH_BYTES, track=sorted(track or ())))
     except spaces.ProbeError:
         return None
     return facts.get("snapshot")
