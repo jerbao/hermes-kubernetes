@@ -46,7 +46,10 @@ def terminal(args):
         p = subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return json.dumps({"output": "", "pid": p.pid})
     q = cmd.replace("'", "'\\''")
-    done = subprocess.run(["bash", "-c", f"eval '{q}'"], capture_output=True, text=True, timeout=120)
+    # the ssh backend's shape (terminal_backends/ssh.py + environment_session_env._wrap_command_script): the command runs in a ( ) subshell,
+    # so $$ is the outer shell and only $BASHPID is the shell that evals it. The core does not import outside the pod (needs ruamel), hence the copy.
+    script = f"(\nexport AI_AGENT=hermes-agent\neval '{q}'\n__hermes_ec=$?\nexit $__hermes_ec\n)\n__hermes_exec_rc=$?\nexit $__hermes_exec_rc"
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=120)
     return json.dumps({"output": done.stdout + done.stderr, "exit_code": done.returncode})
 
 
@@ -147,6 +150,12 @@ def intact():
     return len(others) == 2 and all(state(c) == "running" for c in others)
 
 try:
+    # 0. the user's command (not just the wrapper) runs inside hx-*.scope
+    r = call("terminal", {"command": "echo unit=$VIGILES_UNIT cg=$(cat /proc/self/cgroup)"})
+    f0 = dict(x.split("=", 1) for x in r["output"].split() if "=" in x)
+    check("terminal: the command's own process is in its hx-*.scope",
+          f0.get("unit", "").startswith("hx-") and f0.get("cg", "").endswith("/" + f0.get("unit", "?") + ".scope"), r["output"].strip())
+
     # 1. terminal orphan
     r = call("terminal", {"command": "cd /var; sleep 311 >/dev/null 2>&1 & echo unit=$VIGILES_UNIT"})
     unit = r["output"].split("unit=")[1].split()[0]
