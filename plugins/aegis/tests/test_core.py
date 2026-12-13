@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,6 +28,17 @@ class Isolated(unittest.TestCase):
         patch = mock.patch.dict(os.environ, env, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
+        # Stand-ins for the host's modules, so the result is the same with or without Hermes importable.
+        constants = types.ModuleType("hermes_constants")
+        constants.get_hermes_home = lambda: Path(os.environ["HERMES_HOME"])
+        scope = types.ModuleType("agent.secret_scope")
+        scope.get_secret = lambda name, default=None: os.environ.get(name, default)
+        agent = types.ModuleType("agent")
+        agent.secret_scope = scope
+        mods = mock.patch.dict(sys.modules, {"hermes_constants": constants, "agent": agent,
+                                             "agent.secret_scope": scope})
+        mods.start()
+        self.addCleanup(mods.stop)
 
 
 def reply(answers, **extra):

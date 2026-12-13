@@ -13,18 +13,20 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
 import posixpath
 import re
 import subprocess
 import threading
-from typing import Any, Callable, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .core import limits, switches
 from .fundamentum import shell, terminal as workspace
 from .fundamentum.config import setting
-from .gates import audit, evidence, gaps, gate, polling, research, spawn, verify, waiting
+from .gates import activation, audit, evidence, gaps, gate, handoff, polling, research, skills, spawn, verify, waiting
 
-FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps")
+FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps", "handoff", "skills")
 _MIDDLEWARE = threading.Event()   # set by register() once Hermes took the tool_execution middleware
 RESEARCH_WAIT_SECONDS = 6.0
 # Hermes gives pre_tool_call 30 s; past that it blocks the call, and keeps blocking the agent's later
@@ -55,6 +57,25 @@ def _text(message: Any) -> str:
 
 # -- where the files are ----------------------------------------------------------------------
 
+def _integrate_repo(session_id: str, args: Any) -> Optional[str]:
+    """The repo agent_integrate(action="apply") writes into, read from the conversation's mesh team."""
+    if not isinstance(args, dict) or args.get("action") != "apply" or not session_id:
+        return None
+    root = os.environ.get("HERMES_MESH_ROOT", "").strip()   # process env, as concilium's store.mesh_root() reads it
+    try:
+        if not root:
+            from hermes_constants import get_default_hermes_root
+            root = str(get_default_hermes_root() / "mesh")
+        for path in sorted(Path(root).glob("*/*/team.json")):
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if state.get("parent_session_id") == session_id and not state.get("closed_at"):
+                wt = ((state.get("agents") or {}).get(str(args.get("id") or "")) or {}).get("worktree") or {}
+                return wt.get("repo") if isinstance(wt.get("repo"), str) else None
+    except (ImportError, OSError, ValueError, AttributeError):
+        return None
+    return None
+
+
 def _space(task_id: str) -> workspace.Lazy:
     factory = _WORKSPACE
     return workspace.Lazy(lambda: factory(task_id) if factory else workspace.LocalWorkspace())
@@ -76,12 +97,15 @@ def _gate_call(tool_name: str, args: Any, session_id: str, turn_id: str, task_id
         try:
             host = space.get()
             workdir = args.get("workdir") if isinstance(args.get("workdir"), str) else ""
+            if tool_name == "agent_integrate":
+                workdir = _integrate_repo(session_id, args) or ""
             cwd = workdir if workdir.startswith("/") else posixpath.normpath(posixpath.join(host.cwd, workdir or "."))
-            pending = {"cwd": cwd, "host": host, "shot": verify.snapshot(cwd, workspace=host)}
+            shot = verify.snapshot(cwd, workspace=host) if workdir or tool_name == "terminal" else None
+            pending = {"cwd": cwd, "host": host, "shot": shot}
         except workspace.ProbeError:
             pending = None
         with _LOCK:
-            _PENDING[(session_id, turn_id, tool_call_id or "terminal")] = pending
+            _PENDING[(session_id, turn_id, tool_call_id or tool_name)] = pending
             while len(_PENDING) > 256:
                 _PENDING.pop(next(iter(_PENDING)))
     return None
@@ -109,7 +133,7 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
             audit.write("gates", {"ev": "block", "tool": tool_name, "reason": "polling", "s": session_id, "t": turn_id})
             return {"action": "block", "message": refusal}
     mode = _mode("gates")
-    watch = tool_name == "terminal" and isinstance(args, dict) and _mode("verify") == "on"
+    watch = tool_name in ("terminal", "agent_integrate") and isinstance(args, dict) and _mode("verify") == "on"
     if mode == "off" and not watch:
         return None
     with _LOCK:
@@ -194,9 +218,9 @@ def _record_evidence(tool_name: str, args: Any, session_id: str, turn_id: str, t
 def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", turn_id: str = "",
                    status: Optional[str] = None, task_id: str = "", tool_call_id: str = "",
                    result: Any = None, **_: Any) -> None:
-    if tool_name == "terminal":
+    if tool_name in ("terminal", "agent_integrate"):
         with _LOCK:
-            before = _PENDING.pop((session_id, turn_id, tool_call_id or "terminal"), None)
+            before = _PENDING.pop((session_id, turn_id, tool_call_id or tool_name), None)
     else:
         before = None
     if status != "ok" or not session_id or not turn_id or not isinstance(tool_name, str):
@@ -205,9 +229,13 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
     if gaps.dispatches_tester(tool_name, args):
         with _LOCK:
             _TESTED.add(session_id)
+    if handoff.looks_for_access(tool_name, args):
+        with _LOCK:
+            _LOOKED.add(session_id)
     moved: List[str] = []
     if before and before.get("shot") is not None:
-        moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"]))
+        moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"],
+                                                               track=before["shot"]))
         unseen = [p for p in moved if not evidence.covers(evidence.seen(session_id, turn_id), "codegraph", p)]
         if unseen:
             audit.write("verify", {"ev": "uncovered_change", "n": len(unseen), "s": session_id, "t": turn_id})
@@ -230,6 +258,8 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
         edited = [args["path"]]
     elif command:
         edited = shell.parse(command, before["cwd"] if before else None).files + moved   # moved: what it really wrote
+    elif tool_name == "agent_integrate":
+        edited = moved
     edited = [p for p in edited if gate._is_source(p)]   # docs and data do not make a test run stale
     if not edited and not (command and verify.is_check(command)):
         return
@@ -340,14 +370,47 @@ def _remind(session: str) -> bool:
 
 def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any) -> Optional[str]:
     """Flag a final answer that says checks pass when code changed after the last run."""
-    if _mode("verify") == "on" and isinstance(response_text, str) and response_text.strip() \
-            and _run(lambda: _stale_claim(session_id, response_text), "on", RESEARCH_WAIT_SECONDS + 0.5):
-        return response_text + verify.FLAG
-    return None
+    if not isinstance(response_text, str):
+        return None
+    # the model echoes the flag it saw on earlier answers; only Aegis may add it
+    # shortcut: only the exact flag is stripped, and a flag-only answer becomes "" (no rewrite in Hermes);
+    # match the "⚠️ Aegis:" prefix if a paraphrased or lone copy shows up in state.db.
+    clean = response_text.replace(verify.FLAG.strip(), "").rstrip() if verify.FLAG.strip() in response_text \
+        else response_text
+    _shadow_handoff(session_id, clean)
+    if _mode("verify") == "on" and clean.strip() \
+            and _run(lambda: _stale_claim(session_id, clean), "on", RESEARCH_WAIT_SECONDS + 0.5):
+        return clean + verify.FLAG
+    return clean if clean != response_text else None
 
 
 # Hermes and agent-mesh deliver their notices as user messages; nobody asked anything.
-_RUNTIME_NOTICE = ("[IMPORTANT", "[agent-mesh]", "[ASYNC DELEGATION", "[System:", "[STILL IN PROGRESS")
+_RUNTIME_NOTICE = activation.NOT_USER
+
+
+def _history(history: Any, turns: int = 2) -> List[Tuple[str, str]]:
+    """The last `turns` exchanges before this request, oldest first; runtime notices and tool turns left out."""
+    out: List[Tuple[str, str]] = []
+    msgs = history if isinstance(history, list) else []
+    if msgs and isinstance(msgs[-1], dict) and msgs[-1].get("role") == "user":
+        msgs = msgs[:-1]     # the host already appended the current request
+    for m in reversed(msgs):
+        if not isinstance(m, dict) or m.get("role") not in ("user", "assistant"):
+            continue
+        body = _text(m.get("content")).strip()
+        if m["role"] == "user" and body.startswith(_RUNTIME_NOTICE):
+            if out and out[-1][0] == "agent":
+                out.pop()     # that reply answered the notice, not the exchange before it
+            continue
+        if not body:
+            continue
+        role = "user" if m["role"] == "user" else "agent"
+        if role == "agent" and out and out[-1][0] == "agent":
+            continue     # only the reply that closed the exchange, not the narration between tool calls
+        out.append((role, body))
+        if sum(role == "user" for role, _ in out) == turns:
+            break
+    return out[::-1]
 
 
 def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = "",
@@ -356,12 +419,45 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
     if text and not text.startswith(_RUNTIME_NOTICE):
         with _LOCK:
             _TESTED.discard(session_id)     # a new request: an earlier dispatch does not cover it
+            _LOOKED.discard(session_id)
     if not text or text.startswith(_RUNTIME_NOTICE):
         return None
+    activation.record_user(session_id, text)
     with _LOCK:
         if session_id in _REMINDED:
             _REMINDED[session_id] += 1
-    return {"context": advice} if (advice := _evaluate_research(text, _mode("research"), session_id, turn_id)) else None
+    parts = [_evaluate_research(text, _mode("research"), session_id, turn_id)]
+    if (mode := _mode("skills")) != "off":
+        try:
+            parts.append(skills.suggest(text, _history(conversation_history), session_id, turn_id, mode))
+        except Exception:   # the selector never fails a turn
+            audit.write("skills", {"s": session_id, "t": turn_id, "ev": "error"})
+    advice = "\n\n".join(p for p in parts if p)
+    return {"context": advice} if advice else None
+
+
+# -- handoff: an answer that hands the user work the agent could do (shadow: log only) ----------
+
+_LOOKED: set = set()   # sessions that looked for access since the last user request
+
+
+def _shadow_handoff(session: str, response_text: Any) -> None:
+    if _mode("handoff") != "shadow" or not isinstance(response_text, str) or not response_text.strip():
+        return
+    with _LOCK:
+        looked = session in _LOOKED
+
+    def work() -> None:
+        allowed, why = limits.admit(shadow=True)   # takes a file lock: kept off the answer's path
+        if not allowed:
+            audit.write("handoff-skip", {"why": why, "s": session})
+            return
+        p, cost = handoff.hands_off(response_text, timeout=RESEARCH_WAIT_SECONDS)
+        limits.charge(cost)
+        if p is not None:
+            audit.write("handoff", {"p": round(p, 3), "looked": looked, "s": session})
+
+    _run(work, "shadow", 0.0)
 
 
 # -- pre_verify: a test gap left in changed code goes back to the agent -------------------------
@@ -515,6 +611,17 @@ def register(ctx: Any) -> None:
     ctx.register_hook("subagent_start", subagent_start)
     ctx.register_hook("transform_llm_output", transform_llm_output)
     ctx.register_hook("pre_verify", pre_verify)
+    if hasattr(ctx, "register_tool"):
+        ctx.register_tool(name="plugin_enable", toolset="aegis", schema=activation.SCHEMA, handler=activation.tool,
+                          emoji="🔌", description=activation.SCHEMA["description"])
+    model = ctx.get_config("skills_model") if hasattr(ctx, "get_config") else None
+    model = model.strip() if isinstance(model, str) else ""
+    if hasattr(ctx, "register_auxiliary_task"):
+        ctx.register_auxiliary_task("aegis_skill_intent", display_name="Aegis skill intent",
+                                    description="Rewrites a request as skill-search keywords.",
+                                    defaults={"model": model} if model else None)
+    # shortcut: the model is read once at load, so a new value needs a plugin reload, upgrade if a profile must change it per turn
+    skills.LLM = getattr(ctx, "llm", None) if model else None
     if hasattr(ctx, "register_command"):
         ctx.register_command("aegis-status", cmd_status, description="Show Aegis switches and brakes status.")
         ctx.register_command("aegis-shadow-on", cmd_shadow_on, description="Enable shadow mode for gates and research.")

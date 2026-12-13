@@ -157,6 +157,13 @@ def test_argv_first_run_budget_ignores_elapsed_time(tmp_path):
     assert argv[argv.index("--run-budget") + 1] == "600"
 
 
-def test_argv_known_session_sends_no_limits(tmp_path):
-    argv = _argv_of(tmp_path, session_id="sid")
-    assert "--max-turns" not in argv and "--run-budget" not in argv
+def test_argv_known_session_sends_the_current_budget_with_update_limits(tmp_path):
+    argv = _argv_of(tmp_path, session_id="sid", budget={"max_turns": 9, "max_minutes": 20})
+    assert argv[argv.index("--max-turns") + 1] == "9"
+    assert argv[argv.index("--run-budget") + 1] == "1200"
+    assert argv[-1] == "--update-limits"
+
+
+def test_argv_without_budget_sends_no_limits(tmp_path):
+    argv = _argv_of(tmp_path, session_id="sid", budget={})
+    assert not {"--max-turns", "--run-budget", "--update-limits"} & set(argv)

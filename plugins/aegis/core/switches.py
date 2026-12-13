@@ -19,7 +19,8 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 DEFAULT_MODES: Tuple[str, ...] = ("off", "shadow", "on")
 # a feature that needs other modes registers them here; anything else takes DEFAULT_MODES
-MODES: Dict[str, Tuple[str, ...]] = {"polling": ("off", "on"), "waiting": ("off", "on")}
+MODES: Dict[str, Tuple[str, ...]] = {"polling": ("off", "on"), "waiting": ("off", "on"),
+                                     "handoff": ("off", "shadow")}   # no "on" until the shadow log sets the cut
 # features that act when neither a command nor the profile config says anything (the kill switch still wins)
 DEFAULT_ON: Tuple[str, ...] = ("polling", "waiting")
 _CONFIGURED: Optional[Callable[[], Any]] = None

@@ -190,8 +190,8 @@ Left out, on purpose: refusals that come from Hermes itself without a plugin of 
 The change sits on `pre_tool_call` and `post_tool_call`, which run on every tool call, so the `homologador` is required (`.nyra/homologacao.md`).
 
 - [ ] **Step 1:** `kanban_request_review(reviewer="revisor")` on each code card. FOCUS: no message or command text reaches a line (`detail` pattern, regula `_reason`), concurrent appends, hook return values unchanged.
-- [ ] **Step 2:** `homologador` card, parents = the code cards. ALVO: `main..<branch>`. AMBIENTE: sandbox instance with the 4 plugins on. DEVE: one block of each plugin gives exactly one line in `/opt/data/audit/refusals-<today>.jsonl`; `python3 -m fundamentum.audit --since <today>` counts them. NÃO DEVE MUDAR: what each hook returns to Hermes (same block/approve messages), tool results, hook time per call within 5 % of base.
-- [ ] **Step 3:** PR, merge and release are the user's (card `ação:` with `assignee="jerb"`, Prova: `git merge-base --is-ancestor <sha> origin/main`).
+- [ ] **Step 2:** `homologador` card, parents = the code cards. TARGET: `main..<branch>`. ENVIRONMENT: sandbox instance with the 4 plugins on. MUST: one block of each plugin gives exactly one line in `/opt/data/audit/refusals-<today>.jsonl`; `python3 -m fundamentum.audit --since <today>` counts them. MUST NOT CHANGE: what each hook returns to Hermes (same block/approve messages), tool results, hook time per call within 5 % of base.
+- [ ] **Step 3:** PR, merge and release are the user's (a manual-action card with `assignee="jerb"`, Proof: `git merge-base --is-ancestor <sha> origin/main`).
 - [ ] **Step 4:** in the pod, after the monorepo plugins are live (t_92c2d199): first real line.
 
 ```bash

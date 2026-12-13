@@ -159,19 +159,15 @@ class Runner:
                 "--source", "tool", "--in", str(self.team.path), "-c", record["session_title"],
                 "--create-if-missing"]
         budget = record.get("budget") or {}
-        if record.get("session_id"):
-            # The session froze its limits at creation and a resume may only repeat them, so a known
-            # session gets none. The runner's own max_runs/max_minutes gates still apply.
-            # shortcut: a max_turns raised later by agent_send does not reach the session's per-run cap,
-            # upgrade when the gateway can change a session's max_turns/run_budget on resume.
-            return argv
+        limits = []
         if budget.get("max_turns"):
-            argv += ["--max-turns", str(int(budget["max_turns"]))]
+            limits += ["--max-turns", str(int(budget["max_turns"]))]
         if budget.get("max_minutes"):
-            # The whole budget, not seconds_left(): a retry of a run that created the session without
-            # reporting its id must send the same value. _begin/run stop starting runs at the deadline.
-            argv += ["--run-budget", str(max(60, int(budget["max_minutes"] * 60)))]
-        return argv
+            # The whole budget, not seconds_left(): it only changes when agent_send raises it, so a
+            # retry sends the same value. _begin/run stop starting runs at the deadline.
+            limits += ["--run-budget", str(max(60, int(budget["max_minutes"] * 60)))]
+        # --update-limits: a resumed session takes a budget raised by agent_send instead of refusing it.
+        return argv + limits + ["--update-limits"] if limits else argv
 
     def run_turn(self, record: dict[str, Any], query: str) -> tuple[int, str, str] | None:
         queries = self.team.path / "queries"

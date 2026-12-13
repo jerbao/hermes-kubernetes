@@ -377,7 +377,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there",
+      "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "files": [
         "gateway/local_desktop_ui.py",
         "gateway/session_managed_worker.py",
@@ -390,7 +390,9 @@
         "tests/gateway/test_session_ssh_workspace_move.py",
         "tests/hermes_cli/_ssh_host_fake.py",
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
-        "tests/hermes_cli/test_web_git_ssh_routes.py"
+        "tests/hermes_cli/test_web_git_ssh_routes.py",
+        "tests/hermes_cli/test_web_server_git.py",
+        "tests/hermes_cli/test_web_read_confinement.py"
       ],
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
@@ -398,12 +400,13 @@
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
         "tests/hermes_cli/test_web_git_ssh_routes.py",
         "tests/gateway/test_session_policy_remote_cwd.py",
-        "tests/hermes_cli/test_web_server_git.py"
+        "tests/hermes_cli/test_web_server_git.py",
+        "tests/hermes_cli/test_web_read_confinement.py"
       ]
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused",
+      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0037) instead of refusing them",
       "files": [
         "hermes_cli/gateway_session_store.py",
         "hermes_cli/main.py",
@@ -444,6 +447,91 @@
       "files": [
         "apps/desktop/scripts/build-hud-modifier-monitor.mjs",
         "apps/desktop/scripts/prepare-packaging-tools.mjs"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0037-session-limits-mutation.patch",
+      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
+      "files": [
+        "cli.py",
+        "gateway/session_mutation_limits.py",
+        "gateway/session_mutations.py",
+        "hermes_cli/_parser.py",
+        "hermes_cli/gateway_chat.py",
+        "hermes_cli/main_tui_launch.py",
+        "persistence/authority/runtime.py",
+        "persistence/sqlite/authority/_mutation.py",
+        "persistence/sqlite/authority/_runtime_picks.py",
+        "tests/contracts/authority/test_mutation_commands_contract.py",
+        "tests/hermes_cli/test_resume_quiet_stderr.py"
+      ],
+      "native_tests": [
+        "tests/contracts/authority/test_mutation_commands_contract.py",
+        "tests/hermes_cli/test_resume_quiet_stderr.py",
+        "tests/hermes_cli/test_gateway_session_store.py",
+        "tests/hermes_cli/test_chat_c_fail_loudly.py"
+      ]
+    },
+    {
+      "path": "patches/0038-desktop-nyra-name.patch",
+      "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
+      "files": [
+        "apps/desktop/package.json",
+        "apps/desktop/product-identity.cjs"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0039-fallback-compaction-hook.patch",
+      "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch",
+      "files": [
+        "hermes_cli/plugins.py",
+        "agent/chat_completion_helpers.py",
+        "agent/turn_context_compaction.py",
+        "agent/turn_preflight_gate.py",
+        "tests/agent/test_fallback_compaction_hook.py"
+      ],
+      "native_tests": [
+        "tests/agent/test_engine_preflight_wire.py",
+        "tests/agent/test_fallback_notice_wake_turns.py",
+        "tests/agent/test_fallback_compaction_hook.py"
+      ]
+    },
+    {
+      "path": "patches/0040-desktop-remote-plugins.patch",
+      "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
+      "files": [
+        "apps/desktop/src/app/capabilities/plugins/plugin-uninstall.ts",
+        "apps/desktop/src/contrib/plugins-store.ts",
+        "apps/desktop/src/contrib/runtime-loader.remote.test.ts",
+        "apps/desktop/src/contrib/runtime-loader.ts",
+        "apps/desktop/src/lib/remote-desktop-plugins.ts",
+        "hermes_cli/desktop_plugin_install.py",
+        "hermes_cli/web_routers/desktop_plugins.py",
+        "hermes_cli/web_server_surface.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tui_gateway/contracts/tools_mcp_plugins.py",
+        "tui_gateway/methods_tools.py"
+      ],
+      "native_tests": [
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tests/tui_gateway/test_plugins_manage_remove.py"
+      ]
+    },
+    {
+      "path": "patches/0041-worker-slots-memory-cap.patch",
+      "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
+      "files": [
+        "scripts/worker_slots.py",
+        "CONTRIBUTING.md",
+        "tests-js/vitest-worker-slots.test.mjs"
       ],
       "native_tests": []
     }
