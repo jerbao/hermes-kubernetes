@@ -483,7 +483,60 @@
       "native_tests": []
     },
     {
-      "path": "patches/0039-plugin-protected-subpaths.patch",
+      "path": "patches/0039-fallback-compaction-hook.patch",
+      "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch",
+      "files": [
+        "hermes_cli/plugins.py",
+        "agent/chat_completion_helpers.py",
+        "agent/turn_context_compaction.py",
+        "agent/turn_preflight_gate.py",
+        "tests/agent/test_fallback_compaction_hook.py"
+      ],
+      "native_tests": [
+        "tests/agent/test_engine_preflight_wire.py",
+        "tests/agent/test_fallback_notice_wake_turns.py",
+        "tests/agent/test_fallback_compaction_hook.py"
+      ]
+    },
+    {
+      "path": "patches/0040-desktop-remote-plugins.patch",
+      "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
+      "files": [
+        "apps/desktop/src/app/capabilities/plugins/plugin-uninstall.ts",
+        "apps/desktop/src/contrib/plugins-store.ts",
+        "apps/desktop/src/contrib/runtime-loader.remote.test.ts",
+        "apps/desktop/src/contrib/runtime-loader.ts",
+        "apps/desktop/src/lib/remote-desktop-plugins.ts",
+        "hermes_cli/desktop_plugin_install.py",
+        "hermes_cli/web_routers/desktop_plugins.py",
+        "hermes_cli/web_server_surface.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tui_gateway/contracts/tools_mcp_plugins.py",
+        "tui_gateway/methods_tools.py"
+      ],
+      "native_tests": [
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tests/tui_gateway/test_plugins_manage_remove.py"
+      ]
+    },
+    {
+      "path": "patches/0041-worker-slots-memory-cap.patch",
+      "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
+      "files": [
+        "scripts/worker_slots.py",
+        "CONTRIBUTING.md",
+        "tests-js/vitest-worker-slots.test.mjs"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0042-plugin-protected-subpaths.patch",
       "description": "register_protected_subpath lets a plugin deny write_file/patch under <every Hermes home>/<sub>, like HERMES_PROTECTED_SUBPATHS",
       "files": [
         "agent/file_safety.py",

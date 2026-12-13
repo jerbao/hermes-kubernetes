@@ -56,7 +56,9 @@ read and remains nonblocking; reopen after its first refresh. The adapter querie
 the upstream endpoints every two minutes, including while Hermes is idle. No
 model requests are made. Readings older than five minutes become unknown; failed
 or empty responses never become a misleading zero. Reset times and window labels
-come from provider data. Telemetry never changes model routing or benches accounts.
+come from provider data. Telemetry never changes model routing or benches accounts. The quota plugin may only
+ask for one context compaction, and only after Hermes itself has switched provider
+because of a quota or billing error.
 Gemini's reported buckets may omit other enforced limits; a displayed remaining
 quota does not guarantee that a generation request will be accepted.
 
@@ -82,6 +84,8 @@ every distribution release (`hermes-desktop-<target>-<version>`). The `desktop`
 workflow (`.github/workflows/desktop.yml`) also builds them for any branch: run it
 manually and download the artifact from the run page or with
 `gh run download <run-id> --repo <owner>/Nyra-Agent`. Nothing is signed.
+macOS ships as a zip of `Nyra.app`, Linux as an `.AppImage` (`chmod +x` it
+after downloading) and Windows as a portable `.exe` that runs without installing.
 A zip downloaded in a browser needs
 `xattr -dr com.apple.quarantine Nyra.app` on macOS (`gh run download` sets no
 quarantine flag); Windows SmartScreen will warn about the unsigned executable.

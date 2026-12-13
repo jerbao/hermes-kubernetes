@@ -28,8 +28,8 @@ load because name and path collide.
 
 What code can check becomes a hook in the plugin that owns the subject. What needs judgement stays
 a skill, shipped by that plugin with `ctx.register_skill(name, path)`: namespaced `plugin:skill`,
-read-only, and not listed in the system prompt's skill index (Hermes docs,
-`website/docs/developer-guide/plugins/index.md`, "Bundle skills"). The owning plugin's recommender
+read-only, and listed in the system prompt's skill index (`agent/prompt_builder.py`,
+`_plugin_skill_prompt_rows`). The owning plugin's recommender
 (aegis) says which skill to load.
 
 ## Mapping
