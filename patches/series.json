@@ -524,6 +524,16 @@
         "tests/tui_gateway/test_plugins_manage_settings.py",
         "tests/tui_gateway/test_plugins_manage_remove.py"
       ]
+    },
+    {
+      "path": "patches/0041-worker-slots-memory-cap.patch",
+      "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
+      "files": [
+        "scripts/worker_slots.py",
+        "CONTRIBUTING.md",
+        "tests-js/vitest-worker-slots.test.mjs"
+      ],
+      "native_tests": []
     }
   ]
 }
