@@ -85,7 +85,8 @@ def asked(session: str, plugin: str, ask: Callable[..., Dict[str, Any]] = client
 
 
 def enable(name: str, profile: str) -> Dict[str, Any]:
-    """Enable ``name`` in ``profile``'s config through the same path as the Desktop toggle."""
+    """Enable ``name`` in ``profile``'s config through the same path as the Desktop toggle; a name that is
+    no agent plugin but a standalone desktop plugin of this host goes on through ``toggle_desktop``'s path."""
     from hermes_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
     from hermes_cli.profiles import get_profile_dir
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -95,7 +96,15 @@ def enable(name: str, profile: str) -> Dict[str, Any]:
         return {"ok": False, "error": f"profile '{profile}' does not exist"}
     token = set_hermes_home_override(home)
     try:
-        return dashboard_set_agent_plugin_enabled(name, enabled=True)
+        result = dashboard_set_agent_plugin_enabled(name, enabled=True)
+        if result.get("ok"):
+            return result
+        try:
+            from hermes_cli.desktop_plugin_install import set_desktop_enabled
+        except ImportError:   # stock Hermes without core patch 0040
+            return result
+        desktop = set_desktop_enabled(name, True)
+        return desktop if desktop.get("ok") else result
     finally:
         reset_hermes_home_override(token)
 
