@@ -80,3 +80,98 @@ index 4b5382d6..b3543ce9 100644
      hold.set_defaults(run=_hold)
      args = parser.parse_args(argv)
      return args.run(args)
+diff --git a/tests-js/vitest-worker-slots.test.mjs b/tests-js/vitest-worker-slots.test.mjs
+index 47ef1501..cd517a10 100644
+--- a/tests-js/vitest-worker-slots.test.mjs
++++ b/tests-js/vitest-worker-slots.test.mjs
+@@ -1,7 +1,7 @@
+ // scripts/vitest-worker-slots.mjs + scripts/worker_slots.py: the machine-wide cap on vitest workers.
+ // Each run here is its own node process, as a vitest run is, against a private pool directory.
+ import { spawn } from 'node:child_process'
+-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
++import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+ import { tmpdir } from 'node:os'
+ import { join } from 'node:path'
+ import { fileURLToPath } from 'node:url'
+@@ -14,10 +14,14 @@ const HELPER = fileURLToPath(new URL('../scripts/worker_slots.py', import.meta.u
+ // Each test starts several node + python processes; a loaded machine needs more than vitest's 5s.
+ const SLOW = { timeout: 30_000 }
+ let pool
++let plenty
+ const processes = []
+ 
+ beforeEach(() => {
+   pool = join(mkdtempSync(join(tmpdir(), 'worker-slots-')), 'pool')
++  // The runs below must not depend on how much RAM the host has free right now.
++  plenty = join(pool, '..', 'meminfo-plenty')
++  writeFileSync(plenty, `MemAvailable:   ${64 * 1024 * 1024} kB\n`)
+ })
+ 
+ afterEach(() => {
+@@ -34,8 +38,9 @@ async function until(predicate, what) {
+ }
+ 
+ // A run: takes its slots, reports how many, and keeps them until it is killed.
+-function startRun(size, max = size) {
+-  const options = { env: {}, argv: ['run'], interactive: false, args: ['--pool-dir', pool, '--size', `${size}`, '--max', `${max}`] }
++function startRun(size, max = size, meminfo = plenty) {
++  const args = ['--pool-dir', pool, '--size', `${size}`, '--max', `${max}`, '--meminfo', meminfo]
++  const options = { env: {}, argv: ['run'], interactive: false, args }
+   const script = `
+     import { workerSlotLimit } from ${JSON.stringify(MODULE)}
+     console.log(await workerSlotLimit(${JSON.stringify(options)}))
+@@ -165,3 +170,54 @@ test('CI, an explicit worker count, watch mode and Windows keep vitest sizing wi
+   expect(warn).toHaveBeenCalledTimes(3)
+   warn.mockRestore()
+ })
++
++// A run's ceiling: one worker per GiB of MemAvailable, at most 8, at least 1, whatever the pool size.
++const GIB_KIB = 1024 * 1024
++
++function limitFor(meminfo, { size = 32, max = 31 } = {}) {
++  const args = ['--pool-dir', pool, '--size', `${size}`, '--max', `${max}`, '--meminfo', meminfo]
++  return workerSlotLimit({ env: {}, argv: ['run'], interactive: false, args })
++}
++
++function meminfoWith(kib) {
++  const path = join(pool, '..', 'meminfo')
++  writeFileSync(path, `MemTotal:       99999999 kB\nMemFree:        1 kB\nMemAvailable:   ${kib} kB\nBuffers:        1 kB\n`)
++  return path
++}
++
++posixTest('MemAvailable of 3.5 GiB on a 32-slot pool, --max 31, leaves 3 workers', SLOW, async () => {
++  expect(await limitFor(meminfoWith(3.5 * GIB_KIB))).toBe(3)
++})
++
++posixTest('MemAvailable under 1 GiB still leaves 1 worker', SLOW, async () => {
++  expect(await limitFor(meminfoWith(200 * 1024))).toBe(1)
++})
++
++posixTest('plenty of MemAvailable is capped at 8 workers', SLOW, async () => {
++  expect(await limitFor(meminfoWith(64 * GIB_KIB))).toBe(8)
++})
++
++posixTest('no readable MemAvailable (missing file, no line, bad value) caps at 8, not 1', SLOW, async () => {
++  expect(await limitFor(join(pool, '..', 'absent'))).toBe(8)
++  const noLine = join(pool, '..', 'no-line')
++  writeFileSync(noLine, 'MemTotal:       99999999 kB\nMemFree:        1 kB\n')
++  expect(await limitFor(noLine)).toBe(8)
++  const bad = join(pool, '..', 'bad')
++  writeFileSync(bad, 'MemAvailable:   lots kB\n')
++  expect(await limitFor(bad)).toBe(8)
++})
++
++posixTest('--max below the memory ceiling still wins', SLOW, async () => {
++  expect(await limitFor(meminfoWith(64 * GIB_KIB), { max: 2 })).toBe(2)
++})
++
++posixTest('the memory cut leaves the half-pool rule for a run beside a holder untouched', SLOW, async () => {
++  const holder = startRun(2)
++  await until(() => holder.held !== undefined, 'the holder')
++  const cut = startRun(32, 31, meminfoWith(3.5 * GIB_KIB))
++  await until(() => cut.held !== undefined, 'the cut run')
++  expect(cut.held).toBe(3)
++  const wide = startRun(32, 31)
++  await until(() => wide.held !== undefined, 'the uncut run')
++  expect(wide.held).toBe(8)
++})

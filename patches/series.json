@@ -503,7 +503,8 @@
       "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
       "files": [
         "scripts/worker_slots.py",
-        "CONTRIBUTING.md"
+        "CONTRIBUTING.md",
+        "tests-js/vitest-worker-slots.test.mjs"
       ],
       "native_tests": []
     }
