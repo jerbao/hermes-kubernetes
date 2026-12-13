@@ -95,5 +95,47 @@ class Activation(unittest.TestCase):
         self.assertEqual((self.seen, self.enabled), ([], []))
 
 
+class EnableFallsBackToTheDesktop(unittest.TestCase):
+    """``enable`` tries the agent plugin first; only when that refuses does a standalone desktop plugin go on."""
+
+    def run_enable(self, agent, desktop):
+        import sys
+        import types
+        calls = []
+        mods = {
+            "hermes_cli": types.ModuleType("hermes_cli"),
+            "hermes_cli.plugins_cmd": types.SimpleNamespace(
+                dashboard_set_agent_plugin_enabled=lambda n, enabled: calls.append(("agent", n)) or agent),
+            "hermes_cli.profiles": types.SimpleNamespace(get_profile_dir=lambda p: Path(__file__).parent),
+            "hermes_constants": types.SimpleNamespace(set_hermes_home_override=lambda h: None,
+                                                      reset_hermes_home_override=lambda t: None),
+            # None in sys.modules makes the import raise ImportError: stock Hermes without patch 0040
+            "hermes_cli.desktop_plugin_install": None if desktop is None else types.SimpleNamespace(
+                set_desktop_enabled=lambda n, e: calls.append(("desktop", n, e)) or desktop),
+        }
+        with mock.patch.dict(sys.modules, mods):
+            return activation.enable("loose", "default"), calls
+
+    def test_a_standalone_desktop_plugin_goes_on_when_no_agent_plugin_has_the_name(self):
+        out, calls = self.run_enable({"ok": False, "error": "no agent plugin"},
+                                     {"ok": True, "desktop_enabled": ["loose"]})
+        self.assertEqual(out, {"ok": True, "desktop_enabled": ["loose"]})
+        self.assertEqual(calls, [("agent", "loose"), ("desktop", "loose", True)])
+
+    def test_an_agent_plugin_never_reaches_the_desktop_switch(self):
+        out, calls = self.run_enable({"ok": True}, {"ok": True})
+        self.assertEqual((out, calls), ({"ok": True}, [("agent", "loose")]))
+
+    def test_the_agents_answer_stands_when_the_desktop_refuses_too(self):
+        agent = {"ok": False, "error": "no agent plugin"}
+        out, _ = self.run_enable(agent, {"ok": False, "error": "not standalone"})
+        self.assertEqual(out, agent)
+
+    def test_stock_hermes_without_the_desktop_module_returns_the_agents_answer(self):
+        agent = {"ok": False, "error": "no agent plugin"}
+        out, calls = self.run_enable(agent, None)
+        self.assertEqual((out, calls), (agent, [("agent", "loose")]))
+
+
 if __name__ == "__main__":
     unittest.main()
