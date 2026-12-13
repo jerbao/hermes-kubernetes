@@ -148,6 +148,74 @@ def default_branch():
     if not head or not head[0].startswith("ref: refs/heads/"):
         raise SystemExit(out(error="cannot find the default branch of origin; pass --base"))
     return head[0].split("\t")[0].removeprefix("ref: refs/heads/")
+def _typed(o):
+    if isinstance(o, dict):
+        return [(k, _typed(v)) for k, v in o.items()]
+    if isinstance(o, list):
+        return [_typed(v) for v in o]
+    return (type(o).__name__, o)
+def _fmt(cmd, s):
+    import shutil
+    if not shutil.which(cmd[0]):
+        raise ValueError(cmd[0] + " missing")
+    r = subprocess.run(cmd, input=s, capture_output=True, text=True, timeout=20)
+    if r.returncode:
+        raise ValueError(r.stderr[:200])
+    return r.stdout
+def _yaml(s):
+    import yaml
+    def node(n):
+        if isinstance(n, yaml.ScalarNode):
+            return (n.tag, n.value)
+        if isinstance(n, yaml.SequenceNode):
+            return (n.tag, [node(x) for x in n.value])
+        return (n.tag, [(node(k), node(v)) for k, v in n.value])
+    return [node(d) for d in yaml.compose_all(s)]
+def _ini(s):
+    import configparser
+    p = configparser.ConfigParser(interpolation=None)
+    p.optionxform = str
+    p.read_string(s)
+    return [(k, list(v.items())) for k, v in p.items()]
+def _xml(s):
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(ET.canonicalize(s))
+    for e in root.iter():
+        e.text = e.text if e.text and e.text.strip() else None
+        e.tail = e.tail if e.tail and e.tail.strip() else None
+    return ET.tostring(root)
+def _py(s):
+    import ast, io, tokenize
+    notes = [t.string.lstrip("#").strip() for t in tokenize.generate_tokens(io.StringIO(s).readline) if t.type == tokenize.COMMENT]
+    return ast.dump(ast.parse(s)), notes
+# each reader keeps what the consumer sees and drops only layout: YAML keeps resolved tags (`on`, `1.10`),
+# Python keeps comments (shebang, coding, noqa, type: ignore), XML keeps text that is not only whitespace
+SAME = {
+    ".py": _py, ".pyi": _py,
+    ".json": lambda s: json.loads(s, object_pairs_hook=list, parse_float=lambda x: ("f", x), parse_int=lambda x: ("i", x)),
+    ".toml": lambda s: _typed(__import__("tomllib").loads(s)),
+    ".yaml": _yaml, ".yml": _yaml, ".ini": _ini, ".cfg": _ini, ".xml": _xml, ".svg": _xml,
+    ".go": lambda s: _fmt(["gofmt"], s), ".rs": lambda s: _fmt(["rustfmt", "--edition", "2021", "--emit", "stdout", "-q"], s),
+}
+def changed(old, new):
+    """The first file that reads differently between two commits, with why; None when only layout moved."""
+    raw = sh("git", "diff", "--raw", "-z", "--no-renames", old, new).split("\0")
+    for meta, f in zip(raw[0::2], raw[1::2]):
+        if f.endswith((".md", ".mdx", ".rst")):
+            continue
+        mode_a, mode_b = meta.lstrip(":").split()[:2]
+        if mode_a != mode_b or mode_b not in ("100644", "100755"):
+            return f + " (mode or file type)"
+        norm = SAME.get(os.path.splitext(f)[1].lower())
+        if norm is None:
+            return f + " (no layout-only check for this file type)"
+        a_, b_ = run("git", "show", old + ":" + f), run("git", "show", new + ":" + f)
+        try:
+            if a_[0] or b_[0] or norm(a_[1]) != norm(b_[1]):
+                return f + " (content)"
+        except Exception as exc:
+            return f + " (" + type(exc).__name__ + ")"
+    return None
 if a["mode"] == "pr":
     repo = ["--repo", a["repo"]] if a["repo"] else []
     if a["merge"]:
@@ -164,8 +232,33 @@ if a["mode"] == "pr":
     status_repo = a["repo"] or "{owner}/{repo}"
     if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
         status_repo = a["head"].split(":", 1)[0] + "/" + status_repo.rsplit("/", 1)[-1]
-    for s in json.loads(sh("gh", "api", "repos/" + status_repo + "/commits/" + sha + "/status")).get("statuses") or []:
-        seen.setdefault(s["context"], s["state"])
+    revs = [sha] + sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
+    owner, name = status_repo.split("/", 1)
+    # one GraphQL call for the head and its ancestors; -F only expands {owner}/{repo}, -f keeps a name like "123" a string
+    query = "query($o:String!,$n:String!){repository(owner:$o,name:$n){" + " ".join(
+        "c%d:object(oid:\"%s\"){...on Commit{status{contexts{context state}}}}" % (i, r) for i, r in enumerate(revs)) + "}}"
+    reply = json.loads(sh("gh", "api", "graphql", "-f", "query=" + query,
+                          "-F" if "{" in owner else "-f", "o=" + owner, "-F" if "{" in name else "-f", "n=" + name))
+    if reply.get("errors") or not (reply.get("data") or {}).get("repository"):
+        raise SystemExit(out(error="gh api graphql: " + json.dumps(reply.get("errors") or reply)[:200]))
+    commits = reply["data"]["repository"]
+    if commits.get("c0") is None:
+        raise SystemExit(out(error="gh api graphql: commit " + sha[:7] + " is not on " + status_repo))
+    def verdicts(i):
+        got = {}
+        for s in ((commits.get("c%d" % i) or {}).get("status") or {}).get("contexts") or []:
+            got.setdefault(s["context"], s["state"].lower())
+        return got
+    seen = verdicts(0)
+    inherited = None
+    if any(c not in seen for c in a["signers"]):
+        for i, rev in enumerate(revs[1:], 1):
+            got = verdicts(i)
+            if got.get(a["signers"][0]) == "success":
+                inherited = {"sha": rev, "statuses": got, "changed": changed(rev, sha), "added": [
+                    l[1:] for l in sh("git", "diff", "-U0", "--no-color", rev, sha).splitlines()
+                    if l.startswith("+") and not l.startswith("+++")][:5000]}
+                break
     text = None
     for d in [a["agent"]] + AGENTS:
         if d:
@@ -201,7 +294,7 @@ if a["mode"] == "pr":
     book = ledger()
     if book and ignored(book):
         booked += [l for l in disk(book).splitlines() if l.startswith("- [ ]")]
-    raise SystemExit(out(sha=sha, files=files, statuses=seen, homolog=text, body=body, booked=booked))
+    raise SystemExit(out(sha=sha, files=files, statuses=seen, inherited=inherited, homolog=text, body=body, booked=booked))
 origin = run("git", "remote", "get-url", "origin")
 agent = next((d for d in AGENTS if os.path.isdir(os.path.join(root, d))), None)
 # a repo with an agent folder but no ledger yet books into that folder's pending.md
@@ -454,7 +547,7 @@ def _wide(command: str) -> str:
 
 def _remote(run: project.Runner, found: project.Project, mode: str, command: str, cwd: str | None = None) -> dict[str, Any]:
     extra = _pr_args(command) if mode == "pr" else {"wide": _wide(command)} if mode == "commit" else {}
-    args = {"root": found.root, "mode": mode, "agent": found.agent_dir, "cwd": cwd or found.root, **extra}
+    args = {"root": found.root, "mode": mode, "agent": found.agent_dir, "cwd": cwd or found.root, "signers": list(signers()), **extra}
     program = base64.b64encode((f"AGENTS = {list(project.agent_dirs())!r}\nOWN = {project.own_dir()!r}\n" + _REMOTE).encode()).decode()
     code, out = run(
         f"cd {shlex.quote(found.root)} && python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
@@ -493,6 +586,20 @@ def _pr(data: dict[str, Any]) -> str | None:
         need.append(acceptance)
     missing = [f"{c} ({seen.get(c, 'missing')})" for c in need if seen.get(c) != "success"]
     if not missing:
+        return None
+    old = data.get("inherited")
+    if old and all(seen.get(c) == "success" or (c not in seen and old["statuses"].get(c) == "success") for c in need):
+        if any(MARK.search(l) for l in old["added"]):
+            return (
+                f"regula: PR blocked: commit {sha[:7]} adds a `shortcut:` comment after the verdicts on "
+                f"{old['sha'][:7]}; a comment can change what reviewers accepted, so ask for new verdicts."
+            )
+        if old["changed"]:
+            return (
+                f"regula: PR blocked: commit {sha[:7]} lacks {', '.join(missing)}. The verdicts on "
+                f"{old['sha'][:7]} do not carry over: {old['changed']} changed after it in a way the "
+                "layout-only check cannot rule out; ask for new verdicts."
+            )
         return None
     return (
         f"regula: PR blocked: commit {sha[:7]} lacks {', '.join(missing)}. The reviewer and the "
