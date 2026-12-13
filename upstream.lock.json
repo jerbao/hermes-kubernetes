@@ -300,6 +300,12 @@
         "tests/agent/test_fallback_notice_wake_turns.py",
         "tests/agent/test_fallback_compaction_hook.py"
       ]
+    },
+    {
+      "path": "patches/0040-worker-slots-memory-cap.patch",
+      "sha256": "0f79040730900f60c74d940c6733302ee4fa87926e9db268aad514e0932274a3",
+      "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
+      "native_tests": []
     }
   ],
   "native_tests": [

@@ -1,0 +1,82 @@
+diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
+index 90aec283..d12d8de2 100644
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -193,7 +193,8 @@ user: one slot per hardware thread, one worker per slot, locked with `flock` in
+ `~/.cache`, `~/Library/Caches` on macOS). The package `vitest.config.ts` files
+ call `scripts/worker_slots.py` through `scripts/vitest-worker-slots.mjs`.
+ A run with the pool to itself takes vitest's usual size (one worker fewer than
+-the machine has threads); a run that starts while others hold slots takes what
++the machine has threads), capped at one worker per GiB of `MemAvailable` and at
++8 workers; a run that starts while others hold slots takes what
+ is free, up to half the pool; a run waits while every slot is taken, and names
+ the runs holding them. A run keeps its slots until it exits, so slots freed
+ mid-run do not grow it. The pool is skipped in CI (`CI` set), for watch mode,
+diff --git a/scripts/worker_slots.py b/scripts/worker_slots.py
+index 4b5382d6..b3543ce9 100644
+--- a/scripts/worker_slots.py
++++ b/scripts/worker_slots.py
+@@ -14,7 +14,8 @@ mistakes another scan's momentary locks for a busy pool, and one waiting run is
+ 
+ ``hold`` prints the number of slots it took on the first line of stdout, then keeps them until its
+ stdin reaches EOF: the caller keeps the write end of that pipe open for the life of its run, so the
+-slots go back the moment the caller exits (a helper still waiting exits then too). With nothing
++slots go back the moment the caller exits (a helper still waiting exits then too). A run never
++takes more than one slot per GiB of MemAvailable, nor more than 8. With nothing
+ else running it takes ``--max`` slots, the runner's usual size; when other runs hold slots it takes
+ what is free up to half the pool, at least one, and waits only while every slot is taken. A run
+ keeps what it took until it ends: a runner sizes its workers once, at start.
+@@ -43,12 +44,32 @@ REPORT_SECONDS = 30.0
+ # Another run's scan holds acquire.lock for milliseconds; a run that cannot take it
+ # for this long is queued behind a run waiting on a full pool.
+ CONTENDED_GRACE_SECONDS = 1.0
++# Chosen, not benchmarked: a vitest worker peaked at 1.0 GB on the desktop suite.
++WORKER_BYTES = 1 << 30
++RUN_CAP = 8
+ 
+ 
+ class CallerGone(Exception):
+     """The caller closed our stdin (it exited) before we got any slots."""
+ 
+ 
++def memory_ceiling(meminfo: Path, cap: int = RUN_CAP) -> int:
++    """Most workers one run may start: one per GiB of MemAvailable, at most ``cap``.
++
++    The pool counts threads, but a vitest worker peaks near 1 GiB: 31 workers on a 32-thread,
++    31 GiB machine exhaust RAM and swap. Without a readable MemAvailable (macOS) only ``cap``
++    applies.
++    """
++    try:
++        for line in meminfo.read_text(encoding="ascii").splitlines():
++            if line.startswith("MemAvailable:"):
++                kib = int(line.split()[1])
++                return max(1, min(cap, kib * 1024 // WORKER_BYTES))
++    except (OSError, ValueError, IndexError):
++        pass
++    return cap
++
++
+ def pool_size() -> int:
+     """Hardware threads of the machine. Not this process's CPU affinity: every caller must agree
+     on the pool, whatever cpuset or ``taskset`` it runs under."""
+@@ -202,7 +223,7 @@ def _hold(args: argparse.Namespace) -> int:
+     # its exit closes our stdin, which ends this helper either way.
+     signal.signal(signal.SIGINT, signal.SIG_IGN)
+     size = args.size or pool_size()
+-    ceiling = max(1, min(args.max or size, size))
++    ceiling = max(1, min(args.max or size, size, memory_ceiling(Path(args.meminfo))))
+     owner = f"pid {os.getppid()} ({args.label or os.getcwd()})"
+     stdin_fd = sys.stdin.fileno()
+     try:
+@@ -244,6 +265,11 @@ def main(argv: list[str] | None = None) -> int:
+     hold.add_argument(
+         "--size", type=int, default=0, help="pool size (default: hardware threads)"
+     )
++    hold.add_argument(
++        "--meminfo",
++        default="/proc/meminfo",
++        help="where MemAvailable is read (default: /proc/meminfo)",
++    )
+     hold.set_defaults(run=_hold)
+     args = parser.parse_args(argv)
+     return args.run(args)
