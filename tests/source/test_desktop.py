@@ -94,7 +94,7 @@ class SignApp(unittest.TestCase):
             patch.object(desktop.sys, "platform", platform),
             patch.object(desktop.subprocess, "run", run),
         ):
-            desktop.sign_app(Path("/s"), Path("/a/Hermes.app"))
+            desktop.sign_app(Path("/s"), Path("/a/Nyra.app"))
         return run.calls
 
     def test_linux_uses_rcodesign_only(self):
@@ -110,7 +110,7 @@ class SignApp(unittest.TestCase):
                         "runtime",
                         "--entitlements-xml-file",
                         "/s/apps/desktop/electron/entitlements.mac.plist",
-                        "/a/Hermes.app",
+                        "/a/Nyra.app",
                     ],
                     {"check": True},
                 )
@@ -123,9 +123,53 @@ class SignApp(unittest.TestCase):
         self.assertEqual(
             calls[0][0][:6], ["codesign", "--force", "--deep", "--sign", "-", "--options"]
         )
-        self.assertEqual(
-            calls[1][0], ["codesign", "--verify", "--deep", "--strict", "/a/Hermes.app"]
-        )
+        self.assertEqual(calls[1][0], ["codesign", "--verify", "--deep", "--strict", "/a/Nyra.app"])
+
+
+class InstallApp(unittest.TestCase):
+    def install(self, *releases):
+        """Create Nyra.app under each release/<dir>, run install_app, return (error, calls)."""
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src"
+            for release in releases:
+                (source / "apps/desktop/release" / release / "Nyra.app").mkdir(parents=True)
+            destination = Path(folder) / "Applications/Nyra.app"
+            destination.parent.mkdir()
+            calls = []
+
+            def run(argv, **kwargs):
+                calls.append(argv)
+                if argv[0] == "ditto":
+                    Path(argv[2]).mkdir()
+
+            error = None
+            with (
+                patch.object(desktop.sys, "platform", "darwin"),
+                patch.object(desktop.subprocess, "run", run),
+                patch.object(desktop, "sign_app", lambda *a: None),
+            ):
+                try:
+                    desktop.install_app(source, destination)
+                except ValueError as exc:
+                    error = str(exc)
+            return error, calls, source
+
+    def test_no_nyra_app_is_refused(self):
+        error, calls, _ = self.install()
+        self.assertEqual(error, "Pack exactly one native Nyra.app before installing")
+        self.assertEqual(calls, [])
+
+    def test_two_nyra_apps_are_refused(self):
+        error, calls, _ = self.install("mac", "mac-arm64")
+        self.assertEqual(error, "Pack exactly one native Nyra.app before installing")
+        self.assertEqual(calls, [])
+
+    def test_single_nyra_app_is_found_and_copied(self):
+        error, calls, source = self.install("mac-arm64")
+        self.assertIsNone(error)
+        found = str(source / "apps/desktop/release/mac-arm64/Nyra.app")
+        self.assertEqual(calls[0][:2], ["ditto", found])
+        self.assertIn(["osascript", "-e", 'tell application "Nyra" to quit'], calls)
 
 
 class PackFlags(unittest.TestCase):

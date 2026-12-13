@@ -1,0 +1,25 @@
+diff --git a/apps/desktop/package.json b/apps/desktop/package.json
+index 7bf60de0..c816c89d 100644
+--- a/apps/desktop/package.json
++++ b/apps/desktop/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "hermes",
+-  "productName": "Hermes",
++  "productName": "Nyra",
+   "private": true,
+   "version": "0.0.0",
+   "description": "Native desktop shell for Hermes Agent.",
+diff --git a/apps/desktop/product-identity.cjs b/apps/desktop/product-identity.cjs
+index f4c072ed..5184a951 100644
+--- a/apps/desktop/product-identity.cjs
++++ b/apps/desktop/product-identity.cjs
+@@ -9,7 +9,7 @@
+ 'use strict'
+ 
+ const variants = {
+-  '': { display: 'Hermes', kebab: 'hermes', pascal: 'Hermes' },
++  '': { display: 'Nyra', kebab: 'hermes', pascal: 'Nyra' },
+   light: {
+     display: 'Hermes Light',
+     kebab: 'hermes-light',

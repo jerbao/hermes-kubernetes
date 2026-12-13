@@ -12,16 +12,23 @@ from pathlib import Path
 import shlex
 import subprocess
 
-PROBE = r"""
-import hashlib,json,os,pathlib,sys
-home=pathlib.Path(os.environ['HERMES_HOME']);source=pathlib.Path('/opt/hermes')
-from pm.environments import runtime_facts_path,install_state_dir
-facts=runtime_facts_path(source);record=json.loads(facts.read_text())['packages']['venv'];active=pathlib.Path(record['environment']).parent.resolve()
-generations=[]
-for generation in (install_state_dir(source)/'environments').iterdir():
- lock=generation/'workspace/uv.lock'
- if lock.is_file():generations.append({'name':generation.name,'active':generation.resolve()==active,'mtime':generation.stat().st_mtime,'lock':hashlib.sha256(lock.read_bytes()).hexdigest(),'packages':len(list((generation/'venv/lib').glob('python*/site-packages/*.dist-info')))})
-print(json.dumps({'active':active.name,'extras':record['extras'],'generations':sorted(generations,key=lambda item:item['mtime'],reverse=True)}))
+# The prior lock exceeds one socket frame and SSH argv: it arrives over stdin and is uploaded.
+HELPER = r"""
+import json,pathlib,sys,tempfile,uuid
+root=pathlib.Path.home()/'.hermes'
+lock=root/'platform.lock.json'
+bundle=root/'.local/platform'/json.loads(lock.read_text())['revision'] if lock.is_file() else root
+sys.path.insert(0,str(bundle))
+from hermes_kubernetes.operations.protocol import Client
+client=Client(str(root/'.local/runtime/control.sock'),timeout=150)
+payload=json.load(sys.stdin)
+if 'selection' in payload:
+ client.task('fixture-mkdir',{'path':'state/versioning'})
+ payload['request']='state/versioning/request-'+uuid.uuid4().hex+'.tmp'
+ with tempfile.NamedTemporaryFile() as pending:
+  pending.write(json.dumps(payload.pop('selection')).encode());pending.flush()
+  client.upload(pending.name,payload['request'],expected='absent')
+print(json.dumps(client.task('pm-restore',payload,timeout=120,stderr=sys.stderr.buffer)))
 """
 
 
@@ -41,60 +48,24 @@ def main():
         default=Path(__file__).resolve().parents[2] / ".local/versioning/pm-selection.json",
     )
     a = p.parse_args()
-    code = 'import sys;sys.path[:0]=["/opt/hermes-personal","/opt/hermes"]\n' + PROBE
+    payload = {}
     if a.restore_generation:
         if not a.snapshot:
             p.error("Restoration requires a prior captured snapshot")
         if not __import__("re").fullmatch("[a-f0-9]{32}", a.restore_generation):
             p.error("Invalid generation ID")
         snapshot = json.loads(a.snapshot.read_text())["files"]
-        original = json.loads(
-            base64.b64decode(snapshot["customizations/default/python-lock.json"]["data"])
-        )
-        features = json.loads(
-            base64.b64decode(snapshot["customizations/default/features.json"]["data"])
-        )
-        code += (
-            "\noriginal="
-            + repr(original)
-            + "\nfeatures="
-            + repr(features)
-            + "\ngeneration_id="
-            + repr(a.restore_generation)
-            + "\n"
-        )
-        code += r"""
-from pm.lock import Facts
-from pm.packages import Venv
-from pm.workspace import enabled_member_dirs
-from pm.features import write_features
-generation=install_state_dir(source)/'environments'/generation_id
-lock=generation/'workspace/uv.lock'
-expected=original['lock'].replace('${HERMES_HOME}',str(home)).replace('${HERMES_SOURCE}',str(source))
-assert lock.read_text()==expected,'Generation does not match prior dependency lock'
-assert (generation/'venv/bin/python').is_file()
-private=home/'state/versioning/selection-recovery-preimage.json'
-private.write_bytes(facts.read_bytes());private.chmod(0o600)
-Facts(facts).record_state('venv',Venv().expected_stamp(original['extras'],plugin_dirs=enabled_member_dirs()),original['extras'],environment=generation/'venv',resolved_lock=lock)
-write_features(features['extras'],home)
-print(json.dumps({'restored':True,'generation':generation_id,'extras':original['extras']}))
-"""
-        # Send the large prior lock over stdin to the terminal instead of SSH argv.
-    helper = r"""
-import io,json,pathlib,sys,tempfile,uuid
-root=pathlib.Path.home()/'.hermes'
-lock=root/'platform.lock.json'
-bundle=root/'.local/platform'/json.loads(lock.read_text())['revision'] if lock.is_file() else root
-sys.path.insert(0,str(bundle))
-from hermes_kubernetes.operations.protocol import Client
-client=Client(str(root/'.local/runtime/control.sock'),timeout=150)
-destination='state/versioning/pm-selection-'+uuid.uuid4().hex+'.py'
-with tempfile.NamedTemporaryFile() as pending:
- pending.write(sys.stdin.buffer.read());pending.flush();client.upload(pending.name,destination,expected='absent')
-entry='from pathlib import Path;import os;p=Path(os.environ["HERMES_HOME"])/'+repr(destination)+'\ntry:\n exec(compile(p.read_bytes(),str(p),"exec"))\nfinally:\n p.unlink(missing_ok=True)'
-result=client.execute(['/opt/hermes/.venv/bin/python','-c',entry],sys.stdout.buffer,sys.stderr.buffer,timeout=120)
-sys.exit(result['returncode'])
-"""
+        payload = {
+            "generation": a.restore_generation,
+            "selection": {
+                "original": json.loads(
+                    base64.b64decode(snapshot["customizations/default/python-lock.json"]["data"])
+                ),
+                "features": json.loads(
+                    base64.b64decode(snapshot["customizations/default/features.json"]["data"])
+                ),
+            },
+        }
     remote = [
         "runuser",
         "-u",
@@ -104,7 +75,7 @@ sys.exit(result['returncode'])
         "HOME=" + a.terminal_home,
         "python3",
         "-c",
-        helper,
+        HELPER,
     ]
     command = [
         "ssh",
@@ -123,7 +94,9 @@ sys.exit(result['returncode'])
     with a.output.open("wb") as out, error.open("wb") as err:
         a.output.chmod(0o600)
         error.chmod(0o600)
-        result = subprocess.run(command, input=code.encode(), stdout=out, stderr=err, timeout=180)
+        result = subprocess.run(
+            command, input=json.dumps(payload).encode(), stdout=out, stderr=err, timeout=180
+        )
     if result.returncode:
         raise SystemExit("PM selection operation failed; private diagnostics: " + str(error))
     print(a.output.read_text())

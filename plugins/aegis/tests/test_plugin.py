@@ -463,8 +463,8 @@ class RemoteRunSkipsFileSync(Env):
         class Ops:
             env = types.SimpleNamespace(cwd="/r")
 
-            def _exec(self, command, timeout):
-                log.append(("exec", command, timeout))
+            def _exec(self, command, timeout, stdin_data=None):
+                log.append(("exec", command, timeout, stdin_data))
                 return types.SimpleNamespace(exit_code=3, stdout="out")
 
         def mod(name, **attrs):
@@ -500,12 +500,12 @@ class RemoteRunSkipsFileSync(Env):
     def test_exec_runs_inside_without_file_sync(self):
         log = []
         self.assertEqual(self.remote_run(log, file_sync=True), (3, "out"))
-        self.assertEqual(log, [("enter",), ("exec", "ls", 7), ("exit",)])
+        self.assertEqual(log, [("enter",), ("exec", "ls", 7, None), ("exit",)])
 
     def test_exec_still_runs_on_a_hermes_without_the_opt_out(self):
         log = []
         self.assertEqual(self.remote_run(log, file_sync=False), (3, "out"))
-        self.assertEqual(log, [("exec", "ls", 7)])
+        self.assertEqual(log, [("exec", "ls", 7, None)])
 
 
 class ProfileConfig(Env):
@@ -553,7 +553,7 @@ class Snapshot(unittest.TestCase):
             dest = Path(tmp) / "aegis"
             shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "tests"))
             self.assertEqual(sorted(p.name for p in dest.iterdir()),
-                             ["__init__.py", "core", "fundamentum", "gates", "plugin.yaml"])
+                             ["__init__.py", "core", "eval_skills.py", "fundamentum", "gates", "plugin.yaml"])
             out = subprocess.run([sys.executable, "-c", self.PROBE, str(dest), str(dest)], cwd=tmp,
                                  capture_output=True, text=True, check=True,
                                  env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}).stdout.split("\n")
@@ -715,6 +715,24 @@ class StaleTestClaim(Env):
         self.term("ls")
         self.write("m.py")
         self.assertIsNone(self.answer())
+
+    def shell(self, command):
+        args = {"command": command, "workdir": str(self.repo)}
+        plugin.pre_tool_call("terminal", args, "s", "t")
+        subprocess.run(command, shell=True, cwd=self.repo, check=True, capture_output=True)
+        plugin.post_tool_call("terminal", args, "s", "t", "ok")
+
+    def test_git_commit_after_a_passing_check_is_not_stale(self):
+        (self.repo / "m.py").write_text("x = 2\n")
+        self.term("pytest")
+        self.shell("git -c user.email=t@t -c user.name=t commit -qam c")
+        self.assertIsNone(self.answer())
+
+    def test_git_checkout_after_a_passing_check_is_stale(self):
+        (self.repo / "m.py").write_text("x = 2\n")
+        self.term("pytest")
+        self.shell("git checkout -q -- m.py")
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
 
     def test_a_shell_write_after_the_test_is_stale(self):
         self.term("pytest")

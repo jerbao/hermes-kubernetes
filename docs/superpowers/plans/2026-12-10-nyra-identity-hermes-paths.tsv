@@ -1,0 +1,464 @@
+# Places that name .hermes outside get_hermes_home(): upstream 2e0157dd + series = prepared commit 6205fe19.
+# Production Python only (no tests/, evals/, optional-skills/, website/). class	treatment	why
+loc	class	treatment	why
+acp_adapter/entry.py:3	TEXT	left: comment, docstring or message	comment/docstring
+acp_adapter/entry.py:82	TEXT	left: comment, docstring or message	comment/docstring
+acp_adapter/session.py:220	TEXT	left: comment, docstring or message	comment/docstring
+acp_adapter/session.py:3	TEXT	left: comment, docstring or message	comment/docstring
+agent/agent_init.py:1048	TEXT	left: comment, docstring or message	comment/docstring
+agent/agent_init_memory_provider.py:52	TEXT	left: comment, docstring or message	warning text about ~/.hermes/.env
+agent/agent_runtime_helpers.py:1523	TEXT	left: comment, docstring or message	comment/docstring
+agent/anthropic_adapter.py:482	TEXT	left: comment, docstring or message	comment/docstring
+agent/anthropic_adapter.py:659	TEXT	left: comment, docstring or message	comment/docstring
+agent/anthropic_credentials.py:1007	TEXT	left: comment, docstring or message	comment/docstring
+agent/anthropic_credentials.py:1015	TEXT	left: comment, docstring or message	comment/docstring
+agent/anthropic_credentials.py:6	TEXT	left: comment, docstring or message	comment/docstring
+agent/anthropic_credentials.py:926	TEXT	left: comment, docstring or message	comment/docstring
+agent/auxiliary_client.py:1884	TEXT	left: comment, docstring or message	comment/docstring
+agent/auxiliary_client.py:4282	TEXT	left: comment, docstring or message	comment/docstring
+agent/auxiliary_client.py:4293	TEXT	left: comment, docstring or message	warning text mentions ~/.hermes/.env
+agent/browser_provider.py:5	TEXT	left: comment, docstring or message	comment/docstring
+agent/checkpoints/manager.py:16	TEXT	left: comment, docstring or message	comment/docstring
+agent/client_lifecycle.py:868	TEXT	left: comment, docstring or message	comment/docstring
+agent/conversation_loop.py:1698	TEXT	left: comment, docstring or message	comment/docstring
+agent/credential_pool.py:1566	TEXT	left: comment, docstring or message	comment/docstring
+agent/credential_pool.py:1575	TEXT	left: comment, docstring or message	store label passed to the failure message; the real path comes from get_hermes_home() (anthropic_credentials.py:930)
+agent/credential_pool.py:2371	TEXT	left: comment, docstring or message	comment/docstring
+agent/credential_pool.py:2573	TEXT	left: comment, docstring or message	comment/docstring
+agent/credential_pool.py:701	TEXT	left: comment, docstring or message	comment/docstring
+agent/credential_pool.py:711	GUARD	patched: also recognises .nyra	pytest seat belt: real_root ~/.hermes/auth.json protected from tests
+agent/credential_sources.py:117	TEXT	left: comment, docstring or message	comment/docstring
+agent/credential_sources.py:146	TEXT	left: comment, docstring or message	user-facing text about ~/.hermes/.env
+agent/credential_sources.py:161	TEXT	left: comment, docstring or message	comment/docstring
+agent/credential_sources.py:250	TEXT	left: comment, docstring or message	display description string for Hermes-owned credential file
+agent/curator.py:324	TEXT	left: comment, docstring or message	report/prompt text mentioning ~/.hermes/skills/.archive/
+agent/curator.py:477	TEXT	left: comment, docstring or message	comment/docstring
+agent/curator.py:792	TEXT	left: comment, docstring or message	report text mentioning ~/.hermes/skills/.archive/
+agent/curator.py:796	TEXT	left: comment, docstring or message	report text mentioning ~/.hermes/skills/.archive/
+agent/curator.py:842	TEXT	left: comment, docstring or message	report text mentioning ~/.hermes/skills/.archive/
+agent/curator.py:96	TEXT	left: comment, docstring or message	comment/docstring
+agent/curator_backup.py:1	TEXT	left: comment, docstring or message	comment/docstring
+agent/curator_backup.py:184	TEXT	left: comment, docstring or message	comment/docstring
+agent/curator_backup.py:192	TEXT	left: comment, docstring or message	debug log message
+agent/curator_backup.py:2	TEXT	left: comment, docstring or message	comment/docstring
+agent/curator_backup.py:438	TEXT	left: comment, docstring or message	comment/docstring
+agent/curator_backup.py:5	TEXT	left: comment, docstring or message	comment/docstring
+agent/curator_backup.py:79	TEXT	left: comment, docstring or message	comment/docstring
+agent/estop.py:21	TEXT	left: comment, docstring or message	comment/docstring
+agent/estop.py:39	TEXT	left: comment, docstring or message	comment/docstring
+agent/estop.py:8	TEXT	left: comment, docstring or message	comment/docstring
+agent/file_safety.py:33	TEXT	left: comment, docstring or message	comment/docstring
+agent/file_safety.py:39	PATH	patched: default becomes .nyra (Windows: nyra)	fallback Path(expanduser('~/.hermes')) when hermes_constants lookup fails
+agent/file_safety.py:645	TEXT	left: comment, docstring or message	comment/docstring
+agent/file_safety.py:646	TEXT	left: comment, docstring or message	comment/docstring
+agent/file_safety.py:684	GUARD	patched: also recognises .nyra	sandbox-mirror write guard recognises sandboxes/<b>/home/.hermes path segment
+agent/image_gen_provider.py:4	TEXT	left: comment, docstring or message	comment/docstring
+agent/image_token_cost.py:9	TEXT	left: comment, docstring or message	comment/docstring
+agent/memory_provider.py:125	TEXT	left: comment, docstring or message	comment/docstring
+agent/models_dev.py:4	TEXT	left: comment, docstring or message	comment/docstring
+agent/nous_rate_guard.py:46	PATH	patched: default becomes .nyra (Windows: nyra)	exception fallback computes ~/.hermes root for rate-guard state
+agent/prompt_builder.py:268	TEXT	left: comment, docstring or message	model-facing prompt text naming ~/.hermes/kanban.db
+agent/prompt_builder.py:858	TEXT	left: comment, docstring or message	comment/docstring
+agent/redact.py:1728	GUARD	patched: also recognises .nyra	secret-file detection: config.yaml under .hermes or Hermes home is redacted
+agent/redact.py:74	TEXT	left: comment, docstring or message	comment/docstring
+agent/search_policy.py:25	TEXT	left: comment, docstring or message	comment/docstring
+agent/secret_sources/__init__.py:4	TEXT	left: comment, docstring or message	comment/docstring
+agent/secret_sources/_cache.py:53	TEXT	left: comment, docstring or message	comment/docstring
+agent/secret_sources/base.py:4	TEXT	left: comment, docstring or message	comment/docstring
+agent/secret_sources/bitwarden.py:3	TEXT	left: comment, docstring or message	comment/docstring
+agent/secret_sources/registry.py:282	TEXT	left: comment, docstring or message	comment/docstring
+agent/shell_hooks.py:460	TEXT	left: comment, docstring or message	comment/docstring
+agent/skill_utils.py:450	TEXT	left: comment, docstring or message	comment/docstring
+agent/skill_utils.py:539	PROJECT	left: per-project .hermes folder	project-local skill dir <repo>/.hermes/skills
+agent/skill_utils.py:716	TEXT	left: comment, docstring or message	comment/docstring
+agent/subagents/child_run.py:254	TEXT	left: comment, docstring or message	comment/docstring
+agent/subagents/live_log.py:41	TEXT	left: comment, docstring or message	comment/docstring
+agent/system_prompt.py:393	TEXT	left: comment, docstring or message	comment/docstring
+agent/system_prompt.py:394	TEXT	left: comment, docstring or message	comment/docstring
+agent/terminal_env_provider.py:35	TEXT	left: comment, docstring or message	comment/docstring
+agent/terminal_env_provider.py:36	TEXT	left: comment, docstring or message	comment/docstring
+agent/trace_upload.py:34	TEXT	left: comment, docstring or message	user-facing setup instruction text
+agent/transports/codex_app_server.py:131	PATH	patched: default becomes .nyra (Windows: nyra)	kanban root default under HERMES_HOME falling back to ~/.hermes
+agent/verify/environment.py:17	PROJECT	left: per-project .hermes folder	project manifest <project>/.hermes/environment.json
+agent/video_gen_provider.py:5	TEXT	left: comment, docstring or message	comment/docstring
+agent/web_search_provider.py:25	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/__init__.py:12	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/hermes_store.py:13	GUARD	patched: also recognises .nyra	approval regex on the folded home (~/.hermes); fold covers the active home (regex-escaped, missed by the first pass)
+approval/detection/home_fold.py:1	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/home_fold.py:166	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/home_fold.py:175	GUARD	patched: also recognises .nyra	folds resolved Hermes-home spellings to ~/.hermes so approval patterns match
+approval/detection/home_fold.py:181	GUARD	patched: also recognises .nyra	folds Hermes-home matches to ~/.hermes so approval patterns match
+approval/detection/home_fold.py:4	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/patterns.py:47	GUARD	patched: also recognises .nyra	approval regex on the folded home (~/.hermes); fold covers the active home (regex-escaped, missed by the first pass)
+approval/detection/patterns.py:53	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/patterns.py:743	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/patterns.py:757	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/patterns.py:760	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/patterns.py:782	TEXT	left: comment, docstring or message	comment/docstring
+approval/detection/patterns.py:943	TEXT	left: comment, docstring or message	comment/docstring
+approval/threat_patterns.py:136	GUARD	patched: also recognises .nyra	skill/plugin content scanner: writes to ~/.hermes/.env (regex-escaped, missed by the first pass)
+approval/threat_patterns.py:138	GUARD	patched: also recognises .nyra	skill/plugin content scanner: edits of .hermes/config.yaml or SOUL.md (regex-escaped, missed by the first pass)
+apps/desktop/electron/fixtures/source-backend.py:92	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin
+apps/desktop/electron/fixtures/source-backend.py:98	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin/hermes in fixture output
+bots/relay.py:497	PROJECT	left: per-project .hermes folder	project-root published launcher .hermes/bin/<name>
+bots/roster_probe.py:65	TEXT	left: comment, docstring or message	comment/docstring
+cli.py:333	TEXT	left: comment, docstring or message	comment/docstring
+cron/jobs.py:2	TEXT	left: comment, docstring or message	comment/docstring
+cron/jobs.py:3	TEXT	left: comment, docstring or message	comment/docstring
+cron/jobs.py:92	TEXT	left: comment, docstring or message	comment/docstring
+cron/lifecycle_guard.py:1612	TEXT	left: comment, docstring or message	error/help message text
+cron/prompt_scan.py:17	TEXT	left: comment, docstring or message	comment/docstring
+cron/prompt_scan.py:22	TEXT	left: comment, docstring or message	comment/docstring
+cron/scheduler.py:3	TEXT	left: comment, docstring or message	comment/docstring
+gateway/config.py:939	TEXT	left: comment, docstring or message	comment/docstring
+gateway/control_socket.py:229	TEXT	left: comment, docstring or message	comment/docstring
+gateway/hooks.py:3	TEXT	left: comment, docstring or message	comment/docstring
+gateway/host_rendezvous.py:15	TEXT	left: comment, docstring or message	comment/docstring
+gateway/hosted_room_execution_policy.py:78	TEXT	left: comment, docstring or message	comment/docstring
+gateway/hosted_rooms.py:298	TEXT	left: comment, docstring or message	comment/docstring
+gateway/media_fetch.py:39	TEXT	left: comment, docstring or message	comment/docstring
+gateway/media_fetch.py:41	GUARD	patched: also recognises .nyra	remote credential-path denylist builds .hermes/<root credential subpaths>
+gateway/outbound/send.py:294	TEXT	left: comment, docstring or message	comment/docstring
+gateway/pairing.py:7	TEXT	left: comment, docstring or message	comment/docstring
+gateway/platforms/base.py:459	TEXT	left: comment, docstring or message	user-facing text about ~/.hermes/.env
+gateway/platforms/base.py:864	TEXT	left: comment, docstring or message	comment/docstring
+gateway/platforms/webhook_filters.py:26	TEXT	left: comment, docstring or message	comment/docstring
+gateway/platforms/webhook_filters.py:34	PATH	patched: default becomes .nyra (Windows: nyra)	maps configured ~/.hermes route path to active get_hermes_home()
+gateway/platforms/webhook_filters.py:35	PATH	patched: default becomes .nyra (Windows: nyra)	rewrites ~/.hermes/ prefix to the active hermes_home path
+gateway/platforms/webhook_filters.py:47	PATH	patched: default becomes .nyra (Windows: nyra)	same ~/.hermes prefix translation for raw_text path
+gateway/relay/__init__.py:560	TEXT	left: comment, docstring or message	comment/docstring
+gateway/run.py:1438	TEXT	left: comment, docstring or message	comment/docstring
+gateway/run.py:1777	TEXT	left: comment, docstring or message	comment/docstring
+gateway/run_config_loaders.py:154	TEXT	left: comment, docstring or message	comment/docstring
+gateway/run_heartbeat_restore.py:13	TEXT	left: comment, docstring or message	comment/docstring
+gateway/run_turn.py:851	TEXT	left: comment, docstring or message	comment/docstring
+gateway/session_local.py:228	PROJECT	left: per-project .hermes folder	cwd-local <cwd>/.hermes/plugins directory
+gateway/session_persistence.py:29	TEXT	left: comment, docstring or message	comment/docstring
+gateway/session_persistence.py:31	TEXT	left: comment, docstring or message	comment/docstring
+gateway/status.py:324	TEXT	left: comment, docstring or message	comment/docstring
+gateway/sticker_cache.py:4	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/_install_repair.py:145	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin
+hermes_cli/_install_repair.py:156	PROJECT	left: per-project .hermes folder	install-local launcher dir root/.hermes/bin
+hermes_cli/_launchers.py:101	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin/hermes
+hermes_cli/_launchers.py:1070	PROJECT	left: per-project .hermes folder	install-local launcher dir root/.hermes/bin
+hermes_cli/_launchers.py:345	PROJECT	left: per-project .hermes folder	install-local launcher dir root/.hermes/bin
+hermes_cli/_launchers.py:689	PROJECT	left: per-project .hermes folder	install-local launcher relative path .hermes/bin/hermes
+hermes_cli/_launchers.py:716	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin/hermes
+hermes_cli/_launchers.py:717	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin/<name>
+hermes_cli/_launchers.py:999	PROJECT	left: per-project .hermes folder	install-local launcher dir root/.hermes/bin
+hermes_cli/_parser.py:31	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/_startup_fast.py:140	PATH	patched: default becomes .nyra (Windows: nyra)	_default_home() returns ~/.hermes
+hermes_cli/_startup_fast.py:72	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/_startup_fast.py:75	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/_subprocess_compat.py:797	GUARD	patched: also recognises .nyra	process-command recognition of Hermes processes by token .hermes/hermes; identifies running gateway
+hermes_cli/approvals_suggest.py:370	TEXT	left: comment, docstring or message	user-facing text about config.yaml
+hermes_cli/approvals_suggest.py:406	TEXT	left: comment, docstring or message	print message about config.yaml
+hermes_cli/auth.py:1577	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth.py:1590	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth.py:270	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth.py:381	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth.py:4	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth.py:479	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth.py:486	GUARD	patched: also recognises .nyra	pytest seat belt comparing active auth path to real ~/.hermes/auth.json
+hermes_cli/auth.py:523	GUARD	patched: also recognises .nyra	pytest seat belt guarding real ~/.hermes/auth.json
+hermes_cli/auth_codex.py:1141	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth_codex.py:146	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth_codex.py:3	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth_minimax.py:162	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth_nous.py:907	TEXT	left: comment, docstring or message	user-facing OAuth error text
+hermes_cli/auth_oauth_grants.py:800	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth_oauth_grants.py:802	GUARD	patched: also recognises .nyra	pytest seat belt against real ~/.hermes/auth.json
+hermes_cli/auth_xai.py:116	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth_xai.py:120	GUARD	patched: also recognises .nyra	pytest seat belt against real ~/.hermes/auth.json
+hermes_cli/auth_xai.py:689	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/auth_xai.py:697	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/backup_restore.py:460	PATH	patched: default becomes .nyra (Windows: nyra)	archive prefix .hermes/hermes stripped to compute restore destination inside data folder
+hermes_cli/browser_connect.py:387	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/callbacks.py:57	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/cli_config_load.py:213	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/cli_info_mixin.py:1137	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/cli_terminal_mixin.py:585	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/cli_tui_mixin.py:1625	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config.py:1393	TEXT	left: comment, docstring or message	warning text about ~/.hermes/.env
+hermes_cli/config.py:159	TEXT	left: comment, docstring or message	user-facing error text
+hermes_cli/config.py:2238	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config.py:2284	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config.py:2340	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config.py:2533	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config.py:2568	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config.py:2658	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config.py:2673	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config.py:565	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1133	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1253	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1317	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1401	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1436	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1437	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1469	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1692	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:1983	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:2101	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:2174	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:2222	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:2398	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:2424	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:2430	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:2436	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:2550	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:320	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:445	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/config_defaults.py:493	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/curator.py:418	TEXT	left: comment, docstring or message	print message naming snapshot path
+hermes_cli/curator.py:585	TEXT	left: comment, docstring or message	prompt text naming ~/.hermes/skills/
+hermes_cli/curator.py:713	TEXT	left: comment, docstring or message	help text naming ~/.hermes/skills/
+hermes_cli/curator.py:720	TEXT	left: comment, docstring or message	help text naming ~/.hermes/skills/
+hermes_cli/dashboard_procs.py:217	PATH	patched: default becomes .nyra (Windows: nyra)	default home computed as $HOME/.hermes for a pid
+hermes_cli/dashboard_procs.py:950	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/desktop_plugin_halves.py:56	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/doctor.py:16	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/doctor.py:18	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/doctor_config.py:167	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/dump.py:20	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/dump.py:276	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/env_loader.py:1119	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/env_loader.py:1122	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/env_loader.py:1578	PATH	patched: default becomes .nyra (Windows: nyra)	exception fallback Path.home()/'.hermes' for .env location
+hermes_cli/env_loader.py:99	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/env_loader.py:993	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway.py:2134	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway.py:2144	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway.py:2193	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway.py:2870	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway.py:2888	PATH	patched: default becomes .nyra (Windows: nyra)	current default home Path.home()/'.hermes' for service-home remap
+hermes_cli/gateway.py:2889	PATH	patched: default becomes .nyra (Windows: nyra)	target user default home Path(target_home_dir)/'.hermes' for service-home remap
+hermes_cli/gateway.py:2891	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway.py:2894	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway.py:3020	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin
+hermes_cli/gateway.py:3052	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway.py:3053	PATH	patched: default becomes .nyra (Windows: nyra)	target user root Path(home_dir)/'.hermes' computed at runtime
+hermes_cli/gateway.py:4916	TEXT	left: comment, docstring or message	usage example text in printed help
+hermes_cli/gateway.py:5400	TEXT	left: comment, docstring or message	usage example text in printed help
+hermes_cli/gateway.py:5404	TEXT	left: comment, docstring or message	usage example text in printed help
+hermes_cli/gateway_connections_ssh_remote.py:166	PATH	patched: default becomes .nyra (Windows: nyra)	remote Hermes home fallback ~/.hermes when probe is empty
+hermes_cli/gateway_connections_ssh_remote.py:219	PATH	patched: default becomes .nyra (Windows: nyra)	remote candidate binary ~/.hermes/hermes-agent/venv/bin/hermes is probed at runtime
+hermes_cli/gateway_connections_ssh_remote.py:33	PATH	patched: default becomes .nyra (Windows: nyra)	hardcoded remote lock dir ~/.hermes/desktop-ssh
+hermes_cli/gateway_connections_ssh_remote.py:553	PATH	patched: default becomes .nyra (Windows: nyra)	remote update-in-progress marker built under remote hermes_home default ~/.hermes
+hermes_cli/gateway_connections_ssh_remote.py:9	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway_enroll.py:169	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway_launcher_viability.py:94	TEXT	left: comment, docstring or message	print message showing launcher path
+hermes_cli/gateway_migrate_backends_host.py:792	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway_migrate_backends_plan.py:255	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway_runtime_service_identity.py:230	PATH	patched: default becomes .nyra (Windows: nyra)	configured home computed as HOME/.hermes at runtime
+hermes_cli/gateway_runtime_service_identity.py:56	PATH	patched: default becomes .nyra (Windows: nyra)	_install_root detects <root>/.hermes/profiles layout to compute install root
+hermes_cli/gateway_runtime_service_identity.py:81	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin/hermes ownership
+hermes_cli/gateway_service_owner.py:5	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/gateway_setup_wizard.py:374	TEXT	left: comment, docstring or message	print message about ~/.hermes/.env
+hermes_cli/gateway_windows_legacy.py:25	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/goals.py:1213	TEXT	left: comment, docstring or message	config example text
+hermes_cli/hooks.py:37	TEXT	left: comment, docstring or message	print message about config.yaml
+hermes_cli/hooks.py:44	TEXT	left: comment, docstring or message	print message about config.yaml
+hermes_cli/install_state.py:316	PROJECT	left: per-project .hermes folder	install layout check: launcher under <root>/.hermes/bin
+hermes_cli/kanban.py:300	TEXT	left: comment, docstring or message	print message naming profiles dir
+hermes_cli/kanban_parser.py:428	TEXT	left: comment, docstring or message	help text naming profiles dir
+hermes_cli/logs.py:5	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/main.py:1388	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/main.py:170	PATH	patched: default becomes .nyra (Windows: nyra)	config.yaml fallback path ~/.hermes/config.yaml when HERMES_HOME unset
+hermes_cli/main.py:1856	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/main.py:347	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/main.py:51	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/main.py:543	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/main.py:902	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/main_dashboard.py:863	TEXT	left: comment, docstring or message	user-facing text about ~/.hermes/.env
+hermes_cli/main_dashboard.py:925	PATH	patched: default becomes .nyra (Windows: nyra)	token_root = Path.home()/'.hermes'/'desktop-ssh' computed at runtime
+hermes_cli/main_provider_setup.py:37	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/main_tui_launch.py:575	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/mcp_config.py:401	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/memory_setup.py:446	TEXT	left: comment, docstring or message	print message about ~/.hermes/.env
+hermes_cli/memory_setup.py:454	TEXT	left: comment, docstring or message	print message naming plugins dir
+hermes_cli/model_catalog.py:4	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/model_setup_flows.py:592	TEXT	left: comment, docstring or message	user-facing text about ~/.hermes/.env
+hermes_cli/observability/relay_shared_metrics.py:1422	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/pairing.py:78	TEXT	left: comment, docstring or message	print message naming rate-limit file
+hermes_cli/plugin_dev.py:316	PROJECT	left: per-project .hermes folder	cwd-local <cwd>/.hermes/plugins candidate
+hermes_cli/plugins.py:4	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_cmd.py:1109	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_cmd.py:446	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_cmd_remove.py:165	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_cmd_update.py:345	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_content.py:38	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_context.py:216	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_discovery.py:210	PROJECT	left: per-project .hermes folder	cwd-local project plugins dir <cwd>/.hermes/plugins
+hermes_cli/plugins_discovery.py:220	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_install_scan.py:83	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_install_scan_context.py:153	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_install_scan_context.py:158	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_install_scan_context.py:159	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_install_scan_context.py:162	GUARD	patched: also recognises .nyra	plugin install scanner: uninstall of the Hermes home (regex-escaped, missed by the first pass)
+hermes_cli/plugins_install_scan_context.py:166	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_install_scan_context.py:181	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_install_scan_context.py:182	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_install_scan_context.py:501	GUARD	patched: also recognises .nyra	plugin install scanner: sensitive dot-dirs (regex-escaped, missed by the first pass)
+hermes_cli/plugins_install_scan_context.py:553	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/plugins_registrars.py:72	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/profile_cmd.py:171	TEXT	left: comment, docstring or message	print message 'default (~/.hermes)'
+hermes_cli/profile_distribution.py:334	TEXT	left: comment, docstring or message	error text naming root profile
+hermes_cli/profiles.py:1372	TEXT	left: comment, docstring or message	error text naming built-in profile
+hermes_cli/profiles.py:1705	TEXT	left: comment, docstring or message	error text naming default profile
+hermes_cli/profiles.py:1979	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/profiles.py:1980	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/profiles.py:2126	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/profiles.py:2164	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/profiles.py:2168	TEXT	left: comment, docstring or message	error text naming built-in root profile
+hermes_cli/profiles.py:224	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/profiles.py:300	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/profiles.py:409	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/profiles.py:69	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/program_resume.py:48	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/proxy_cli.py:159	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/proxy_cli.py:163	TEXT	left: comment, docstring or message	print message naming ~/.hermes/.env
+hermes_cli/proxy_cli.py:586	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/runtime_provider.py:1224	TEXT	left: comment, docstring or message	user-facing error text about ~/.hermes/.env
+hermes_cli/runtime_provider_backends.py:168	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/runtime_provider_backends.py:57	TEXT	left: comment, docstring or message	user-facing error text about ~/.hermes/.env
+hermes_cli/security_advisories.py:198	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/security_audit.py:114	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/session_export.py:332	TEXT	left: comment, docstring or message	help text naming sessions dir
+hermes_cli/sessions_cmd.py:123	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/setup.py:1	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/setup.py:449	TEXT	left: comment, docstring or message	help text naming logs path
+hermes_cli/setup_terminal.py:286	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/setup_tts.py:262	TEXT	left: comment, docstring or message	user-facing text about ~/.hermes/.env
+hermes_cli/skills_hub.py:299	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/ssh_workspace_fs.py:426	PATH	patched: default becomes .nyra (Windows: nyra)	remote hermes_root = join(home, '.hermes') computed at runtime
+hermes_cli/subcommands/approvals.py:43	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/checkpoints.py:9	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/cron.py:155	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/cron.py:74	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/cron.py:85	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/dashboard.py:144	TEXT	left: comment, docstring or message	help text about ~/.hermes/.env
+hermes_cli/subcommands/gateway.py:312	TEXT	left: comment, docstring or message	help text about ~/.hermes/.env
+hermes_cli/subcommands/gateway.py:328	TEXT	left: comment, docstring or message	help text about ~/.hermes/.env
+hermes_cli/subcommands/gui.py:26	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/hooks.py:12	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/hooks.py:14	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/peer.py:243	TEXT	left: comment, docstring or message	error/help text about ~/.hermes/.env
+hermes_cli/subcommands/peer.py:306	TEXT	left: comment, docstring or message	print message about ~/.hermes/.env
+hermes_cli/subcommands/peer.py:311	TEXT	left: comment, docstring or message	print message about ~/.hermes/.env
+hermes_cli/subcommands/peer.py:500	TEXT	left: comment, docstring or message	help text about ~/.hermes/.env
+hermes_cli/subcommands/peer.py:519	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/peer.py:8	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/subcommands/secrets.py:11	TEXT	left: comment, docstring or message	help text about ~/.hermes/.env
+hermes_cli/subcommands/security.py:16	TEXT	left: comment, docstring or message	help text naming plugin dir
+hermes_cli/subcommands/skills.py:96	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/subcommands/webhook.py:54	TEXT	left: comment, docstring or message	argparse help text
+hermes_cli/uninstall.py:1195	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/uninstall.py:768	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/uninstall.py:769	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/update_channel.py:12	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/update_cmd.py:531	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/update_cmd_maint.py:935	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/update_fleet_scope.py:147	PATH	patched: default becomes .nyra (Windows: nyra)	systemd unit default HERMES_HOME Path.home()/'.hermes' for update scope
+hermes_cli/update_fleet_scope.py:41	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/update_lock.py:102	PATH	patched: default becomes .nyra (Windows: nyra)	lock home = HERMES_HOME or Path.home()/'.hermes'
+hermes_cli/update_proxy_env.py:13	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/update_stage.py:39	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/venv_sync.py:404	PROJECT	left: per-project .hermes folder	candidate venv root/.hermes inside project root
+hermes_cli/venv_sync.py:90	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin
+hermes_cli/venv_sync.py:92	PROJECT	left: per-project .hermes folder	install-local launcher root/.hermes/bin
+hermes_cli/web_routers/dashboard_ui.py:57	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/web_routers/files.py:1650	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/web_routers/models.py:417	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/web_routers/oauth.py:621	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/web_routers/update_wait.py:80	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/web_server_cron.py:165	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/web_server_dashboard.py:1459	TEXT	left: comment, docstring or message	user-facing warning text naming plugins dir
+hermes_cli/web_server_dashboard.py:422	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/web_server_dashboard.py:584	TEXT	left: comment, docstring or message	comment/docstring
+hermes_cli/web_server_dashboard.py:603	PROJECT	left: per-project .hermes folder	cwd-local <cwd>/.hermes/plugins search dir
+hermes_cli/web_server_gateway.py:326	TEXT	left: comment, docstring or message	comment/docstring
+hermes_constants.py:119	TEXT	left: comment, docstring or message	comment/docstring
+hermes_constants.py:160	TEXT	left: comment, docstring or message	comment/docstring
+hermes_constants.py:173	PATH	patched: default becomes .nyra (Windows: nyra)	sudo-user default root pw_dir/'.hermes' computed at runtime
+hermes_constants.py:341	TEXT	left: comment, docstring or message	comment/docstring
+hermes_constants.py:345	PATH	patched: default becomes .nyra (Windows: nyra)	profiles root detection: root.name == '.hermes' compares computed path
+hermes_constants.py:371	TEXT	left: comment, docstring or message	comment/docstring
+hermes_constants.py:708	TEXT	left: comment, docstring or message	comment/docstring
+hermes_constants.py:79	PATH	patched: default becomes .nyra (Windows: nyra)	_platform_default_hermes_home: default root user_home()/('.hermes'+suffix); the Nyra change point
+hermes_constants.py:929	TEXT	left: comment, docstring or message	comment/docstring
+hermes_platform/resolver/known_dirs.py:33	PATH	patched: default becomes .nyra (Windows: nyra)	vendored launcher dir ~/.hermes/bin (lookup path)
+hermes_platform/resolver/known_dirs.py:54	PATH	patched: default becomes .nyra (Windows: nyra)	hermes_home_globs: candidate data-root glob ~/.hermes* used to locate homes
+hermes_time.py:4	TEXT	left: comment, docstring or message	comment/docstring
+nix/tests/agent-references.py:51	PATH	patched: default becomes .nyra (Windows: nyra)	test harness sets HERMES_HOME to home/'.hermes' (runtime path)
+nix/tests/desktop-backend.py:32	PATH	patched: default becomes .nyra (Windows: nyra)	harness computes hermes_home = home/'.hermes' at runtime
+persistence/sqlite/_state/guard.py:36	PATH	patched: default becomes .nyra (Windows: nyra)	state root = home/'.hermes' computed for state.db guard
+persistence/sqlite/_state/holders.py:191	TEXT	left: comment, docstring or message	comment/docstring
+persistence/sqlite/_state/holders.py:200	PATH	patched: default becomes .nyra (Windows: nyra)	install-layout check basename(this_home)=='.hermes' on a computed path
+persistence/sqlite/_state/holders.py:284	TEXT	left: comment, docstring or message	comment/docstring
+persistence/sqlite/_state/lockguard.py:7	TEXT	left: comment, docstring or message	comment/docstring
+pm/environments.py:115	PROJECT	left: per-project .hermes folder	project-local launcher project_root/.hermes/bin
+pm/environments.py:715	PROJECT	left: per-project .hermes folder	project-local launcher dir .hermes/bin under project root
+pm/install_states.py:11	TEXT	left: comment, docstring or message	comment/docstring
+pm/paths.py:55	TEXT	left: comment, docstring or message	comment/docstring
+providers/base.py:578	TEXT	left: comment, docstring or message	comment/docstring
+scripts/discord-voice-doctor.py:22	PATH	patched: default becomes .nyra (Windows: nyra)	HERMES_HOME default Path.home()/'.hermes' for .env lookup
+scripts/micro_compaction_report.py:47	PATH	patched: default becomes .nyra (Windows: nyra)	default_log resolves HERMES_HOME or Path.home()/'.hermes' logs path
+scripts/profile-tui.py:45	PATH	patched: default becomes .nyra (Windows: nyra)	fallback get_hermes_home returns Path.home()/'.hermes' when import fails
+skills/productivity/google-workspace/scripts/_hermes_home.py:32	PATH	patched: default becomes .nyra (Windows: nyra)	fallback get_hermes_home returns Path.home()/'.hermes' when import fails
+skills/research/grounded-citations/scripts/_hermes_home.py:23	PATH	patched: default becomes .nyra (Windows: nyra)	fallback get_hermes_home returns Path.home()/'.hermes' when import fails
+terminal_backends/config.py:223	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/config.py:43	TEXT	left: comment, docstring or message	error message text about ~/.hermes/.env
+terminal_backends/credential_files.py:407	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/credential_files.py:434	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/credential_files.py:450	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/credential_files.py:456	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/credential_files.py:462	PATH	patched: default becomes .nyra (Windows: nyra)	container_base '~/.hermes' is the remote mount base for synced credential files
+terminal_backends/docker.py:874	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/file_sync.py:724	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/process_registry_checkpoint.py:48	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/remote_common.py:21	TEXT	left: comment, docstring or message	comment/docstring
+terminal_backends/ssh.py:430	TEXT	left: comment, docstring or message	comment/docstring
+tools/checkpoint_remote.py:43	PATH	patched: default becomes .nyra (Windows: nyra)	_home = HERMES_HOME or Path.home()/'.hermes' computed at runtime
+tools/file_operations_search.py:1597	TEXT	left: comment, docstring or message	comment/docstring
+tools/file_operations_search.py:890	TEXT	left: comment, docstring or message	comment/docstring
+tools/file_tools_write_guards.py:153	TEXT	left: comment, docstring or message	error message text naming config.yaml
+tools/file_tools_write_guards.py:259	TEXT	left: comment, docstring or message	comment/docstring
+tools/file_tools_write_guards.py:261	GUARD	patched: also recognises .nyra	write guard: parent dir named .hermes blocks writes to project config
+tools/file_tools_write_guards.py:58	TEXT	left: comment, docstring or message	comment/docstring
+tools/file_tools_write_guards.py:75	TEXT	left: comment, docstring or message	comment/docstring
+tools/image_generation_tool.py:291	PATH	patched: default becomes .nyra (Windows: nyra)	cache base path per backend (/root/.hermes, ~/.hermes) used to build mounts
+tools/kanban_tools_schemas.py:153	TEXT	left: comment, docstring or message	tool schema description example paths
+tools/kanban_tools_schemas.py:154	TEXT	left: comment, docstring or message	tool schema description example paths
+tools/kanban_tools_schemas.py:267	TEXT	left: comment, docstring or message	tool schema description example paths
+tools/mcp/handlers.py:65	TEXT	left: comment, docstring or message	user-facing error text naming mcp-tokens dir
+tools/results.py:537	TEXT	left: comment, docstring or message	comment/docstring
+tools/skill_ledger.py:4	TEXT	left: comment, docstring or message	comment/docstring
+tools/skill_ledger.py:6	TEXT	left: comment, docstring or message	comment/docstring
+tools/skill_manager_tool.py:5	TEXT	left: comment, docstring or message	comment/docstring
+tools/skill_manager_tool.py:777	TEXT	left: comment, docstring or message	comment/docstring
+tools/skill_usage.py:1	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_guard.py:209	GUARD	patched: also recognises .nyra	skill scanner: ~/.hermes/.env (regex-escaped, missed by the first pass)
+tools/skills_guard.py:327	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_guard.py:506	GUARD	patched: also recognises .nyra	skill scanner: .hermes/config.yaml, .hermes/SOUL.md (regex-escaped, missed by the first pass)
+tools/skills_guard.py:81	GUARD	patched: also recognises .nyra	skill scanner: Hermes config file names (regex-escaped, missed by the first pass)
+tools/skills_guard_credentials.py:15	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_guard_credentials.py:29	GUARD	patched: also recognises .nyra	skill scanner: references to the Hermes home (regex-escaped, missed by the first pass)
+tools/skills_hub_official.py:36	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_sync.py:140	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_sync.py:3	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_sync.py:400	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_sync.py:490	TEXT	left: comment, docstring or message	print message naming skills dir
+tools/skills_tool.py:187	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_tool.py:272	TEXT	left: comment, docstring or message	comment/docstring
+tools/skills_tool.py:730	TEXT	left: comment, docstring or message	warning text naming trusted skills dir
+tools/website_policy.py:3	TEXT	left: comment, docstring or message	comment/docstring
+tui_gateway/contracts/sessions.py:477	TEXT	left: comment, docstring or message	RPC doc string naming sessions dir
+tui_gateway/contracts/tools_mcp_plugins.py:113	TEXT	left: comment, docstring or message	RPC doc string about ~/.hermes/.env
+tui_gateway/launch_profile_policy.py:165	PATH	patched: default becomes .nyra (Windows: nyra)	adds HERMES_HOME or Path.home()/'.hermes' resolved home to served-homes set
+tui_gateway/methods_bot_relay.py:21	TEXT	left: comment, docstring or message	comment/docstring
+tui_gateway/methods_complete.py:372	TEXT	left: comment, docstring or message	comment/docstring
+tui_gateway/methods_tools.py:268	TEXT	left: comment, docstring or message	comment/docstring
+tui_gateway/prompt_attachments.py:122	PROJECT	left: per-project .hermes folder	workspace-local <workspace>/.hermes/attachments
+tui_gateway/server.py:410	GUARD	patched: also recognises .nyra	profile-id canonicalisation: basename .hermes means the default profile
+tui_gateway/slash_worker.py:171	TEXT	left: comment, docstring or message	comment/docstring
+utils/spill_safety.py:1	TEXT	left: comment, docstring or message	comment/docstring

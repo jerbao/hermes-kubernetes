@@ -37,11 +37,7 @@ for relative, data in options['files'].items():
         raise ValueError('Preserve concurrent skill edit: '+relative)
     changes.append((path, data, actual))
 if changes:
-    stdout, stderr = io.BytesIO(), io.BytesIO()
-    setup = client.execute(['/opt/hermes/.venv/bin/python','-c',
-        'import os; from pathlib import Path; p=Path(os.environ["HERMES_HOME"])/"skills/hermes-self-management/references"; '
-        'assert not any(x.is_symlink() for x in [p,*p.parents]); p.mkdir(parents=True,exist_ok=True)'], stdout, stderr)
-    if setup['returncode'] or setup['timed_out']: raise ValueError('Cannot prepare skill reference directory')
+    client.task('fixture-mkdir', {'path': 'skills/hermes-self-management/references'})
     for path, data, actual in changes:
         with tempfile.NamedTemporaryFile() as temporary:
             temporary.write(data.encode()); temporary.flush()
