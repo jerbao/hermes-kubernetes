@@ -56,7 +56,9 @@ class BundledPluginTests(unittest.TestCase):
         self.assertEqual(record["lock"], "lock home=${HERMES_HOME} source=${HERMES_SOURCE}")
 
     def test_member_outside_home_and_source_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "PM plugin dependency is outside the selected home"):
+        with self.assertRaisesRegex(
+            ValueError, "PM plugin dependency is outside the selected home"
+        ):
             self.installation(self.outside)
 
     def portable(self, relative):
