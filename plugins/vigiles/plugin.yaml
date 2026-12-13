@@ -1,0 +1,10 @@
+name: vigiles
+version: 0.1.0
+description: "Ends what each agent command leaves running: every terminal command runs in its own systemd user scope (stopped at the end of a foreground command, 24 h deadline for background ones), every execute_code cell in its own cgroup, and containers or compose projects created inside are removed with them. Needs a systemd user bus on the terminal host."
+author: jerb
+kind: standalone
+requires_hermes: ">=0.23.6"
+optional_env:
+  - name: VIGILES_MODE
+    description: "off, shadow (wrap and report what would be stopped, stop nothing) or on."
+    default: "shadow"

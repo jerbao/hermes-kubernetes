@@ -1,0 +1,74 @@
+#!/bin/bash
+# vigiles docker shim: what a command creates carries its unit, and leaves with it
+here=$(cd "${0%/*}" && pwd -P) real=
+IFS=: read -ra dirs <<< "$PATH"
+for d in "${dirs[@]}"; do
+  [ -n "$d" ] && [ -x "$d/docker" ] && [ "$(cd "$d" 2>/dev/null && pwd -P)" != "$here" ] || continue
+  # another vigiles shim (an older version left in PATH) would call this one back
+  { read -r _; read -r line; } < "$d/docker" 2>/dev/null
+  [[ $line == "# vigiles docker shim"* ]] || { real=$d/docker; break; }
+done
+[ -n "$real" ] || { echo "vigiles: docker not found in PATH" >&2; exit 127; }
+[ -n "$VIGILES_UNIT" ] || exec "$real" "$@"
+# a stale VIGILES_UNIT (an earlier command's, from the session snapshot) must not bind to an ended unit
+read -r cg < /proc/$$/cgroup
+case $cg in
+  */"$VIGILES_UNIT".scope) cell= ;;
+  */"$VIGILES_UNIT") cell=1 ;;   # an execute_code cell: the cell's end runs the reaper itself
+  *) exec "$real" "$@" ;;
+esac
+
+watch() {
+  if [ "$VIGILES_MODE" != on ]; then
+    echo "vigiles (shadow): would remove $1 when $VIGILES_UNIT ends" >&2
+    return
+  fi
+  if [ -n "$cell" ]; then : > "$VIGILES_DIR/cells/$VIGILES_UNIT.docker"
+  else systemctl --user -q is-active "$VIGILES_UNIT-docker.service" ||
+    systemd-run --user --quiet --collect --unit="$VIGILES_UNIT-docker" -p BindsTo="$VIGILES_UNIT.scope" \
+      -p After="$VIGILES_UNIT.scope" -p Type=oneshot -p RemainAfterExit=yes \
+      -p ExecStop="$VIGILES_DIR/reap $VIGILES_UNIT" /bin/true 2>/dev/null
+  fi
+  echo "vigiles: $1 will be removed when $VIGILES_UNIT ends" >&2
+}
+
+compose() {   # $1: index of the word "compose"
+  local j=$(($1 + 1)) name list=$VIGILES_DIR/cells/$VIGILES_UNIT.projects
+  while [ $j -lt ${#args[@]} ]; do
+    case ${args[$j]} in
+      -f|--file|-p|--project-name|--project-directory|--env-file|--profile|--parallel|--ansi|--progress) j=$((j + 2));;
+      -*) j=$((j + 1));;
+      *) break;;
+    esac
+  done
+  case ${args[$j]} in up|run|create) ;; *) return;; esac
+  name=$("$real" "${args[@]:0:j}" config --format json 2>/dev/null |
+    python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null)
+  [ -n "$name" ] || return
+  # a project that already had containers before this command is never taken down
+  if ! grep -qxF "$name" "$list" 2>/dev/null; then
+    [ -z "$("$real" ps -aq --filter "label=com.docker.compose.project=$name")" ] || return
+    [ "$VIGILES_MODE" = on ] && echo "$name" >> "$list"
+  fi
+  watch "compose project $name"
+}
+
+args=("$@") i=0
+while [ $i -lt ${#args[@]} ]; do
+  case ${args[$i]} in
+    -c|--context|-H|--host|--config|-l|--log-level|--tlscacert|--tlscert|--tlskey) i=$((i + 2));;
+    -*) i=$((i + 1));;
+    run|create)
+      watch "the container"
+      exec "$real" "${args[@]:0:i+1}" --label "vigiles.unit=$VIGILES_UNIT" "${args[@]:i+1}";;
+    container)
+      case ${args[$((i + 1))]} in
+        run|create)
+          watch "the container"
+          exec "$real" "${args[@]:0:i+2}" --label "vigiles.unit=$VIGILES_UNIT" "${args[@]:i+2}";;
+      esac; break;;
+    compose) compose $i; break;;
+    *) break;;
+  esac
+done
+exec "$real" "$@"
