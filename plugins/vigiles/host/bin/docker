@@ -41,7 +41,7 @@ compose() {   # $1: index of the word "compose"
       *) break;;
     esac
   done
-  case ${args[$j]} in up|run|create) ;; *) return;; esac
+  case ${args[$j]} in up|create) ;; *) return;; esac
   name=$("$real" "${args[@]:0:j}" config --format json 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null)
   [ -n "$name" ] || return

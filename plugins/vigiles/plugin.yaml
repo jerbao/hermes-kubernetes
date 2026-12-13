@@ -4,6 +4,8 @@ description: "Ends what each agent command leaves running: every terminal comman
 author: jerb
 kind: standalone
 requires_hermes: ">=0.23.6"
+provides_middleware:
+  - tool_execution
 optional_env:
   - name: VIGILES_MODE
     description: "off, shadow (wrap and report what would be stopped, stop nothing) or on."
