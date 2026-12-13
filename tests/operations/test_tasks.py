@@ -170,6 +170,7 @@ class NamedTaskTests(ServerCase):
                 "env-inventory",
                 "fixture-mkdir",
                 "fixture-remove",
+                "native-lock",
                 "pm-restore",
                 "versioning-apply",
                 "versioning-capture",
