@@ -10,7 +10,7 @@
 
 **Tech Stack:** Python 3 stdlib, regula plugin (`plugins/regula/gate.py`, `hooks.py`, `__init__.py`), `fundamentum/audit.py` from the refusal-audit-log plan, the `/regula` confirm flow from the protected-state plan.
 
-**Spec:** card t_13f45ecc (board hermes-kubernetes) and its comment "Decisão do usuário (Jerb, 2026-12-10): opção A". Origin: card t_983fe0bd (board hermes-pessoal), 2026-12-09. Jerb merged the adoption (hermes-pessoal, head `b1e6a435`) without the homologador's GO. `gh pr create` was refused by `_pr` (`plugins/regula/gate.py:478-500`), and the only ways out were `S/SHADOW` and `S/OFF`, which lift every rule.
+**Spec:** card t_13f45ecc (board hermes-kubernetes) and its comment "User decision (Jerb, 2026-12-10): option A" (the comment is written in Portuguese). Origin: card t_983fe0bd (board hermes-pessoal), 2026-12-09. Jerb merged the adoption (hermes-pessoal, head `b1e6a435`) without the homologador's GO. `gh pr create` was refused by `_pr` (`plugins/regula/gate.py:478-500`), and the only ways out were `S/SHADOW` and `S/OFF`, which lift every rule.
 
 ## Global Constraints
 
@@ -157,7 +157,7 @@ Parent: Task 1.
   - waiver for HEAD, review missing → blocked, the message names review only, no `waiver_used` line;
   - waiver for HEAD~1, a new commit on top → blocked as without a waiver (one sha only);
   - waiver for HEAD on `gh pr merge` (fake `gh pr view` returns the same `headRefOid`) → `None`; for a different `headRefOid` → blocked;
-  - waiver for HEAD, body with `pendência` and no ledger line → blocked by the ledger rule (waiver does not lift it);
+  - waiver for HEAD, body with the Portuguese word for "pending" and no ledger line → blocked by the ledger rule (waiver does not lift it);
   - docs-only diff with a waiver → `None` and **no** `waiver_used` line (nothing was waived).
 - [ ] **Step 2:** run, expect FAIL.
 - [ ] **Step 3:** implement.
