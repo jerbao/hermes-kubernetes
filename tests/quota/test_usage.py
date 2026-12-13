@@ -289,5 +289,70 @@ class UsageTests(unittest.TestCase):
         self.assertNotIn("claude", result["providers"])
 
 
+class UsageBridgeReaderTests(unittest.TestCase):
+    def read_usage(self, proxy_usage, env=None, payload=None):
+        import os
+        import sys
+        from types import ModuleType
+
+        config = ModuleType("hermes_cli.config")
+        config.load_config = lambda: {"proxy_usage": proxy_usage}
+        payload = payload or {
+            "schema": 1,
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "providers": {"gemini": {"accounts": [{"id": "g", "state": "ready", "windows": []}]}},
+        }
+        environ = {k: v for k, v in os.environ.items() if k != "CLIPROXY_USAGE_KEY"}
+        environ.update(env or {})
+        with (
+            patch.dict(sys.modules, {"hermes_cli.config": config}),
+            patch.dict(os.environ, environ, clear=True),
+            patch("hermes_kubernetes.quota.inventory.request_json", return_value=payload) as read,
+        ):
+            return provider_usage(), read
+
+    def test_usage_path_defaults_to_v1_usage(self):
+        _, read = self.read_usage({"url": "http://bridge:8318", "providers": {"p": "gemini"}})
+        read.assert_called_once_with("http://bridge:8318/v1/usage", timeout=2)
+
+    def test_usage_path_is_configurable(self):
+        _, read = self.read_usage(
+            {"url": "http://bridge:8318", "path": "/usage-bridge/v1", "providers": {"p": "gemini"}}
+        )
+        self.assertEqual(read.call_args.args, ("http://bridge:8318/usage-bridge/v1",))
+
+    def test_usage_key_is_sent_as_bearer_token(self):
+        _, read = self.read_usage(
+            {"url": "http://bridge:8318", "providers": {"p": "gemini"}},
+            env={"CLIPROXY_USAGE_KEY": "k-123"},
+        )
+        self.assertEqual(read.call_args.kwargs.get("token"), "k-123")
+
+    def test_without_usage_key_no_token_is_sent(self):
+        _, read = self.read_usage({"url": "http://bridge:8318", "providers": {"p": "gemini"}})
+        self.assertFalse(read.call_args.kwargs.get("token"))
+
+    def test_url_with_path_is_still_rejected_even_when_path_is_configured(self):
+        from hermes_kubernetes.quota.inventory import valid_url
+
+        with self.assertRaises(ValueError):
+            valid_url("http://bridge:8318/v1/usage")
+        with self.assertRaises(ValueError):
+            self.read_usage(
+                {"url": "http://bridge:8318/x", "path": "/y", "providers": {"p": "gemini"}}
+            )
+
+    def test_gemini_payload_feeds_cli_proxy_google(self):
+        result, _ = self.read_usage(
+            {
+                "url": "http://bridge:8318",
+                "path": "/usage-bridge/v1",
+                "providers": {"cli-proxy-google": "gemini"},
+            },
+            env={"CLIPROXY_USAGE_KEY": "k"},
+        )
+        self.assertEqual(result["providers"]["cli-proxy-google"]["accounts"][0]["id"], "g")
+
+
 if __name__ == "__main__":
     unittest.main()

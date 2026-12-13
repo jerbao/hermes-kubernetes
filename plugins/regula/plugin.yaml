@@ -4,6 +4,9 @@ description: "Project rules from the terminal host: loads the repo's agent folde
 author: jerbao
 kind: standalone
 requires_hermes: ">=0.23.6"
+# the PR gate compares YAML through PyYAML's composer
+python_dependencies:
+  - PyYAML==6.0.3
 optional_env:
   - name: REGULA_AGENT_DIR
     description: "Agent folder regula reads alongside .claude/.agents/... and creates when a repo has none; its <NAME>.md counts like CLAUDE.md."
