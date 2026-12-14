@@ -46,7 +46,8 @@ def plan(args: Any, mode: str, default_timeout: int, cap: int,
     if not isinstance(command, str) or not command.strip():
         return None
     # comments only: nothing to watch, and `prefix` ending in `&&` would leave bash without an operand
-    if all(not ln.strip() or ln.lstrip().startswith("#") for ln in command.splitlines()):
+    # bash breaks lines only on \n and blanks are only space and tab
+    if all(not ln.strip(" \t") or ln.lstrip(" \t").startswith("#") for ln in command.split("\n")):
         return None
     timeout = args.get("timeout")
     timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0 else default_timeout

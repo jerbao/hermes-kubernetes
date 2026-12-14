@@ -80,6 +80,14 @@ class InjectTest(unittest.TestCase):
             "RAN",
         )
 
+    def test_docstring_with_line_breaks_only_str_splitlines_knows(self):
+        for sep in ("\u2028", "\x0c", "\x85"):
+            for nl in ("\n", "\r\n"):
+                with self.subTest(sep=sep, nl=nl):
+                    code = f'"""a{sep}b"""{nl}import os{nl}os.system("true"){nl}print("RAN"){nl}'
+                    final = self.assert_hooked(code, "RAN")
+                    self.assertTrue(final.startswith(f'"""a{sep}b"""\n' + MARK))
+
     def test_non_ascii_in_the_last_skipped_line(self):
         final = self.assert_hooked('"""é"""; import os; os.system("true"); print("RAN")', "RAN")
         self.assertTrue(final.startswith('"""é"""\n' + MARK + "import os"))

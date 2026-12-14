@@ -76,6 +76,23 @@ class PlanTest(unittest.TestCase):
         ):
             self.assertIsNone(scope.plan(args, "on", 180, CAP, AMP), args)
 
+    def test_comment_only_command_is_not_wrapped(self):
+        for command in ("# x", "#a\n\n  # b", "  # x\n"):
+            self.assertIsNone(plan(command), command)
+
+    def test_comment_before_code_is_still_wrapped(self):
+        self.assertEqual(plan("# c\necho ran"), ("fg", 240))
+
+    def test_comment_runs_to_newline_only_as_bash_sees_it(self):
+        for command in ("# a\x0cecho x", "# a\rrm x"):
+            self.assertIsNone(plan(command), repr(command))
+
+    def test_unicode_space_before_hash_is_code_not_a_comment(self):
+        command = "\u3000#;echo RAN"
+        self.assertEqual(plan(command), ("fg", 240))
+        full = scope.prefix("/nx", "u", 5, "fg", "fg") + command
+        self.assertEqual(subprocess.run(["bash", "-n", "-c", full]).returncode, 0)
+
 
 @unittest.skipUnless(
     HERMES and Path(HERMES, "tools/terminal_tool_guards.py").is_file(), "HERMES_SOURCE_DIR missing"
@@ -125,6 +142,27 @@ class PrefixTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual((done.stdout, done.returncode), ("ran\n", 0))
+
+    def test_comment_then_code_runs_under_the_prefix(self):
+        done = subprocess.run(
+            ["bash", "-c", scope.prefix("/nonexistent", "hx-1", 0, "on", "fg") + "# c\necho ran"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual((done.stdout, done.returncode), ("ran\n", 0))
+
+    def test_v_sh_says_so_when_the_scope_cannot_start(self):
+        env = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent", "XDG_RUNTIME_DIR": "/nonexistent"}
+        done = subprocess.run(
+            ["bash", "-c", scope.prefix(str(scope.HOST), "hx-t", 0, "on", "fg") + "echo RAN"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(
+            (done.stdout, done.returncode),
+            ("vigiles: could not start hx-t.scope; this command runs unwatched\nRAN\n", 0),
+        )
 
 
 class InjectTest(unittest.TestCase):
@@ -182,6 +220,16 @@ class InjectTest(unittest.TestCase):
 
     def test_leading_number_is_not_a_docstring(self):
         self.assertEqual(self.run_code("5\nprint(1)\n"), self.LINE + "5\nprint(1)\n")
+
+    def test_ast_line_breaks_only_inside_a_docstring(self):
+        for sep in ("\u2028", "\x0c", "\x85"):
+            for nl in ("\n", "\r\n"):
+                with self.subTest(sep=sep, nl=nl):
+                    out = self.run_code(f'"""a{sep}b"""{nl}x = 2{nl}')
+                    self.assertEqual(out, f'"""a{sep}b"""\n{self.LINE}{nl}x = 2{nl}')
+                    ns = {}
+                    exec(out, ns)
+                    self.assertEqual((ns["__doc__"], ns["LINE"], ns["x"]), (f"a{sep}b", 1, 2))
 
     def test_other_from_import_is_not_future(self):
         self.assertEqual(
@@ -335,6 +383,40 @@ class MiddlewarePassThroughTest(unittest.TestCase):
         ):
             out, seen = self.call("terminal", {"command": "  "}, "on")
         self.assertEqual(seen, [{"command": "  "}])
+
+
+class HomeProbeTest(unittest.TestCase):
+    def setUp(self):
+        self.clock = [1000.0]
+        for p in (
+            patch.object(vigiles.time, "monotonic", lambda: self.clock[0]),
+            patch.dict(vigiles._homes, clear=True),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_failed_probe_is_repeated_after_retry_seconds(self):
+        with patch.object(vigiles, "_run", return_value=(0, "no marker here\n")) as run:
+            self.assertIsNone(vigiles._home("t"))
+            self.clock[0] += vigiles.RETRY_SECONDS - 1
+            self.assertIsNone(vigiles._home("t"))
+            self.assertEqual(run.call_count, 1)
+            self.clock[0] += 1
+            self.assertIsNone(vigiles._home("t"))
+            self.assertEqual(run.call_count, 2)
+
+    def test_found_home_is_not_probed_again(self):
+        with patch.object(vigiles, "_run", return_value=(0, "noise\n" + vigiles.MARKER + "/run/u/v\n")) as run:
+            self.assertEqual(vigiles._home("t"), "/run/u/v")
+            self.clock[0] += 10 * vigiles.RETRY_SECONDS
+            self.assertEqual(vigiles._home("t"), "/run/u/v")
+            self.assertEqual(run.call_count, 1)
+
+    def test_host_that_gains_a_bus_is_picked_up_on_retry(self):
+        with patch.object(vigiles, "_run", side_effect=[(0, ""), (0, vigiles.MARKER + "/h\n")]):
+            self.assertIsNone(vigiles._home("t"))
+            self.clock[0] += vigiles.RETRY_SECONDS
+            self.assertEqual(vigiles._home("t"), "/h")
 
 
 if __name__ == "__main__":
