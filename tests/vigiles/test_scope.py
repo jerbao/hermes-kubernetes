@@ -471,6 +471,58 @@ class HomeProbeTest(unittest.TestCase):
             self.clock[0] += vigiles.RETRY_SECONDS
             self.assertEqual(vigiles._home("t"), "/h")
 
+    def expire(self, run, wait):
+        """The probe stays silent one second before `wait` and runs exactly when it elapses."""
+        before = run.call_count
+        self.clock[0] += wait - 1
+        self.assertIsNone(vigiles._home("t"))
+        self.assertEqual(run.call_count, before)
+        self.clock[0] += 1
+        self.assertIsNone(vigiles._home("t"))
+        self.assertEqual(run.call_count, before + 1)
+
+    def test_each_failure_doubles_the_wait(self):
+        with patch.object(vigiles, "_run", return_value=(0, "")) as run:
+            self.assertIsNone(vigiles._home("t"))
+            for wait in (60, 120, 240, 480):
+                self.expire(run, wait)
+
+    def test_wait_stops_growing_at_retry_max_seconds(self):
+        top = vigiles.RETRY_MAX_SECONDS
+        with patch.object(vigiles, "_run", return_value=(0, "")) as run:
+            self.assertIsNone(vigiles._home("t"))
+            waits = []
+            while not waits or waits[-1] < top:
+                waits.append(min(60 * 2 ** len(waits), top))
+                self.expire(run, waits[-1])
+            for _ in range(3):
+                self.expire(run, top)
+
+    def test_no_bus_warning_is_logged_once_per_key(self):
+        with (
+            patch.object(vigiles, "_run", return_value=(0, "")) as run,
+            patch.object(vigiles, "logger") as log,
+        ):
+            self.assertIsNone(vigiles._home("t"))
+            for wait in (60, 120, 240):
+                self.expire(run, wait)
+            self.assertEqual(log.warning.call_count, 1)
+            self.assertIn("commands run unwrapped", log.warning.call_args.args[0])
+            self.assertIsNone(vigiles._home("other"))
+            self.assertEqual(log.warning.call_count, 2)
+
+    def test_host_that_gains_a_bus_after_backoff_is_found(self):
+        answers = [(0, "")] * 3 + [(0, vigiles.MARKER + "/h\n")]
+        with patch.object(vigiles, "_run", side_effect=answers) as run:
+            self.assertIsNone(vigiles._home("t"))
+            self.expire(run, 60)
+            self.expire(run, 120)
+            self.clock[0] += 240
+            self.assertEqual(vigiles._home("t"), "/h")
+            self.clock[0] += 10 * vigiles.RETRY_MAX_SECONDS
+            self.assertEqual(vigiles._home("t"), "/h")
+            self.assertEqual(run.call_count, 4)
+
 
 if __name__ == "__main__":
     unittest.main()

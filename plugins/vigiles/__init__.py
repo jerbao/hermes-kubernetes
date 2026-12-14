@@ -24,8 +24,9 @@ logger = logging.getLogger(__name__)
 
 MARKER = "VIGILES-HOME "
 _lock = threading.Lock()
-_homes: Dict[Tuple[str, str], Tuple[Optional[str], float]] = {}
-RETRY_SECONDS = 60   # a host without a user bus is probed again after this; a found home is kept
+_homes: Dict[Tuple[str, str], Tuple[Optional[str], float, float]] = {}
+RETRY_SECONDS = 60   # first re-probe of a host without a user bus; the wait doubles up to RETRY_MAX_SECONDS
+RETRY_MAX_SECONDS = 3600
 UNWATCHED = "vigiles: no systemd user bus on the terminal host; this ran unwatched"
 _TAG = scope.version()
 _BUNDLE = scope.bundle()
@@ -50,10 +51,9 @@ def _home(task_id: str) -> Optional[str]:
     """Where host/ lives on the terminal host, installed on first use; None without a systemd user bus."""
     key = (task_id or "default", _TAG)
     with _lock:
-        if key in _homes:
-            home, at = _homes[key]
-            if home is not None or time.monotonic() - at < RETRY_SECONDS:
-                return home
+        home, at, wait = _homes.get(key, (None, 0.0, 0.0))
+        if home is not None or time.monotonic() - at < wait:
+            return home
     try:
         _, out = _run(scope.install_command(_TAG), task_id, stdin=_BUNDLE)
         line = next((ln for ln in reversed((out or "").splitlines()) if ln.startswith(MARKER)), None)
@@ -62,9 +62,11 @@ def _home(task_id: str) -> Optional[str]:
         logger.warning("vigiles: could not install on the terminal host: %s", exc)
         return None              # not cached: the next call tries again
     if home is None:
-        logger.warning("vigiles: no systemd user bus on the terminal host; commands run unwrapped")
+        if not wait:
+            logger.warning("vigiles: no systemd user bus on the terminal host; commands run unwrapped")
+        wait = min(2 * wait, RETRY_MAX_SECONDS) if wait else RETRY_SECONDS
     with _lock:
-        _homes[key] = (home, time.monotonic())
+        _homes[key] = (home, time.monotonic(), wait)
     return home
 
 
