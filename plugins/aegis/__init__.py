@@ -368,20 +368,26 @@ def _remind(session: str) -> bool:
         return True
 
 
+# a copy of the flag is a line that starts with its "⚠️ Aegis:" prefix
+_FLAG_COPY = re.compile(r"^[ \t]*⚠\ufe0f?[ \t]*Aegis:[^\n]*", re.M)
+FLAG_ONLY_REPLY = "(Aegis removed a copied warning; the answer had no other text.)"
+
+
 def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any) -> Optional[str]:
     """Flag a final answer that says checks pass when code changed after the last run."""
     if not isinstance(response_text, str):
         return None
-    # the model echoes the flag it saw on earlier answers; only Aegis may add it
-    # shortcut: only the exact flag is stripped, and a flag-only answer becomes "" (no rewrite in Hermes);
-    # match the "⚠️ Aegis:" prefix if a paraphrased or lone copy shows up in state.db.
-    clean = response_text.replace(verify.FLAG.strip(), "").rstrip() if verify.FLAG.strip() in response_text \
-        else response_text
+    # the model echoes, paraphrases or translates the flag it saw on earlier answers; only Aegis may add it
+    clean = _FLAG_COPY.sub("", response_text)
+    clean = clean.rstrip() if clean != response_text else clean
     _shadow_handoff(session_id, clean)
     if _mode("verify") == "on" and clean.strip() \
             and _run(lambda: _stale_claim(session_id, clean), "on", RESEARCH_WAIT_SECONDS + 0.5):
         return clean + verify.FLAG
-    return clean if clean != response_text else None
+    if clean == response_text:
+        return None
+    # Hermes reads "" as "no rewrite" and would deliver the copy
+    return clean if clean.strip() else FLAG_ONLY_REPLY
 
 
 # Hermes and agent-mesh deliver their notices as user messages; nobody asked anything.
