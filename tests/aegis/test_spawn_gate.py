@@ -520,7 +520,8 @@ class PluginSpawnGateTest(unittest.TestCase):
         out, (args, kw) = self.ctypes_cell("shadow")
         self.assertIn("rc 0", out)
         self.assertEqual(args[:3], ("aegis", "would_block", "execute_code.spawn"))
-        self.assertIn("ctypes system()", args[3])
+        self.assertEqual(args[3], "ctypes_spawn")
+        self.assertEqual(kw["detail"], "ctypes system()")
         self.assertEqual(kw["mode"], "shadow")
 
     def test_on_ctypes_system_is_blocked_and_audits_block_without_the_gate(self):
@@ -528,7 +529,8 @@ class PluginSpawnGateTest(unittest.TestCase):
         self.assertNotIn("rc 0", out)
         self.assertIn("AttributeError", out)
         self.assertEqual(args[:3], ("aegis", "block", "execute_code.spawn"))
-        self.assertIn("ctypes system()", args[3])
+        self.assertEqual(args[3], "ctypes_spawn")
+        self.assertEqual(kw["detail"], "ctypes system()")
         self.assertEqual(kw["mode"], "on")
 
     def test_other_tools_skip_the_spawn_gate(self):
