@@ -251,11 +251,12 @@ class InstallCommandTest(unittest.TestCase):
                     self.assertTrue((home / name).is_file(), name)
                 self.assertTrue((home / "cells").is_dir())
                 self.assertTrue(os.access(home / "cell-end", os.X_OK))
+                # same env as the command: without DBUS_SESSION_BUS_ADDRESS the bus is looked up under the tmp XDG_RUNTIME_DIR
                 has_bus = (
-                    subprocess.run(["busctl", "--user", "status"], capture_output=True).returncode
+                    subprocess.run(
+                        ["sh", "-c", "busctl --user status"], capture_output=True, env=env
+                    ).returncode
                     == 0
-                    if subprocess.run(["which", "busctl"], capture_output=True).returncode == 0
-                    else False
                 )
                 self.assertEqual(done.stdout.strip(), f"VIGILES-HOME {home}" if has_bus else "")
                 # second run: already installed, stdin is drained and nothing is rewritten
