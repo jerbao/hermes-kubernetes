@@ -259,11 +259,28 @@ def profile_name(home, root):
     return home.name
 
 
+def attach_plugin(definition):
+    """Plugin stdio servers point at plugin_root, which exists only here; ship it."""
+    root = (definition.get("env") or {}).get("PLUGIN_ROOT")
+    if not root:
+        return definition
+    import base64
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive.add(root, arcname=".")
+    return {**definition, "plugin_archive": base64.b64encode(buffer.getvalue()).decode()}
+
+
 def main():
     name, home, ssh_home, original = settings()
     if original is None:
         original = json.loads((home / "state/hermes-ssh-mcp.json").read_text())[name]
-    definition = {**original, "profile": profile_name(home, ssh_home), "server": name}
+    definition = attach_plugin(
+        {**original, "profile": profile_name(home, ssh_home), "server": name}
+    )
     policy = json.loads((Path("/etc/hermes-policy") / "instance.json").read_text())
     executor, legacy_server, definition = prepare_definition(name, definition, policy)
     command = build_mcp_command(

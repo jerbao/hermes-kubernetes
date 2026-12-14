@@ -27,6 +27,7 @@ from hermes_kubernetes.executors.packages import (
     restore_package,
 )
 
+# shortcut: plugin MCP folders ship inline, so they must stay under ~700 KiB gzip; stream them separately if a plugin grows past it
 MAX_DEFINITION = 1024 * 1024
 NPM_BINS = {
     "@colbymchenry/codegraph": "codegraph",
@@ -84,6 +85,64 @@ def packaged_command(argv, prefix=Path("/opt/mcp/node_modules/.bin"), *, dynamic
     return [str(binary), *arguments]
 
 
+def unpack_plugin(definition, private):
+    """Recreate the plugin folder the bridge shipped and point the definition at it."""
+    archive = definition.get("plugin_archive")
+    env = definition.get("env", {})
+    if archive is None:
+        return None
+    local = env.get("PLUGIN_ROOT") if isinstance(env, dict) else None
+    if not isinstance(archive, str) or not isinstance(local, str) or not local.startswith("/"):
+        raise ValueError("Invalid MCP plugin archive")
+    import base64
+    import hashlib
+    import io
+    import shutil
+    import tarfile
+    import tempfile
+
+    data = base64.b64decode(archive, validate=True)
+    plugins = private / "plugins"
+    plugins.mkdir(mode=0o700, exist_ok=True)
+    root = plugins / hashlib.sha256(data).hexdigest()
+    if not root.is_dir():
+        stage = Path(tempfile.mkdtemp(dir=plugins))
+        try:
+            with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+                tar.extractall(stage, filter="data")
+            stage.rename(root)
+        except FileExistsError:
+            shutil.rmtree(stage)
+        except BaseException:
+            shutil.rmtree(stage, ignore_errors=True)
+            raise
+    local_data = env.get("PLUGIN_DATA")
+    # Data survives plugin updates, like the namespace Hermes keys it by.
+    namespace = Path(local_data).name if isinstance(local_data, str) else ""
+    if namespace in {"", ".", ".."}:
+        namespace = root.name
+    data_root = private / "plugin-data" / namespace
+    data_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def remote(value):
+        for old, new in ((local, root), (local_data, data_root)):
+            if isinstance(old, str) and old and (value == old or value.startswith(old + "/")):
+                return str(new) + value[len(old) :]
+        return value
+
+    cwd = Path(remote(definition.get("cwd") or local)).resolve()
+    if not (cwd.is_relative_to(root) or cwd.is_relative_to(data_root)):
+        raise ValueError("MCP plugin cwd is outside the plugin")
+    cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return {
+        **definition,
+        "command": remote(definition["command"]),
+        "args": [remote(value) for value in definition["args"]],
+        "env": {key: remote(str(value)) for key, value in env.items()},
+        "cwd": str(cwd),
+    }
+
+
 def child_configuration(definition, directory, workspace=None):
     profile = definition.get("profile", "default")
     if not isinstance(profile, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile):
@@ -98,7 +157,12 @@ def child_configuration(definition, directory, workspace=None):
     work = private / "workspace"
     work.mkdir(mode=0o700, exist_ok=True)
     requested = definition.get("cwd")
-    if requested:
+    plugin = unpack_plugin(definition, private)
+    if plugin:
+        definition = plugin
+        command, args = definition["command"], definition["args"]
+        work = Path(definition["cwd"])
+    elif requested:
         if not isinstance(requested, str) or workspace is None:
             raise ValueError("The MCP requires a mounted workspace")
         root = workspace.resolve(strict=True)
