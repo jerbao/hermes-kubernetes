@@ -78,7 +78,7 @@ Rows B and C are "verified by reading"; A, A+ and D come from the probe above.
 - Modify: `plugins/aegis/__init__.py:393-394` (`_RUNTIME_NOTICE` gets its own tuple again), `:431` (drop `record_user`), `:620-622` (no `register_tool`), `:631-635` (register `plugin-enable`).
 - Modify: `plugins/aegis/plugin.yaml`: drop `provides_tools`, add `plugin-enable` to `provides_commands`.
 - Modify: `skills/hermes-self-management/SKILL.md:46`, `skills/hermes-self-management/references/plugins.md:22-24`.
-- Modify: `docs/superpowers/plans/2026-12-12-desktop-remote-plugins.md` lines 7, 51, 52, 125-142, 159, 180, 196, 189: `plugin_enable` tool → `/plugin-enable` command.
+- Modify: `docs/superpowers/plans/2026-12-12-desktop-remote-plugins.md` lines 7, 51, 52, 125-142, 147, 159, 180, 190, 196: `plugin_enable` tool → `/plugin-enable` command; line 136's shortcut and line 190's pointer to `t_8286959e` point to this plan.
 - Modify: `.nyra/PENDENCIAS.md:93`: mark done.
 - Test: `plugins/aegis/tests/test_activation.py` (testador card).
 
