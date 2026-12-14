@@ -177,6 +177,21 @@ class Gates(Env):
                 plugin._timed(tool_name="terminal", session_id="s")
         self.assertEqual([r["ev"] for r in self.refusals()], ["slow"])
 
+    def test_a_ctypes_spawn_refusal_logs_ctypes_spawn_with_the_command_and_answers_with_the_sentence(self):
+        self.mode(gates="on")
+        got = {}
+
+        def fake_run(args, next_call, run, check, on=True):
+            got.update(check("ctypes system()", "/", True))
+
+        with mock.patch.object(plugin.spawn, "run", fake_run):
+            plugin._spawn_gate({"session_id": "s", "tool_call_id": "c", "next_call": None})
+        (line,) = self.refusals()
+        self.assertEqual((line["ev"], line["reason"], line["detail"], line["tool"]),
+                         ("block", "ctypes_spawn", "ctypes system()", "execute_code.spawn"))
+        self.assertEqual(got, {"allow": False,
+                               "reason": "Aegis: ctypes system() through ctypes is blocked; use subprocess."})
+
     def test_codegraph_evidence_persists_across_recent_turns_in_same_session(self):
         self.mode(gates="on")
         (self.repo / ".codegraph").mkdir()

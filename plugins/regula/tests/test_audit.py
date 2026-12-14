@@ -224,6 +224,19 @@ def test_slow_block_writes_both_lines(hooks, pasta, monkeypatch):
     assert [r["ev"] for r in linhas(pasta)] == ["block", "slow"]
 
 
+def test_slow_hook_that_raises_propagates_and_still_writes_the_slow_line(hooks, pasta, monkeypatch):
+    tick = clock(hooks, monkeypatch, 31.0)
+
+    def boom(**k):
+        tick()
+        raise RuntimeError("x")
+
+    with pytest.raises(RuntimeError):
+        hooks._audited("pre_tool_call", boom)(tool_name="terminal", session_id="s", tool_call_id="c")
+    (rec,) = linhas(pasta)
+    assert (rec["ev"], rec["reason"], rec["tool"], rec["call"]) == ("slow", "over_hook_limit", "terminal", "c")
+
+
 def test_a_failing_recorder_never_changes_what_the_hook_returns(hooks, pasta, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("disk")
