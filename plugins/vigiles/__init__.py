@@ -54,16 +54,18 @@ def _home(task_id: str) -> Optional[str]:
         home, at, wait = _homes.get(key, (None, 0.0, 0.0))
         if home is not None or time.monotonic() - at < wait:
             return home
+    failed = None
     try:
         _, out = _run(scope.install_command(_TAG), task_id, stdin=_BUNDLE)
         line = next((ln for ln in reversed((out or "").splitlines()) if ln.startswith(MARKER)), None)
         home = line[len(MARKER):].strip() if line else None
     except Exception as exc:
-        logger.warning("vigiles: could not install on the terminal host: %s", exc)
-        return None              # not cached: the next call tries again
+        home, failed = None, exc
     if home is None:
-        if not wait:
+        if not wait and failed is None:
             logger.warning("vigiles: no systemd user bus on the terminal host; commands run unwrapped")
+        elif not wait:
+            logger.warning("vigiles: could not install on the terminal host: %s", failed)
         wait = min(2 * wait, RETRY_MAX_SECONDS) if wait else RETRY_SECONDS
     with _lock:
         _homes[key] = (home, time.monotonic(), wait)

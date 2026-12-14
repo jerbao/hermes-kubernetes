@@ -523,6 +523,37 @@ class HomeProbeTest(unittest.TestCase):
             self.assertEqual(vigiles._home("t"), "/h")
             self.assertEqual(run.call_count, 4)
 
+    def test_exception_in_run_backs_off_like_a_missing_bus(self):
+        with patch.object(vigiles, "_run", side_effect=TimeoutError("30 s")) as run:
+            self.assertIsNone(vigiles._home("t"))
+            self.assertEqual(run.call_count, 1)
+            for wait in (60, 120, 240):
+                self.expire(run, wait)
+
+    def test_exception_in_run_warns_once_and_never_as_missing_bus(self):
+        with (
+            patch.object(vigiles, "_run", side_effect=TimeoutError("30 s")) as run,
+            patch.object(vigiles, "logger") as log,
+        ):
+            self.assertIsNone(vigiles._home("t"))
+            for wait in (60, 120, 240):
+                self.expire(run, wait)
+            self.assertEqual(log.warning.call_count, 1)
+            self.assertIn("could not install on the terminal host", log.warning.call_args.args[0])
+            self.assertEqual(log.warning.call_args.args[1:], (run.side_effect,))
+            self.assertIsNone(vigiles._home("other"))
+            self.assertEqual(log.warning.call_count, 2)
+
+    def test_home_found_after_an_exception_is_returned_and_cached(self):
+        answers = [TimeoutError("30 s"), (0, vigiles.MARKER + "/h\n")]
+        with patch.object(vigiles, "_run", side_effect=answers) as run:
+            self.assertIsNone(vigiles._home("t"))
+            self.clock[0] += vigiles.RETRY_SECONDS
+            self.assertEqual(vigiles._home("t"), "/h")
+            self.clock[0] += 10 * vigiles.RETRY_MAX_SECONDS
+            self.assertEqual(vigiles._home("t"), "/h")
+            self.assertEqual(run.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
