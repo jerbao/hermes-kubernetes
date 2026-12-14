@@ -2,6 +2,7 @@
 
 import base64
 import io
+import json
 import os
 import subprocess
 import sys
@@ -387,6 +388,52 @@ class MiddlewarePassThroughTest(unittest.TestCase):
         ):
             out, seen = self.call("terminal", {"command": "  "}, "on")
         self.assertEqual(seen, [{"command": "  "}])
+
+
+class UnwatchedNoteTest(unittest.TestCase):
+    def call(self, tool, args):
+        tt = types.SimpleNamespace(
+            FOREGROUND_MAX_TIMEOUT=CAP, _get_env_config=lambda: {"timeout": 180}
+        )
+        guards = types.SimpleNamespace(trailing_amp_background_command=AMP)
+        seen = []
+
+        def next_call(a):
+            seen.append(a)
+            return json.dumps({"output": "x", "exit_code": 0})
+
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "tools": types.ModuleType("tools"),
+                    "tools.terminal_tool": tt,
+                    "tools.terminal_tool_guards": guards,
+                },
+            ),
+            patch.object(vigiles, "_mode", return_value="on"),
+            patch.object(vigiles, "_home", return_value=None),
+        ):
+            out = vigiles.tool_execution(tool_name=tool, args=args, next_call=next_call)
+        self.assertEqual(seen, [args])
+        return json.loads(out)
+
+    def test_wrappable_terminal_command_gets_the_note(self):
+        out = self.call("terminal", {"command": "echo hi"})
+        self.assertEqual(out["vigiles"], vigiles.UNWATCHED)
+        self.assertEqual(out["output"], "x")
+
+    def test_comment_only_terminal_command_gets_no_note(self):
+        self.assertNotIn("vigiles", self.call("terminal", {"command": "# nada"}))
+
+    def test_cell_with_code_gets_the_note(self):
+        out = self.call("execute_code", {"code": "print(1)"})
+        self.assertEqual(out["vigiles"], vigiles.UNWATCHED)
+
+    def test_empty_cell_gets_no_note(self):
+        for code in ("", "  \n "):
+            with self.subTest(code):
+                self.assertNotIn("vigiles", self.call("execute_code", {"code": code}))
 
 
 class HomeProbeTest(unittest.TestCase):

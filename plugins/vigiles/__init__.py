@@ -26,6 +26,7 @@ MARKER = "VIGILES-HOME "
 _lock = threading.Lock()
 _homes: Dict[Tuple[str, str], Tuple[Optional[str], float]] = {}
 RETRY_SECONDS = 60   # a host without a user bus is probed again after this; a found home is kept
+UNWATCHED = "vigiles: no systemd user bus on the terminal host; this ran unwatched"
 _TAG = scope.version()
 _BUNDLE = scope.bundle()
 
@@ -74,7 +75,8 @@ def _terminal(args: Dict[str, Any], next_call: Any, session: str, task_id: str, 
                        trailing_amp_background_command)
     home = _home(task_id) if shape else None
     if home is None:
-        return next_call(args)
+        result = next_call(args)
+        return _note(result, UNWATCHED) if shape else result
     kind, seconds = shape
     name = scope.unit(session, kind == "bg")
     return next_call({**args, "command": scope.prefix(home, name, seconds, mode, kind) + args["command"]})
@@ -92,9 +94,11 @@ def _note(result: Any, text: str) -> Any:
 
 def _cell(args: Dict[str, Any], next_call: Any, task_id: str, mode: str) -> Any:
     code = args.get("code")
-    home = _home(task_id) if isinstance(code, str) and code.strip() else None
+    wanted = isinstance(code, str) and code.strip()
+    home = _home(task_id) if wanted else None
     if home is None:
-        return next_call(args)
+        result = next_call(args)
+        return _note(result, UNWATCHED) if wanted else result
     name = scope.cell_name()
     ended = False
     try:
