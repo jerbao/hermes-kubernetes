@@ -577,6 +577,13 @@ def _ledgers() -> tuple[str, ...]:
             + ("/docs/MEMORIA.md",))
 
 
+# the core shows the reply written after this nudge in place of the one above it
+REWRITE_WHOLE_REPLY = (
+    "Your next reply replaces the one above on the user's screen: write the whole reply again, "
+    "with this settled in it, never only the part about this note."
+)
+
+
 def pre_verify(final_response: Any = "", changed_paths: Any = (), attempt: int = 0, **_: Any) -> dict[str, str] | None:
     # one nudge per turn: a reply that only mentions the words in passing is not trapped
     if attempt or not isinstance(final_response, str):
@@ -590,7 +597,8 @@ def pre_verify(final_response: Any = "", changed_paths: Any = (), attempt: int =
             f"regula: your reply names a pending item ({said.group(0)!r}) but this turn wrote no ledger "
             f"line. Record each one now: {gate.LEDGER_LINE} in the repo's pending.md "
             "(docs/ or the agent folder), plus a Kanban card. "
-            "If nothing is actually pending, finish without changes."
+            "If nothing is actually pending, finish without changes. "
+            f"{REWRITE_WHOLE_REPLY}"
         ),
     }
 
