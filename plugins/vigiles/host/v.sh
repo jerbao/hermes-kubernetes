@@ -38,6 +38,9 @@ if busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.fre
     return $rc
   }
   [ "$4" = fg ] && trap __vg_end EXIT
+else
+  # stdout: the prefix sends this file's stderr to /dev/null so a missing v.sh never blocks the command
+  echo "vigiles: could not start $__vg_unit.scope; this command runs unwatched"
 fi
 unset __vg_max __vg_n __vg_i __vg_p
 true

@@ -3,6 +3,7 @@ def cell(name, mode, home):
     import os
     import re
     import subprocess
+    import sys
     import time
 
     def group():
@@ -25,6 +26,7 @@ def cell(name, mode, home):
                 time.sleep(0.01)
             base = group()
             if not base.endswith("/" + unit):
+                print("vigiles: could not start %s; this cell runs unwatched" % unit, file=sys.stderr)
                 return
         os.mkdir("/sys/fs/cgroup%s/%s" % (base, name))
         with open("%s/cells/%s.cell" % (home, name), "w") as f:
@@ -34,5 +36,5 @@ def cell(name, mode, home):
         old = os.environ.get("PATH", "")  # process env: this runs in the kernel, not in the gateway
         path = re.sub(r":[^:]*/vigiles/[^:]*/bin(?=:)", "", ":" + old + ":").strip(":")
         os.environ.update(PATH=home + "/bin:" + path, VIGILES_UNIT=name, VIGILES_MODE=mode, VIGILES_DIR=home)  # process env
-    except Exception:
-        pass
+    except Exception as exc:
+        print("vigiles: this cell runs unwatched: %r" % exc, file=sys.stderr)

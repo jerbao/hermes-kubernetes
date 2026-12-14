@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import base64
 import json
+import re
 import shlex
 import threading
 from pathlib import Path
@@ -44,7 +45,8 @@ def inject(code: str, channel: str) -> str:
         last = node
     if last is None:
         return prelude(channel) + code
-    lines = code.splitlines(keepends=True)
+    # the breaks ast counts in end_lineno; str.splitlines also splits on \f, \x1c-\x1e, \x85, \u2028...
+    lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", code)
     cut = sum(len(line) for line in lines[:last.end_lineno - 1])
     cut += len(lines[last.end_lineno - 1].encode()[:last.end_col_offset].decode())
     # `from __future__ import x; import os` keeps its tail after the prelude, so it runs hooked

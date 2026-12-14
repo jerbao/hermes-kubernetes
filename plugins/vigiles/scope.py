@@ -45,6 +45,9 @@ def plan(args: Any, mode: str, default_timeout: int, cap: int,
     command = args.get("command") if isinstance(args, dict) else None
     if not isinstance(command, str) or not command.strip():
         return None
+    # comments only: nothing to watch, and `prefix` ending in `&&` would leave bash without an operand
+    if all(not ln.strip() or ln.lstrip().startswith("#") for ln in command.splitlines()):
+        return None
     timeout = args.get("timeout")
     timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0 else default_timeout
     amp = background_amp(command) is not None
@@ -111,7 +114,8 @@ def inject(code: str, line: str) -> str:
         last = node
     if last is None:
         return line + code
-    lines = code.splitlines(keepends=True)
+    # the breaks ast counts in end_lineno; str.splitlines also splits on \f, \x1c-\x1e, \x85, \u2028...
+    lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", code)
     cut = sum(len(text) for text in lines[:last.end_lineno - 1])
     cut += len(lines[last.end_lineno - 1].encode()[:last.end_col_offset].decode())
     return code[:cut] + "\n" + line + code[cut:].lstrip(" \t;")
