@@ -769,6 +769,80 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 child_configuration(definition, root / "private")
 
+    def plugin(self, root):
+        local = root / "local-plugin"
+        local.mkdir()
+        (local / "cmd").write_text('#!/bin/sh\necho "$PWD|$PLUGIN_ROOT|$PLUGIN_DATA"\n')
+        (local / "cmd").chmod(0o755)
+        return local, {
+            "command": str(local / "cmd"),
+            "args": [],
+            "env": {"PLUGIN_ROOT": str(local), "PLUGIN_DATA": str(root / "local-data" / "ns")},
+            "cwd": str(local),
+        }
+
+    def test_plugin_archive_runs_from_the_remote_copy_after_the_local_folder_is_gone(self):
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local, definition = self.plugin(root)
+            shipped = attach_plugin(definition)
+            shutil.rmtree(local)
+            argv, cwd, env = child_configuration(shipped, root / "data")
+            private = (root / "data/profiles/default").resolve()
+            self.assertTrue(Path(argv[0]).is_file())
+            self.assertTrue(Path(argv[0]).is_relative_to(private / "plugins"))
+            self.assertEqual(cwd, Path(env["PLUGIN_ROOT"]))
+            self.assertEqual(Path(env["PLUGIN_DATA"]), private / "plugin-data" / "ns")
+            self.assertTrue(Path(env["PLUGIN_DATA"]).is_dir())
+            out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(
+                out.stdout.strip(), f"{cwd.resolve()}|{env['PLUGIN_ROOT']}|{env['PLUGIN_DATA']}"
+            )
+
+    def test_plugin_cwd_outside_the_plugin_is_refused(self):
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, definition = self.plugin(root)
+            shipped = attach_plugin({**definition, "cwd": "/etc"})
+            with self.assertRaisesRegex(ValueError, "outside the plugin"):
+                child_configuration(shipped, root / "data")
+
+    def test_plugin_archive_with_parent_traversal_does_not_escape(self):
+        import base64
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local, definition = self.plugin(root)
+            buffer = io.BytesIO()
+            with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+                tar.add(local / "cmd", arcname="cmd")
+                evil = tarfile.TarInfo("../escaped")
+                evil.size = 1
+                tar.addfile(evil, io.BytesIO(b"x"))
+            shipped = {**definition, "plugin_archive": base64.b64encode(buffer.getvalue()).decode()}
+            try:
+                child_configuration(shipped, root / "data")
+            except Exception:
+                pass
+            self.assertEqual([p.name for p in root.rglob("escaped")], [])
+
+    def test_plugin_without_archive_keeps_the_old_path(self):
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            _, definition = self.plugin(root)
+            plain = {"command": "codegraph", "args": []}
+            self.assertIs(attach_plugin(plain), plain)
+            argv, cwd, _ = child_configuration(plain, root / "data")
+            self.assertEqual(argv, ["codegraph"])
+            self.assertEqual(cwd, root / "data/profiles/default/workspace")
+            self.assertFalse((root / "data/profiles/default/plugins").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
