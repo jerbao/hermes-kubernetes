@@ -829,15 +829,20 @@ def _audited(name: str, run: Any) -> Any:
     @functools.wraps(run)
     def pre(*args: Any, **kwargs: Any) -> Any:
         start = time.monotonic()
-        try:
-            got = run(*args, **kwargs)
-        finally:
+
+        def slow() -> None:
             try:
                 if time.monotonic() - start >= audit.HOOK_LIMIT:
                     audit.refusal("regula", "slow", kwargs.get("tool_name", ""), "over_hook_limit", mode=mode(),
                                   session=kwargs.get("session_id", ""), call=kwargs.get("tool_call_id", ""))
             except Exception as exc:
                 log.debug("regula: audit skipped: %s", exc)
+
+        try:
+            got = run(*args, **kwargs)
+        except BaseException:
+            slow()
+            raise
         try:
             action = got.get("action") if isinstance(got, dict) else None
             if action == "block":
@@ -849,6 +854,7 @@ def _audited(name: str, run: Any) -> Any:
                         _APPROVED.pop(next(iter(_APPROVED)))
         except Exception as exc:
             log.debug("regula: audit skipped: %s", exc)
+        slow()  # after the block line: readers expect block, then slow
         return got
 
     return pre
