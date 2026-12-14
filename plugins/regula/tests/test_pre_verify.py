@@ -65,6 +65,11 @@ def test_message_uses_single_ledger_format(hooks):
     assert gate.LEDGER_LINE in got["message"]
 
 
+def test_message_ends_asking_for_the_whole_reply_again(hooks):
+    got = verify(hooks, "Resta uma pendência.", ["src/x.py"])
+    assert got["message"].endswith(hooks.REWRITE_WHOLE_REPLY)
+
+
 @pytest.mark.parametrize("p", ["/repo/docs/pending.md", "/repo/.nyra/pending.md"])
 def test_pending_md_in_docs_or_own_dir_counts_as_ledger(hooks, p):
     assert verify(hooks, "Resta uma pendência.", [p]) is None
