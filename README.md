@@ -247,7 +247,7 @@ See [update and conflict handling](docs/development/updates.md) and
 
 `plugins/<name>/` holds Hermes plugins bundled into the image under
 `/opt/hermes/plugins/` (Python dependencies installed at build time). Enable one
-with `hermes plugins enable <name>`. Settings are `<NAME>_*` environment
+with the aegis tool `plugin_enable(name, profile)` (omitted `profile` means `default`). Settings are `<NAME>_*` environment
 variables; rules and the shared `fundamentum/` copy are in
 [plugins/README.md](plugins/README.md).
 
