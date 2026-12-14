@@ -33,8 +33,10 @@ def spy(ret):
 
 
 def linhas(pasta):
-    f = pasta / "shadow.jsonl"
-    return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+    # o log comum fica na raiz (HERMES_HOME = pasta.parent); shadow.jsonl não existe mais
+    assert not (pasta / "shadow.jsonl").exists()
+    return [json.loads(x) for f in sorted((pasta.parent / "audit").glob("refusals-*.jsonl"))
+            for x in f.read_text().splitlines()]
 
 
 def test_mode_sem_arquivo_e_on(hooks, pasta):
@@ -86,13 +88,14 @@ def test_shadow_pre_tool_call_vira_none_e_grava_jsonl(hooks, pasta):
     assert hooks._switched("pre_tool_call", fn)(tool_name="read_file", session_id="sess-9") is None
     assert len(fn.calls) == 1
     (rec,) = linhas(pasta)
-    assert rec["tool"] == "read_file" and rec["action"] == "block"
-    assert rec["message"] == BLOCK["message"] and rec["session"] == "sess-9"
-    assert isinstance(rec["ts"], float)
+    assert (rec["plugin"], rec["ev"], rec["mode"], rec["tool"]) == ("regula", "would_block", "shadow", "read_file")
+    assert rec["reason"] == "permissions_load" and rec["s"] == "sess-9"
+    assert BLOCK["message"] not in json.dumps(rec)
 
 
 INFRA = ["regula: project permissions could not be loaded (boom)", "regula: project hooks failed (boom)",
          "regula: could not evaluate permissions (boom)"]
+REASON_OF = dict(zip(INFRA, ["permissions_load", "hooks_failed", "permissions_load"]))
 NAO_INFRA = ["Blocked by project rule Read(.env): .env", "regula: hook h denied: no", "regula: hook h blocked: no",
              "regula: hook h could not run", "regula: cannot resolve /x (untrackable cd)",
              "regula: cannot expand glob *.py", "regula: x"]
@@ -102,7 +105,8 @@ NAO_INFRA = ["Blocked by project rule Read(.env): .env", "regula: hook h denied:
 def test_shadow_so_block_de_infra_vira_none_e_grava(hooks, pasta, msg):
     (pasta / "SHADOW").write_text("")
     assert hooks._switched("pre_tool_call", spy({"action": "block", "message": msg}))(tool_name="t", args={}) is None
-    assert [r["message"] for r in linhas(pasta)] == [msg]
+    assert [(r["ev"], r["reason"]) for r in linhas(pasta)] == [("would_block", REASON_OF[msg])]
+    assert "boom" not in json.dumps(linhas(pasta))
 
 
 @pytest.mark.parametrize("msg", NAO_INFRA)
@@ -131,7 +135,7 @@ def test_shadow_block_de_infra_vira_none_e_grava(hooks, pasta):
     infra = {"action": "block", "message": "regula: project permissions could not be loaded (x)"}
     assert hooks._switched("pre_tool_call", spy(infra))(tool_name="read_file", args={}) is None
     (rec,) = linhas(pasta)
-    assert rec["message"] == infra["message"]
+    assert (rec["ev"], rec["reason"], rec["mode"]) == ("would_block", "permissions_load", "shadow")
 
 
 @pytest.mark.parametrize("modo", ["on", "shadow", "off"])
@@ -175,10 +179,14 @@ def test_shadow_pre_tool_call_devolvendo_str_nao_quebra(hooks, pasta):
     assert linhas(pasta) == []
 
 
-def test_shadow_record_com_pasta_inexistente_nao_levanta(hooks, tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "nao-existe"))
-    hooks._shadow_record("x", BLOCK, "s")
-    assert not (tmp_path / "nao-existe").exists()
+def test_shadow_sem_pasta_gravavel_continua_devolvendo_none(hooks, tmp_path, monkeypatch):
+    home = tmp_path / "arquivo"
+    home.write_text("")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (tmp_path / "SHADOW").write_text("")
+    monkeypatch.setattr(hooks, "mode", lambda: "shadow")
+    assert hooks._switched("pre_tool_call", spy(BLOCK))(tool_name="x", args={}) is None
+    assert not (tmp_path / "audit").exists()
 
 
 def test_pre_tool_call_real_read_env_bloqueia_em_on_e_em_shadow(hooks, pasta):
@@ -187,4 +195,4 @@ def test_pre_tool_call_real_read_env_bloqueia_em_on_e_em_shadow(hooks, pasta):
         out = pre(hooks, "read_file", path=".env")
         assert out["action"] == "block" and "Read(.env)" in out["message"]
         (pasta / "SHADOW").write_text("")
-    assert linhas(pasta) == []
+    assert [(r["ev"], r["mode"], r["reason"]) for r in linhas(pasta)] == [("block", "on", "rule"), ("block", "shadow", "rule")]

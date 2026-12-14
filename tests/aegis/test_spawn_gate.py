@@ -477,7 +477,7 @@ class SpawnGateTest(unittest.TestCase):
 
 class PluginSpawnGateTest(unittest.TestCase):
     def setUp(self):
-        for p in (patch.object(aegis.audit, "write"),):
+        for p in (patch.object(aegis.audit, "write"), patch.object(aegis.refusals, "refusal")):
             p.start()
             self.addCleanup(p.stop)
 
@@ -511,7 +511,22 @@ class PluginSpawnGateTest(unittest.TestCase):
     def test_mode_shadow_logs_and_lets_the_process_run(self):
         out = self.cell("shadow", allow=False)
         self.assertNotIn("BLOQ", out)
-        self.assertEqual(aegis.audit.write.call_args[0][1]["ev"], "would_block")
+        args, kw = aegis.refusals.refusal.call_args
+        self.assertEqual(args, ("aegis", "would_block", "execute_code.spawn", "no repo"))
+        self.assertEqual(kw["mode"], "shadow")
+        for call in aegis.audit.write.call_args_list:
+            self.assertNotIn(call[0][1].get("ev"), ("block", "would_block"))
+
+    def test_mode_on_refusal_is_recorded_as_a_block_of_the_spawn(self):
+        self.cell("on", allow=False)
+        args, kw = aegis.refusals.refusal.call_args
+        self.assertEqual(args, ("aegis", "block", "execute_code.spawn", "no repo"))
+        self.assertEqual(kw["mode"], "on")
+        aegis.refusals.refusal.assert_called_once()
+
+    def test_an_allowed_spawn_records_nothing(self):
+        self.cell("on", allow=True)
+        aegis.refusals.refusal.assert_not_called()
 
     def test_mode_off_never_asks(self):
         self.cell("off", allow=False)
@@ -527,20 +542,24 @@ class PluginSpawnGateTest(unittest.TestCase):
             out = aegis.tool_execution(
                 tool_name="execute_code", args={"code": self.CTYPES}, next_call=one_shot
             )
-        return out, [c.args[1] for c in aegis.audit.write.call_args_list]
+        return out, aegis.refusals.refusal.call_args
 
     def test_shadow_ctypes_system_runs_and_audits_would_block_without_the_gate(self):
-        out, events = self.ctypes_cell("shadow")
+        out, (args, kw) = self.ctypes_cell("shadow")
         self.assertIn("rc 0", out)
-        self.assertEqual([e["ev"] for e in events], ["would_block"])
-        self.assertEqual(events[0]["tool"], "execute_code.spawn")
-        self.assertIn("ctypes system()", events[0]["reason"])
+        self.assertEqual(args[:3], ("aegis", "would_block", "execute_code.spawn"))
+        self.assertEqual(args[3], "ctypes_spawn")
+        self.assertEqual(kw["detail"], "ctypes system()")
+        self.assertEqual(kw["mode"], "shadow")
 
     def test_on_ctypes_system_is_blocked_and_audits_block_without_the_gate(self):
-        out, events = self.ctypes_cell("on")
+        out, (args, kw) = self.ctypes_cell("on")
         self.assertNotIn("rc 0", out)
         self.assertIn("AttributeError", out)
-        self.assertEqual([e["ev"] for e in events], ["block"])
+        self.assertEqual(args[:3], ("aegis", "block", "execute_code.spawn"))
+        self.assertEqual(args[3], "ctypes_spawn")
+        self.assertEqual(kw["detail"], "ctypes system()")
+        self.assertEqual(kw["mode"], "on")
 
     def test_other_tools_skip_the_spawn_gate(self):
         with patch.object(aegis, "_spawn_gate", side_effect=AssertionError):

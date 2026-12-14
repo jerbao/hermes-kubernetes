@@ -633,7 +633,8 @@ class PreToolCall(Env):
         out = self.terminal("sleep 120; tail f")
         self.assertEqual(out["action"], "block")
         self.assertIn("sleep 120", out["message"])
-        self.assertEqual([e["reason"] for e in self.events("gates")], ["polling"])
+        self.assertEqual([e["reason"] for e in self.refusals()], ["polling"])
+        self.assertEqual(self.events("gates"), [])
 
     def test_a_loop_keeps_the_polling_rule(self):
         # Cobre: `sleep N; until ...; do sleep 5; done` é loop: o polling o deixa passar.
