@@ -97,9 +97,9 @@ class PollingHook(Env):
         out = self.terminal("sleep 120; tail f")
         self.assertEqual(out["action"], "block")
         self.assertIn("sleep 120", out["message"])
-        events = self.events("gates")
-        self.assertEqual([e["ev"] for e in events], ["block"])
-        self.assertEqual(events[0]["reason"], "polling")
+        self.assertEqual([(e["plugin"], e["ev"], e["reason"], e["mode"]) for e in self.refusals()],
+                         [("aegis", "block", "polling", "on")])
+        self.assertEqual([e for e in self.events("gates") if e["ev"] == "block"], [])
 
     def test_the_kill_switch_wins(self):
         # Cobre: <root>/aegis/POLLING_OFF presente desliga o gate, mesmo com o estado em `on`.
