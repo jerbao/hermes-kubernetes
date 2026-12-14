@@ -20,8 +20,9 @@ dependencies; do not report this as a functional installation.
 
 Portable Agent Plugins v1 have their own admission rules and may remain disabled.
 Inspect the returned registry and name. Enable only when the user asks, with the
-aegis `plugin_enable` tool (`name`, optional `profile`, default `default`); it
-refuses when the user's messages do not ask for that plugin.
+aegis `plugin_enable` tool (`name`, `profile`). Always pass the profile the
+plugin was installed in: an omitted `profile` means `default`. The tool refuses
+when the user's messages do not ask for that plugin.
 Preserve admission, permission and tool replacement errors. Do not silently add
 `--force`, `--allow-removed` or `--allow-tool-override`. Downloading source alone
 does not prove success. Verify only the affected plugin using a script.

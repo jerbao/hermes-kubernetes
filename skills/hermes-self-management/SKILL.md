@@ -43,8 +43,8 @@ python3 hermes.py runtime exec --timeout 3600 -- \
 
 Read [plugin management](references/plugins.md) before operating through chat.
 Preserve native prompts and approvals. Install disabled and inspect results in the
-same profile; enable with the `plugin_enable` tool only after the user asks for
-it. Desktop-local components
+same profile; enable with the `plugin_enable` tool, passing that profile, only
+after the user asks for it. Desktop-local components
 still require installation on the user's Desktop.
 
 Manage profile identity and lifecycle with Hermes' native profile commands. These
