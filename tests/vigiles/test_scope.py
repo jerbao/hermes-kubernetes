@@ -152,7 +152,11 @@ class PrefixTest(unittest.TestCase):
         self.assertEqual((done.stdout, done.returncode), ("ran\n", 0))
 
     def test_v_sh_says_so_when_the_scope_cannot_start(self):
-        env = {**os.environ, "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent", "XDG_RUNTIME_DIR": "/nonexistent"}
+        env = {
+            **os.environ,
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent",
+            "XDG_RUNTIME_DIR": "/nonexistent",
+        }
         done = subprocess.run(
             ["bash", "-c", scope.prefix(str(scope.HOST), "hx-t", 0, "on", "fg") + "echo RAN"],
             capture_output=True,
@@ -406,7 +410,9 @@ class HomeProbeTest(unittest.TestCase):
             self.assertEqual(run.call_count, 2)
 
     def test_found_home_is_not_probed_again(self):
-        with patch.object(vigiles, "_run", return_value=(0, "noise\n" + vigiles.MARKER + "/run/u/v\n")) as run:
+        with patch.object(
+            vigiles, "_run", return_value=(0, "noise\n" + vigiles.MARKER + "/run/u/v\n")
+        ) as run:
             self.assertEqual(vigiles._home("t"), "/run/u/v")
             self.clock[0] += 10 * vigiles.RETRY_SECONDS
             self.assertEqual(vigiles._home("t"), "/run/u/v")
