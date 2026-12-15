@@ -86,7 +86,7 @@ your path and complete them in order.
 
 **Bounded:**
 1. **Explore project context** — check files, docs, recent commits
-2. **Ask clarifying questions** — one at a time, the ones that matter
+2. **Ask clarifying questions** — the ones that matter, in rounds through `regula:grilling`
 3. **Present short design in chat** — approach, files touched, testing
 4. **Get approval** — STOP and wait for an explicit yes; presenting the design and starting in the same breath is skipping the gate
 5. **Implement** — proceed with the normal development workflow (TDD applies); no plan document
@@ -94,8 +94,8 @@ your path and complete them in order.
 **Architectural:**
 1. **Explore project context** — check files, docs, recent commits
 2. **Offer the visual companion just-in-time** — NOT upfront. The first time a question would genuinely be clearer shown than described, offer it then (its own message); on approval its browser tab opens for you. If no visual question ever arises, never offer it. See the Visual Companion section below.
-3. **Ask clarifying questions** — one at a time, understand purpose/constraints/success criteria
-4. **Propose 2-3 approaches** — with trade-offs and your recommendation
+3. **Ask clarifying questions** — in rounds through `regula:grilling`; understand purpose/constraints/success criteria
+4. **Propose 2-3 approaches** — trade-offs in chat, the choice through `clarify` with your recommendation first
 5. **Present design** — in sections scaled to their complexity, get user approval after each section
 6. **Write design doc** — save to `<docs-root>/specs/YYYY-MM-DD-<topic>-design.md` (docs root: `docs/` or the agent folder, as regula resolves `pending.md`; a merged spec keeps only its decisions, as `<docs-root>/adr/NNN-<slug>.md`) and commit
 7. **Spec self-review** — quick inline check for placeholders, contradictions, ambiguity, scope (see below)
@@ -166,9 +166,7 @@ is the whole process.
 - Check out the current project state first (files, docs, recent commits)
 - Before asking detailed questions, assess scope: if the request describes multiple independent subsystems (e.g., "build a platform with chat, file storage, billing, and analytics"), flag this immediately. Don't spend questions refining details of a project that needs to be decomposed first.
 - If the project is too large for a single spec, help the user decompose into sub-projects: what are the independent pieces, how do they relate, what order should they be built? Then brainstorm the first sub-project through the normal design flow. Each sub-project gets its own spec → plan → implementation cycle.
-- For appropriately-scoped projects, ask questions one at a time to refine the idea
-- Prefer multiple choice questions when possible, but open-ended is fine too
-- Only one question per message - if a topic needs more exploration, break it into multiple questions
+- For appropriately-scoped projects, load `regula:grilling` and follow it: rounds of every question you can ask now, each with your recommended answer first, all through the `clarify` tool. Never write options in chat for the user to type back.
 - Focus on understanding: purpose, constraints, success criteria
 
 **When the repo already carries an owner-written brief** (a guidelines/decisions doc, ADR, README "decided" section):
@@ -182,7 +180,7 @@ is the whole process.
 **Exploring approaches:**
 
 - Propose 2-3 different approaches with trade-offs
-- Present options conversationally with your recommendation and reasoning
+- Explain the trade-offs in chat, then put the choice to the user with `clarify`, your recommended approach as the first choice
 - Lead with your recommended option and explain why
 - YAGNI ruthlessly - remove unnecessary features from every approach and design
 

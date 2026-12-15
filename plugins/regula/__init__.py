@@ -60,6 +60,7 @@ _GH_MUTATION = re.compile(
 _SKILLS = (
     ("brainstorming", "Turn an idea into an approved design before any code; spec goes to the project docs root."),
     ("writing-plans", "Write a step-by-step implementation plan from an approved spec, before touching code."),
+    ("grilling", "Stress-test a plan or idea in rounds of clarify questions until no decision is left open."),
 )
 # options that take a value, per launcher: (short letters, long names)
 _LAUNCHERS = {
