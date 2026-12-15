@@ -72,14 +72,15 @@ def answer(lines: str, check: Check) -> Dict[str, Dict[str, Any]]:
 
 def serve(channel: str, run: Runner, check: Check, stop: threading.Event) -> None:
     q = shlex.quote(channel)
-    poll = (f"cd {q} && for f in req_*; do case $f in *.tmp) continue;; esac; [ -f \"$f\" ] || continue; "
-            f"printf '%s ' \"$f\"; base64 -w0 \"$f\"; echo; rm -f \"$f\"; done")
+    # subshell: the terminal adopts the cwd a command ends in, and the channel is deleted after the cell
+    poll = (f"(cd {q} && for f in req_*; do case $f in *.tmp) continue;; esac; [ -f \"$f\" ] || continue; "
+            f"printf '%s ' \"$f\"; base64 -w0 \"$f\"; echo; rm -f \"$f\"; done)")
     while not stop.wait(0.1):
         try:
             _, out = run(poll, TIMEOUT)
             for res, verdict in answer(out, check).items():
                 data = base64.b64encode(json.dumps(verdict).encode()).decode()
-                run(f"cd {q} && printf %s {data} | base64 -d > {res}.tmp && mv -f {res}.tmp {res}", TIMEOUT)
+                run(f"(cd {q} && printf %s {data} | base64 -d > {res}.tmp && mv -f {res}.tmp {res})", TIMEOUT)
         except Exception:
             continue    # the script side times out and refuses: fail-closed
 

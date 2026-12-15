@@ -112,6 +112,32 @@ class SpawnGateTest(unittest.TestCase):
         self.assertIn("echo ok", [c for c, _ in self.seen])
         self.assertTrue(all(cwd == os.getcwd() for _, cwd in self.seen))
 
+    def test_session_cwd_is_not_left_in_the_channel(self):
+        start = self.enterContext(TemporaryDirectory())
+        session = {"cwd": start}
+
+        def remote(command, timeout):
+            # like the Hermes terminal: the session adopts the cwd the command ends in
+            done = subprocess.run(
+                ["sh", "-c", command + "\nprintf '\\n__CWD__%s' \"$(pwd)\""],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=session["cwd"],
+            )
+            out, _, session["cwd"] = done.stdout.rpartition("\n__CWD__")
+            return done.returncode, out
+
+        out = self.run_cell(
+            'import subprocess\nprint("A", subprocess.run(["echo", "ok"], capture_output=True, text=True).stdout.strip())\n',
+            lambda c, w, r=False: {"allow": True},
+            run=remote,
+        )
+        self.assertIn("A ok", out)
+        self.assertTrue(self.channels[0].startswith(spawn.PREFIX))
+        self.assertFalse(os.path.exists(self.channels[0]))
+        self.assertEqual(session["cwd"], start)
+
     def mp_cell(self, check):
         marker = os.path.join(self.tmp, "filho")
         out = self.run_cell(
