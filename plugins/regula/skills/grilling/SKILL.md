@@ -21,8 +21,9 @@ picked in the interactive form, and the user has to type the answer back.
 - One `clarify` call per round, up to 5 questions.
 - Options go only in `choices` (up to 4), never inside the question text. The
   form adds an "Other" row on its own.
-- Your recommended answer is the **first** choice; the form marks it
-  "(Recommended)". Keep each choice short and self-contained: what happens and
+- Your recommended answer is the **first** choice; with two or more choices the
+  form marks it "(Recommended)" (a lone choice gets no mark, so say it in the
+  question). Keep each choice short and self-contained: what happens and
   its cost.
 - The question text carries the context the decision needs: why it matters, what
   each path costs, measured facts. Long context goes in one short chat message
@@ -47,7 +48,7 @@ frontier and ask the next round.
 Never ask the user for something you can look up. When a frontier question needs
 a fact from the environment (files, git history, config, tool output, docs),
 find it first: read it yourself when it is one or two lookups, or dispatch
-`delegate_task` with the `explorar` route when it needs many reads. Put the fact
+`delegate_task` to a read-only exploration subagent when it needs many reads. Put the fact
 in the question as context. Only decisions go to the user.
 
 ## When the form fails
