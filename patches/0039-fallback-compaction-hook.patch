@@ -1,3 +1,16 @@
+diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
+index ed9775db..b3aa0248 100644
+--- a/agent/agent_runtime_helpers.py
++++ b/agent/agent_runtime_helpers.py
+@@ -997,6 +997,8 @@ def restore_primary_runtime(agent) -> bool:
+         logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
+         agent._provider_fallback_active = False
+         agent._provider_fallback_route = None
++        # A switch interrupted before its preflight must not compact the restored primary's turn.
++        agent._compact_on_next_preflight = None
+         if provider_fallback_active:
+             from agent.fallback_notice import announce_primary_restored
+             announce_primary_restored(agent, previous_model, previous_provider)
 diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
 index 98aff7f4..85fb57d5 100644
 --- a/agent/chat_completion_helpers.py

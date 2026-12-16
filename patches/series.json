@@ -484,12 +484,13 @@
     },
     {
       "path": "patches/0039-fallback-compaction-hook.patch",
-      "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch",
+      "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch, dropped when the primary is restored first",
       "files": [
         "hermes_cli/plugins.py",
         "agent/chat_completion_helpers.py",
         "agent/turn_context_compaction.py",
         "agent/turn_preflight_gate.py",
+        "agent/agent_runtime_helpers.py",
         "tests/agent/test_fallback_compaction_hook.py"
       ],
       "native_tests": [
