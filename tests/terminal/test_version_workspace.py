@@ -774,5 +774,54 @@ class VersioningTests(unittest.TestCase):
             self.assertFalse((home / "state/versioning/desired-python.json").exists())
 
 
+class MergeBaseHistoryTests(unittest.TestCase):
+    def repo(self, directory):
+        root = Path(directory).resolve()
+
+        def git(*args):
+            return subprocess.check_output(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.test",
+                    *args,
+                ],
+                stderr=subprocess.PIPE,
+                text=True,
+            ).strip()
+
+        git("init", "-q")
+        return root, git
+
+    def test_merge_base_finds_content_at_55th_most_recent_of_60_commits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, git = self.repo(temporary)
+            for i in range(1, 61):
+                (root / "a.json").write_text(json.dumps({"v": i}))
+                git("add", "a.json")
+                git("commit", "-qm", str(i))
+            old = json.dumps({"v": 6}).encode()
+            base = workspace.merge_base(root, "a.json", workspace.digest(old), "x")
+            self.assertEqual(base, old)
+
+    def test_with_blobs_baseline_survives_gc_of_never_committed_content(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, git = self.repo(temporary)
+            (root / "a.json").write_text("committed")
+            git("add", "a.json")
+            git("commit", "-qm", "one")
+            content = b"baseline-only"
+            (root / "a.json").write_bytes(content)
+            result = workspace.with_blobs(root, {"a.json": workspace.digest(content)})
+            git("checkout", "-q", "a.json")
+            git("gc", "-q", "--prune=now")
+            git("rev-parse", "--verify", "refs/hermes/baseline")
+            self.assertEqual(workspace.merge_base(root, "a.json", result["a.json"], "x"), content)
+
+
 if __name__ == "__main__":
     unittest.main()
