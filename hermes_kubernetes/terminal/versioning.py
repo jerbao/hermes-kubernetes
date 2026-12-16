@@ -246,11 +246,28 @@ def merge_base(root, name, entry, theirs):
     # Without a recorded blob, a past commit holding the baseline (or, with no
     # baseline, the pod's) content is the version the lagging side still has.
     wanted = sha_of(entry) or theirs
-    # shortcut: walks the whole file log, about 8 s per file at 1791 commits; switch to one git log -p pass if a reconcile with many no-blob conflicts gets slow.
-    for commit in (git_bytes(root, "log", "--format=%H", "--", name) or b"").split():
-        data = git_bytes(root, "show", commit.decode() + ":" + name)
-        if data is not None and digest(data) == wanted:
+    raw = git_bytes(root, "log", "-m", "--format=", "--raw", "--no-abbrev", "--", name) or b""
+    blobs = dict.fromkeys(
+        line.split()[3] for line in raw.splitlines() if line.startswith(b":") and line.split()[3].strip(b"0")
+    )
+    if not blobs:
+        return None
+    result = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        input=b"\n".join(blobs) + b"\n", capture_output=True, timeout=90, check=False,
+    )
+    out, pos = result.stdout, 0
+    while pos < len(out):
+        end = out.index(b"\n", pos)
+        header = out[pos:end].split()
+        if header[-1] == b"missing":
+            pos = end + 1
+            continue
+        size = int(header[2])
+        data = out[end + 1 : end + 1 + size]
+        if digest(data) == wanted:
             return data
+        pos = end + 2 + size
     return None
 
 
