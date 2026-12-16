@@ -1,6 +1,12 @@
 # Quota-aware cache routing: design
 
-Status: proposed on 2026-12-14, waiting for the owner's approval. No code before that.
+Status: approved by the owner on 2026-12-15: approach A, drain at 90%, `min_switch_reset_seconds` 600 s.
+
+Implementation:
+- nyra-gateway `feat/auto-drain-quota` (b268e86, plugin 0.5.0 in 6895c8f): `gptload/plugin/autodrain.go`.
+- hermes-kubernetes `fix/quota-routing-0039` (a5fcd95): patch 0039 clears the flag in `restore_primary_runtime`.
+- hermes-pessoal `feat/fallback-min-switch-reset` (49637515): the seven Claude-primary profiles.
+
 Replaces the open questions of `2026-12-10-quota-aware-cache-routing-notes.md`.
 Cards: t_12f0479b (this decision), t_57c2f5a8 (patch 0039 flag).
 
