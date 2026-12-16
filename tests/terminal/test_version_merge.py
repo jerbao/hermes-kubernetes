@@ -296,7 +296,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(found, contents[0])
         self.assertIsNone(workspace.find_blob(self.root, [absent], "0" * 64))
 
-    def test_find_blob_kills_a_hung_cat_file_and_returns_none(self):
+    def test_find_blob_kills_a_hung_cat_file_and_raises_quickly(self):
         real_timer = workspace.threading.Timer
         with tempfile.TemporaryDirectory() as bin_dir:
             fake = Path(bin_dir) / "git"
@@ -308,10 +308,27 @@ class MergeTests(unittest.TestCase):
                 patch.object(workspace.threading, "Timer", lambda _s, fn: real_timer(0.3, fn)),
             ):
                 start = time.monotonic()
-                found = workspace.find_blob(self.root, [b"a" * 40], "0" * 64)
+                with self.assertRaises((OSError, ValueError)):
+                    workspace.find_blob(self.root, [b"a" * 40], "0" * 64)
                 elapsed = time.monotonic() - start
-        self.assertIsNone(found)
         self.assertLess(elapsed, 3)
+
+    def test_transient_find_blob_failure_is_not_cached_as_no_base(self):
+        contents = self.versions(2)
+        wanted = native.digest(contents[0])
+        misses = self.root / ".local/versioning/no-base.json"
+        for error in (OSError("cat-file stopped answering"), ValueError("short blob")):
+            with self.subTest(error=error):
+                with patch.object(workspace, "find_blob", side_effect=error):
+                    self.assertIsNone(workspace.merge_base(self.root, TEXT, wanted, "x"))
+                self.assertNotIn(TEXT, json.loads(misses.read_text()) if misses.is_file() else {})
+                self.assertEqual(workspace.merge_base(self.root, TEXT, wanted, "x"), contents[0])
+
+    def test_true_miss_is_cached_in_no_base_file(self):
+        self.versions(2)
+        self.assertIsNone(workspace.merge_base(self.root, TEXT, "0" * 64, "x"))
+        misses = self.root / ".local/versioning/no-base.json"
+        self.assertIn(TEXT, json.loads(misses.read_text()))
 
     def test_find_blob_never_reads_past_the_match(self):
         contents = self.versions(2)

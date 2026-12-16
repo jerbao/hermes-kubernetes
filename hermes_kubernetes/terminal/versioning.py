@@ -240,7 +240,10 @@ def git_bytes(root, *args):
 
 
 def find_blob(root, blobs, wanted):
-    """Stream blobs through one cat-file and stop at the first whose digest is wanted."""
+    """Stream blobs through one cat-file and stop at the first whose digest is wanted.
+
+    None means every blob was read and none matched; a failed read raises.
+    """
     proc = subprocess.Popen(
         ["git", "-C", str(root), "cat-file", "--batch"],
         stdin=subprocess.PIPE,
@@ -257,14 +260,12 @@ def find_blob(root, blobs, wanted):
             if len(header) != 3:
                 if header and header[-1] == b"missing":
                     continue
-                return None
+                raise ValueError("cat-file stopped answering")
             data = proc.stdout.read(int(header[2]) + 1)[:-1]
             if len(data) != int(header[2]):
-                return None
+                raise ValueError("cat-file returned a short blob")
             if digest(data) == wanted:
                 return data
-        return None
-    except (OSError, ValueError):
         return None
     finally:
         timer.cancel()
@@ -302,7 +303,10 @@ def merge_base(root, name, entry, theirs):
         known = {}
     if known.get(name) == key:
         return None
-    data = find_blob(root, blobs, wanted)
+    try:
+        data = find_blob(root, blobs, wanted)
+    except (OSError, ValueError):
+        return None
     if data is None:
         try:
             atomic(misses, dump({**known, name: key}))
