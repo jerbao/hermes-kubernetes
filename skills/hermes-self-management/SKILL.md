@@ -76,9 +76,10 @@ blob, or a file missing from it, it is the past Git version equal to the
 baseline (or to the pod's copy). Only the same key or overlapping lines changed
 on both sides, a delete on one side, or no base found is a real conflict:
 `conflicts.json` lists the paths and, under `details`, the JSON keys or hunk
-count. A new conflict set queues one WhatsApp notice to the owner's home
-channel in `.local/versioning/notify-queue.jsonl`; the sync timer sends it from
-09:00 America/Fortaleza, keeps it queued when sending fails and drops it when
+count. A new conflict set queues one notice to the `notify_target` of
+`instance.json` (installer `NOTIFY_TARGET`, in `hermes send -t` form; without it
+no notice is queued) in `.local/versioning/notify-queue.jsonl`; the sync timer
+sends it from 09:00 in the instance `timezone`, keeps it queued when sending fails and drops it when
 the conflict set is resolved or changes first. The same set failing every
 minute does not repeat the notice; a clean sync resets it. Notice failures never
 change the sync result.

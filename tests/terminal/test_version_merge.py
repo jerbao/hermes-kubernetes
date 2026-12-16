@@ -72,6 +72,10 @@ class MergeTests(unittest.TestCase):
         self.runtime = workspace.LocalRuntime(self.home, base / "source")
         self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "synchronized")
         self.commit("v1")
+        self.instance({"name": "Nyra", "notify_target": "telegram:123"})
+
+    def instance(self, data):
+        (self.root / "instance.json").write_text(json.dumps(data))
 
     def git(self, *args):
         return subprocess.check_output(
@@ -220,7 +224,8 @@ class MergeTests(unittest.TestCase):
         for _ in range(2):
             workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(10))
         self.assertEqual(len(client.calls), 1)
-        self.assertEqual(client.calls[0][:5], ["hermes", "send", "--json", "-t", "whatsapp"])
+        self.assertEqual(client.calls[0][:5], ["hermes", "send", "--json", "-t", "telegram:123"])
+        self.assertTrue(client.calls[0][5].startswith("[Nyra] "))
         self.assertIn("1 arquivo(s)", client.calls[0][5])
         workspace.notify(self.root, Fake(client), {JSON: ["b"]}, now=at(10))
         self.assertEqual(len(client.calls), 2)
@@ -235,6 +240,44 @@ class MergeTests(unittest.TestCase):
         workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(9))
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(queue.read_text(), "")
+
+    def test_without_instance_json_or_target_nothing_is_queued_or_sent(self):
+        queue = self.root / ".local/versioning/notify-queue.jsonl"
+        (self.root / "instance.json").unlink()
+        for data in (None, {"name": "Nyra"}, {"name": "Nyra", "notify_target": ""}):
+            with self.subTest(data=data):
+                if data is not None:
+                    self.instance(data)
+                client = Client()
+                workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(10))
+                self.assertEqual(client.calls, [])
+                self.assertFalse(queue.exists())
+
+    def test_prefix_falls_back_to_hermes_without_name(self):
+        self.instance({"notify_target": "telegram:123"})
+        client = Client()
+        workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(10))
+        self.assertTrue(client.calls[0][5].startswith("[Hermes] "))
+
+    def test_send_hour_uses_instance_timezone_when_now_is_omitted(self):
+        # 12:00 UTC = 09:00 Fortaleza (sends), 02:00 Honolulu (queues only), UTC default sends.
+        real = datetime(2026, 12, 15, 12, 0, tzinfo=ZoneInfo("UTC"))
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return real.astimezone(tz)
+
+        for zone, sent in (("America/Fortaleza", 1), ("Pacific/Honolulu", 0), (None, 1)):
+            with self.subTest(zone=zone), patch("datetime.datetime", Clock):
+                self.instance(
+                    {"notify_target": "telegram:123"} | ({"timezone": zone} if zone else {})
+                )
+                for f in ("notify.json", "notify-queue.jsonl"):
+                    (self.root / ".local/versioning" / f).unlink(missing_ok=True)
+                client = Client()
+                workspace.notify(self.root, Fake(client), {JSON: ["a"]})
+                self.assertEqual(len(client.calls), sent)
 
     def test_resolved_conflict_drops_the_queued_notice(self):
         client = Client()

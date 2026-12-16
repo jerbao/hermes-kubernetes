@@ -530,7 +530,8 @@ NOTIFY_HOUR = 9
 
 
 def notify(root, runtime, conflicts, now=None):
-    """Queue a WhatsApp notice for a new conflict set; send it from 09:00 Fortaleza.
+    """Queue a notice for a new conflict set to instance.json ``notify_target``; send it
+    from NOTIFY_HOUR in the instance timezone.
 
     Never raises: a failed notice must not change the sync result.
     """
@@ -538,6 +539,11 @@ def notify(root, runtime, conflicts, now=None):
         from datetime import datetime
         from zoneinfo import ZoneInfo
 
+        path = root / "instance.json"
+        instance = json.loads(path.read_text()) if path.is_file() else {}
+        target = instance.get("notify_target")
+        if not target:
+            return
         directory = root / ".local/versioning"
         marker, queue = directory / "notify.json", directory / "notify-queue.jsonl"
         current = None
@@ -550,17 +556,18 @@ def notify(root, runtime, conflicts, now=None):
         if current != previous.get("signature"):
             atomic(marker, dump({"signature": current}))
             if current:
-                pending.append({"signature": current, "text": notice_text(conflicts)})
+                text = notice_text(conflicts, instance.get("name") or "Hermes")
+                pending.append({"signature": current, "text": text})
         # A notice whose conflict set is gone or replaced is stale.
         pending = [p for p in pending if p["signature"] == current]
-        now = now or datetime.now(ZoneInfo("America/Fortaleza"))
+        now = now or datetime.now(ZoneInfo(instance.get("timezone") or "UTC"))
         client = getattr(runtime, "client", None)
         if pending and client is not None and now.hour >= NOTIFY_HOUR:
             left = []
             for entry in pending:
                 try:
                     sent = client.execute(
-                        ["hermes", "send", "--json", "-t", "whatsapp", entry["text"]],
+                        ["hermes", "send", "--json", "-t", target, entry["text"]],
                         io.BytesIO(),
                         io.BytesIO(),
                         timeout=90,
@@ -575,8 +582,10 @@ def notify(root, runtime, conflicts, now=None):
         pass
 
 
-def notice_text(conflicts):
-    lines = ["[Nyra] sync do Hermes parado: %d arquivo(s) em conflito real" % len(conflicts)]
+def notice_text(conflicts, assistant="Hermes"):
+    lines = [
+        "[%s] sync do Hermes parado: %d arquivo(s) em conflito real" % (assistant, len(conflicts))
+    ]
     for name in sorted(conflicts)[:5]:
         detail = conflicts[name]
         if isinstance(detail, list):
