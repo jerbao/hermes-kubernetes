@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import threading
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -229,10 +230,46 @@ def git_projection(root):
 
 
 def git_bytes(root, *args):
-    result = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, timeout=90, check=False
-    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, timeout=90, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return None
     return result.stdout if result.returncode == 0 else None
+
+
+def find_blob(root, blobs, wanted):
+    """Stream blobs through one cat-file and stop at the first whose digest is wanted."""
+    proc = subprocess.Popen(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    timer = threading.Timer(90, proc.kill)
+    timer.start()
+    try:
+        for blob in blobs:
+            proc.stdin.write(blob + b"\n")
+            proc.stdin.flush()
+            header = proc.stdout.readline().split()
+            if len(header) != 3:
+                if header and header[-1] == b"missing":
+                    continue
+                return None
+            data = proc.stdout.read(int(header[2]) + 1)[:-1]
+            if len(data) != int(header[2]):
+                return None
+            if digest(data) == wanted:
+                return data
+        return None
+    except (OSError, ValueError):
+        return None
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.communicate()
 
 
 def merge_base(root, name, entry, theirs):
@@ -254,26 +291,24 @@ def merge_base(root, name, entry, theirs):
     )
     if not blobs:
         return None
-    result = subprocess.run(
-        ["git", "-C", str(root), "cat-file", "--batch"],
-        input=b"\n".join(blobs) + b"\n",
-        capture_output=True,
-        timeout=90,
-        check=False,
-    )
-    out, pos = result.stdout, 0
-    while pos < len(out):
-        end = out.index(b"\n", pos)
-        header = out[pos:end].split()
-        if header[-1] == b"missing":
-            pos = end + 1
-            continue
-        size = int(header[2])
-        data = out[end + 1 : end + 1 + size]
-        if digest(data) == wanted:
-            return data
-        pos = end + 2 + size
-    return None
+    # The same history and wanted content cannot gain a match, so skip a repeated full scan.
+    misses = root / ".local/versioning/no-base.json"
+    key = digest(raw) + ":" + wanted
+    try:
+        known = json.loads(misses.read_text()) if misses.is_file() else {}
+    except ValueError:
+        known = {}
+    if not isinstance(known, dict):
+        known = {}
+    if known.get(name) == key:
+        return None
+    data = find_blob(root, blobs, wanted)
+    if data is None:
+        try:
+            atomic(misses, dump({**known, name: key}))
+        except (OSError, ValueError):
+            pass
+    return data
 
 
 MISSING = object()
@@ -302,9 +337,12 @@ def merge_text(ours, base, theirs):
         paths = [Path(directory) / n for n in ("ours", "base", "theirs")]
         for path, data in zip(paths, (ours, base, theirs)):
             path.write_bytes(data)
-        result = subprocess.run(
-            ["git", "merge-file", "-p", *map(str, paths)], capture_output=True, timeout=90
-        )
+        try:
+            result = subprocess.run(
+                ["git", "merge-file", "-p", *map(str, paths)], capture_output=True, timeout=90
+            )
+        except subprocess.TimeoutExpired:
+            return None, "merge-error"
     # git merge-file: 0 clean, 1..127 conflicting hunks, negative (255) error.
     if result.returncode == 0:
         return result.stdout, None
@@ -501,26 +539,29 @@ def with_blobs(root, baseline):
     names = [n for n in sorted(baseline) if (root / n).is_file()]
     if not names or not (root / ".git").exists():
         return baseline
-    result = subprocess.run(
-        ["git", "-C", str(root), "hash-object", "-w", "--stdin-paths"],
-        input="\n".join(names) + "\n",
-        capture_output=True,
-        text=True,
-        timeout=600,
-        check=False,
-    )
-    blobs = result.stdout.split()
-    if result.returncode or len(blobs) != len(names):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "hash-object", "-w", "--stdin-paths"],
+            input="\n".join(names) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        blobs = result.stdout.split()
+        if result.returncode or len(blobs) != len(names):
+            return baseline
+        # Blobs are unreachable from any commit; a ref to a tree of them keeps git gc from pruning them.
+        tree = subprocess.run(
+            ["git", "-C", str(root), "mktree"],
+            input="".join(f"100644 blob {b}\t{b}\n" for b in sorted(set(blobs))),
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        ).stdout.strip()
+    except subprocess.TimeoutExpired:
         return baseline
-    # Blobs are unreachable from any commit; a ref to a tree of them keeps git gc from pruning them.
-    tree = subprocess.run(
-        ["git", "-C", str(root), "mktree"],
-        input="".join(f"100644 blob {b}\t{b}\n" for b in sorted(set(blobs))),
-        capture_output=True,
-        text=True,
-        timeout=90,
-        check=False,
-    ).stdout.strip()
     if tree:
         git_bytes(root, "update-ref", "refs/hermes/baseline", tree)
     return {**baseline, **{n: {"sha256": baseline[n], "blob": b} for n, b in zip(names, blobs)}}

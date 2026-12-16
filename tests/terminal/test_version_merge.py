@@ -218,6 +218,126 @@ class MergeTests(unittest.TestCase):
         )
         self.assertEqual(workspace.merge_text(b"a\n", b"o\n", b"b\n"), (None, 1))
 
+    def history_blobs(self, name):
+        out = self.git("log", "-m", "--format=", "--raw", "--no-abbrev", "--", name)
+        return [line.split()[3].encode() for line in out.splitlines() if line.startswith(":")]
+
+    def timing_out(self, word):
+        real = subprocess.run
+
+        def run(argv, *args, **kwargs):
+            if word in argv:
+                raise subprocess.TimeoutExpired(argv, 90)
+            return real(argv, *args, **kwargs)
+
+        return patch.object(workspace.subprocess, "run", run)
+
+    def test_git_log_timeout_makes_no_base_conflict_instead_of_aborting(self):
+        self.old_baseline()
+        self.edit_line(self.pod(TEXT), 2, "pod edit")
+        self.edit_line(self.git_file(TEXT), 18, "git edit")
+        with self.timing_out("log"):
+            result = workspace.reconcile(self.root, self.runtime)
+        self.assertEqual((result["status"], result["conflicts"]), ("conflict", [TEXT]))
+        self.assertEqual(self.conflicts()["details"][TEXT], "no-base")
+
+    def test_merge_file_timeout_makes_merge_error_conflict_instead_of_aborting(self):
+        self.edit_line(self.pod(TEXT), 2, "pod edit")
+        self.edit_line(self.git_file(TEXT), 18, "git edit")
+        with self.timing_out("merge-file"):
+            result = workspace.reconcile(self.root, self.runtime)
+        self.assertEqual((result["status"], result["conflicts"]), ("conflict", [TEXT]))
+        self.assertEqual(self.conflicts()["details"][TEXT], "merge-error")
+
+    def test_with_blobs_timeout_returns_the_input_baseline(self):
+        baseline = {TEXT: native.digest(self.git_file(TEXT).read_bytes())}
+        for word in ("hash-object", "mktree"):
+            with self.subTest(word=word), self.timing_out(word):
+                self.assertEqual(workspace.with_blobs(self.root, dict(baseline)), baseline)
+
+    def versions(self, count=4):
+        contents = []
+        for i in range(count):
+            self.edit_line(self.git_file(TEXT), 1, "version %d" % i)
+            self.commit("v%d" % (i + 2))
+            contents.append(self.git_file(TEXT).read_bytes())
+        return contents
+
+    def test_find_blob_finds_the_matching_version_among_many(self):
+        contents = self.versions()
+        blobs = self.history_blobs(TEXT)
+        for old in contents[:-1]:
+            self.assertEqual(workspace.find_blob(self.root, blobs, native.digest(old)), old)
+        self.assertIsNone(workspace.find_blob(self.root, blobs, "0" * 64))
+
+    def test_find_blob_stops_reading_at_the_first_match(self):
+        contents = self.versions()
+        blobs = self.history_blobs(TEXT)
+        wanted = native.digest(contents[-2])  # second newest
+        pulled = []
+
+        def feed():
+            for blob in blobs:
+                pulled.append(blob)
+                yield blob
+
+        self.assertEqual(workspace.find_blob(self.root, feed(), wanted), contents[-2])
+        self.assertEqual(pulled, blobs[:2])
+
+    def test_find_blob_skips_missing_blobs(self):
+        contents = self.versions(2)
+        blobs = self.history_blobs(TEXT)
+        absent = b"1" * 40
+        found = workspace.find_blob(
+            self.root, [absent, blobs[1], absent, blobs[2]], native.digest(contents[0])
+        )
+        self.assertEqual(found, contents[0])
+        self.assertIsNone(workspace.find_blob(self.root, [absent], "0" * 64))
+
+    def test_find_blob_never_reads_past_the_match(self):
+        contents = self.versions(2)
+        blobs = self.history_blobs(TEXT)
+        bogus = [blobs[1], b"not a valid object name"]
+        found = workspace.find_blob(self.root, bogus, native.digest(contents[0]))
+        self.assertEqual(found, contents[0])
+
+    def test_no_base_search_is_not_repeated_for_the_same_history(self):
+        self.versions(2)
+        with patch.object(workspace, "find_blob", wraps=workspace.find_blob) as spy:
+            for _ in range(2):
+                self.assertIsNone(workspace.merge_base(self.root, TEXT, "0" * 64, "x"))
+            self.assertEqual(spy.call_count, 1)
+            self.assertIsNone(workspace.merge_base(self.root, TEXT, "1" * 64, "x"))
+            self.assertEqual(spy.call_count, 2)
+
+    def test_no_base_search_runs_again_after_a_new_commit_and_finds_the_base(self):
+        future = b"\n".join(b"future %02d" % i for i in range(5)) + b"\n"
+        wanted = native.digest(future)
+        with patch.object(workspace, "find_blob", wraps=workspace.find_blob) as spy:
+            self.assertIsNone(workspace.merge_base(self.root, TEXT, wanted, "x"))
+            self.assertIsNone(workspace.merge_base(self.root, TEXT, wanted, "x"))
+            self.assertEqual(spy.call_count, 1)
+            self.git_file(TEXT).write_bytes(future)
+            self.commit("future")
+            self.assertEqual(workspace.merge_base(self.root, TEXT, wanted, "x"), future)
+            self.assertEqual(spy.call_count, 2)
+
+    def test_corrupt_no_base_file_is_treated_as_empty(self):
+        self.versions(1)
+        misses = self.root / ".local/versioning/no-base.json"
+        for garbage in ("{not json", ""):
+            with self.subTest(garbage=garbage):
+                misses.write_text(garbage)
+                self.assertIsNone(workspace.merge_base(self.root, TEXT, "0" * 64, "x"))
+                self.assertIn(TEXT, json.loads(misses.read_text()))
+
+    def test_no_base_file_holding_a_non_object_json_is_treated_as_empty(self):
+        self.versions(1)
+        misses = self.root / ".local/versioning/no-base.json"
+        misses.write_text("[1, 2]")
+        self.assertIsNone(workspace.merge_base(self.root, TEXT, "0" * 64, "x"))
+        self.assertIn(TEXT, json.loads(misses.read_text()))
+
     # 9
     def test_same_conflict_signature_twice_sends_once(self):
         client = Client()
