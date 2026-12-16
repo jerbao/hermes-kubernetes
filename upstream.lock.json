@@ -293,7 +293,7 @@
     },
     {
       "path": "patches/0039-fallback-compaction-hook.patch",
-      "sha256": "dfdd17777e2303b3fce7ddc43252510dde6e269748813600027f428d72745d45",
+      "sha256": "109b38df6d95c12ef12a14896bf696a5fd04a9362405026350ecc35f71f1986d",
       "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch, dropped when the primary is restored first",
       "native_tests": [
         "tests/agent/test_engine_preflight_wire.py",
