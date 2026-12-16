@@ -781,8 +781,14 @@ class MergeBaseHistoryTests(unittest.TestCase):
         def git(*args):
             return subprocess.check_output(
                 [
-                    "git", "-C", str(root), "-c", "user.name=fixture",
-                    "-c", "user.email=fixture@example.test", *args,
+                    "git",
+                    "-C",
+                    str(root),
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.test",
+                    *args,
                 ],
                 stderr=subprocess.PIPE,
                 text=True,
@@ -814,9 +820,7 @@ class MergeBaseHistoryTests(unittest.TestCase):
             git("checkout", "-q", "a.json")
             git("gc", "-q", "--prune=now")
             git("rev-parse", "--verify", "refs/hermes/baseline")
-            self.assertEqual(
-                workspace.merge_base(root, "a.json", result["a.json"], "x"), content
-            )
+            self.assertEqual(workspace.merge_base(root, "a.json", result["a.json"], "x"), content)
 
 
 if __name__ == "__main__":
