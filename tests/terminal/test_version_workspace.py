@@ -521,6 +521,17 @@ class VersioningTests(unittest.TestCase):
                     {name: {"expected": None, "data": snap["files"][name]["data"]}},
                 )
 
+    # Auto maintenance may run detached after commit/push and still write to .git during tempdir cleanup.
+    @patch.dict(
+        "os.environ",
+        {
+            "GIT_CONFIG_COUNT": "2",
+            "GIT_CONFIG_KEY_0": "maintenance.auto",
+            "GIT_CONFIG_VALUE_0": "false",
+            "GIT_CONFIG_KEY_1": "gc.auto",
+            "GIT_CONFIG_VALUE_1": "0",
+        },
+    )
     def test_auto_commit_push_and_remote_conflict_without_force(self):
         with tempfile.TemporaryDirectory() as t:
             base = Path(t).resolve()
