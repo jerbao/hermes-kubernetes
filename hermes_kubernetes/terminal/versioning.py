@@ -241,12 +241,13 @@ def merge_base(root, name, entry, theirs):
         return None
     if isinstance(entry, dict) and entry.get("blob"):
         data = git_bytes(root, "cat-file", "blob", entry["blob"])
-        # gc may prune the unreachable blob; history below is the fallback.
+        # shortcut: git gc may prune this unreferenced blob (history below is the fallback), anchor blobs in a ref if "no-base" shows up after a gc.
         if data is not None:
             return data
     # Without a recorded blob, a past commit holding the baseline (or, with no
     # baseline, the pod's) content is the version the lagging side still has.
     wanted = sha_of(entry) or theirs
+    # shortcut: only the last 50 commits of the file are searched, widen it if a base older than that is reported as "no-base".
     for commit in (git_bytes(root, "log", "--format=%H", "-n", "50", "--", name) or b"").split():
         data = git_bytes(root, "show", commit.decode() + ":" + name)
         if data is not None and digest(data) == wanted:
