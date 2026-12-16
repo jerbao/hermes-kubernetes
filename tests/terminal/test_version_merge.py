@@ -1,0 +1,265 @@
+import base64
+from datetime import datetime
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[2]
+import hermes_kubernetes.state.versioning as native
+
+spec = importlib.util.spec_from_file_location(
+    "version_merge_target", ROOT / "hermes_kubernetes/terminal/versioning.py"
+)
+workspace = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(workspace)
+
+JSON = "customizations/default/plugins/own/settings.json"
+TEXT = "customizations/default/skills/own/SKILL.md"
+LINES = ["line %02d" % i for i in range(1, 21)]
+FORTALEZA = ZoneInfo("America/Fortaleza")
+
+
+def at(hour):
+    return datetime(2026, 12, 15, hour, 0, tzinfo=FORTALEZA)
+
+
+class Client:
+    def __init__(self, fail=False):
+        self.calls, self.fail = [], fail
+
+    def execute(self, argv, out, err, timeout):
+        self.calls.append(argv)
+        if self.fail:
+            raise OSError("socket gone")
+        return {"returncode": 0, "timed_out": False}
+
+
+class Fake:
+    def __init__(self, client):
+        self.client = client
+
+
+class WithClient(workspace.LocalRuntime):
+    def __init__(self, home, client):
+        super().__init__(home, home.parent / "source")
+        self.client = client
+
+
+class MergeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = Path(self.tmp.name).resolve()
+        self.root, self.home = base / "project", base / "native"
+        self.root.mkdir()
+        self.git("init", "-q")
+        self.git("config", "user.name", "fixture")
+        self.git("config", "user.email", "fixture@example.test")
+        (self.root / ".gitignore").write_text(".local/\n")
+        self.home.mkdir()
+        (self.home / "config.yaml").write_text("model: {default: test}\n")
+        (self.home / "skills/own").mkdir(parents=True)
+        (self.home / "skills/own/SKILL.md").write_text("\n".join(LINES) + "\n")
+        (self.home / "plugins/own").mkdir(parents=True)
+        (self.home / "plugins/own/settings.json").write_text(
+            json.dumps({"a": 1, "b": 1, "c": {"x": 1}})
+        )
+        self.runtime = workspace.LocalRuntime(self.home, base / "source")
+        self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "synchronized")
+        self.commit("v1")
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", "-C", str(self.root), *args], stderr=subprocess.PIPE, text=True
+        ).strip()
+
+    def commit(self, message):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+
+    def pod(self, name):
+        return self.home / name.removeprefix("customizations/default/")
+
+    def git_file(self, name):
+        return self.root / name
+
+    def edit_json(self, path, **changes):
+        data = json.loads(path.read_text())
+        data.update(changes)
+        path.write_text(json.dumps(data))
+
+    def edit_line(self, path, number, text):
+        lines = path.read_text().splitlines()
+        lines[number - 1] = text
+        path.write_text("\n".join(lines) + "\n")
+
+    def conflicts(self):
+        return json.loads((self.root / ".local/versioning/conflicts.json").read_text())
+
+    def old_baseline(self):
+        state = self.root / ".local/versioning/baseline.json"
+        baseline = json.loads(state.read_text())
+        state.write_text(json.dumps({k: workspace.sha_of(v) for k, v in baseline.items()}))
+
+    # 1
+    def test_change_on_one_side_only_flows_to_the_other(self):
+        self.edit_json(self.pod(JSON), a=2)
+        self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "synchronized")
+        self.assertEqual(json.loads(self.git_file(JSON).read_text())["a"], 2)
+        self.edit_json(self.git_file(JSON), b=9)
+        self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "synchronized")
+        self.assertEqual(json.loads(self.pod(JSON).read_text())["b"], 9)
+
+    # 2
+    def test_json_with_different_keys_on_both_sides_merges_cleanly(self):
+        self.edit_json(self.pod(JSON), a=2)
+        self.edit_json(self.git_file(JSON), b=3)
+        result = workspace.reconcile(self.root, self.runtime)
+        self.assertEqual(result["status"], "synchronized")
+        for path in (self.pod(JSON), self.git_file(JSON)):
+            self.assertEqual(json.loads(path.read_text()), {"a": 2, "b": 3, "c": {"x": 1}})
+        self.assertFalse((self.root / ".local/versioning/conflicts.json").exists())
+        baseline = json.loads((self.root / ".local/versioning/baseline.json").read_text())
+        self.assertEqual(baseline[JSON]["sha256"], native.digest(self.pod(JSON).read_bytes()))
+
+    # 3
+    def test_json_same_key_changed_on_both_sides_conflicts_naming_the_key(self):
+        self.edit_json(self.pod(JSON), a=2)
+        self.edit_json(self.git_file(JSON), a=3, b=5)
+        result = workspace.reconcile(self.root, self.runtime)
+        self.assertEqual((result["status"], result["conflicts"]), ("conflict", [JSON]))
+        self.assertEqual(self.conflicts()["details"][JSON], ["a"])
+        self.assertEqual(json.loads(self.pod(JSON).read_text())["a"], 2)
+        self.assertEqual(json.loads(self.git_file(JSON).read_text())["a"], 3)
+
+    # 4
+    def test_text_edits_on_distant_lines_merge_cleanly(self):
+        self.edit_line(self.pod(TEXT), 2, "pod edit")
+        self.edit_line(self.git_file(TEXT), 18, "git edit")
+        self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "synchronized")
+        for path in (self.pod(TEXT), self.git_file(TEXT)):
+            lines = path.read_text().splitlines()
+            self.assertEqual((lines[1], lines[17]), ("pod edit", "git edit"))
+
+    # 5
+    def test_text_edits_on_the_same_line_conflict_with_hunk_count(self):
+        self.edit_line(self.pod(TEXT), 10, "pod edit")
+        self.edit_line(self.git_file(TEXT), 10, "git edit")
+        self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "conflict")
+        detail = self.conflicts()["details"][TEXT]
+        self.assertIsInstance(detail, int)
+        self.assertEqual(detail, 1)
+
+    # 6
+    def test_deleted_on_one_side_and_edited_on_the_other_conflicts(self):
+        self.pod(TEXT).unlink()
+        self.edit_line(self.git_file(TEXT), 3, "git edit")
+        self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "conflict")
+        self.assertEqual(self.conflicts()["details"][TEXT], "deleted-on-one-side")
+
+    # 7
+    def test_old_baseline_with_only_a_sha_string_is_still_accepted(self):
+        self.old_baseline()
+        self.edit_json(self.pod(JSON), a=2)
+        self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "synchronized")
+        self.assertEqual(json.loads(self.git_file(JSON).read_text())["a"], 2)
+        baseline = json.loads((self.root / ".local/versioning/baseline.json").read_text())
+        self.assertEqual(baseline[JSON]["sha256"], native.digest(self.git_file(JSON).read_bytes()))
+        self.assertTrue(baseline[JSON]["blob"])
+
+    # 8
+    def test_without_blob_the_base_is_found_in_git_history(self):
+        old = self.git_file(TEXT).read_bytes()
+        self.old_baseline()
+        self.edit_line(self.pod(TEXT), 2, "pod edit")
+        self.edit_line(self.git_file(TEXT), 18, "git edit")
+        self.assertEqual(workspace.reconcile(self.root, self.runtime)["status"], "synchronized")
+        self.assertIn("pod edit", self.git_file(TEXT).read_text())
+        self.assertIn("git edit", self.git_file(TEXT).read_text())
+        self.assertEqual(workspace.merge_base(self.root, TEXT, native.digest(old), "x"), old)
+        self.assertIsNone(workspace.merge_base(self.root, TEXT, "0" * 64, "1" * 64))
+
+    def test_merge_base_prefers_blob_and_with_blobs_records_it(self):
+        self.edit_line(self.git_file(TEXT), 5, "never committed")
+        old = self.git_file(TEXT).read_bytes()
+        entry = workspace.with_blobs(self.root, {TEXT: native.digest(old)})[TEXT]
+        self.assertEqual(entry["sha256"], native.digest(old))
+        self.edit_line(self.git_file(TEXT), 1, "moved on")
+        self.assertEqual(workspace.merge_base(self.root, TEXT, entry, "x"), old)
+
+    def test_with_blobs_skips_missing_files_and_non_git_roots(self):
+        self.assertEqual(
+            workspace.with_blobs(self.root, {"customizations/none": "h"}),
+            {"customizations/none": "h"},
+        )
+        with tempfile.TemporaryDirectory() as other:
+            self.assertEqual(workspace.with_blobs(Path(other), {"x": "h"}), {"x": "h"})
+            self.assertIsNone(workspace.merge_base(Path(other), "x", "h", "t"))
+
+    def test_merge_json_and_merge_text_units(self):
+        base, ours, theirs = {"a": 1, "d": 1}, {"a": 2, "d": 1}, {"a": 1}
+        self.assertEqual(workspace.merge_json(base, ours, theirs), ({"a": 2}, []))
+        self.assertEqual(workspace.merge_json({"d": 1}, {"d": 2}, {}), ({}, ["d"]))
+        self.assertEqual(workspace.merge_json({}, [], {})[1], ["."])
+        self.assertEqual(
+            workspace.merge_json({"k": {"x": 1}}, {"k": {"x": 2}}, {"k": {"x": 3}})[1], ["k.x"]
+        )
+        self.assertEqual(
+            workspace.merge_text(b"1\n2\n", b"1\n2\n", b"1\n2\n3\n"), (b"1\n2\n3\n", None)
+        )
+        self.assertEqual(workspace.merge_text(b"a\n", b"o\n", b"b\n"), (None, 1))
+
+    # 9
+    def test_same_conflict_signature_twice_sends_once(self):
+        client = Client()
+        for _ in range(2):
+            workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(10))
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(client.calls[0][:5], ["hermes", "send", "--json", "-t", "whatsapp"])
+        self.assertIn("1 arquivo(s)", client.calls[0][5])
+        workspace.notify(self.root, Fake(client), {JSON: ["b"]}, now=at(10))
+        self.assertEqual(len(client.calls), 2)
+
+    # 10
+    def test_before_nine_in_fortaleza_only_queues(self):
+        client = Client()
+        workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(8))
+        self.assertEqual(client.calls, [])
+        queue = self.root / ".local/versioning/notify-queue.jsonl"
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+        workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(9))
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(queue.read_text(), "")
+
+    def test_resolved_conflict_drops_the_queued_notice(self):
+        client = Client()
+        workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(8))
+        workspace.notify(self.root, Fake(client), {}, now=at(10))
+        self.assertEqual(client.calls, [])
+        self.assertEqual((self.root / ".local/versioning/notify-queue.jsonl").read_text(), "")
+
+    # 11
+    def test_failing_execute_keeps_the_notice_queued_and_sync_result_unchanged(self):
+        client = Client(fail=True)
+        workspace.notify(self.root, Fake(client), {JSON: ["a"]}, now=at(10))
+        queue = self.root / ".local/versioning/notify-queue.jsonl"
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+
+        self.edit_json(self.pod(JSON), a=2)
+        self.edit_json(self.git_file(JSON), a=3)
+        with patch.object(workspace, "NOTIFY_HOUR", 0):
+            plain = workspace.reconcile(self.root, self.runtime)
+            failing = workspace.reconcile(self.root, WithClient(self.home, client))
+        self.assertGreaterEqual(len(client.calls), 1)
+        self.assertEqual(failing, plain)
+        self.assertEqual(failing["status"], "conflict")
+        self.assertEqual(len(queue.read_text().splitlines()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
