@@ -248,13 +248,18 @@ def merge_base(root, name, entry, theirs):
     wanted = sha_of(entry) or theirs
     raw = git_bytes(root, "log", "-m", "--format=", "--raw", "--no-abbrev", "--", name) or b""
     blobs = dict.fromkeys(
-        line.split()[3] for line in raw.splitlines() if line.startswith(b":") and line.split()[3].strip(b"0")
+        line.split()[3]
+        for line in raw.splitlines()
+        if line.startswith(b":") and line.split()[3].strip(b"0")
     )
     if not blobs:
         return None
     result = subprocess.run(
         ["git", "-C", str(root), "cat-file", "--batch"],
-        input=b"\n".join(blobs) + b"\n", capture_output=True, timeout=90, check=False,
+        input=b"\n".join(blobs) + b"\n",
+        capture_output=True,
+        timeout=90,
+        check=False,
     )
     out, pos = result.stdout, 0
     while pos < len(out):
@@ -351,7 +356,9 @@ def reconcile(root, runtime):
             if name.endswith("/installations.json"):
                 inventories.append(name)
                 continue
-            merged, detail = three_way(root, name, previous.get(name), local[name], remote["files"][name])
+            merged, detail = three_way(
+                root, name, previous.get(name), local[name], remote["files"][name]
+            )
             if merged is None:
                 conflicts.append(name)
                 details[name] = detail
@@ -509,7 +516,10 @@ def with_blobs(root, baseline):
     tree = subprocess.run(
         ["git", "-C", str(root), "mktree"],
         input="".join(f"100644 blob {b}\t{b}\n" for b in sorted(set(blobs))),
-        capture_output=True, text=True, timeout=90, check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+        check=False,
     ).stdout.strip()
     if tree:
         git_bytes(root, "update-ref", "refs/hermes/baseline", tree)
@@ -534,7 +544,9 @@ def notify(root, runtime, conflicts, now=None):
         if conflicts:
             current = digest(dump(sorted([n, conflicts[n]] for n in conflicts)))
         previous = json.loads(marker.read_text()) if marker.is_file() else {}
-        pending = [json.loads(l) for l in queue.read_text().splitlines() if l] if queue.is_file() else []
+        pending = (
+            [json.loads(l) for l in queue.read_text().splitlines() if l] if queue.is_file() else []
+        )
         if current != previous.get("signature"):
             atomic(marker, dump({"signature": current}))
             if current:
