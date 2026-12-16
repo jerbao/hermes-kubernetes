@@ -303,8 +303,9 @@ class MergeTests(unittest.TestCase):
             fake.write_text("#!/bin/sh\nexec sleep 5\n")
             fake.chmod(0o755)
             env = {"PATH": bin_dir + os.pathsep + os.environ["PATH"]}
-            with patch.dict(os.environ, env), patch.object(
-                workspace.threading, "Timer", lambda _s, fn: real_timer(0.3, fn)
+            with (
+                patch.dict(os.environ, env),
+                patch.object(workspace.threading, "Timer", lambda _s, fn: real_timer(0.3, fn)),
             ):
                 start = time.monotonic()
                 found = workspace.find_blob(self.root, [b"a" * 40], "0" * 64)
