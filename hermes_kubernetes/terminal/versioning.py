@@ -241,14 +241,12 @@ def merge_base(root, name, entry, theirs):
         return None
     if isinstance(entry, dict) and entry.get("blob"):
         data = git_bytes(root, "cat-file", "blob", entry["blob"])
-        # shortcut: git gc may prune this unreferenced blob (history below is the fallback), anchor blobs in a ref if "no-base" shows up after a gc.
         if data is not None:
             return data
     # Without a recorded blob, a past commit holding the baseline (or, with no
     # baseline, the pod's) content is the version the lagging side still has.
     wanted = sha_of(entry) or theirs
-    # shortcut: only the last 50 commits of the file are searched, widen it if a base older than that is reported as "no-base".
-    for commit in (git_bytes(root, "log", "--format=%H", "-n", "50", "--", name) or b"").split():
+    for commit in (git_bytes(root, "log", "--format=%H", "--", name) or b"").split():
         data = git_bytes(root, "show", commit.decode() + ":" + name)
         if data is not None and digest(data) == wanted:
             return data
@@ -489,6 +487,14 @@ def with_blobs(root, baseline):
     blobs = result.stdout.split()
     if result.returncode or len(blobs) != len(names):
         return baseline
+    # Blobs are unreachable from any commit; a ref to a tree of them keeps git gc from pruning them.
+    tree = subprocess.run(
+        ["git", "-C", str(root), "mktree"],
+        input="".join(f"100644 blob {b}\t{b}\n" for b in sorted(set(blobs))),
+        capture_output=True, text=True, timeout=90, check=False,
+    ).stdout.strip()
+    if tree:
+        git_bytes(root, "update-ref", "refs/hermes/baseline", tree)
     return {**baseline, **{n: {"sha256": baseline[n], "blob": b} for n, b in zip(names, blobs)}}
 
 
