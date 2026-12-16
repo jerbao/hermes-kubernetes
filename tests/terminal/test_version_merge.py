@@ -2,9 +2,11 @@ import base64
 from datetime import datetime
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -293,6 +295,22 @@ class MergeTests(unittest.TestCase):
         )
         self.assertEqual(found, contents[0])
         self.assertIsNone(workspace.find_blob(self.root, [absent], "0" * 64))
+
+    def test_find_blob_kills_a_hung_cat_file_and_returns_none(self):
+        real_timer = workspace.threading.Timer
+        with tempfile.TemporaryDirectory() as bin_dir:
+            fake = Path(bin_dir) / "git"
+            fake.write_text("#!/bin/sh\nexec sleep 5\n")
+            fake.chmod(0o755)
+            env = {"PATH": bin_dir + os.pathsep + os.environ["PATH"]}
+            with patch.dict(os.environ, env), patch.object(
+                workspace.threading, "Timer", lambda _s, fn: real_timer(0.3, fn)
+            ):
+                start = time.monotonic()
+                found = workspace.find_blob(self.root, [b"a" * 40], "0" * 64)
+                elapsed = time.monotonic() - start
+        self.assertIsNone(found)
+        self.assertLess(elapsed, 3)
 
     def test_find_blob_never_reads_past_the_match(self):
         contents = self.versions(2)
