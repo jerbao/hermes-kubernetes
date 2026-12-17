@@ -50,7 +50,11 @@ class InheritedAddedTests(unittest.TestCase):
 
     def git(self, *args):
         done = subprocess.run(
-            ["git", "-C", str(self.root), *args], check=True, capture_output=True, text=True, env=self.env
+            ["git", "-C", str(self.root), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=self.env,
         )
         return done.stdout.strip()
 
@@ -62,7 +66,13 @@ class InheritedAddedTests(unittest.TestCase):
 
     def run_gate(self, command, timeout):
         done = subprocess.run(
-            command, shell=True, cwd=self.root, env=self.env, capture_output=True, text=True, timeout=timeout
+            command,
+            shell=True,
+            cwd=self.root,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
         )
         return done.returncode, done.stdout
 

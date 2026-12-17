@@ -98,11 +98,19 @@ class ExecPolicyTests(unittest.TestCase):
         self.assertIsNone(policy.check_exec(["hermes", "mcp", "list"], "state"))
 
     def test_config_set_of_code_running_keys_is_refused(self):
-        for key in ("mcp_servers.x.command", "mcp.servers", "hooks.pre_tool_call", "hooks_auto_accept", "quick_commands.x"):
+        for key in (
+            "mcp_servers.x.command",
+            "mcp.servers",
+            "hooks.pre_tool_call",
+            "hooks_auto_accept",
+            "quick_commands.x",
+        ):
             with self.subTest(key):
                 argv = ["hermes", "config", "set", key, "x"]
                 self.assertEqual(policy.check_exec(argv, "state"), "config-key-not-allowed")
-        self.assertIsNone(policy.check_exec(["hermes", "config", "set", "model.default", "x"], "state"))
+        self.assertIsNone(
+            policy.check_exec(["hermes", "config", "set", "model.default", "x"], "state")
+        )
 
     def test_anything_but_a_skill_command_is_refused(self):
         for argv in (

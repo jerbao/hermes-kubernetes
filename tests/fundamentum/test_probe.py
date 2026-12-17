@@ -17,7 +17,18 @@ class SnapshotTests(unittest.TestCase):
     def setUp(self):
         self.root = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
         git(self.root, "init", "-q", "-b", "main")
-        git(self.root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init")
+        git(
+            self.root,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        )
 
     def snapshot(self):
         return probe._snapshot(self.root, {".py"}, set(), [], 100, 10000)

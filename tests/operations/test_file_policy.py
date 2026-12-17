@@ -116,8 +116,12 @@ class FilePolicyTests(unittest.TestCase):
         for section in ("mcp_servers", "hooks", "quick_commands"):
             with self.subTest(section):
                 new = BASE + section + ":\n  x: {command: y}\n"
-                self.assertEqual(policy.check_put("config.yaml", "state", BASE, new), section + "-changed")
-        self.assertIsNone(policy.check_put("config.yaml", "state", BASE, BASE.replace("fake-model", "other")))
+                self.assertEqual(
+                    policy.check_put("config.yaml", "state", BASE, new), section + "-changed"
+                )
+        self.assertIsNone(
+            policy.check_put("config.yaml", "state", BASE, BASE.replace("fake-model", "other"))
+        )
 
     def test_credentials_are_refused_but_config_is_readable(self):
         (self.home / "webapp").mkdir()
