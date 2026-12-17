@@ -851,6 +851,17 @@ class StaleTestClaim(Env):
         self.term("ls")
         self.assertIn("resposta real em minúscula", self.reply("⚠️ Aegis: aviso.\nresposta real em minúscula"))
 
+    def test_a_lone_warning_line_before_the_real_answer_keeps_the_answer(self):
+        self.term("ls")
+        out = self.reply("⚠️ Aegis: nota\nresposta real")
+        self.assertIn("resposta real", out)
+        self.assertNotEqual(out, plugin.FLAG_ONLY_REPLY)
+
+    def test_a_warning_line_inside_a_code_fence_keeps_the_code(self):
+        self.term("ls")
+        out = self.reply("texto\n```\n⚠️ Aegis: no código\nprint(1)\n```\nfim")
+        self.assertIn("print(1)", out)
+
     def test_list_and_quote_without_a_warning_are_untouched(self):
         self.term("ls")
         self.assertIsNone(self.reply("Pronto.\n- item\n> citação"))

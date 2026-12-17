@@ -26,6 +26,14 @@ class LookedTests(unittest.TestCase):
         self.assertNotIn("s43", aegis._LOOKED)
         self.assertIn("s299", aegis._LOOKED)
 
+    def test_a_session_that_looks_again_becomes_the_newest(self):
+        for i in range(256):
+            self.look(f"s{i}")
+        self.look("s0")
+        self.look("extra")
+        self.assertIn("s0", aegis._LOOKED)
+        self.assertNotIn("s1", aegis._LOOKED)
+
     def test_new_user_message_forgets_the_session(self):
         self.look("a")
         self.look("b")

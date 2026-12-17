@@ -232,6 +232,7 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
             _TESTED.add(session_id)
     if handoff.looks_for_access(tool_name, args):
         with _LOCK:
+            _LOOKED.pop(session_id, None)
             _LOOKED[session_id] = None
             while len(_LOOKED) > 256:
                 _LOOKED.pop(next(iter(_LOOKED)))
@@ -371,11 +372,11 @@ def _remind(session: str) -> bool:
         return True
 
 
-# a copy of the flag starts a line, after any quote/list marker; a wrapped copy goes on while a line
-# ends mid-sentence and the next one starts in lowercase. The exact text is also dropped anywhere.
+# a copy of the flag starts a line, after any quote/list marker; a wrapped copy goes on only after a
+# line cut at a comma, semicolon or dash, at most 3 times. The exact text is also dropped anywhere.
 _FLAG_COPY = re.compile(
     r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*⚠\ufe0f?[ \t]*Aegis:[^\n]*"
-    r"(?:(?<![.!?])\n[ \t]*[a-zß-öø-ÿ][^\n]*)*",
+    r"(?:(?<=[,;\-\u2013\u2014])[ \t\r]*\n[ \t]*[a-zß-öø-ÿ][^\n]*){0,3}",
     re.M,
 )
 FLAG_ONLY_REPLY = "(Aegis removed a copied warning; the answer had no other text.)"
