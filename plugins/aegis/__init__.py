@@ -376,7 +376,8 @@ def _remind(session: str) -> bool:
 # line cut at a comma, semicolon or dash, at most 3 times. The exact text is also dropped anywhere.
 _FLAG_COPY = re.compile(
     r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*⚠\ufe0f?[ \t]*Aegis:[^\n]*"
-    r"(?:(?<=[,;\-\u2013\u2014])[ \t\r]*\n[ \t]*[a-zß-öø-ÿ][^\n]*){0,3}",
+    r"(?:(?:(?<=[,;\-\u2013\u2014])|(?<=[,;\-\u2013\u2014][ \t\r])|(?<=[,;\-\u2013\u2014][ \t]\r))"
+    r"\n[ \t]*[a-zß-öø-ÿ][^\n]*){0,3}",
     re.M,
 )
 FLAG_ONLY_REPLY = "(Aegis removed a copied warning; the answer had no other text.)"
