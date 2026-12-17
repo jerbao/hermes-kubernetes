@@ -1,0 +1,107 @@
+diff --git a/agent/prompt_builder.py b/agent/prompt_builder.py
+index fed7a8c6..ab91c207 100644
+--- a/agent/prompt_builder.py
++++ b/agent/prompt_builder.py
+@@ -273,7 +273,7 @@ KANBAN_GUIDANCE = (
+     "## Lifecycle\n\n"
+     "1. **Orient.** Call `kanban_show()` first (no args — it defaults to your task). The response includes title, "
+     "body, parent-task handoffs (summary + metadata), any prior attempts on this task if you're a retry, the full "
+-    "comment thread, and a pre-formatted `worker_context` you can treat as ground truth.\n"
++    "comment thread, and a `worker_context` with the rest (workspace, attachments, parent results, recent work).\n"
+     "2. **Work inside the workspace.** `cd $HERMES_KANBAN_WORKSPACE` before any file operations. The workspace is "
+     "yours for this run. Don't modify files outside it unless the task explicitly asks.\n"
+     "3. **Heartbeat on long operations.** Call `kanban_heartbeat(note=...)` every few minutes during long subprocesses "
+diff --git a/hermes_cli/kanban_db.py b/hermes_cli/kanban_db.py
+index a2d33777..2ae28fa6 100644
+--- a/hermes_cli/kanban_db.py
++++ b/hermes_cli/kanban_db.py
+@@ -3831,11 +3831,14 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
+ 
+ # --- Worker context builder (what a spawned worker sees) ---
+ 
+-def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
++def build_worker_context(conn: sqlite3.Connection, task_id: str, *, include_duplicated: bool = True) -> str:
+     """Everything a worker should read about its task: header, body,
+     attachments, prior attempts, done-parent handoffs, the assignee's recent
+     work, comments. Lists are tail-capped and fields char-capped
+-    (``_CTX_MAX_*``) so the prompt stays bounded on pathological boards."""
++    (``_CTX_MAX_*``) so the prompt stays bounded on pathological boards.
++
++    ``include_duplicated=False`` drops the body, prior attempts and comment thread, for a caller
++    that already holds them as raw fields (``kanban_show``)."""
+     task = get_task(conn, task_id)
+     if not task:
+         raise ValueError(f"unknown task {task_id}")
+@@ -3846,12 +3849,14 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
+     # One clock reading so every relative age in this rendering agrees.
+     now = int(time.time())
+     lines: list[str] = []
+-    _ctx_header(lines, task)
++    _ctx_header(lines, task, include_body=include_duplicated)
+     _ctx_attachments(lines, list_attachments(conn, task_id))
+-    _ctx_prior_attempts(lines, conn, task_id, now)
++    if include_duplicated:
++        _ctx_prior_attempts(lines, conn, task_id, now)
+     _ctx_parent_results(lines, conn, task_id, now)
+     _ctx_role_history(lines, conn, task, now)
+-    _ctx_comments(lines, list_comments(conn, task_id), now)
++    if include_duplicated:
++        _ctx_comments(lines, list_comments(conn, task_id), now)
+     return "\n".join(lines).rstrip() + "\n"
+ 
+ 
+diff --git a/hermes_cli/kanban_db_context.py b/hermes_cli/kanban_db_context.py
+index 4f204c7c..65e3309c 100644
+--- a/hermes_cli/kanban_db_context.py
++++ b/hermes_cli/kanban_db_context.py
+@@ -84,7 +84,7 @@ def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
+     )
+ 
+ 
+-def _ctx_header(lines: list[str], task: Task) -> None:
++def _ctx_header(lines: list[str], task: Task, include_body: bool = True) -> None:
+     lines.append(f"# Kanban task {task.id}: {task.title}")
+     lines.append("")
+     lines.append(f"Assignee: {task.assignee or '(unassigned)'}")
+@@ -103,7 +103,7 @@ def _ctx_header(lines: list[str], task: Task) -> None:
+     if task.branch_name:
+         lines.append(f"Branch:   {task.branch_name}")
+     lines.append("")
+-    if task.body and task.body.strip():
++    if include_body and task.body and task.body.strip():
+         lines.append("## Body")
+         lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
+         lines.append("")
+diff --git a/tools/kanban_tools.py b/tools/kanban_tools.py
+index f82b0daf..a53a59fb 100644
+--- a/tools/kanban_tools.py
++++ b/tools/kanban_tools.py
+@@ -717,8 +717,9 @@ def _handle_show(args: dict, **kw) -> str:
+             # Capped; full log via CLI.
+             "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
+             "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
+-            # Same string build_worker_context hands the dispatcher at spawn time.
+-            "worker_context": kb.build_worker_context(conn, tid)})
++            # build_worker_context minus the body, attempts and comments listed above.
++            "worker_context": kb.build_worker_context(conn, tid, include_duplicated=False)},
++            ensure_ascii=False)
+ 
+ 
+ @_kanban_handler("kanban_list")
+diff --git a/tools/kanban_tools_schemas.py b/tools/kanban_tools_schemas.py
+index 588510f4..fee4fa56 100644
+--- a/tools/kanban_tools_schemas.py
++++ b/tools/kanban_tools_schemas.py
+@@ -52,9 +52,9 @@ KANBAN_SHOW_SCHEMA = _schema(
+     (
+         "Read a task's full state: body, assignee, parent handoffs, attempts, comments. "
+         "It also carries the title and recent events. Use this to (re)orient yourself before "
+-        "starting work, especially on retries. The response includes a "
+-        "pre-formatted ``worker_context`` string suitable for inclusion "
+-        "verbatim in your reasoning. Outside a dispatcher-spawned worker "
++        "starting work, especially on retries. ``worker_context`` "
++        "adds what the fields above lack: header (workspace, branch, runtime limits), "
++        "attachment paths, parent results and the assignee's recent work. Outside a dispatcher-spawned worker "
+         "there is no default task: a bare call returns a pointer to "
+         "``kanban_list`` instead of task state."
+     ),

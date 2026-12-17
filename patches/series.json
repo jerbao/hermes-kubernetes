@@ -534,6 +534,22 @@
         "tests-js/vitest-worker-slots.test.mjs"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0044-kanban-show-dedup.patch",
+      "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
+      "files": [
+        "agent/prompt_builder.py",
+        "hermes_cli/kanban_db.py",
+        "hermes_cli/kanban_db_context.py",
+        "tools/kanban_tools.py",
+        "tools/kanban_tools_schemas.py"
+      ],
+      "native_tests": [
+        "tests/tools/test_kanban_tools.py",
+        "tests/hermes_cli/test_kanban_cli.py",
+        "tests/agent/test_system_prompt.py"
+      ]
     }
   ]
 }

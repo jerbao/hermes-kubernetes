@@ -318,6 +318,16 @@
       "sha256": "acf61e33a4ec666d69e959026f86c16586a0ced20491a13783577aa290a78eac",
       "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
       "native_tests": []
+    },
+    {
+      "path": "patches/0044-kanban-show-dedup.patch",
+      "sha256": "4c18c230152074d70f1ddb44ffa44283a07f64a1dc911ebfeef39e99058c2345",
+      "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
+      "native_tests": [
+        "tests/tools/test_kanban_tools.py",
+        "tests/hermes_cli/test_kanban_cli.py",
+        "tests/agent/test_system_prompt.py"
+      ]
     }
   ],
   "native_tests": [
@@ -377,6 +387,9 @@
     "tests/hermes_cli/test_webapp_desktop_plugins.py",
     "tests/hermes_cli/test_desktop_plugin_install.py",
     "tests/tui_gateway/test_plugins_manage_settings.py",
-    "tests/tui_gateway/test_plugins_manage_remove.py"
+    "tests/tui_gateway/test_plugins_manage_remove.py",
+    "tests/tools/test_kanban_tools.py",
+    "tests/hermes_cli/test_kanban_cli.py",
+    "tests/agent/test_system_prompt.py"
   ]
 }
