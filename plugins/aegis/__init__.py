@@ -371,10 +371,12 @@ def _remind(session: str) -> bool:
         return True
 
 
-# a copy of the flag starts a line, after any quote/list marker, and runs to the next blank line;
-# the exact text is also dropped wherever it sits inside a sentence
+# a copy of the flag starts a line, after any quote/list marker; a wrapped copy goes on while a line
+# ends mid-sentence and the next one starts in lowercase. The exact text is also dropped anywhere.
 _FLAG_COPY = re.compile(
-    r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*⚠\ufe0f?[ \t]*Aegis:[^\n]*(?:\n(?![ \t\r]*$)[^\n]*)*", re.M
+    r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*⚠\ufe0f?[ \t]*Aegis:[^\n]*"
+    r"(?:(?<![.!?])\n[ \t]*[a-zß-öø-ÿ][^\n]*)*",
+    re.M,
 )
 FLAG_ONLY_REPLY = "(Aegis removed a copied warning; the answer had no other text.)"
 

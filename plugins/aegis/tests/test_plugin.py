@@ -831,6 +831,26 @@ class StaleTestClaim(Env):
         self.assertIn("Resposta real.", out)
         self.assertNotIn("Aegis:", out)
 
+    def test_real_lines_glued_to_a_list_item_warning_survive(self):
+        self.term("ls")
+        out = self.reply("- ⚠️ Aegis: nota\nEsta é a resposta real.\nMais real.")
+        self.assertIn("Esta é a resposta real.", out)
+        self.assertIn("Mais real.", out)
+
+    def test_next_list_item_after_a_warning_survives(self):
+        self.term("ls")
+        self.assertIn("2. passo real", self.reply("1. ⚠️ Aegis: x\n2. passo real"))
+
+    def test_heading_and_code_after_a_warning_survive(self):
+        self.term("ls")
+        out = self.reply("Resposta.\n⚠️ Aegis: x\n## Título\ncódigo")
+        self.assertIn("## Título", out)
+        self.assertIn("código", out)
+
+    def test_lowercase_line_after_a_finished_warning_survives(self):
+        self.term("ls")
+        self.assertIn("resposta real em minúscula", self.reply("⚠️ Aegis: aviso.\nresposta real em minúscula"))
+
     def test_list_and_quote_without_a_warning_are_untouched(self):
         self.term("ls")
         self.assertIsNone(self.reply("Pronto.\n- item\n> citação"))
