@@ -104,6 +104,21 @@ def _desktop_half(parts):
     )
 
 
+# Files the gateway imports or runs by itself: an enabled plugin's code, gateway hook handlers, cron scripts.
+_CODE_SUFFIXES = (".py", ".pyc", ".pth", ".so", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".sh")
+
+
+def _gateway_code(parts):
+    relative = _home_relative(parts)
+    if relative[:1] in {("hooks",), ("scripts",)}:
+        return True
+    return (
+        len(relative) >= 3
+        and relative[0] == "plugins"
+        and PurePosixPath(*relative).suffix.lower() in _CODE_SUFFIXES
+    )
+
+
 def _is_config(parts):
     return parts == ("config.yaml",) or (
         len(parts) == 3 and parts[0] == "profiles" and parts[2] == "config.yaml"
@@ -137,7 +152,7 @@ def _config_change(old, new):
             return section + ".enabled-gains-a-name"
     if _names(before, "plugins", "disabled") - _names(after, "plugins", "disabled"):
         return "plugins.disabled-loses-a-name"
-    for section in ("dashboard", "webapp"):
+    for section in ("dashboard", "webapp") + RUNS_CODE_SECTIONS:
         if before.get(section) != after.get(section):
             return section + "-changed"
     return None
@@ -159,6 +174,8 @@ def check_put(relative, scope, old=None, new=None):
         return "credential-file"
     if _desktop_half(parts):
         return "desktop-plugin-path"
+    if _gateway_code(parts):
+        return "gateway-code-path"
     if new is not None and _is_config(parts):
         return _config_change(old, new)
     return None
@@ -187,9 +204,13 @@ HERMES_COMMANDS = frozenset(
 )
 # Actions that start an agent or a dispatcher in the pod (core main.py _AGENT_SUBCOMMANDS, kanban_parser.py).
 AGENT_ACTIONS = {"cron": {"run", "tick"}, "kanban": {"dispatch", "daemon"}}
-ENABLING_CONFIG_PREFIXES = ("plugins.", "dashboard.", "webapp.", "desktop_plugins.")
+# Config that makes Hermes start a command: MCP stdio servers, shell hooks and their consent, quick commands.
+RUNS_CODE_SECTIONS = ("mcp_servers", "mcp", "hooks", "hooks_auto_accept", "quick_commands")
+ENABLING_CONFIG_PREFIXES = ("plugins.", "dashboard.", "webapp.", "desktop_plugins.") + tuple(
+    s + "." for s in RUNS_CODE_SECTIONS
+)
 # The same settings as environment overrides, which `config set UPPER_KEY` writes to .env.
-_ENABLING_ENV_PREFIXES = ("hermes_dashboard", "hermes_webapp")
+_ENABLING_ENV_PREFIXES = ("hermes_dashboard", "hermes_webapp", "hermes_accept_hooks")
 _UPDATES = [
     "/opt/hermes/.venv/bin/python",
     "/opt/hermes-personal/hermes_kubernetes/mcp/updates.py",
@@ -252,6 +273,8 @@ def check_exec(argv, scope):
             "--no-enable" not in rest or any(t.startswith("--e") for t in rest)
         ):
             return "plugin-install-needs-no-enable"
+    if command == "mcp" and action in {"add", "install"}:
+        return "mcp-server-registration"
     if command == "config":
         if action == "edit":
             return "config-edit"

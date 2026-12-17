@@ -436,16 +436,16 @@ def python_installation(home, source):
         raise ValueError("Native PM lock is outside its install store")
     from pm.workspace import enabled_member_dirs, _member_key
 
-    members = {}
+    members, source_members = {}, {}
     for path in enabled_member_dirs():
         resolved = path.resolve()
         if resolved.is_relative_to(home.resolve()):
-            relative = resolved.relative_to(home.resolve()).as_posix()
+            members[resolved.relative_to(home.resolve()).as_posix()] = _member_key(path)
         elif resolved.is_relative_to(source.resolve()):
-            relative = "${HERMES_SOURCE}/" + resolved.relative_to(source.resolve()).as_posix()
+            # own field: a reader without it leaves these keys alone, and the source path is fixed per image
+            source_members[resolved.relative_to(source.resolve()).as_posix()] = _member_key(path)
         else:
             raise ValueError("PM plugin dependency is outside the selected home")
-        members[relative] = _member_key(path)
     text = (
         lock.read_text()
         .replace(str(home.resolve()), "${HERMES_HOME}")
@@ -456,6 +456,7 @@ def python_installation(home, source):
         "extras": record.get("extras", []),
         "lock": text,
         "members": members,
+        "source_members": source_members,
     }
 
 
@@ -463,11 +464,15 @@ def portable_python_lock(home, source, record):
     from pm.workspace import _member_key
 
     text = record["lock"]
-    for relative, old_key in record.get("members", {}).items():
-        prefix = "${HERMES_SOURCE}/"
-        base, name = (
-            (source, relative[len(prefix) :]) if relative.startswith(prefix) else (home, relative)
-        )
+    prefix = "${HERMES_SOURCE}/"
+    entries = [
+        (source, relative[len(prefix) :]) if relative.startswith(prefix) else (home, relative)
+        for relative in record.get("members", {})
+    ]
+    keys = list(record.get("members", {}).values())
+    entries += [(source, relative) for relative in record.get("source_members", {})]
+    keys += list(record.get("source_members", {}).values())
+    for (base, name), old_key in zip(entries, keys):
         parts = PurePosixPath(name).parts
         if not parts or ".." in parts or PurePosixPath(name).is_absolute():
             raise ValueError("Invalid PM member path")

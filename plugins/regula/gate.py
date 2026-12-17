@@ -255,9 +255,10 @@ if a["mode"] == "pr":
         for i, rev in enumerate(revs[1:], 1):
             got = verdicts(i)
             if got.get(a["signers"][0]) == "success":
+                # a single MARK candidate filter, so a large diff is never cut short
                 inherited = {"sha": rev, "statuses": got, "changed": changed(rev, sha), "added": [
                     l[1:] for l in sh("git", "diff", "-U0", "--no-color", rev, sha).splitlines()
-                    if l.startswith("+") and not l.startswith("+++")][:5000]}
+                    if l.startswith("+") and not l.startswith("+++") and "shortcut:" in l]}
                 break
     text = None
     for d in [a["agent"]] + AGENTS:

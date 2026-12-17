@@ -88,6 +88,22 @@ class ExecPolicyTests(unittest.TestCase):
             self.run_fake(["hermes", "config", "set", "model", "x"])["argv"][-2:], ["model", "x"]
         )
 
+    def test_mcp_server_registration_is_refused_but_listing_is_not(self):
+        for action in ("add", "install"):
+            with self.subTest(action):
+                self.assertEqual(
+                    policy.check_exec(["hermes", "mcp", action, "srv", "--command", "x"], "state"),
+                    "mcp-server-registration",
+                )
+        self.assertIsNone(policy.check_exec(["hermes", "mcp", "list"], "state"))
+
+    def test_config_set_of_code_running_keys_is_refused(self):
+        for key in ("mcp_servers.x.command", "mcp.servers", "hooks.pre_tool_call", "hooks_auto_accept", "quick_commands.x"):
+            with self.subTest(key):
+                argv = ["hermes", "config", "set", key, "x"]
+                self.assertEqual(policy.check_exec(argv, "state"), "config-key-not-allowed")
+        self.assertIsNone(policy.check_exec(["hermes", "config", "set", "model.default", "x"], "state"))
+
     def test_anything_but_a_skill_command_is_refused(self):
         for argv in (
             ["sh", "-c", "true"],

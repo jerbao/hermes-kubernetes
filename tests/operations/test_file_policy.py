@@ -3,6 +3,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from hermes_kubernetes.operations import policy
 from hermes_kubernetes.operations.protocol import Client, OperationError, file_hash
 from hermes_kubernetes.operations.server import Runtime, Server
 
@@ -93,6 +94,30 @@ class FilePolicyTests(unittest.TestCase):
                     True,
                 )
                 self.config(relative, reordered, True)
+
+    def test_gateway_code_paths_are_refused_for_check_put(self):
+        for relative in (
+            "plugins/p/x.py",
+            "plugins/p/x.js",
+            "plugins/p/x.so",
+            "plugins/p/x.pth",
+            "hooks/h/handler.py",
+            "hooks/anything",
+            "scripts/job.sh",
+            "scripts/data.txt",
+        ):
+            with self.subTest(relative):
+                self.assertEqual(policy.check_put(relative, "state"), "gateway-code-path")
+        for relative in ("plugins/p/plugin.yaml", "memories/MEMORY.md"):
+            with self.subTest(relative):
+                self.assertIsNone(policy.check_put(relative, "state"))
+
+    def test_config_that_adds_code_running_sections_is_refused_for_check_put(self):
+        for section in ("mcp_servers", "hooks", "quick_commands"):
+            with self.subTest(section):
+                new = BASE + section + ":\n  x: {command: y}\n"
+                self.assertEqual(policy.check_put("config.yaml", "state", BASE, new), section + "-changed")
+        self.assertIsNone(policy.check_put("config.yaml", "state", BASE, BASE.replace("fake-model", "other")))
 
     def test_credentials_are_refused_but_config_is_readable(self):
         (self.home / "webapp").mkdir()

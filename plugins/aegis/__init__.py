@@ -232,7 +232,9 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
             _TESTED.add(session_id)
     if handoff.looks_for_access(tool_name, args):
         with _LOCK:
-            _LOOKED.add(session_id)
+            _LOOKED[session_id] = None
+            while len(_LOOKED) > 256:
+                _LOOKED.pop(next(iter(_LOOKED)))
     moved: List[str] = []
     if before and before.get("shot") is not None:
         moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"],
@@ -426,7 +428,7 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
     if text and not text.startswith(_RUNTIME_NOTICE):
         with _LOCK:
             _TESTED.discard(session_id)     # a new request: an earlier dispatch does not cover it
-            _LOOKED.discard(session_id)
+            _LOOKED.pop(session_id, None)
     if not text or text.startswith(_RUNTIME_NOTICE):
         return None
     activation.record_user(session_id, text)
@@ -445,7 +447,7 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
 
 # -- handoff: an answer that hands the user work the agent could do (shadow: log only) ----------
 
-_LOOKED: set = set()   # sessions that looked for access since the last user request
+_LOOKED: Dict[str, None] = {}   # sessions that looked for access since the last user request
 
 
 def _shadow_handoff(session: str, response_text: Any) -> None:
