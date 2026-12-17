@@ -321,7 +321,7 @@
     },
     {
       "path": "patches/0044-kanban-show-dedup.patch",
-      "sha256": "4c18c230152074d70f1ddb44ffa44283a07f64a1dc911ebfeef39e99058c2345",
+      "sha256": "f9ba0410ba0863f2f926f6eb23e532029e5a585cff7eafa643d42d2e14983c6e",
       "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
       "native_tests": [
         "tests/tools/test_kanban_tools.py",

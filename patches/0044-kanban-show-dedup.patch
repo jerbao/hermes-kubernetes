@@ -72,6 +72,105 @@ index 4f204c7c..65e3309c 100644
          lines.append("## Body")
          lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
          lines.append("")
+diff --git a/tests/tools/test_kanban_tools.py b/tests/tools/test_kanban_tools.py
+index 7b01f4ef..a323c2a1 100644
+--- a/tests/tools/test_kanban_tools.py
++++ b/tests/tools/test_kanban_tools.py
+@@ -1571,3 +1571,94 @@ class TestDefaultTaskId:
+         assert kt._default_task_id("") == worker_env
+         assert kt._default_task_id("   ") == worker_env
+         assert kt._default_task_id(None) == worker_env
++
++
++# ---------------------------------------------------------------------------
++# kanban_show / build_worker_context: include_duplicated
++# ---------------------------------------------------------------------------
++
++_DUP_SECTIONS = ("## Body", "## Prior attempts on this task", "## Comment thread")
++_KEPT_SECTIONS = ("# Kanban task ", "## Parent task results", "## Recent work by @test-worker")
++_LONG_BODY = "Corpo com ação e coração. " + "x" * 9000 + " FIM-DO-CORPO"
++
++
++@pytest.fixture
++def rich_card(worker_env):
++    """worker_env's card, now with a long accented body, a done parent, a done
++    task by the same assignee, 2 closed attempts and 2 comments; running again."""
++    from hermes_cli import kanban_db as kb
++    from hermes_cli import kanban_db_connect as kbc
++    conn = kbc.connect()
++    try:
++        tid = worker_env
++        conn.execute("UPDATE tasks SET body = ? WHERE id = ?", (_LONG_BODY, tid))
++        conn.commit()
++        ids = []
++        for title in ("pai concluído", "trabalho recente"):
++            pid = kb.create_task(conn, title=title, assignee="test-worker")
++            kb.claim_task(conn, pid)
++            assert kb.complete_task(
++                conn, pid, summary=f"resumo de {title}", expected_run_id=kb._current_run_id(conn, pid))
++            ids.append(pid)
++        conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES (?, ?)", (ids[0], tid))
++        for _ in range(2):
++            assert kb.reclaim_task(conn, tid, reason="retry", signal_fn=lambda *_a: None)
++            assert kb.claim_task(conn, tid) is not None
++        kb.add_comment(conn, tid, "alguém", "comentário com acentuação")
++        kb.add_comment(conn, tid, "outro", "segundo comentário")
++        conn.commit()
++    finally:
++        conn.close()
++    return tid
++
++
++def _context(tid, **kw):
++    from hermes_cli import kanban_db as kb
++    from hermes_cli import kanban_db_connect as kbc
++    conn = kbc.connect()
++    try:
++        return kb.build_worker_context(conn, tid, **kw)
++    finally:
++        conn.close()
++
++
++def test_build_worker_context_without_duplicated_drops_only_body_attempts_comments(rich_card):
++    text = _context(rich_card, include_duplicated=False)
++    for s in _DUP_SECTIONS:
++        assert s not in text
++    for s in _KEPT_SECTIONS:
++        assert s in text
++
++
++@pytest.mark.parametrize("kw", [{}, {"include_duplicated": True}])
++def test_build_worker_context_default_keeps_every_section(rich_card, kw):
++    text = _context(rich_card, **kw)
++    for s in _DUP_SECTIONS + _KEPT_SECTIONS:
++        assert s in text
++
++
++def test_show_raw_fields_hold_everything_dropped_from_worker_context(rich_card):
++    from tools import kanban_tools as kt
++    d = json.loads(kt._handle_show({}))
++    full = _context(rich_card)
++    ctx = d["worker_context"]
++    assert ctx == _context(rich_card, include_duplicated=False)
++    assert all(s not in ctx for s in _DUP_SECTIONS)
++    # the context cap truncates the body; the raw field must not
++    assert "FIM-DO-CORPO" not in full
++    assert d["task"]["body"] == _LONG_BODY
++    closed = [r for r in d["runs"] if r["ended_at"] is not None]
++    assert len(closed) >= 2
++    assert all(r["outcome"] == "reclaimed" for r in closed)
++    assert full.count("### Attempt ") == len(closed)
++    assert [(c["author"], c["body"]) for c in d["comments"]] == [
++        ("alguém", "comentário com acentuação"), ("outro", "segundo comentário")]
++    for c in d["comments"]:
++        assert c["body"] in full
++
++
++def test_show_response_keeps_accents_unescaped(rich_card):
++    from tools import kanban_tools as kt
++    out = kt._handle_show({})
++    assert "\\u" not in out
++    assert "ação" in out and "comentário com acentuação" in out and "pai concluído" in out
 diff --git a/tools/kanban_tools.py b/tools/kanban_tools.py
 index f82b0daf..a53a59fb 100644
 --- a/tools/kanban_tools.py
