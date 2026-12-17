@@ -868,6 +868,25 @@ class StaleTestClaim(Env):
             with self.subTest(text=text):
                 self.assertEqual(self.reply(text), plugin.FLAG_ONLY_REPLY)
 
+    def test_a_copy_cut_at_a_dash_before_a_markdown_line_break_is_removed_whole(self):
+        # Cobre: a cópia da bandeira cortada num travessão também sai inteira, não sobra metade.
+        self.term("ls")
+        for dash in ("-", "–", "—"):
+            with self.subTest(dash=dash):
+                self.assertEqual(self.reply(f"⚠️ Aegis: a{dash}  \nb real"), plugin.FLAG_ONLY_REPLY)
+
+    def test_only_three_continuations_of_a_cut_copy_are_removed(self):
+        # Cobre: a cópia quebrada em mais de três linhas para de ser removida; o resto da resposta fica.
+        self.term("ls")
+        out = self.reply("⚠️ Aegis: a,\nb,\nc,\nd,\ne real")
+        self.assertIn("e real", out)
+        self.assertNotIn("b,", out)
+
+    def test_an_uppercase_line_after_a_comma_does_not_continue_the_copy(self):
+        # Cobre: só uma linha em minúscula continua a cópia quebrada; maiúscula é resposta real.
+        self.term("ls")
+        self.assertIn("B real", self.reply("⚠️ Aegis: a,\nB real"))
+
     def test_list_and_quote_without_a_warning_are_untouched(self):
         self.term("ls")
         self.assertIsNone(self.reply("Pronto.\n- item\n> citação"))
