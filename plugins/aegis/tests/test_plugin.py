@@ -862,6 +862,12 @@ class StaleTestClaim(Env):
         out = self.reply("texto\n```\n⚠️ Aegis: no código\nprint(1)\n```\nfim")
         self.assertIn("print(1)", out)
 
+    def test_a_copy_cut_at_a_comma_before_a_markdown_line_break_is_removed_whole(self):
+        self.term("ls")
+        for text in ("⚠️ Aegis: a,  \nb real", "⚠️ Aegis: a,\t\t\nb real"):
+            with self.subTest(text=text):
+                self.assertEqual(self.reply(text), plugin.FLAG_ONLY_REPLY)
+
     def test_list_and_quote_without_a_warning_are_untouched(self):
         self.term("ls")
         self.assertIsNone(self.reply("Pronto.\n- item\n> citação"))
