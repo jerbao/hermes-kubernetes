@@ -806,6 +806,35 @@ class StaleTestClaim(Env):
         self.term("ls")
         self.assertIsNone(self.reply("O prefixo ⚠️ Aegis: aparece no meio da frase."))
 
+    def test_flag_copy_in_a_quote_is_stripped(self):
+        self.term("ls")
+        self.assertEqual(self.reply("Pronto.\n\n> " + verify.FLAG.strip()), "Pronto.")
+
+    def test_flag_copy_in_a_list_item_is_stripped(self):
+        self.term("ls")
+        self.assertEqual(self.reply("Pronto.\n- " + verify.FLAG.strip()), "Pronto.")
+
+    def test_flag_copy_inside_a_sentence_is_dropped(self):
+        self.term("ls")
+        out = self.reply("Pronto, veja " + verify.FLAG.strip() + " e siga.")
+        self.assertIsNotNone(out)
+        self.assertNotIn(verify.FLAG.strip(), out)
+
+    def test_paraphrased_flag_wrapped_on_two_lines_is_stripped_whole(self):
+        self.term("ls")
+        text = "Pronto.\n\n⚠️ Aegis: o código mudou depois do último teste;\nrode de novo antes de confiar"
+        self.assertEqual(self.reply(text), "Pronto.")
+
+    def test_a_blank_line_ends_the_flag_copy(self):
+        self.term("ls")
+        out = self.reply(verify.FLAG.strip() + "\n\nResposta real.")
+        self.assertIn("Resposta real.", out)
+        self.assertNotIn("Aegis:", out)
+
+    def test_list_and_quote_without_a_warning_are_untouched(self):
+        self.term("ls")
+        self.assertIsNone(self.reply("Pronto.\n- item\n> citação"))
+
     def test_paraphrased_copy_on_a_stale_turn_leaves_one_true_flag(self):
         self.term("pytest")
         self.write("m.py")

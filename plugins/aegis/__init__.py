@@ -371,8 +371,11 @@ def _remind(session: str) -> bool:
         return True
 
 
-# a copy of the flag is a line that starts with its "⚠️ Aegis:" prefix
-_FLAG_COPY = re.compile(r"^[ \t]*⚠\ufe0f?[ \t]*Aegis:[^\n]*", re.M)
+# a copy of the flag starts a line, after any quote/list marker, and runs to the next blank line;
+# the exact text is also dropped wherever it sits inside a sentence
+_FLAG_COPY = re.compile(
+    r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*⚠\ufe0f?[ \t]*Aegis:[^\n]*(?:\n(?![ \t\r]*$)[^\n]*)*", re.M
+)
 FLAG_ONLY_REPLY = "(Aegis removed a copied warning; the answer had no other text.)"
 
 
@@ -381,7 +384,7 @@ def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any
     if not isinstance(response_text, str):
         return None
     # the model echoes, paraphrases or translates the flag it saw on earlier answers; only Aegis may add it
-    clean = _FLAG_COPY.sub("", response_text)
+    clean = _FLAG_COPY.sub("", response_text).replace(verify.FLAG.strip(), "")
     clean = clean.rstrip() if clean != response_text else clean
     _shadow_handoff(session_id, clean)
     if _mode("verify") == "on" and clean.strip() \
