@@ -117,7 +117,7 @@ _LOOSE = (
 )
 
 _REMOTE = r'''
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 a = json.loads(sys.argv[1])
 root = a["root"]
 def run(*c):
@@ -255,10 +255,11 @@ if a["mode"] == "pr":
         for i, rev in enumerate(revs[1:], 1):
             got = verdicts(i)
             if got.get(a["signers"][0]) == "success":
-                # a single MARK candidate filter, so a large diff is never cut short
+                # MARK's own pattern instead of a line cap: a large diff is scanned whole and stays small
+                mark = re.compile(r"(?:#|//|/\*)\s?shortcut:")
                 inherited = {"sha": rev, "statuses": got, "changed": changed(rev, sha), "added": [
                     l[1:] for l in sh("git", "diff", "-U0", "--no-color", rev, sha).splitlines()
-                    if l.startswith("+") and not l.startswith("+++") and "shortcut:" in l]}
+                    if l.startswith("+") and not l.startswith("+++") and mark.search(l)]}
                 break
     text = None
     for d in [a["agent"]] + AGENTS:

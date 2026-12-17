@@ -105,6 +105,7 @@ def _desktop_half(parts):
 
 
 # Files the gateway imports or runs by itself: an enabled plugin's code, gateway hook handlers, cron scripts.
+# skills/**/scripts stay writable: only the agent runs them, through the gated terminal.
 _CODE_SUFFIXES = (".py", ".pyc", ".pth", ".so", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".sh")
 
 
@@ -205,6 +206,7 @@ HERMES_COMMANDS = frozenset(
 # Actions that start an agent or a dispatcher in the pod (core main.py _AGENT_SUBCOMMANDS, kanban_parser.py).
 AGENT_ACTIONS = {"cron": {"run", "tick"}, "kanban": {"dispatch", "daemon"}}
 # Config that makes Hermes start a command: MCP stdio servers, shell hooks and their consent, quick commands.
+# terminal.* stays settable (skills switch backends): every terminal call still passes the pre_tool_call gates.
 RUNS_CODE_SECTIONS = ("mcp_servers", "mcp", "hooks", "hooks_auto_accept", "quick_commands")
 ENABLING_CONFIG_PREFIXES = ("plugins.", "dashboard.", "webapp.", "desktop_plugins.") + tuple(
     s + "." for s in RUNS_CODE_SECTIONS
