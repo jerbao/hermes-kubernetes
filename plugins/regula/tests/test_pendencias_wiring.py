@@ -25,7 +25,7 @@ from test_project_hooks import local, mkroot, proj, trusted
 def test_execute_code_e_process_manage_falham_fechado_quando_a_carga_falha(hooks, tool, args):
     setup(hooks, Fake((1, "boom")), warm=False)
     out = hooks.pre_tool_call(tool_name=tool, args=args, task_id="t")
-    assert out["action"] == "block" and "retry in" in out["message"]
+    assert out["action"] == "block" and "retry now" in out["message"]
 
 
 def test_gate_bloqueia_execute_code_e_process_manage_com_caminho_negado(hooks):

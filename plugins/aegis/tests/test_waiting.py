@@ -75,7 +75,6 @@ class Plan(unittest.TestCase):
         # loop, checagem que é outra espera, sleep que não está no começo).
         # Derruba: o middleware taking over calls it should not own (e o polling recusando o resto).
         for command in ("sleep 20; tail f",                    # mais curto que 30 s
-                        "sleep 400; tail f",                   # maior que o orçamento
                         "sleep 120; until test -f x; do sleep 5; done",
                         "sleep 120; while read l; do echo $l; done",
                         "sleep 120; for i in 1 2; do ls; done",
@@ -95,10 +94,13 @@ class Plan(unittest.TestCase):
                 self.assertIsNone(waiting.plan(args))
 
     def test_a_wait_longer_than_the_budget_is_not_a_plan(self):
-        # Cobre: o orçamento limita a espera que o plugin segura (300 s).
-        # Derruba: o plugin segurando o turno do agente por mais tempo do que o Hermes aguenta.
-        self.assertIsNone(waiting.plan({"command": "sleep 400; tail f"}))
-        self.assertIsNone(waiting.plan({"command": "sleep 120; tail f"}, budget=60))
+        # Cobre: o orçamento é injetável; None = sem teto, e o sleep que cabe exatamente ainda é plano.
+        # Derruba: um teto fixo escondido no plan, ou o sleep maior que o prazo do Hermes sendo tomado.
+        self.assertEqual(waiting.plan({"command": "sleep 400; tail f"}), (400.0, "tail f"))
+        self.assertEqual(waiting.plan({"command": "sleep 400; tail f"}, None), (400.0, "tail f"))
+        self.assertIsNone(waiting.plan({"command": "sleep 120; tail f"}, 60))
+        self.assertIsNone(waiting.plan({"command": "sleep 400; tail f"}, 300))
+        self.assertEqual(waiting.plan({"command": "sleep 120; tail f"}, 120), (120.0, "tail f"))
 
 
 class Decide(Env):
@@ -250,6 +252,14 @@ class Nap(unittest.TestCase):
         self.assertFalse(waiting.nap(30, lambda: True, clock, pause))
         self.assertEqual(pauses, [])
 
+    def test_a_zero_pause_is_still_interruptible(self):
+        # Cobre: nap(0) olha a interrupção ANTES do tempo; com interrupção devolve False, sem ela True, sem dormir.
+        # Derruba: `if left <= 0: return True` antes de checar a interrupção (laço de pausa 0 que nunca para).
+        pauses = []
+        self.assertFalse(waiting.nap(0.0, lambda: True, Clock(), pauses.append))
+        self.assertTrue(waiting.nap(0.0, lambda: False, Clock(), pauses.append))
+        self.assertEqual(pauses, [])
+
     def test_an_interrupt_in_the_middle_stops_the_wait(self):
         # Cobre: interrompido no meio, a espera para onde está.
         # Derruba: o plugin ignorando o cancelamento depois de já ter dormido.
@@ -308,20 +318,20 @@ class Run(Env):
         self.assertEqual(data["output"], "progress 1")
         self.assertIn("reason: stable", data["aegis"])
 
-    def test_it_stops_at_the_maximum_number_of_attempts(self):
-        # Cobre: MAX_ATTEMPTS (6) limita quantas vezes o plugin segura o turno.
-        # Derruba: o plugin rearmando a checagem para sempre.
-        counter = []
+    def test_there_is_no_attempt_cap_only_the_budget(self):
+        # Cobre: sem teto de tentativas; 40 olhadas seguidas acontecem (budget None) até o job acabar.
+        # Derruba: um limite de tentativas escondido de volta no laço.
+        clock = Clock()
+        seen = []
 
-        def result_for(step):
-            counter.append(step)
-            return result(f"line {len(counter)}")
+        def check(step):
+            seen.append(step)
+            return result(f"line {len(seen)}") if len(seen) < 40 else result("job finished")
 
-        out = self.wait(result_for, result_for, ask=fake_ask({"finished": 0.1}), seconds=30)
-        self.assertEqual(len(counter), waiting.MAX_ATTEMPTS)
-        data = json.loads(out)
-        self.assertIn(f"{waiting.MAX_ATTEMPTS} attempt(s)", data["aegis"])
-        self.assertIn("reason: budget", data["aegis"])
+        out = self.wait(check, check, clock=clock, ask=fake_ask({"finished": 0.1}), seconds=30, budget=None)
+        self.assertEqual(len(seen), 40)
+        self.assertIn("40 attempt(s)", json.loads(out)["aegis"])
+        self.assertIn("reason: marker", json.loads(out)["aegis"])
 
     def test_the_budget_ends_the_wait(self):
         # Cobre: passado o orçamento, a espera para e o resultado volta.
@@ -418,7 +428,7 @@ class CutSleeper(Sleeper):
 
 
 class Interval(Env):
-    """O intervalo entre checagens: a 1ª espera é a do comando (`sleep N`), as demais são curtas."""
+    """O intervalo entre checagens: toda checagem espera o N do agente de novo; só o budget limita."""
 
     def wait(self, next_call, dispatch=None, **kw):
         """O helper do Run, reaproveitado (mesmos relógio e sleep falsos)."""
@@ -434,90 +444,111 @@ class Interval(Env):
 
         return check, seen
 
-    def test_the_first_wait_is_the_command_and_the_next_ones_are_short_looks(self):
-        # Cobre: `sleep N` é só a PRIMEIRA pausa; da 2ª checagem em diante a pausa é RECHECK_SECONDS.
-        # Derruba: a suite passando se `pause = RECHECK_SECONDS` voltar a ser `pause = seconds`
-        # (aí `sleep 30` vira 6 pausas de 30 s: 180 s segurados e 6 perguntas pagas).
+    def go(self, seconds, budget, ask=None):
         clock = Clock()
         sleeper = Sleeper(clock)
         check, seen = self.changing()
-        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=120,
+        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=seconds, budget=budget,
+                        ask=ask or fake_ask({"finished": 0.1}))
+        return out, sleeper, seen
+
+    def test_every_look_waits_the_agents_own_n_again(self):
+        # Cobre: `sleep N; check` -> a pausa de TODA checagem é N (não uma pausa fixa de 15 s).
+        # Derruba: `pause = 15` (ou qualquer constante) no lugar de `pause = seconds`.
+        for n in (30, 120):
+            with self.subTest(n=n):
+                out, sleeper, seen = self.go(n, budget=n * 4)
+                self.assertEqual(sleeper.calls, [n] * 4)
+                self.assertEqual(len(seen), 4)
+                self.assertIn("4 attempt(s)", json.loads(out)["aegis"])
+
+    def test_a_loop_that_sleeps_itself_pauses_zero_between_looks(self):
+        # Cobre: plan devolve seconds 0.0 (laço do agente) -> pausa 0 entre rodadas, nunca uma pausa inventada.
+        # Derruba: uma pausa mínima/fixa (15 s) somada a um laço que já dorme por conta própria.
+        clock = Clock()
+        sleeper = Sleeper(clock)
+        seen = []
+
+        def check(step):
+            seen.append(step)
+            clock.advance(10)                     # o laço do agente leva 10 s
+            return result(f"progress {len(seen)}") if len(seen) < 5 else result("done")
+
+        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=0.0, budget=None,
                         ask=fake_ask({"finished": 0.1}))
-        self.assertGreater(waiting.RECHECK_SECONDS, 0.0)      # uma rechecagem não é instantânea
-        self.assertEqual(sleeper.calls, [120] + [waiting.RECHECK_SECONDS] * (waiting.MAX_ATTEMPTS - 1))
-        self.assertEqual(len(seen), waiting.MAX_ATTEMPTS)
-        self.assertIn(f"{waiting.MAX_ATTEMPTS} attempt(s)", json.loads(out)["aegis"])
+        self.assertEqual(sleeper.calls, [0.0] * 5)
+        self.assertIn("5 attempt(s)", json.loads(out)["aegis"])
 
-    def test_a_short_command_wait_is_not_repeated_between_the_looks(self):
-        # Cobre: com `sleep 30`, a 1ª pausa é 30 s e as seguintes NÃO são (a espera do comando
-        # não vira a pausa de todas as checagens).
-        # Derruba: o bug antigo (toda pausa = seconds) voltando sem ninguém ver.
-        clock = Clock()
-        sleeper = Sleeper(clock)
-        check, seen = self.changing()
-        self.wait(check, check, sleep=sleeper, clock=clock, seconds=30, ask=fake_ask({"finished": 0.1}))
-        self.assertEqual(sleeper.calls[0], 30)
-        self.assertNotIn(30, sleeper.calls[1:])
-        self.assertEqual(sleeper.calls[1:], [waiting.RECHECK_SECONDS] * (len(sleeper.calls) - 1))
-
-    def test_the_worst_case_is_the_first_wait_plus_the_short_looks(self):
-        # Cobre: o pior caso (o job nunca acaba) dura seconds + (MAX_ATTEMPTS-1)*RECHECK_SECONDS,
-        # e cabe no orçamento padrão.
-        # Derruba: o plugin segurando o turno muito mais tempo do que o orçamento permite.
-        clock = Clock()
-        sleeper = Sleeper(clock)
-        check, seen = self.changing()
-        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=120,
-                        ask=fake_ask({"finished": 0.1}))
-        self.assertEqual(clock.now, 120 + (waiting.MAX_ATTEMPTS - 1) * waiting.RECHECK_SECONDS)
-        self.assertGreater(clock.now, 120)                    # as rechecagens somam tempo de verdade
-        self.assertLessEqual(clock.now, waiting.BUDGET_SECONDS)
-        self.assertEqual(len(seen), waiting.MAX_ATTEMPTS)
-        self.assertIn(f"waited {int(clock.now)} s", json.loads(out)["aegis"])
-
-    def test_the_budget_cuts_the_waits_at_the_right_look(self):
-        # Cobre: o orçamento conta a pausa que vem a seguir (RECHECK_SECONDS), não o `sleep N`;
-        # uma pausa que cabe exatamente no orçamento ainda é feita (a condição é '>').
-        # Derruba: o orçamento contando a pausa errada, ou cortando a espera uma olhada
-        # cedo demais (ou tarde demais).
-        r = waiting.RECHECK_SECONDS
-        for budget, checks in ((130, 1),                      # orçamento curto: só a 1ª checagem
-                               (120 + r - 1, 1),        # nem a 2ª pausa cabe
-                               (120 + r, 2),            # a 2ª cabe, a 3ª não
-                               (120 + 2 * r - 1, 2),    # a 3ª não cabe por 1 s
-                               (120 + 2 * r, 3)):       # a 3ª cabe exatamente (o total == orçamento)
+    def test_the_budget_counts_the_next_look_before_it_starts(self):
+        # Cobre: para se clock - started + pause + took > budget; a conta inclui a pausa E a duração da última checagem.
+        # Derruba: o budget comparando só o tempo já gasto (a próxima checagem estoura o prazo do Hermes).
+        # cada ciclo = pausa 100 + checagem 20; depois da 1ª olhada gastou 120, a próxima custa +120 -> 240
+        for budget, looks in ((239, 1), (240, 2), (359, 2), (360, 3)):
             with self.subTest(budget=budget):
                 clock = Clock()
                 sleeper = Sleeper(clock)
-                check, seen = self.changing()
-                out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=120, budget=budget,
-                                ask=fake_ask({"finished": 0.1}))
-                self.assertEqual(len(seen), checks)
-                self.assertIn("reason: budget", json.loads(out)["aegis"])
-                self.assertIn(f"{checks} attempt(s)", json.loads(out)["aegis"])
+                seen = []
 
-    def test_the_model_is_asked_once_per_look_and_never_more_than_the_maximum(self):
-        # Cobre: cada checagem que as regras não decidem custa UMA pergunta barata ao modelo,
-        # e nunca mais do que MAX_ATTEMPTS perguntas por espera.
-        # Derruba: o loop rearmando o modelo (uma espera virando uma pergunta por minuto do agente).
+                def check(step):
+                    seen.append(step)
+                    clock.advance(20)
+                    return result(f"progress {len(seen)}")
+
+                out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=100, budget=budget,
+                                ask=fake_ask({"finished": 0.1}))
+                self.assertEqual(len(seen), looks)
+                self.assertIn("reason: budget", json.loads(out)["aegis"])
+
+    def test_the_duration_of_the_last_look_counts_in_the_budget(self):
+        # Cobre: `took` entra na conta: pausa 100, checagem de 200 s -> a 2ª (300 + 100 + 200) não cabe em 599, cabe em 600.
+        # Derruba: a conta sem `took` (uma checagem lenta estourando o prazo do Hermes na rodada seguinte).
+        for budget, looks in ((599, 1), (600, 2)):
+            with self.subTest(budget=budget):
+                clock = Clock()
+                sleeper = Sleeper(clock)
+                seen = []
+
+                def check(step):
+                    seen.append(step)
+                    clock.advance(200)
+                    return result(f"progress {len(seen)}")
+
+                self.wait(check, check, sleep=sleeper, clock=clock, seconds=100, budget=budget,
+                          ask=fake_ask({"finished": 0.1}))
+                self.assertEqual(len(seen), looks)
+
+    def test_without_a_budget_nothing_but_the_job_stops_the_wait(self):
+        # Cobre: budget None = sem teto; 100 olhadas de 120 s (12000 s) seguem até o job acabar.
+        # Derruba: um teto de tempo implícito (o BUDGET_SECONDS antigo) voltando quando budget é None.
         clock = Clock()
-        sleeper = Sleeper(clock)
+        seen = []
+
+        def check(step):
+            seen.append(step)
+            return result(f"p{len(seen)}") if len(seen) < 100 else result("build finished")
+
+        out = self.wait(check, check, sleep=Sleeper(clock), clock=clock, seconds=120, budget=None,
+                        ask=fake_ask({"finished": 0.1}))
+        self.assertEqual(len(seen), 100)
+        self.assertEqual(clock.now, 12000)
+        self.assertIn("reason: marker", json.loads(out)["aegis"])
+
+    def test_the_model_is_asked_once_per_look(self):
+        # Cobre: cada checagem que as regras não decidem custa UMA pergunta ao modelo.
+        # Derruba: o laço perguntando mais de uma vez por olhada.
         calls = []
-        check, seen = self.changing()
-        self.wait(check, check, sleep=sleeper, clock=clock, seconds=120,
-                  ask=fake_ask({"finished": 0.1}, calls))
-        self.assertEqual(len(calls), len(seen))
-        self.assertEqual(len(calls), waiting.MAX_ATTEMPTS)
-        self.assertLessEqual(len(calls), waiting.MAX_ATTEMPTS)
+        _, _, seen = self.go(120, budget=120 * 5, ask=fake_ask({"finished": 0.1}, calls))
+        self.assertEqual(len(seen), 5)
+        self.assertEqual(len(calls), 5)
 
     def test_an_interrupt_in_the_second_pause_ends_the_wait_after_one_look(self):
-        # Cobre: interrompido na 2ª pausa, a espera devolve exit_code -1, motivo 'interrupt',
-        # depois de UMA checagem só.
+        # Cobre: interrompido na 2ª pausa, a espera devolve exit_code -1, motivo 'interrupt', depois de UMA checagem.
         # Derruba: o plugin segurando o turno depois do cancelamento.
         clock = Clock()
         sleeper = CutSleeper(clock, cut_at=2)
         check, seen = self.changing()
-        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=120, ask=fake_ask({"finished": 0.1}))
+        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=120, budget=None,
+                        ask=fake_ask({"finished": 0.1}))
         data = json.loads(out)
         self.assertEqual(data["exit_code"], -1)
         self.assertIn("reason: interrupt", data["aegis"])
@@ -865,3 +896,81 @@ class LoopRepeat(Env):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HermesDeadline(unittest.TestCase):
+    """hermes_deadline(): o prazo do Hermes espelhado das funções dele; None fora do Hermes."""
+
+    MODS = ("agent.tool_dispatch_helpers", "agent.tool_executor", "agent.tool_executor_deadline")
+
+    def fake_hermes(self, sequential=None, concurrent=None, floor=None, exempt=(), extend=lambda n, d: d):
+        import types
+        helpers = types.ModuleType(self.MODS[0])
+        helpers._extend_tool_timeout = extend
+        ex = types.ModuleType(self.MODS[1])
+        ex._SEQUENTIAL_DEADLINE_EXEMPT_TOOLS = frozenset(exempt)
+        ex._resolve_sequential_tool_timeout = lambda: sequential
+        ex._resolve_concurrent_tool_timeout = lambda: concurrent
+        dl = types.ModuleType(self.MODS[2])
+        dl.declared_deadline_floor = lambda name, args: floor
+        dl.deadline_with_floor = lambda g, f: g if g is None or f is None else max(g, f)
+        mods = dict(zip(self.MODS, (helpers, ex, dl)))
+        p = mock.patch.dict(sys.modules, mods)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_outside_hermes_there_is_no_deadline(self):
+        # Cobre: ImportError -> None (sem prazo conhecido, sem teto).
+        # Derruba: uma exceção (ou um teto inventado) quando o plugin roda fora do Hermes.
+        with mock.patch.dict(sys.modules, {m: None for m in self.MODS}):
+            self.assertIsNone(waiting.hermes_deadline("terminal", {"command": "ls"}))
+
+    def test_it_is_the_smaller_of_the_sequential_and_the_concurrent_deadline(self):
+        # Cobre: min(sequencial, concorrente).
+        # Derruba: devolver só um dos dois (o plugin segurando a chamada além do menor prazo).
+        self.fake_hermes(sequential=420.0, concurrent=200.0)
+        self.assertEqual(waiting.hermes_deadline("terminal", {}), 200.0)
+        self.fake_hermes(sequential=100.0, concurrent=300.0)
+        self.assertEqual(waiting.hermes_deadline("terminal", {}), 100.0)
+
+    def test_a_disabled_deadline_does_not_count(self):
+        # Cobre: None de um lado -> vale o outro; None dos dois -> None.
+        # Derruba: min() com None levantando TypeError, ou None virando 0.
+        self.fake_hermes(sequential=None, concurrent=200.0)
+        self.assertEqual(waiting.hermes_deadline("terminal", {}), 200.0)
+        self.fake_hermes(sequential=None, concurrent=None)
+        self.assertIsNone(waiting.hermes_deadline("terminal", {}))
+
+    def test_the_declared_floor_raises_each_deadline(self):
+        # Cobre: cada prazo é elevado pelo piso declarado (terminal timeout=500 -> 505 mesmo com env 200).
+        # Derruba: ignorar o piso (o plugin cortando a espera de uma chamada que o Hermes deixa viver).
+        self.fake_hermes(sequential=420.0, concurrent=200.0, floor=505.0)
+        self.assertEqual(waiting.hermes_deadline("terminal", {"timeout": 500}), 505.0)
+
+    def test_the_registered_transport_budget_extends_only_the_sequential_deadline(self):
+        # Cobre: _extend_tool_timeout é aplicado ao sequencial, não ao concorrente.
+        # Derruba: estender o concorrente também (o min perderia o menor prazo real).
+        self.fake_hermes(sequential=100.0, concurrent=150.0, extend=lambda n, d: max(d, 300.0))
+        self.assertEqual(waiting.hermes_deadline("terminal", {}), 150.0)
+
+    def test_an_exempt_tool_has_only_the_concurrent_deadline(self):
+        # Cobre: ferramenta isenta do prazo sequencial usa só o concorrente.
+        # Derruba: aplicar o prazo sequencial a quem o Hermes isenta.
+        self.fake_hermes(sequential=10.0, concurrent=200.0, exempt=("delegate_task",))
+        self.assertEqual(waiting.hermes_deadline("delegate_task", {}), 200.0)
+
+    def test_args_that_are_not_a_dict_do_not_raise(self):
+        # Cobre: args não-dict chega ao piso como {}.
+        # Derruba: AttributeError no meio do turno do agente.
+        self.fake_hermes(sequential=420.0, concurrent=420.0)
+        self.assertEqual(waiting.hermes_deadline("terminal", None), 420.0)
+
+    def test_the_real_hermes_env_var_sets_the_deadline_when_importable(self):
+        # Cobre: com o Hermes real no path, o prazo vem das funções dele (env 200 -> 200), sem constante no plugin.
+        # Derruba: um 420 fixado no plugin enquanto o Hermes muda o dele.
+        try:
+            import agent.tool_executor  # noqa: F401
+        except ImportError:
+            self.skipTest("Hermes not importable")
+        with mock.patch.dict(os.environ, {"HERMES_CONCURRENT_TOOL_TIMEOUT_S": "200"}):
+            self.assertEqual(waiting.hermes_deadline("read_file", {"path": "x"}), 200.0)
