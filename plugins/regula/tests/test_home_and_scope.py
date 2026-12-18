@@ -179,9 +179,9 @@ def test_falha_de_carga_na_task_a_nao_bloqueia_a_task_b_no_mesmo_cwd(hooks):
     hooks._runner = runner
     assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="A")["action"] == "block"
     assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="A")["action"] == "block"
-    assert calls == ["A"]
+    assert calls == ["A", "A"]      # a falha rápida não é guardada
     assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="B") is None
-    assert calls == ["A", "B"]
+    assert calls == ["A", "A", "B"]
 
 
 def test_arquivo_tocado_na_sessao_s1_nao_ativa_regra_paths_na_s2(tmp_path, hooks):
