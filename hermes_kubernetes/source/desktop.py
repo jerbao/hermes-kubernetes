@@ -20,6 +20,8 @@ TESTS = [
     "src/lib/provider-limit.test.ts",
     "src/app/shell/model-menu-panel.test.tsx",
     "src/store/browser-tab-title.test.ts",
+    "src/components/assistant-ui/thread/turn-work-fold.test.ts",
+    "src/components/assistant-ui/thread/response-group-background-fold.test.ts",
 ]
 # The MSIX logos (assets/appx) keep upstream art: this build packs no MSIX.
 ICONS = Path(__file__).with_name("desktop-icons")

@@ -328,6 +328,12 @@
         "tests/hermes_cli/test_kanban_cli.py",
         "tests/agent/test_system_prompt.py"
       ]
+    },
+    {
+      "path": "patches/0045-desktop-answer-before-background-fold.patch",
+      "sha256": "6907871a56ec945e47d7654dd6384effe54c003236ccb387450f14b08671d741",
+      "description": "Backport of upstream 61d58e3a5b, 8f5c2508ea and b8d667eff5: the answer written before a background delivery or late work stays visible under \"Worked for\"",
+      "native_tests": []
     }
   ],
   "native_tests": [
