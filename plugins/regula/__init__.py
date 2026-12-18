@@ -516,6 +516,8 @@ def _rules(
             raise project.ProjectError(f"{exc}; retry now") from exc
         with _LOCK:
             last = _FAILED.get((task_id, raw))
+            if last and time.monotonic() - last[0] > last[2] + _FAIL_TTL:
+                last = None                      # an old failure is not a repeat
             window = min(_FAIL_TTL, max(2 * cost, 2 * last[2] if last else 0))
             _FAILED[(task_id, raw)] = (time.monotonic(), str(exc), window)
         raise project.ProjectError(f"{exc}; retry in {int(window) + 1}s") from exc

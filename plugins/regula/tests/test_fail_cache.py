@@ -116,3 +116,17 @@ def test_a_chamada_que_falhou_continua_bloqueada_nos_dois_casos(world):
         world.hooks._FAILED.clear()
         out = fail(world, cost)
         assert out["action"] == "block" and out["message"].startswith(PREFIX)
+
+
+def test_falha_antiga_fora_de_janela_mais_ttl_nao_conta_como_repeticao(world):
+    fail(world, 1.0)
+    world.clock.now += 2.0 + world.hooks._FAIL_TTL + 1     # janela 2s + TTL: passou
+    fail(world, 1.0)
+    assert world.hooks._FAILED[KEY][2] == 2.0              # 2*custo, nao 2*janela anterior
+
+
+def test_falha_dentro_de_janela_mais_ttl_continua_dobrando(world):
+    fail(world, 1.0)
+    world.clock.now += 2.0 + world.hooks._FAIL_TTL - 1     # ainda dentro
+    fail(world, 1.0)
+    assert world.hooks._FAILED[KEY][2] == 4.0

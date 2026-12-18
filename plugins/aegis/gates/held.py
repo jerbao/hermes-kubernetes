@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextvars import ContextVar
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..core import client, limits, privacy
@@ -16,6 +17,8 @@ from ..core import client, limits, privacy
 from . import audit, waiting
 
 PREFIX = "regula: project permissions could not be loaded"
+# a retry of the same call: aegis' own per-turn counters must not count it again
+RETRYING: ContextVar[bool] = ContextVar("aegis_held_retrying", default=False)
 # shortcut: a retry skips Hermes' guardrails, file checkpoint and approval batch (run before the
 # middleware), so only reads are held; add writes/terminal once Hermes accepts a middleware retry.
 TOOLS = frozenset({"read_file", "search_files"})
@@ -31,6 +34,9 @@ CLEARS = client.noul(
 
 
 def _error(result: Any) -> Optional[str]:
+    if isinstance(result, str):
+        # another plugin's transform may prepend text ("[agent-mesh] ...\n\n"); tool JSON has no raw newlines
+        result = result.rsplit("\n\n", 1)[-1]
     try:
         data = json.loads(result) if isinstance(result, str) else result
     except ValueError:
@@ -65,22 +71,36 @@ def decide(message: str, ask: Any = client.ask) -> Tuple[bool, str]:
 
 
 def hooked(tool_name: str, ids: Dict[str, Any]) -> Optional[Callable[[Dict[str, Any]], Any]]:
-    """A call that runs the pre_tool_call hooks, then the tool: what Hermes' own dispatch does. None outside Hermes."""
+    """A call that runs the pre_tool_call hooks, the tool, then transform_tool_result: what Hermes' own
+    dispatch does (regula hides denied search matches in the transform). None outside Hermes."""
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
+        from tools.calls import _apply_transform_tool_result_hook
+        from tools.context import CallIds
         from tools.registry import registry, tool_error
     except ImportError:
         return None
     task, session = ids.get("task_id") or "", ids.get("session_id") or ""
+    call, turn = ids.get("tool_call_id") or "", ids.get("turn_id") or ""
 
     def again(args: Dict[str, Any]) -> Any:
-        message, modified = _dispatch_pre_tool_call_hooks(
-            tool_name, args, middleware_trace=[], task_id=task, session_id=session,
-            tool_call_id=ids.get("tool_call_id") or "", turn_id=ids.get("turn_id") or "")
+        token = RETRYING.set(True)
+        try:
+            # shortcut: runs outside Hermes' authorization_gate, so a regula `ask` here prompts outside the
+            # approval queue (still fail-closed); acceptable while only reads are held.
+            message, modified = _dispatch_pre_tool_call_hooks(
+                tool_name, args, middleware_trace=[], task_id=task, session_id=session,
+                tool_call_id=call, turn_id=turn)
+        finally:
+            RETRYING.reset(token)
         if message:
             return tool_error(message)
-        return registry.dispatch(tool_name, modified if isinstance(modified, dict) else args,
-                                 task_id=task, session_id=session)
+        final = modified if isinstance(modified, dict) else args
+        began = time.monotonic()
+        result = registry.dispatch(tool_name, final, task_id=task, session_id=session)
+        return _apply_transform_tool_result_hook(tool_name, final, result, int((time.monotonic() - began) * 1000),
+                                                 CallIds(task, session, call, turn, ids.get("api_request_id"),
+                                                         ids.get("conversation_id")))
     return again
 
 

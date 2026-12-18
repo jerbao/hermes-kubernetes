@@ -46,6 +46,15 @@ class Blocked(unittest.TestCase):
             with self.subTest(other=other):
                 self.assertIsNone(held.blocked(other))
 
+    def test_a_prefix_before_the_block_is_skipped_and_escaped_newlines_inside_the_json_are_not(self):
+        # Cobre: texto + "\n\n" antes do JSON (transform do concilium) reconhece; "\n\n" escapado dentro da string não corta.
+        # Derruba: remover o rsplit (prefixo) ou cortar em "\\n\\n" escapado.
+        self.assertEqual(held.blocked("[agent-mesh] x\n\n" + block()), LOAD)
+        self.assertEqual(held.blocked("a\n\nb\n\n" + block()), LOAD)
+        multi = held.PREFIX + " (line1\n\nline2)"
+        self.assertEqual(held.blocked(json.dumps({"error": multi})), multi)
+        self.assertIsNone(held.blocked("[agent-mesh] x\n\n" + good()))
+
 
 class Decide(Env):
     def test_the_transient_markers_wait_without_asking_the_model(self):
@@ -342,3 +351,115 @@ class Switch(Env):
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
         self.assertEqual(switches.mode("held"), "off")
+
+
+class HookedRetry(Env):
+    """held.hooked contra o Hermes real (hermes_cli/tools), com pre-hooks, registry e lifecycle falsos."""
+
+    RAW = json.dumps({"matches": [{"path": ".env", "line": 1, "content": "API_KEY=xyz"},
+                                  {"path": "app.py", "line": 3, "content": "x"}], "total_count": 2})
+    IDS = {"task_id": "t", "session_id": "s1", "tool_call_id": "c", "turn_id": "t1"}
+
+    def setUp(self):
+        super().setUp()
+        self.seen = []
+        self.raises = False
+
+    def pre_hooks(self, tool_name, args, **kw):
+        self.seen.append(held.RETRYING.get())
+        if self.raises:
+            raise RuntimeError("pre hook boom")
+        blocked = plugin.pre_tool_call(tool_name, args, **{k: kw[k] for k in ("session_id", "turn_id", "task_id", "tool_call_id")})
+        return (blocked["message"], args) if blocked else (None, args)
+
+    @staticmethod
+    def hide_env(**kw):
+        data = json.loads(kw["result"])
+        data["matches"] = [m for m in data["matches"] if m["path"] != ".env"]
+        return [json.dumps(data)]
+
+    def again(self):
+        import hermes_cli.lifecycle, hermes_cli.plugins, tools.registry  # noqa: F401,E401  (mock.patch precisa do submódulo já importado)
+        patches = [mock.patch("hermes_cli.plugins._dispatch_pre_tool_call_hooks", self.pre_hooks),
+                   mock.patch("tools.registry.registry.dispatch", lambda *a, **k: self.RAW),
+                   mock.patch("hermes_cli.lifecycle.has_hook", lambda n: n == "transform_tool_result"),
+                   mock.patch("hermes_cli.lifecycle.invoke_hook", lambda n, **kw: self.hide_env(**kw))]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return held.hooked("search_files", self.IDS)
+
+    def test_retry_of_search_files_goes_through_the_transform_tool_result_hook(self):
+        # Cobre: o resultado da nova tentativa passa por transform_tool_result (o filtro de Read(.env) do regula).
+        # Derruba: again devolver o registry.dispatch cru, entregando trechos de arquivos negados.
+        out = json.loads(self.again()({"pattern": "API"}))
+        self.assertEqual([m["path"] for m in out["matches"]], ["app.py"])
+        self.assertNotIn("API_KEY", json.dumps(out))
+
+    def test_retrying_is_true_inside_the_pre_hooks_and_false_after(self):
+        # Cobre: RETRYING só durante os pre_tool_call da nova tentativa.
+        # Derruba: nunca setar (contador conta retry) ou nunca resetar (vaza para as chamadas seguintes).
+        again = self.again()
+        self.assertFalse(held.RETRYING.get())
+        again({"pattern": "API"})
+        self.assertEqual(self.seen, [True])
+        self.assertFalse(held.RETRYING.get())
+
+    def test_retrying_is_reset_when_a_pre_hook_raises(self):
+        # Cobre: o reset está num finally.
+        # Derruba: reset fora do try/finally -> RETRYING preso em True depois da exceção.
+        again = self.again()
+        self.raises = True
+        with self.assertRaises(RuntimeError):
+            again({"pattern": "API"})
+        self.assertEqual(self.seen, [True])
+        self.assertFalse(held.RETRYING.get())
+
+    def test_retries_do_not_count_as_searches_but_normal_calls_do(self):
+        # Cobre: 13 retentativas não tocam _SEARCH_COUNTS; 8 normais passam e a 9ª normal dispara o loop breaker.
+        # Derruba: remover `not held.RETRYING.get()` (retries estouram MAX_SEARCHES_PER_TURN) ou parar de contar as normais.
+        again = self.again()
+        for _ in range(13):
+            again({"pattern": "API"})
+        self.assertNotIn(("s1", "t1"), plugin._SEARCH_COUNTS)
+        for i in range(plugin.MAX_SEARCHES_PER_TURN):
+            self.assertIsNone(plugin.pre_tool_call("search_files", {"pattern": f"p{i}"}, session_id="s1", turn_id="t1"))
+        again({"pattern": "API"})
+        self.assertEqual(plugin._SEARCH_COUNTS[("s1", "t1")], plugin.MAX_SEARCHES_PER_TURN)
+        blocked = plugin.pre_tool_call("search_files", {"pattern": "overflow"}, session_id="s1", turn_id="t1")
+        self.assertIn("Aegis loop breaker", blocked["message"])
+
+    def test_the_ids_of_the_middleware_reach_the_transform_hook_on_retry(self):
+        # Cobre: api_request_id e conversation_id (e os 4 ids antigos) chegam ao invoke_hook do transform na retentativa.
+        # Derruba: CallIds(..., None, None) na retentativa, ou tool_execution não repassando os ids novos.
+        seen = {}
+        again = self.again()
+        with mock.patch("hermes_cli.lifecycle.invoke_hook", lambda n, **kw: seen.update(kw) or [None]):
+            ids = {"task_id": "t", "session_id": "s1", "tool_call_id": "c", "turn_id": "t1",
+                   "api_request_id": "api9", "conversation_id": "conv7"}
+            held.hooked("search_files", ids)({"pattern": "API"})
+        self.assertEqual({k: seen[k] for k in ids}, ids)
+
+    def test_tool_execution_passes_api_request_id_and_conversation_id_to_hooked(self):
+        # Cobre: o middleware monta ids com api_request_id e conversation_id.
+        # Derruba: tirar as duas chaves do dict ids de tool_execution.
+        with mock.patch.object(plugin.held, "hooked", return_value=None) as hooked:
+            plugin.tool_execution(tool_name="read_file", args={}, next_call=lambda a: block(), session_id="s",
+                                  turn_id="t", task_id="k", tool_call_id="c", api_request_id="a1", conversation_id="v1")
+        self.assertEqual(hooked.call_args[0][1], {"task_id": "k", "session_id": "s", "tool_call_id": "c",
+                                                   "turn_id": "t", "api_request_id": "a1", "conversation_id": "v1"})
+
+    def test_a_transform_that_prefixes_text_does_not_end_the_hold(self):
+        # Cobre: retentativa cujo resultado vem com "[agent-mesh] ...\n\n" na frente do bloqueio segue segurando.
+        # Derruba: remover o rsplit em _error (blocked() devolve None -> "cleared" no 1º retry).
+        prefixed = "[agent-mesh] note\n\n" + block()
+        seen = []
+
+        def again(args):
+            seen.append(args)
+            return prefixed if len(seen) < 3 else good()
+
+        clock = Clock()
+        out = held.run(block(), "exit code 255: x", {"path": "x"}, again, "s", "t", 1e9, fake_ask({}), Sleeper(clock), clock)
+        self.assertEqual(len(seen), 3)
+        self.assertIn("reason: cleared", json.loads(out)["aegis"])

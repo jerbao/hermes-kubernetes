@@ -115,7 +115,7 @@ def _gate_call(tool_name: str, args: Any, session_id: str, turn_id: str, task_id
 
 def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", turn_id: str = "",
                   task_id: str = "", tool_call_id: str = "", **_: Any) -> Optional[Dict[str, str]]:
-    if tool_name == "search_files" and session_id and turn_id:
+    if tool_name == "search_files" and session_id and turn_id and not held.RETRYING.get():
         key = (session_id, turn_id)
         with _LOCK:
             cnt = _SEARCH_COUNTS.get(key, 0) + 1
@@ -591,7 +591,8 @@ def tool_execution(**kw: Any) -> Any:
     if name == "execute_code":
         return _spawn_gate(kw)
     session, turn = kw.get("session_id") or "", kw.get("turn_id") or ""
-    ids = {k: kw.get(k) for k in ("task_id", "session_id", "tool_call_id", "turn_id")}
+    ids = {k: kw.get(k) for k in ("task_id", "session_id", "tool_call_id", "turn_id", "api_request_id",
+                                  "conversation_id")}
     if name == "terminal" and _mode("waiting") == "on":
         deadline = waiting.hermes_deadline(name, args)
         taken = waiting.plan(args, deadline, session)
