@@ -71,10 +71,17 @@ def leaves_gap(answer: str, changed: Sequence[str], *, ask: Callable[..., Dict[s
     return (float(p) if isinstance(p, (int, float)) else None), usd
 
 
+# the core shows the reply written after this nudge in place of the one above it
+REWRITE_WHOLE_REPLY = (
+    "Your next reply replaces the one above on the user's screen: write the whole reply again, "
+    "with this settled in it, never only the part about this note."
+)
+
+
 def message() -> str:
     tester = (_testers() or ("the tester bot",))[0]
     return ("[Aegis] Your answer leaves a test gap in code this task changed. That is work, not a caveat: "
             f"hand it to {tester} now (agent_spawn, or a child card for {tester} when running as a Kanban card) "
             "with the file, what to cover and the test type, then finish. Keep it as a caveat only if closing it "
             "needs the user's decision or authorization, or it cannot be tested here; then say why and who "
-            "tests it.")
+            f"tests it. {REWRITE_WHOLE_REPLY}")

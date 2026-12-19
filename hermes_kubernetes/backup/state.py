@@ -8,7 +8,6 @@ import sqlite3
 import stat
 import tarfile
 import tempfile
-import time
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -94,18 +93,13 @@ def validate_state_links(links, files):
 
 def sqlite_snapshot(path, output):
     """Fold committed WAL pages into a private database without stopping its writer."""
-    began = time.monotonic()
-
-    def progress(status, remaining, total):
-        if time.monotonic() - began > 120:
-            raise SnapshotRetryError("SQLite snapshot timed out")
-
     with (
         closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as original,
         closing(sqlite3.connect(output)) as backup,
     ):
         original.execute("PRAGMA cache_size=-2048")
-        original.backup(backup, pages=256, progress=progress, sleep=0.05)
+        # One step: a stepped backup restarts whenever the live writer commits.
+        original.backup(backup)
     # Backup copies the original pages sequentially. Release them only after
     # SQLite has finished, never while its random integrity reads are active.
     with open_read(path):
@@ -130,7 +124,7 @@ def build_snapshot(home, output, *, filter_func=None):
         with (
             tempfile.TemporaryDirectory(prefix="hermes-databases-", dir=output.parent) as temporary,
             os.fdopen(descriptor, "wb") as stream,
-            tarfile.open(fileobj=stream, mode="w:gz", compresslevel=6) as archive,
+            tarfile.open(fileobj=stream, mode="w:gz", compresslevel=1) as archive,
         ):
             for directory, folders, names in os.walk(home, followlinks=False):
                 parent = Path(directory)

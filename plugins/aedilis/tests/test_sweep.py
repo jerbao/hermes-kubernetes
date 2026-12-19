@@ -386,8 +386,8 @@ class PluginEndToEndTest(PluginBase):
         put(moved / "target" / "a.o")
         age(moved / "target")
 
-        self.assertEqual(plug._command(""), "aedilis: nenhuma limpeza registrada ainda.")
-        self.assertEqual(plug._command("run"), "aedilis: limpeza iniciada no terminal.")
+        self.assertEqual(plug._command(""), "aedilis: no sweep recorded yet.")
+        self.assertEqual(plug._command("run"), "aedilis: sweep started on the terminal.")
         last = home / ".cache" / "aedilis" / "last.json"
         deadline = time.monotonic() + 60
         while not last.exists() and time.monotonic() < deadline:
@@ -411,7 +411,7 @@ class PluginEndToEndTest(PluginBase):
             while subprocess.run(["flock", "-n", str(lock), "true"]).returncode == 0:
                 self.assertLess(time.monotonic(), deadline, "holder never took the lock")
                 time.sleep(0.05)
-            self.assertEqual(plug._command("run"), "aedilis: já há uma limpeza rodando no terminal.")
+            self.assertEqual(plug._command("run"), "aedilis: a sweep is already running on the terminal.")
             self.assertFalse(plug._pending.is_set())
         finally:
             holder.kill()

@@ -247,7 +247,7 @@ See [update and conflict handling](docs/development/updates.md) and
 
 `plugins/<name>/` holds Hermes plugins bundled into the image under
 `/opt/hermes/plugins/` (Python dependencies installed at build time). Enable one
-with `hermes plugins enable <name>`. Settings are `<NAME>_*` environment
+with the aegis tool `plugin_enable(name, profile)` (omitted `profile` means `default`). Settings are `<NAME>_*` environment
 variables; rules and the shared `fundamentum/` copy are in
 [plugins/README.md](plugins/README.md).
 
@@ -255,9 +255,10 @@ variables; rules and the shared `fundamentum/` copy are in
 |---|---|---|
 | `aegis` | Gates for the agent's behaviour: blocks edits to existing source it has not read first (CodeGraph or search), reminds it to look facts up, flags answers that claim checks pass when code changed after they ran, refuses foreground `sleep; check` polling, flags test gaps in changed code and suggests skills per turn (keywords + BM25). Each gate is `off`, `shadow` or `on`; decisions go to a small model on OpenRouter with per-minute/day spending brakes | Hooks, `tool_execution` middleware, `/aegis-status`, `/aegis-shadow-on`, `/aegis-shadow-off`, `/aegis-reset` |
 | `concilium` | Background agents for Hermes profiles (like Codex subagents): spawn, steer, wait, bot-to-bot messages, per-agent git worktrees on the terminal, member/isolated profile ACL, budgets and loop detection | Tools `agent_spawn`, `agent_send`, `agent_wait`, `agent_list`, `agent_close`, `agent_integrate`, `agent_inbox`, `agent_request`; `/mesh`, `/review`; skills `delegating`, `receiving-code-review`, `review` |
-| `regula` | Project rules from the terminal host: loads the repo's agent folder (`.claude`, `.agents`, `.nyra`, ...), enforces its permissions and hooks, and gates commit, push and `gh pr create/merge` on the pending ledger and the review/acceptance commit statuses; can subscribe a notifier profile to root Kanban cards | Hooks; skills `brainstorming`, `writing-plans` |
+| `regula` | Project rules from the terminal host: loads the repo's agent folder (`.claude`, `.agents`, `.nyra`, ...), enforces its permissions and hooks, and gates commit, push and `gh pr create/merge` on the pending ledger and the review/acceptance commit statuses; can subscribe a notifier profile to root Kanban cards | Hooks; skills `brainstorming`, `writing-plans`, `grilling` |
 | `aedilis` | Keeps the terminal host's disk under a threshold: above it, removes build outputs and scratch entries untouched for days and the uv cache, in the background, and reports on the next turn | Hooks, `/aedilis` |
 | `sequela` | Coupling index: rows in [docs/architecture/couplings.md](docs/architecture/couplings.md) with fixed roles, checked against the code (`python3 -m sequela check`, part of `make validate`) and shown as one line after `write_file`, `patch` or `terminal` touches a violating path | Hooks, CLI |
+| `vigiles` | Ends what each agent command leaves running: terminal commands in their own systemd user scope (leftovers stopped at the end, background jobs at 24 h), execute_code cells in their own cgroup, containers and new compose projects removed with them; `VIGILES_MODE` off/shadow/on ([docs](docs/plugins/vigiles.md)) | `tool_execution` middleware |
 | `vestigium` | Lets the agent list, diff and safely restore the `/rollback` filesystem checkpoints: only files the agent wrote are reverted. Image-only (needs patch `0029-remote-checkpoints`) | Tools `checkpoint_list`, `checkpoint_diff`, `checkpoint_restore` |
 
 The image also ships the `hermes-self-management` skill

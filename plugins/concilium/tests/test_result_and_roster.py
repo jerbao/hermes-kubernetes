@@ -43,10 +43,10 @@ def test_final_reply_ignores_assistant_messages_with_tool_calls(tmp_path):
 
 def test_final_reply_skips_the_acknowledgement_of_a_background_notification(tmp_path):
     """Covers: the real analista-20 case. Breaks if the last assistant message always wins."""
-    db = _db(tmp_path / "state.db", [("user", "go", None), ("assistant", "Passos 1 e 2 implementados", None),
+    db = _db(tmp_path / "state.db", [("user", "go", None), ("assistant", "Steps 1 and 2 implemented", None),
                                      ("user", BACKGROUND, None),
-                                     ("assistant", "Essa notificação só confirma...", None)])
-    assert final_reply(db, "s") == "Passos 1 e 2 implementados"
+                                     ("assistant", "This notification only confirms...", None)])
+    assert final_reply(db, "s") == "Steps 1 and 2 implemented"
 
 
 def test_final_reply_keeps_the_ack_when_it_is_the_only_reply(tmp_path):
@@ -126,6 +126,7 @@ def test_failure_detail_real_provider_giveup_still_wins():
     assert "Provider said: HTTP 429" in got and "rate-limited" in got and "install out of sync" not in got
 
 
+# The Portuguese lines are data: runner._STDERR_NOISE_RE matches the output of a Hermes with the pt locale.
 REAL_BANNERS = (
     "⚠ install out of sync (pnpm: not installed or outdated) — run `hermes update`\n"
     '↻ Sessão retomada local-abc "mesh:x" (1 mensagem do usuário, 282 mensagens no total)\n\n'
@@ -137,6 +138,7 @@ def test_failure_detail_stderr_with_only_banners_is_just_the_exit_line():
     assert failure_detail(1, "", REAL_BANNERS) == "exit 1"
 
 
+# Portuguese banners kept on purpose (same reason as REAL_BANNERS).
 @pytest.mark.parametrize("banner", [
     "⚠ install out of sync (pnpm: not installed or outdated) — x", "↻ Sessão retomada local-abc",
     "↻ Resumed session local-abc", "session_id: local-abc", "Modelo restaurado da sessão: local-abc",

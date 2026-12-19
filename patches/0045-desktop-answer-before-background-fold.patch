@@ -1,0 +1,491 @@
+diff --git a/apps/desktop/src/components/assistant-ui/thread/response-group-background-fold.test.ts b/apps/desktop/src/components/assistant-ui/thread/response-group-background-fold.test.ts
+new file mode 100644
+index 00000000..e61e9bea
+--- /dev/null
++++ b/apps/desktop/src/components/assistant-ui/thread/response-group-background-fold.test.ts
+@@ -0,0 +1,126 @@
++import { describe, expect, it } from 'vitest'
++
++import { responseTurnWorkFoldSignature } from './response-group'
++import { ALL_PARTS, type TurnWorkFold } from './turn-work-fold'
++
++const call = (id: string) => ({ args: {}, toolCallId: id, toolName: 'terminal', type: 'tool-call' })
++const thought = { text: 'thinking', type: 'reasoning' }
++const said = (text: string) => ({ text, type: 'text' })
++const prompt = { content: [said('question')], id: 'prompt', role: 'user' }
++const reply = (id: string, content: unknown[]) => ({ content, id, role: 'assistant' })
++
++// An async delegation result, and a background process notice: both continue the response.
++const delegation = (id: string) => ({
++  content: [said('Subagent Task Completed')],
++  id,
++  metadata: { custom: { asyncResult: 'done' } },
++  role: 'system'
++})
++
++const processNotice = (id: string) => ({
++  content: [said('[IMPORTANT: Background process proc_1 finished with exit code 0]')],
++  id,
++  role: 'user'
++})
++
++function fold(messages: { id: string; role: string; content: unknown }[]): null | TurnWorkFold {
++  const ids = messages.filter(message => message.id !== 'prompt').map(message => message.id)
++  const signature = responseTurnWorkFoldSignature([prompt, ...messages], ids, 'prompt')
++
++  return signature ? (JSON.parse(signature) as TurnWorkFold) : null
++}
++
++describe('a response fold across background deliveries', () => {
++  it('folds a plain turn up to its last thought or call, its answer left out', () => {
++    expect(fold([reply('a', [thought, call('t1'), thought, said('FINAL')])])?.cutoffs).toEqual({ a: 2 })
++    // The live view spreads the same turn over two bubbles.
++    expect(fold([reply('a', [thought, call('t1')]), reply('b', [thought, said('FINAL')])])?.cutoffs).toEqual({
++      a: ALL_PARTS,
++      b: 0
++    })
++  })
++
++  it('keeps the answer written before a delegation result visible, and folds the turn it woke', () => {
++    const result = fold([
++      reply('a', [thought, call('t1'), said('ANSWER A')]),
++      delegation('bg'),
++      reply('b', [thought, call('t2'), thought, said('ANSWER B')])
++    ])
++
++    // Before the fix, `a` was cut at ALL_PARTS: ANSWER A folded away with the work.
++    expect(result?.cutoffs).toEqual({ a: 1, b: 2 })
++  })
++
++  it('folds each stretch on its own across successive deliveries', () => {
++    expect(
++      fold([
++        reply('a', [thought, call('t1'), said('ANSWER A')]),
++        delegation('bg1'),
++        delegation('bg2'),
++        reply('b', [thought, call('t2'), thought, said('ANSWER B')])
++      ])?.cutoffs
++    ).toEqual({ a: 1, b: 2 })
++
++    expect(
++      fold([
++        reply('a', [call('t1'), said('A')]),
++        delegation('bg'),
++        reply('b', [call('t2'), said('B')]),
++        processNotice('proc'),
++        reply('c', [call('t3'), said('C')])
++      ])?.cutoffs
++    ).toEqual({ a: 0, b: 0, c: 0 })
++  })
++
++  it('still folds the work before a delivery when the turn it woke called no tool', () => {
++    expect(
++      fold([reply('a', [thought, call('t1'), said('A')]), delegation('bg'), reply('b', [said('B')])])?.cutoffs
++    ).toEqual({ a: 1 })
++  })
++
++  it('adds the stretches up on the one "Worked for" line', () => {
++    const timed = (id: string, content: unknown[], durationS: number) => ({
++      ...reply(id, content),
++      metadata: { custom: { durationS } }
++    })
++
++    expect(
++      fold([timed('a', [call('t1'), said('A')], 12), delegation('bg'), timed('b', [call('t2'), said('B')], 30)])
++        ?.durationS
++    ).toBe(42)
++  })
++
++  it('leaves a turn that called no tool unfolded', () => {
++    expect(fold([reply('a', [thought, said('FINAL')])])).toBeNull()
++  })
++
++  it('keeps the answer visible when a late thought or call lands after it', () => {
++    // A new bubble of reasoning after the answer.
++    expect(fold([reply('a', [thought, call('t1'), said('FINAL')]), reply('b', [thought])])?.cutoffs).toEqual({
++      a: 1,
++      b: ALL_PARTS
++    })
++    // A new bubble holding a late tool call.
++    expect(fold([reply('a', [call('t1'), said('FINAL')]), reply('b', [call('late')])])?.cutoffs).toEqual({
++      a: 0,
++      b: ALL_PARTS
++    })
++    // A late thought in the same bubble, after the text.
++    expect(fold([reply('a', [call('t1'), said('FINAL'), thought])])?.cutoffs).toEqual({ a: 0 })
++  })
++
++  it("folds late calls merged into the answer's bubble, per stretch", () => {
++    // History appends a settled late call to the answer's bubble; the answer text stays out of the fold.
++    expect(fold([reply('a', [said('FINAL'), call('late')])])?.lateAfter).toEqual({ a: 0 })
++    expect(
++      fold([reply('a', [call('t1'), said('A'), call('late')]), delegation('bg'), reply('b', [said('B'), call('late2')])])
++        ?.lateAfter
++    ).toEqual({ a: 1, b: 0 })
++  })
++
++  it('folds nothing while the turn is live', () => {
++    const messages = [prompt, reply('a', [call('t1'), said('A')])]
++
++    expect(responseTurnWorkFoldSignature(messages, ['a'], 'prompt', 'a')).toBe('')
++  })
++})
+diff --git a/apps/desktop/src/components/assistant-ui/thread/response-group.tsx b/apps/desktop/src/components/assistant-ui/thread/response-group.tsx
+index 4232557e..148d1ddf 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/response-group.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/response-group.tsx
+@@ -13,6 +13,7 @@ import {
+   type TurnWorkFold,
+   turnWorkFold,
+   TurnWorkFoldContext,
++  type TurnWorkRow,
+   turnWorkRow,
+   TurnWorkSummary
+ } from './turn-work-fold'
+@@ -165,37 +166,85 @@ export const ResponseMessages = memo(
+ )
+ 
+ /**
+- * Where a response's finished work ends, as one value that changes only when
+- * the fold would: the turn settling, a part arriving, a time landing. Its own
+- * subscription, so a turn settling re-renders this container and never the
+- * messages inside it (their elements come from the parent, unchanged).
++ * A response section's fold, as a JSON signature ('' when nothing folds). Pure,
++ * so the hook below and its tests read the same rule.
++ *
++ * A background delivery (an async delegation result, a background process
++ * notice) joins the section, but the turn it wakes is new work. Each stretch
++ * between deliveries folds on its own, so the answer written before a delivery
++ * stays visible, and the stretches share the section's one "Worked for" line.
+  */
+-function useTurnWorkFold(ids: readonly string[], promptId?: string): null | TurnWorkFold {
+-  const signature = useAuiState(s => {
+-    const tail = s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
+-    const rows = []
+-
+-    for (const id of ids) {
+-      const message = messageById(s.thread.messages, id)
+-
+-      if (!message || message.role !== 'assistant') {
+-        continue
+-      }
++export function responseTurnWorkFoldSignature(
++  messages: ThreadMessages,
++  ids: readonly string[],
++  promptId?: string,
++  tail?: string
++): string {
++  const stretches: { rows: TurnWorkRow[]; start?: GroupMessage }[] = [
++    { rows: [], start: promptId ? messageById(messages, promptId) : undefined }
++  ]
++
++  for (const id of ids) {
++    const message = messageById(messages, id)
++
++    if (message && responseMessageRole(message) === 'background') {
++      stretches.push({ rows: [], start: message })
++
++      continue
++    }
+ 
+-      // Live, nothing folds: every thought and tool call stays its own row.
+-      if (id === tail || message.status?.type === 'running') {
+-        return ''
+-      }
++    if (!message || message.role !== 'assistant') {
++      continue
++    }
+ 
+-      rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
++    // Live, nothing folds: every thought and tool call stays its own row.
++    if (id === tail || message.status?.type === 'running') {
++      return ''
+     }
+ 
+-    const prompt = promptId ? messageById(s.thread.messages, promptId) : undefined
+-    const fold = turnWorkFold(rows, finiteSeconds(prompt?.metadata?.custom?.timelineTimestamp))
++    stretches
++      .at(-1)!
++      .rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
++  }
++
++  const folds = stretches.flatMap(({ rows, start }) => {
++    const fold = turnWorkFold(rows, finiteSeconds(start?.metadata?.custom?.timelineTimestamp))
+ 
+-    return fold ? JSON.stringify(fold) : ''
++    return fold ? [fold] : []
+   })
+ 
++  if (!folds.length) {
++    return ''
++  }
++
++  const durations = folds.flatMap(fold => (fold.durationS === undefined ? [] : [fold.durationS]))
++
++  const fold: TurnWorkFold = {
++    cutoffs: Object.assign({}, ...folds.map(f => f.cutoffs)),
++    lateAfter: Object.assign({}, ...folds.map(f => f.lateAfter)),
++    userDevice: folds.some(f => f.userDevice),
++    ...(durations.length ? { durationS: durations.reduce((sum, s) => sum + s, 0) } : {})
++  }
++
++  return JSON.stringify(fold)
++}
++
++/**
++ * Where a response's finished work ends, as one value that changes only when
++ * the fold would: the turn settling, a part arriving, a time landing. Its own
++ * subscription, so a turn settling re-renders this container and never the
++ * messages inside it (their elements come from the parent, unchanged).
++ */
++function useTurnWorkFold(ids: readonly string[], promptId?: string): null | TurnWorkFold {
++  const signature = useAuiState(s =>
++    responseTurnWorkFoldSignature(
++      s.thread.messages,
++      ids,
++      promptId,
++      s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
++    )
++  )
++
+   return useMemo(() => (signature ? (JSON.parse(signature) as TurnWorkFold) : null), [signature])
+ }
+ 
+@@ -234,7 +283,10 @@ function TurnWorkSection({
+   const open = useStore($toolDisclosureOpen(disclosureId)) ?? false
+   const folded = Boolean(fold) && !open
+ 
+-  const context = useMemo(() => (fold ? { cutoffs: fold.cutoffs, folded } : null), [fold, folded])
++  const context = useMemo(
++    () => (fold ? { cutoffs: fold.cutoffs, folded, lateAfter: fold.lateAfter } : null),
++    [fold, folded]
++  )
+ 
+   return (
+     <TurnWorkFoldContext.Provider value={context}>
+diff --git a/apps/desktop/src/components/assistant-ui/thread/turn-work-fold.test.ts b/apps/desktop/src/components/assistant-ui/thread/turn-work-fold.test.ts
+index d4072933..2b806afe 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/turn-work-fold.test.ts
++++ b/apps/desktop/src/components/assistant-ui/thread/turn-work-fold.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, it } from 'vitest'
+ 
+-import { ALL_PARTS, turnWorkFold, turnWorkRow } from './turn-work-fold'
++import { ALL_PARTS, turnWorkFold, turnWorkRow, workFolded } from './turn-work-fold'
+ 
+ const thought = { type: 'reasoning' }
+ const said = { type: 'text' }
+@@ -40,6 +40,48 @@ describe('turnWorkFold', () => {
+     expect(fold?.cutoffs).toEqual({ a: 1, b: -1, c: -1 })
+   })
+ 
++  it('ends the work at the last thought or call before the answer, so late work never folds it', () => {
++    const answer = { text: 'FINAL', type: 'text' }
++
++    // A thought arriving after the answer, in a bubble of its own: it folds, the answer stays.
++    expect(turnWorkFold([turnWorkRow('a', [thought, ran(110), answer]), turnWorkRow('b', [thought])])?.cutoffs).toEqual(
++      { a: 1, b: ALL_PARTS }
++    )
++    // The same thought landing in the answer's own bubble.
++    expect(turnWorkFold([turnWorkRow('a', [ran(110), answer, thought])])?.cutoffs).toEqual({ a: 0 })
++  })
++
++  it("folds a late call after a text-only answer, even when it is the turn's first work", () => {
++    const answer = { text: 'All set.', type: 'text' }
++    const fold = turnWorkFold([turnWorkRow('answer', [answer]), turnWorkRow('late', [ran(120)])], 100)
++
++    expect(fold?.cutoffs).toEqual({ answer: -1, late: ALL_PARTS })
++    expect(fold?.durationS).toBe(20)
++    // A late thought alone is still no tool work, so nothing folds.
++    expect(turnWorkFold([turnWorkRow('answer', [answer]), turnWorkRow('late', [thought])], 100)).toBeNull()
++  })
++
++  it("folds a late call that shares the answer's bubble, the answer text still showing", () => {
++    const answer = { text: 'All set.', type: 'text' }
++    const foldedParts = (fold: ReturnType<typeof turnWorkFold>, count: number) =>
++      fold && Array.from({ length: count }, (_, index) => workFolded(fold, 'a', index))
++
++    // History appends a settled late call to the answer's bubble: [answer, call].
++    const alone = turnWorkFold([turnWorkRow('a', [answer, ran(120)])], 100)
++
++    expect(foldedParts(alone, 2)).toEqual([false, true])
++    expect(alone?.durationS).toBe(20)
++    // With work before the answer too: [call, answer, call, thought].
++    expect(foldedParts(turnWorkFold([turnWorkRow('a', [ran(110), answer, ran(130), thought])], 100), 4)).toEqual([
++      true,
++      false,
++      true,
++      true
++    ])
++    // A late thought alone is still no tool work, so nothing folds.
++    expect(turnWorkFold([turnWorkRow('a', [answer, thought])], 100)).toBeNull()
++  })
++
+   it('leaves a turn whose only calls stay outside the fold unfolded, so no empty "Worked for" line', () => {
+     // Generated images stay in the chat when the work folds; a fold over them alone would open onto nothing.
+     const image = { args: { prompt: 'orb' }, completedAt: 120, toolName: 'image_generate', type: 'tool-call' }
+diff --git a/apps/desktop/src/components/assistant-ui/thread/turn-work-fold.tsx b/apps/desktop/src/components/assistant-ui/thread/turn-work-fold.tsx
+index 7685f664..7908e8e2 100644
+--- a/apps/desktop/src/components/assistant-ui/thread/turn-work-fold.tsx
++++ b/apps/desktop/src/components/assistant-ui/thread/turn-work-fold.tsx
+@@ -17,7 +17,10 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
+  * "Work" is everything up to the turn's last thought or tool call, across every
+  * bubble the turn spans (the live view spreads one turn over several bubbles,
+  * history folds it into one, and both have to agree). The prose after that is
+- * the answer and stays put.
++ * the answer and stays put. A thought or call that lands after the answer (a
++ * late reasoning or tool event) folds too, but never takes the answer with it,
++ * whether it arrives in a bubble of its own or history appends it to the
++ * answer's bubble.
+  */
+ 
+ /** One message of a response, as the fold needs it. */
+@@ -25,6 +28,10 @@ export interface TurnWorkRow {
+   id: string
+   /** Index of the message's last reasoning or drawn tool-call part; -1 when it holds none. */
+   lastWorkIndex: number
++  /** Index of the message's last non-empty text part; -1 when it holds none. */
++  lastTextIndex: number
++  /** Index of the last reasoning or drawn tool-call part before that text; -1 when there is none. */
++  lastWorkBeforeTextIndex: number
+   /** Tool calls the fold hides: silent tools such as `todo` draw no row, and an image or a consent
+    *  card stays outside the fold, so neither is work it can fold away. */
+   tools: number
+@@ -42,6 +49,8 @@ export const ALL_PARTS = Number.MAX_SAFE_INTEGER
+ export interface TurnWorkFold {
+   /** Per message id: parts at or below this index are work, the rest are the answer. */
+   cutoffs: Readonly<Record<string, number>>
++  /** Per answer message id holding late work after its text: parts past this index (the answer text) fold too. */
++  lateAfter: Readonly<Record<string, number>>
+   durationS?: number
+   userDevice: boolean
+ }
+@@ -55,9 +64,33 @@ export interface TurnWorkFold {
+  * the turn was not timed live (a reloaded chat).
+  */
+ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): null | TurnWorkFold {
+-  const boundary = rows.findLastIndex(row => row.lastWorkIndex >= 0)
++  // The answer is the turn's last text, and the work ends at the last thought or
++  // call before it. Measured from the last thought or call of all, a late
++  // reasoning or tool event landing after the answer folded the answer away.
++  const answer = rows.findLastIndex(row => row.lastTextIndex >= 0)
++  const answerRow = answer >= 0 ? rows[answer] : undefined
++  let boundary: number
++  let boundaryCut: number
++
++  if (answerRow && answerRow.lastWorkBeforeTextIndex >= 0) {
++    boundary = answer
++    boundaryCut = answerRow.lastWorkBeforeTextIndex
++  } else {
++    boundary = rows.slice(0, answer >= 0 ? answer : rows.length).findLastIndex(row => row.lastWorkIndex >= 0)
++    boundaryCut = boundary >= 0 ? rows[boundary]!.lastWorkIndex : -1
++  }
++
++  // A bubble of work after the answer bubble (a late thought or call) folds whole.
++  const isLateWork = (row: TurnWorkRow, index: number) => answer >= 0 && index > answer && row.lastWorkIndex >= 0
++  // History appends a settled late call to the answer's own bubble: what follows its text folds.
++  const lateAfter: Record<string, number> =
++    answerRow && answerRow.lastWorkIndex > answerRow.lastTextIndex ? { [answerRow.id]: answerRow.lastTextIndex } : {}
+ 
+-  if (boundary < 0 || !rows.some(row => row.tools > 0)) {
++  // Late work is foldable even when nothing came before the answer (a text-only
++  // answer followed by the turn's first call, in its own bubble or the answer's).
++  const lateWork = rows.some(isLateWork) || Object.keys(lateAfter).length > 0
++
++  if ((boundary < 0 && !lateWork) || !rows.some(row => row.tools > 0)) {
+     return null
+   }
+ 
+@@ -67,7 +100,9 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
+   let durationS: number | undefined
+ 
+   rows.forEach((row, index) => {
+-    cutoffs[row.id] = index < boundary ? ALL_PARTS : index === boundary ? row.lastWorkIndex : -1
++    const lateWork = isLateWork(row, index)
++
++    cutoffs[row.id] = index < boundary || lateWork ? ALL_PARTS : index === boundary ? boundaryCut : -1
+ 
+     if (row.startedAt !== undefined) {
+       startedAt = startedAt === undefined ? row.startedAt : Math.min(startedAt, row.startedAt)
+@@ -86,6 +121,7 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
+ 
+   return {
+     cutoffs,
++    lateAfter,
+     userDevice: rows.some(row => row.userDevice),
+     ...(durationS !== undefined ? { durationS: Math.round(durationS) } : {})
+   }
+@@ -94,6 +130,7 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
+ interface WorkPart {
+   args?: unknown
+   completedAt?: number
++  text?: unknown
+   timestamp?: number
+   toolName?: string
+   type: string
+@@ -111,6 +148,8 @@ export const finiteSeconds = (value: unknown): number | undefined =>
+ /** The fold's view of one message: its parts, plus the times stamped on the message itself. */
+ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkMessageTimes = {}): TurnWorkRow {
+   let lastWorkIndex = -1
++  let lastTextIndex = -1
++  let lastWorkBeforeTextIndex = -1
+   let tools = 0
+   let userDevice = false
+   const starts: number[] = []
+@@ -125,6 +164,11 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
+       lastWorkIndex = index
+     }
+ 
++    if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
++      lastTextIndex = index
++      lastWorkBeforeTextIndex = lastWorkIndex
++    }
++
+     if (drawnCall && !isVisibleWhenWorkFolded(part.toolName ?? '')) {
+       tools += 1
+       userDevice ||= ranOnUserDevice(part.args)
+@@ -164,6 +208,8 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
+   return {
+     id,
+     lastWorkIndex,
++    lastTextIndex,
++    lastWorkBeforeTextIndex,
+     tools,
+     userDevice,
+     ...(starts.length ? { startedAt: Math.min(...starts) } : {}),
+@@ -191,8 +237,9 @@ export function formatWorkDuration(seconds: number): string {
+   return m ? `${Math.floor(total / 3600)}h ${m}m` : `${Math.floor(total / 3600)}h`
+ }
+ 
+-interface FoldState {
+-  cutoffs: Readonly<Record<string, number>>
++type FoldParts = Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'>
++
++interface FoldState extends FoldParts {
+   folded: boolean
+ }
+ 
+@@ -202,9 +249,22 @@ function cutoffFor(fold: FoldState | null, messageId: string): number {
+   return fold?.folded ? (fold.cutoffs[messageId] ?? -1) : -1
+ }
+ 
++/**
++ * Whether the fold takes the part (or part group) starting at `index`: work up
++ * to the cutoff, and late work after the answer text in the answer's bubble. A
++ * part with no index (`Infinity`) is never work.
++ */
++export function workFolded(fold: FoldParts, messageId: string, index: number): boolean {
++  const answerAt = fold.lateAfter[messageId]
++
++  return index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
++}
++
+ /** Whether the part (or part group) starting at `index` is folded away right now. */
+ export function useWorkFolded(messageId: string, index: number): boolean {
+-  return index <= cutoffFor(use(TurnWorkFoldContext), messageId)
++  const fold = use(TurnWorkFoldContext)
++
++  return fold?.folded ? workFolded(fold, messageId, index) : false
+ }
+ 
+ /**
