@@ -79,13 +79,58 @@ class InheritedAddedTests(unittest.TestCase):
     def test_mark_line_past_5000_added_lines_is_inherited(self):
         self.commit({"a.txt": "a\n"})
         lines = [f"line {i}" for i in range(1, 6501)]
-        mark = "x = 1  # short" + "cut: sem cache, medir antes"
+        mark = "x = 1  # short" + "cut: no cache, measure first"
         lines[5999] = mark
         self.commit({"big.txt": "\n".join(lines) + "\n"})
         found = project.Project(str(self.root), ".nyra", {}, False)
         data = gate._remote(self.run_gate, found, "pr", "gh pr create --fill")
         added = data["inherited"]["added"]
         self.assertEqual(added, [mark])
+
+    def cross_fork(self, head):
+        gh = Path(self.env["PATH"].split(":")[0]) / "gh"
+        log = gh.with_name("gh.log")
+        gh.write_text(FORK_GH.replace("LOG_PATH", str(log)))
+        self.commit({"a.txt": "a\n"})
+        found = project.Project(str(self.root), ".nyra", {}, False)
+        data = gate._remote(self.run_gate, found, "pr", f"gh pr create --fill --head {head}")
+        return data, log.read_text() if log.exists() else ""
+
+    def test_renamed_fork_is_found_through_the_forks_listing(self):
+        data, log = self.cross_fork("alice:feat")
+        self.assertNotIn("error", data)
+        self.assertIn("--paginate repos/{owner}/{repo}/forks", log)
+        self.assertIn("o=alice n=renamed-fork", log)
+
+    def test_head_owned_by_the_base_owner_reads_the_base_repo_and_skips_forks(self):
+        data, log = self.cross_fork("ACME:feat")
+        self.assertNotIn("error", data)
+        self.assertNotIn("forks", log)
+        self.assertIn("graphql o={owner} n={repo}", log)
+
+    def test_head_owner_without_a_fork_of_this_repo_is_an_error(self):
+        data, log = self.cross_fork("bob:feat")
+        self.assertEqual(data["error"], "no fork of this repo owned by bob")
+        self.assertNotIn("graphql", log)
+
+
+FORK_GH = f"""#!{sys.executable}
+import json, re, sys
+argv = sys.argv[1:]
+log = open("LOG_PATH", "a")
+if "--jq" in argv and argv[argv.index("--jq") + 1] == ".owner.login":
+    log.write("owner\\n")
+    print("acme")
+elif "--paginate" in argv:
+    log.write(" ".join(argv[:3]) + "\\n")
+    print("alice\\talice/renamed-fork")
+else:
+    q = next(t for t in argv if t.startswith("query="))
+    flags = dict(t.split("=", 1) for t in argv if t[:2] in ("o=", "n="))
+    log.write("graphql o=%s n=%s\\n" % (flags["o"], flags["n"]))
+    oids = re.findall(r'c(\\d+):object', q)
+    print(json.dumps({{"data": {{"repository": {{"c%s" % i: {{"status": {{"contexts": []}}}} for i in oids}}}}}}))
+"""
 
 
 if __name__ == "__main__":

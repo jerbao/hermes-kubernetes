@@ -12,7 +12,7 @@ from hermes_kubernetes.runtime.environment_hint import HINT_VARIABLE, apply, bui
 
 class EnvironmentHintTests(unittest.TestCase):
     def test_build_without_mcp_describes_boundaries_and_no_executor(self):
-        # Cobre: mcp ausente + falha se inventar executor ou omitir limites.
+        # Covers: missing mcp + fails if it invents an executor or omits limits.
         hint = build({"ssh_user": "fixture-user", "workspace": "/checkout"}, Path("/state"))
 
         for text in (
@@ -35,7 +35,7 @@ class EnvironmentHintTests(unittest.TestCase):
                 self.assertIn(text, hint)
 
     def test_build_lists_terminal_write_roots_in_configured_order(self):
-        # Cobre: write_roots configuradas + falha se omitir pastas/credenciais ou orientar bypass.
+        # Covers: configured write_roots + fails if it omits folders/credentials or points to a bypass.
         hint = build(
             {"write_roots": ["/home/u/code-repos", "/home/u/notes"]},
             Path("/state"),
@@ -54,7 +54,7 @@ class EnvironmentHintTests(unittest.TestCase):
         self.assertIn("Credentials (~/.ssh, ~/.config/gh)", hint)
 
     def test_build_lists_only_configured_executors_and_workspace_roots(self):
-        # Cobre: MCP configurado + falha se omitir roles/raiz ou inventar codegraph.
+        # Covers: configured MCP + fails if it omits roles/root or invents codegraph.
         instance = {
             "mcp": {
                 "executor_targets": {"api": {}, "browser": {}},
@@ -70,7 +70,7 @@ class EnvironmentHintTests(unittest.TestCase):
         self.assertNotIn("No isolated MCP executor", hint)
 
     def test_build_omits_addresses_and_unconfigured_users(self):
-        # Cobre: dados privados ignorados + falha se expor host/IP ou outro usuário.
+        # Covers: private data ignored + fails if it exposes host/IP or another user.
         for host in ("192.0.2.10", "2001:db8::10", "terminal.private.invalid"):
             with self.subTest(host=host):
                 instance = {
@@ -112,7 +112,7 @@ class EnvironmentHintTests(unittest.TestCase):
                 )
 
     def test_apply_exports_when_absent_or_blank(self):
-        # Cobre: variável ausente/branca + falha se não exportar ou alterar outras chaves.
+        # Covers: missing/blank variable + fails if it does not export or changes other keys.
         instance = {"ssh_user": "fixture-user"}
         with tempfile.TemporaryDirectory() as directory:
             policy = Path(directory)
@@ -129,7 +129,7 @@ class EnvironmentHintTests(unittest.TestCase):
                     )
 
     def test_apply_preserves_nonempty_operator_value_without_reading_policy(self):
-        # Cobre: retorno antecipado + falha se sobrescrever valor ou ler policy ausente.
+        # Covers: early return + fails if it overwrites the value or reads a missing policy.
         with tempfile.TemporaryDirectory() as directory:
             environ = {HINT_VARIABLE: "  operator hint \n", "KEEP": "unchanged"}
             stderr = io.StringIO()
@@ -141,7 +141,7 @@ class EnvironmentHintTests(unittest.TestCase):
             self.assertEqual(stderr.getvalue(), "")
 
     def test_apply_missing_or_invalid_json_does_not_raise_or_export(self):
-        # Cobre: falha aberta de leitura/JSON + falha se abortar ou exportar hint parcial.
+        # Covers: fail-open on read/JSON + fails if it aborts or exports a partial hint.
         for content in (None, "{invalid json"):
             with self.subTest(content=content), tempfile.TemporaryDirectory() as directory:
                 policy = Path(directory)

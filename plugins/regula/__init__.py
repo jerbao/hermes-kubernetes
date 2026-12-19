@@ -25,9 +25,12 @@ _TOUCHED: dict[tuple[str, str], set[str]] = {}
 _SENT: dict[str, str] = {}
 _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
-_FAILED: dict[tuple[str, str], tuple[float, str]] = {}
+_FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
-_FAIL_TTL = 30
+_FAIL_TTL = 30  # cap of a cached failure's window
+# chosen, not measured: a load that failed in under 1 s is cheap to retry, so it is not cached; a slower one is
+# blocked for 2x its cost, doubling on each consecutive failure of the same project up to _FAIL_TTL
+_FAIL_MIN_COST = 1.0
 _PATH_TOOLS = {"read_file", "write_file", "patch"}
 _GATED = _PATH_TOOLS | {"terminal", "search_files", "execute_code", "process_manage"}
 _SHELL = {"terminal", "execute_code", "process_manage"}
@@ -494,10 +497,9 @@ def _rules(
         return None
     with _LOCK:
         failed = _FAILED.get((task_id, raw))
-    if cold_load and failed and time.monotonic() - failed[0] < _FAIL_TTL:
-        raise project.ProjectError(
-            f"{failed[1]}; retry in {int(_FAIL_TTL - (time.monotonic() - failed[0])) + 1}s"
-        )
+    if cold_load and failed and (left := failed[2] - (time.monotonic() - failed[0])) > 0:
+        raise project.ProjectError(f"{failed[1]}; retry in {int(left) + 1}s")
+    began = time.monotonic()
     try:
         cwd = _abs(task_id, raw, cold_load, deadline)
         if not cwd:
@@ -509,9 +511,16 @@ def _rules(
             # one load, no stamp call: stamp + load could pass Hermes' pre_tool_call limit
             found = project.load(_bounded(_runner(task_id, cwd), deadline), cwd, _COLD_TIMEOUT)
     except Exception as exc:
+        cost = time.monotonic() - began
+        if cost < _FAIL_MIN_COST:
+            raise project.ProjectError(f"{exc}; retry now") from exc
         with _LOCK:
-            _FAILED[(task_id, raw)] = (time.monotonic(), str(exc))
-        raise project.ProjectError(f"{exc}; retry in {_FAIL_TTL}s") from exc
+            last = _FAILED.get((task_id, raw))
+            if last and time.monotonic() - last[0] > last[2] + _FAIL_TTL:
+                last = None                      # an old failure is not a repeat
+            window = min(_FAIL_TTL, max(2 * cost, 2 * last[2] if last else 0))
+            _FAILED[(task_id, raw)] = (time.monotonic(), str(exc), window)
+        raise project.ProjectError(f"{exc}; retry in {int(window) + 1}s") from exc
     if found is not None and not hit:
         with _LOCK:
             _CACHE[cwd] = ("", found)

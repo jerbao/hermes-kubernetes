@@ -41,7 +41,7 @@ times in Python), and every upstream bump would conflict.
 | `apps/desktop/product-identity.cjs:62,76` | `cliName` `hermes`, `appId` `com.nousresearch.hermes` | `cliName` `nyra`, `appId` `net.jerb.nyra` |
 | `scripts/install.sh:30`, `scripts/install.ps1:33-34,340` | default home `~/.hermes` / `%LOCALAPPDATA%\hermes` | `~/.nyra` / `%LOCALAPPDATA%\nyra` |
 | `shutil.which("hermes")` callers: `gateway/run.py:2768`, `hermes_cli/kanban_db_dispatch.py:2355`, `hermes_cli/profiles.py:577`, `hermes_cli/relaunch.py:96`, `terminal_backends/local.py:791`, `hermes_cli/doctor_platform.py:993`, `bots/relay.py:501` | look up `hermes` | look up `nyra`, then `hermes` |
-| Desktop: `main.ts:3662` (venv shim), `updater-process.ts:108,129,148` (`hermes`, `hermes.exe`, `hermes.cmd`), `venv-holder-select.ts:68`, `remote-lifecycle.ts:694,895` | `hermes` binary names | `nyra` binary names |
+| Desktop: `main.ts:3662` (venv shim), `updater-process.ts:108,129,148` (`hermes`, `hermes.exe`, `hermes.cmd`), `venv-holder-select.ts:68`, `remote-lifecycle.ts:694,895` | `hermes` binary names | unchanged: the internal executable stays `hermes` (decision 3) |
 | Desktop: `remote-lifecycle.ts:42,259,318-320,1149,1314`, `ssh-connection.ts:240` | remote home `${HERMES_HOME:-$HOME/.hermes}`, `~/.hermes/desktop-ssh` | `${HERMES_HOME:-$HOME/.nyra}`, `~/.nyra/desktop-ssh` |
 | `hermes_cli/main_dashboard.py:925` | token root `Path.home() / ".hermes" / "desktop-ssh"` | `~/.nyra/desktop-ssh` (must match the desktop) |
 
@@ -84,18 +84,18 @@ A plugin runs inside the host process, so it asks the host instead of guessing.
 
 ### Terminal migration (decision 2)
 
-The terminal's `~/.hermes` is the checkout of `hermes-pessoal`, not a Hermes data folder.
+The terminal's `~/.hermes` is the checkout of the private instance repo, not a Hermes data folder.
 
 | Consumer | Reference | Repository |
 |---|---|---|
-| `cliproxy-update.service` (04:30) and `cliproxy-update-notify.service` (09:00) | `scripts/operations/cliproxy_update.py:67` `HERMES = Path.home() / ".hermes"`, used at `:466,489` | `hermes-pessoal` |
-| `hermes-workspace-sync.timer` | `systemd/hermes-workspace-sync.service:7,9` (`%h/.hermes`) | `hermes-pessoal`, `hermes-kubernetes` (`systemd/`, `examples/instance/systemd/`) |
+| `cliproxy-update.service` (04:30) and `cliproxy-update-notify.service` (09:00) | `scripts/operations/cliproxy_update.py:67` `HERMES = Path.home() / ".hermes"`, used at `:466,489` | the private instance repo |
+| `hermes-workspace-sync.timer` | `systemd/hermes-workspace-sync.service:7,9` (`%h/.hermes`) | the private instance repo, `hermes-kubernetes` (`systemd/`, `examples/instance/systemd/`) |
 | `hermes-runtime-backup.service` | `systemd/hermes-runtime-backup.service:7` | `hermes-kubernetes` |
 | `hermes-browser-playwright.service` | `ansible/vars/hermes-nativo.yml:70` (Chrome profile under `~/.hermes/bot-desktop`) | `infra-kubernetes` |
 | Pod's view of the terminal | `nyra/instance.json:8,38,49`, `nyra/policy.yaml:3`, `nyra/inventory_vm.py:33`, `scripts/validate_nyra.py:10,97`, `tests/test_nyra.py:82` | `manifestos-kubernetes` (merge restarts the pod) |
 | Distribution defaults | `deploy/kubernetes/instance.json:8`, `deploy/kubernetes/policy.yaml:3`, `config/hermes.yaml:14`, `examples/instance/*`, `hermes_kubernetes/terminal/*`, `backup/*`, `checks/*` | `hermes-kubernetes` |
-| `hermes-agent` venv | executables hold `/home/nyra/.hermes/hermes-agent/venv/bin/python` | recreated after the rename |
-| Instance scripts | `scripts/terminal/transition.py:219`, `scripts/source/align.py:15`, `scripts/checks/terminal_identity.py:43` | `hermes-pessoal` |
+| `hermes-agent` venv | executables hold `~/.hermes/hermes-agent/venv/bin/python` | recreated after the rename |
+| Instance scripts | `scripts/terminal/transition.py:219`, `scripts/source/align.py:15`, `scripts/checks/terminal_identity.py:43` | the private instance repo |
 
 Routines checked and not affected: `nyra/backup.yaml` CronJob (backs up `/opt/data`),
 `update.yml` (GitHub, 11:43), `CLIProxyAPI-bundle` `release.yml` (06:00), Hermes cron (one
@@ -105,7 +105,7 @@ Order:
 
 1. `mv ~/.hermes ~/.nyra` and `ln -s ~/.nyra ~/.hermes`, with the sync timer and both cliproxy
    timers stopped. Same filesystem, so the rename is atomic and copies nothing.
-2. One PR per repository updates its references: `infra-kubernetes`, `hermes-pessoal`,
+2. One PR per repository updates its references: `infra-kubernetes`, the private instance repo,
    `hermes-kubernetes`, then `manifestos-kubernetes` last, because its merge restarts the pod.
 3. Recreate the `hermes-agent` venv at the new path.
 4. Remove the symlink once `git grep -n '\.hermes\b'` over the four repositories finds no
@@ -117,7 +117,7 @@ The patch publishes `nyra` on PATH but keeps the internal executable `hermes` (d
 callers that run `hermes` by name keep working:
 
 - `runtime exec -- hermes ...` callers (13 files / 29 lines in `hermes-kubernetes`, 68 files /
-  178 lines in `hermes-pessoal`) need no change: the image puts `/opt/hermes/.venv/bin` on PATH
+  178 lines in the private instance repo) need no change: the image puts `/opt/hermes/.venv/bin` on PATH
   (`Dockerfile:543`). Text the user reads moves to `nyra` at its own pace.
 - Plugins (section above) land before the patch, so one plugin release runs on both products.
 
@@ -136,9 +136,9 @@ before adoption because the ssh backend syncs into the remote data folder.
 - Each plugin in this repository loads and passes its suite on the pinned stock Hermes and on the
   patched Nyra tree.
 - After the terminal migration: each timer in the table above completes one run, and the pod's
-  terminal `cwd` is `/home/nyra/.nyra`.
+  terminal `cwd` is `<terminal home>/.nyra`.
 - In a pod started from the new image: `readlink /opt/data/.nyra` and `readlink /opt/data/.hermes`
-  both print `.`, and `nyra config path` points under `/opt/data`.
+  both print `.`, and `hermes config path` points under `/opt/data` (the pod has no `nyra` command: its PATH is `/opt/hermes/.venv/bin`, `containers/hermes.Dockerfile`).
 - With both aliases present, `hermes_kubernetes.backup.state` produces an archive that does not
   contain `.nyra/` or `.hermes/`, and restoring it with `hermes_kubernetes.state.prepare` gives
   back the same tree.
