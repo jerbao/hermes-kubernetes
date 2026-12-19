@@ -258,20 +258,26 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
     if not isinstance(args, dict):
         return
     command = args.get("command") if tool_name == "terminal" and isinstance(args.get("command"), str) else None
+    plan = shell.parse(command, before["cwd"] if before else None) if command else None
     edited: List[str] = []
     if tool_name in gate.EDIT_TOOLS and isinstance(args.get("path"), str):
         edited = [args["path"]]
-    elif command:
-        edited = shell.parse(command, before["cwd"] if before else None).files + moved   # moved: what it really wrote
+    elif plan:
+        edited = plan.files + moved   # moved: what it really wrote
     elif tool_name == "agent_integrate":
         edited = moved
     edited = [p for p in edited if gate._is_source(p)]   # docs and data do not make a test run stale
-    if not edited and not (command and verify.is_check(command)):
+    # where each check ran, `cd` followed; None is a `cd` we cannot follow, or no known cwd at all
+    ran = [r.cwd for r in verify.checks(plan)] if plan else []
+    if not edited and not ran:
         return
     try:
         host = before["host"] if before else _space(task_id).get()
         cwd = before["cwd"] if before else host.cwd
-        dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ([cwd] if command else [])
+        if not before and command:   # parsed above with no cwd, where a `cd` cannot be followed
+            ran = [r.cwd for r in verify.checks(shell.parse(command, cwd))]
+        ran = [d if d.startswith(("/", "~")) else posixpath.join(cwd, d) for d in ran if d]
+        dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ran
         repos = host.inspect({"cwd": cwd, "repos": dirs}).get("repos") or {}
     except workspace.ProbeError:
         return
@@ -280,8 +286,9 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
         for d in dirs[:len(edited)]:
             if repos.get(d) in seen:
                 seen[repos[d]] = True
-        if command and verify.is_check(command) and repos.get(cwd):   # a run after its own edits is fresh
-            seen[repos[cwd]] = False
+        for d in ran:   # a run after its own edits is fresh
+            if repos.get(d):
+                seen[repos[d]] = False
         while len(_CHECKS) > 256:
             _CHECKS.pop(next(iter(_CHECKS)))
 
