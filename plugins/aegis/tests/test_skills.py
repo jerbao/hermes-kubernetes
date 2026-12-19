@@ -825,5 +825,22 @@ class Register(unittest.TestCase):
         self.assertIn("required: true", field)
 
 
+class CallerContext(Turn):
+    def test_a_contextvar_set_by_the_caller_is_visible_inside_intent(self):
+        # Covers: the intent call runs in a copy of the caller's context (the host reads its session from it).
+        # Breaks if: the pool ran intent without copy_context (the value would be None).
+        import contextvars
+        var = contextvars.ContextVar("aegis_test_session", default=None)
+        seen = []
+
+        def reply():
+            seen.append(var.get())
+            return types.SimpleNamespace(text=INTENT)
+
+        var.set("sess-42")
+        self.suggest(FakeLLM(reply))
+        self.assertEqual(seen, ["sess-42"])
+
+
 if __name__ == "__main__":
     unittest.main()
