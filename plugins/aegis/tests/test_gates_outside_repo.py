@@ -114,6 +114,54 @@ class OutsideRepo(Env):
                 self.assertEqual(v.reason, "uncovered")
 
 
+class BlindTarget(Env):
+    """rm -r, mv and cp whose target path cannot be resolved block even outside a repo."""
+
+    def setUp(self):
+        super().setUp()
+        self.out = outside_any_repo(self)
+        (self.out / "sc").mkdir()
+        (self.out / "sc" / "f.txt").write_text("x")
+        git_init(self.repo)
+        (self.repo / "tree").mkdir()
+        (self.repo / "tree" / "m.py").write_text("x = 1\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True)
+        p = mock.patch.object(gate, "disambiguate_unresolved", return_value=(True, 1.0))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def verdict(self, command):
+        return gate.check("terminal", {"command": command, "workdir": str(self.out)}, "s", "t")
+
+    def test_an_unresolvable_recursive_rm_mv_or_cp_blocks_outside_a_repo(self):
+        P = self.repo
+        for cmd in ("cd $UNSET; rm -rf tree", "cd `pwd`; rm -rf tree", f"cd {P}; cd $UNSET; rm -rf tree",
+                    "rm -rf $X", 'rm -r "$(ls)"', "mv a $DEST", "cp -r a $DEST", "mv $SRC b",
+                    "bash -c 'rm -rf $X'"):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "unresolved")
+                self.assertIn("literal absolute path", v.message)
+
+    def test_a_variable_cd_into_a_repo_blocks_as_uncovered(self):
+        v = self.verdict(f"D={self.repo}; cd $D; rm -rf tree")
+        self.assertFalse(v.allow)
+        self.assertEqual(v.reason, "uncovered")
+
+    def test_unresolved_writes_that_cannot_reach_a_tree_keep_passing_outside_a_repo(self):
+        for cmd in ("rm -f $X", "echo hi > $OUT", "touch $X", "rm -rf sc", f"rm -rf {self.out / 'sc'}",
+                    "cp a b", "ls $X", "ln -s a $L", "rsync -a a/ $DEST"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.verdict(cmd).allow)
+
+    def test_blind_wins_over_codegraph_coverage_inside_a_repo(self):
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        v = gate.check("terminal", {"command": "rm -rf $X", "workdir": str(self.repo)}, "s", "t")
+        self.assertFalse(v.allow)
+        self.assertEqual(v.reason, "unresolved")
+
+
 class RmTreeMessage(Env):
     check = OutsideRepo.check
 

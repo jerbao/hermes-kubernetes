@@ -203,6 +203,11 @@ def _check_shell(args: dict, entries: set, space: Optional[spaces.Lazy] = None, 
     verdict = _uncovered(facts, [t for t in writes.targets if t in writes.existing], writes.trees, entries, space)
     if not verdict.allow or not writes.unresolved:
         return verdict
+    # only rm -r, mv and cp: an unknown `rm` file, redirect, ln or rsync target still goes through the rules below
+    if plan.blind:   # the target may be any folder, a protected repo included: nothing here can clear it
+        return Verdict(False, "An rm -r, mv or cp whose target path could not be resolved (a variable, a "
+                              "command substitution, or a cd into an unknown folder). Retry with the literal "
+                              "absolute path.", "unresolved")
     scratch = facts.get("scratch") or []
     if writes.targets and all(_scratch(t, scratch) for t in writes.targets):
         return ALLOW
