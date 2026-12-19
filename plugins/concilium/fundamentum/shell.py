@@ -317,7 +317,7 @@ _WRAPPERS: Dict[str, Set[str]] = {
     "env": {"-u", "-C", "-S", "--unset", "--chdir"}, "nice": {"-n"}, "nohup": set(), "time": set(),
     "command": set(), "exec": {"-a"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
     "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a", "--max-args", "--max-procs", "--delimiter",
-              "--arg-file", "--replace"},
+              "--arg-file"},
     "stdbuf": {"-i", "-o", "-e"}, "ionice": {"-c", "-n", "-p"}, "chronic": set(), "caffeinate": set(),
     "npx": {"-p", "--package", "-c", "--call"}, "bunx": {"-p", "--package"}, "pnpx": set(),
     "uvx": {"--from", "--with", "--python", "-p", "--index", "--with-requirements"},
@@ -444,7 +444,7 @@ def _skip_wrappers(words: List[str]) -> Tuple[List[str], bool]:
         else:
             break
         while words and words[0].startswith("-") and words[0] != "-":
-            words = words[2:] if words[0] in valued else words[1:]
+            words = words[2:] if _ungroup(words[:1], valued)[-1] in valued else words[1:]   # `-0I {}` takes a value
         if name == "timeout" and words and re.fullmatch(r"[0-9.]+[smhd]?", words[0]):
             words = words[1:]
     return words, via_xargs
@@ -684,6 +684,7 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
         plan.tool(sources, cwd, recursive=True, required=False)
     if cmd == "rsync" and any(o.startswith("--del") for o in opts):   # the dest loses what the source lacks
         plan.blind = plan.blind or _blind(dest, cwd)
+        plan.tool([dest], cwd, recursive=True, required=False)
     if cmd == "rsync" and "--remove-source-files" in opts:          # a move: the sources go away
         if any(_blind(s, cwd) for s in sources):
             plan.unresolved = plan.blind = True
@@ -792,6 +793,7 @@ def _find(args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> None:
             k += 1
         roots = list(itertools.takewhile(lambda a: not a.startswith(("-", "(", "!")), args[k:])) or ["."]
         plan.blind = plan.blind or any(_blind(r, cwd) for r in roots)
+        plan.tool(roots, cwd, recursive=True, required=False)
 
 
 def _rewriter(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool:
