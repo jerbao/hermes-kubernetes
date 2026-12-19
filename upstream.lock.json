@@ -276,7 +276,7 @@
     },
     {
       "path": "patches/0037-session-limits-mutation.patch",
-      "sha256": "2352b24111df79bf0dc2fb7662a30de7e678b95955daecd25e5cb569150899cb",
+      "sha256": "9b845fbedade877e132725606c9cfe887f60a3c4e00fa9b8d6134578a950639a",
       "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
       "native_tests": [
         "tests/contracts/authority/test_mutation_commands_contract.py",
@@ -321,7 +321,7 @@
     },
     {
       "path": "patches/0044-kanban-show-dedup.patch",
-      "sha256": "f9ba0410ba0863f2f926f6eb23e532029e5a585cff7eafa643d42d2e14983c6e",
+      "sha256": "5f877473853b1714cd0eebf651f8a002c772d0fcdbac2c73453720a38babe9b3",
       "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
       "native_tests": [
         "tests/tools/test_kanban_tools.py",
