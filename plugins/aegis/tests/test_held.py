@@ -135,8 +135,8 @@ class Run(Env):
                 self.assertIn("reason: budget", json.loads(out)["aegis"])
 
     def test_a_budget_of_zero_or_less_returns_the_block_annotated_without_a_try(self):
-        # Cobre: budget <= 0 sai antes da 1a pausa: why=budget, 0 tentativas, sem dormir, `again` não chamado, resultado original anotado.
-        # Derruba: o teste de budget virando False (dormiria 1 s e tentaria), ou budget<=0 tratado como "sem prazo".
+        # Covers: budget <= 0 exits before the 1st pause: why=budget, 0 attempts, no sleep, `again` not called, original result annotated.
+        # Breaks if: the budget check turns False (it would sleep 1 s and retry), or budget<=0 is treated as "no deadline".
         for budget in (0, -3):
             with self.subTest(budget=budget):
                 seen = []
@@ -367,8 +367,8 @@ class Wiring(Env):
                 self.assertEqual(run.call_args[0][-1], expected)
 
     def test_a_first_call_slower_than_the_deadline_leaves_a_negative_budget_and_no_retry(self):
-        # Cobre: next_call de 7 s com prazo de 5 s -> budget -2 chega ao held.run de verdade: sem retentativa, why=budget.
-        # Derruba: budget negativo tratado como sem prazo, ou o hold passando do prazo do Hermes.
+        # Covers: a 7 s next_call with a 5 s deadline -> budget -2 reaches the real held.run: no retry, why=budget.
+        # Breaks if: a negative budget is treated as no deadline, or the hold runs past the Hermes deadline.
         now = [100.0]
         slow_block = block(held.PREFIX + " (exit code 255: boom)")
 
