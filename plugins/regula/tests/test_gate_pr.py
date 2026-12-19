@@ -45,8 +45,17 @@ if a[:1] == ["api"] and a[2:] == ["--jq", ".owner.login"]:
     print(a[1].split("/")[1])
     sys.exit(0)
 if a[:2] == ["api", "--paginate"] and a[2].endswith("/forks"):
-    who = re.search(r'owner.login == "([^"]*)"', a[a.index("--jq") + 1]).group(1)
-    print(who + "/" + a[2].split("/")[2])
+    forks = f.get("forks", [["mallory", "mallory/repo"], ["jerbao", "jerbao/repo"]])
+    jq = a[a.index("--jq") + 1]
+    if "@tsv" in jq:
+        for login, full in forks:
+            print(login + "\\t" + full)
+        sys.exit(0)
+    # old call: who spliced into the jq program, jq string interpolation included
+    who = re.search(r'owner.login == "([^"]*)"', jq).group(1)
+    for login, full in forks:
+        if who.replace("\\\\(.owner.login)", login) == login:
+            print(full)
     sys.exit(0)
 sys.stderr.write("unexpected gh call: %r" % (a,))
 sys.exit(1)
@@ -427,6 +436,29 @@ def test_pr_create_with_fork_head_queries_status_in_the_fork_repo(tmp_path):
         statuses(root, sha, reviewer="success", acceptor="success")
         assert pr(root, cmd) is None
         assert _queried_repos(d) == {("jerbao", "repo")}
+
+
+def test_pr_create_head_cannot_inject_into_the_fork_lookup(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, reviewer="success", acceptor="success")
+    res = pr(root, "gh pr create -R Up/repo --head '\\(.owner.login):x' --fill")
+    assert "no fork of this repo owned by" in res
+    assert ("mallory", "repo") not in _queried_repos(tmp_path)
+    assert not _graphql_calls(tmp_path)
+
+
+def test_pr_create_fork_owner_matches_case_insensitively(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, reviewer="success", acceptor="success")
+    assert pr(root, "gh pr create -R Up/repo --head JERBAO:x --fill") is None
+    assert _queried_repos(tmp_path) == {("jerbao", "repo")}
+
+
+def test_pr_create_fork_owner_must_match_whole_login(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, reviewer="success", acceptor="success")
+    assert "no fork of this repo owned by jerba" in pr(root, "gh pr create -R Up/repo --head jerba:x --fill")
+    assert not _graphql_calls(tmp_path)
 
 
 def test_pr_create_with_head_owned_by_the_base_owner_reads_the_base_repo_and_skips_forks(tmp_path):

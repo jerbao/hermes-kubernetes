@@ -235,9 +235,10 @@ if a["mode"] == "pr":
         who = a["head"].split(":", 1)[0]
         # gh also accepts --head <base owner>:<branch>, and /forks never lists the base repo itself
         if who.lower() != sh("gh", "api", "repos/" + status_repo, "--jq", ".owner.login").strip().lower():
-            status_repo = next((r for r in sh("gh", "api", "--paginate", "repos/" + status_repo + "/forks",
-                                               "--jq", ".[] | select(.owner.login == \"" + who.replace("\"", "") + "\") | .full_name")
-                                .splitlines() if r), "")
+            # match in Python: who never enters the jq program, and GitHub logins are case-insensitive
+            forks = (r.partition("\t") for r in sh("gh", "api", "--paginate", "repos/" + status_repo + "/forks",
+                                                   "--jq", ".[] | [.owner.login, .full_name] | @tsv").splitlines())
+            status_repo = next((name for login, _, name in forks if name and login.lower() == who.lower()), "")
             if not status_repo:
                 raise SystemExit(out(error="no fork of this repo owned by " + who))
     revs = [sha] + sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
