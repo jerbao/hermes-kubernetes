@@ -86,3 +86,20 @@ def test_unzip_read_modes_pass_even_in_a_root(hooks):
     for cwd in ("/opt/data", os.path.expanduser("~")):
         for flags in UNZIP_READ:
             assert _hit(hooks, f"unzip {flags} a.zip", cwd) is None, (cwd, flags)
+
+
+EDGE_BLOCKS = [
+    "rm -rf ~/.hermes", "rm -r /opt/data", "tar xf a.tar -C /opt/data", "tar xvf a.tar -C /opt/data",
+    "unzip a.zip -d/opt/data", "unzip -d/opt/data a.zip", "unzip -qd/opt/data a.zip",
+]
+EDGE_PASSES = ["tar cf a.tar -C /opt/data x", "tar tf a.tar -C /opt/data", "rm -rf /tmp/y", "unzip a.zip -d/tmp/y"]
+
+
+def test_ancestor_rule_edge_cases_block(hooks):
+    for cmd in EDGE_BLOCKS:
+        assert _hit(hooks, cmd), cmd
+
+
+def test_ancestor_rule_edge_cases_pass(hooks):
+    for cmd in EDGE_PASSES:
+        assert _hit(hooks, cmd) is None, cmd
