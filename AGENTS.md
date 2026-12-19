@@ -23,5 +23,6 @@ Containers, dependency locks, deployment templates and systemd units have their
 own top-level directories; tests mirror code domains. Write everything in English:
 code, comments, docstrings, tests, docs, the pending ledger (`.nyra/pending.md`),
 commit messages, PR descriptions and review replies.
+Public docs and the pending ledger name no person, private repo, card or session id, or personal deployment detail: write 'the owner' and 'the private instance repo'.
 Run `ruff check` and `ruff format --check` with the pinned development version.
 `make validate` checks imports and isolated build contexts for both image families.

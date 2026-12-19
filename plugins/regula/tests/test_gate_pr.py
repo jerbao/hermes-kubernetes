@@ -2,6 +2,7 @@
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -519,11 +520,21 @@ def test_host_python3_without_pyyaml_blocks_inherited_in_yaml(tmp_path):
     root, *_ = inherited(tmp_path, {"c.yaml": "k: [1, 2]\n"}, {"c.yaml": "k:\n  - 1\n  - 2\n"})
     assert pr(root) is None  # with yaml the same pair inherits: only python3 changes below
     py = tmp_path / "bin" / "python3"
-    py.write_text(f'#!/bin/sh\nexec {sys.executable} -S "$@"\n')  # -S: no site-packages, hence no yaml
+    py.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -S "$@"\n')  # -S: no site-packages, hence no yaml
     py.chmod(0o755)
     assert subprocess.run([str(py), "-c", "import yaml"], capture_output=True, env=_env(root)).returncode != 0
     msg = pr(root)
     assert msg and "do not carry over" in msg and "c.yaml (ModuleNotFoundError)" in msg, msg
+
+
+def test_wrapper_quotes_interpreter_path_containing_space(tmp_path):
+    link = tmp_path / "a b" / "python"
+    link.parent.mkdir()
+    link.symlink_to(sys.executable)
+    wrapper = tmp_path / "wrap.sh"
+    wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(str(link))} -S "$@"\n')
+    wrapper.chmod(0o755)
+    assert subprocess.run([str(wrapper), "-c", "print(1)"], capture_output=True, text=True).stdout == "1\n"
 
 
 def test_json_1_turning_into_1_point_0_blocks(tmp_path):

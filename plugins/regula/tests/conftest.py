@@ -12,11 +12,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 # fundamentum.config.setting() only reads the env with agent.secret_scope importable; without hermes-agent on the path it returns the
 # default and the REGULA_* tests via monkeypatch.setenv fail. A stub that reads the env only when the real module is missing.
-try:
-    import agent.secret_scope  # noqa: F401
-except ImportError:
-    import os
+import importlib.util
+import os
+
+# Stub only what is absent: an importable `agent` is never replaced, and an ImportError raised inside a real module surfaces.
+if importlib.util.find_spec("agent") is None:
+    _agent = types.ModuleType("agent")
+    _agent.__path__ = []
+    sys.modules["agent"] = _agent
+if importlib.util.find_spec("agent.secret_scope") is None:
     _scope = types.ModuleType("agent.secret_scope")
     _scope.get_secret = lambda name, default=None: os.environ.get(name, default)
-    sys.modules["agent"] = types.ModuleType("agent")
     sys.modules["agent.secret_scope"] = _scope

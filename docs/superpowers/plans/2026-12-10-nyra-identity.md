@@ -6,7 +6,7 @@
 
 **Architecture:** one new core patch group for the data folder, plus edits to the groups that already own some of the touched files; the pod keeps `/opt/data` and gains the alias `/opt/data/.nyra -> .`; plugins ask the host for paths and commands instead of naming `hermes`. The terminal checkout moves from `~/.hermes` to `~/.nyra` before the first image with the patch is adopted.
 
-**Tech Stack:** Python 3.14 (upstream checkout), TypeScript/Electron (desktop), Bash/PowerShell installers, this repo's patch series (`patches/series.json`, `upstream.lock.json`), Kubernetes (`testes-efemeros`).
+**Tech Stack:** Python 3.14 (upstream checkout), TypeScript/Electron (desktop), Bash/PowerShell installers, this repo's patch series (`patches/series.json`, `upstream.lock.json`), Kubernetes (the ephemeral test namespace).
 
 **Spec:** `docs/superpowers/specs/2026-12-10-nyra-identity-design.md` (approved by the owner on 2026-12-10).
 
@@ -29,9 +29,9 @@ Classification of every production line that names `.hermes` outside `get_hermes
 
 | Class | Rows | Treatment |
 |---|---|---|
-| `PATH` | 42 | Default data-folder path: becomes `.nyra`. 5 rows under `scripts/` and `nix/` are upstream dev tooling and stay. |
-| `GUARD` | 23 | Safety check that recognises the data folder by name: also recognises `.nyra`. |
-| `PROJECT` | 27 | Per-project `<repo>/.hermes/` folder (project skills, project config): stays. |
+| `PATH` | 41 | Default data-folder path: becomes `.nyra`. 5 of these rows, under `scripts/` and `nix/`, are upstream dev tooling and stay. |
+| `GUARD` | 24 | Safety check that recognises the data folder by name: also recognises `.nyra`. Exceptions: `tools/file_tools_write_guards.py:261` stays `.hermes` only (Task 4). `hermes_cli/backup_restore.py:460` is the archive member prefix, not the data folder: it accepts both `.hermes` and `.nyra`, so old backups restore. |
+| `PROJECT` | 27 | Per-project `<repo>/.hermes/` folder: 7 rows are read through `project_dir` (Task 9); the other 20 stay. |
 | `TEXT` | 369 | Comment, docstring or message: stays. |
 
 Source of the rows: a subagent classified 451 lines (`git grep '\.hermes'` minus tests, evals, optional skills, website). Checked by reading the code, which changed 12 rows:
@@ -43,7 +43,7 @@ The card's narrow grep (`home()/'.hermes'`, `expanduser('~/.hermes')`, `join(...
 
 Non-Python places (same tree, comments excluded): `apps/desktop/electron/*.ts` and `data-paths.mjs` hold 46 lines; the data-folder ones are listed in Task 3. The rest are temp-file prefixes (`.hermes-save-*`, `.hermes-update-in-progress`, `.hermes-bootstrap-complete`) and the install's own `<root>/.hermes/bin` launcher folder: internal names, they stay.
 
-**Command name (decided 2026-12-10, option A, card t_479466f9):** only the command a person types becomes `nyra`; the executable inside the install stays `hermes`. Renaming the executable too (option B) touches 42 upstream files instead of 17; the 25 extra files (process checks, Windows and desktop updaters, Docker shim) had at least 770 upstream commits between 2026-09-08 and 2026-12-08. Upstream already ships this split for desktop channel builds: `cli_command_name` (`pm/environments.py:252-259`) returns the published name (`hermes-canary`), `cli_launcher_names` (`:275-280`) accepts `hermes` and that name, and `stageDesktopLaunchers` (`apps/desktop/scripts/write-build-stamp.mjs`) copies the launcher under `identity.cliName`.
+**Command name (decided 2026-12-10, option A, card ):** only the command a person types becomes `nyra`; the executable inside the install stays `hermes`. Renaming the executable too (option B) touches 42 upstream files instead of 17; the 25 extra files (process checks, Windows and desktop updaters, Docker shim) had at least 770 upstream commits between 2026-09-08 and 2026-12-08. Upstream already ships this split for desktop channel builds: `cli_command_name` (`pm/environments.py:252-259`) returns the published name (`hermes-canary`), `cli_launcher_names` (`:275-280`) accepts `hermes` and that name, and `stageDesktopLaunchers` (`apps/desktop/scripts/write-build-stamp.mjs`) copies the launcher under `identity.cliName`.
 
 ---
 
@@ -52,7 +52,7 @@ Non-Python places (same tree, comments excluded): `apps/desktop/electron/*.ts` a
 1. Task 1 (plugins) and Task 2 (pod alias) land first: they work on today's image.
 2. Tasks 3-5 (core patch) in one distribution release.
 3. Task 6 (terminal migration, steps 1-3) **before** the instance adopts that release. The ssh terminal backend syncs credentials, skills and cache to the remote `~/.hermes` today (`terminal_backends/credential_files.py:462`, `tools/image_generation_tool.py:291`); the patch moves that to `~/.nyra`. Adopted first, the new image would create a fresh `~/.nyra` beside the checkout and the later `mv ~/.hermes ~/.nyra` would collide. With the checkout moved first and `~/.hermes -> ~/.nyra` in place, both images write into the same folder.
-4. Instance adoption (`hermes-pessoal`), then `manifestos-kubernetes`.
+4. Instance adoption (the private instance repo), then `manifestos-kubernetes`.
 5. Task 7 (command) in the same release as Tasks 3-5. Task 9 (project folder) any time after Task 1.
 
 ---
@@ -118,7 +118,7 @@ Non-Python places (same tree, comments excluded): `apps/desktop/electron/*.ts` a
 
 **Files (new group unless the file is owned, see Global Constraints):**
 - Modify: `hermes_constants.py:72-79` (`_platform_default_hermes_home`): `".nyra" + suffix`, Windows `"nyra" + suffix`; `:173` (sudo user root); `:345` (`_is_hermes_profiles_root` accepts `.nyra`).
-- Modify: every `PATH` row of the TSV outside `scripts/` and `nix/` (37 rows) to the new default. Where the row repeats the default instead of calling `get_hermes_home()`, call `hermes_constants._platform_default_hermes_home(os.environ, Path.home)` or `get_hermes_home()`; keep a literal only where `hermes_constants` cannot be imported (`agent/file_safety.py:39`, `skills/*/scripts/_hermes_home.py`), and make that literal `.nyra`.
+- Modify: every `PATH` row of the TSV outside `scripts/` and `nix/` (36 rows) to the new default. Where the row repeats the default instead of calling `get_hermes_home()`, call `hermes_constants._platform_default_hermes_home(os.environ, Path.home)` or `get_hermes_home()`; keep a literal only where `hermes_constants` cannot be imported (`agent/file_safety.py:39`, `skills/*/scripts/_hermes_home.py`), and make that literal `.nyra`.
 - Modify: `hermes_platform/resolver/known_dirs.py:33` (`~/.nyra/bin`, Windows `%USERPROFILE%/.nyra/bin`) and `:54` (`~/.nyra*`; Windows `%LOCALAPPDATA%/nyra*`, `%USERPROFILE%/.nyra`). No `.hermes` glob remains (decision 1).
 - Modify: `persistence/sqlite/_state/guard.py:31-36` (Windows `nyra`, POSIX `.nyra`).
 - Modify: `terminal_backends/credential_files.py:462` and `tools/image_generation_tool.py:291` (ssh base `~/.nyra`; docker/modal `/root/.hermes` stay). `credential_files.py` goes into group 0002.
@@ -146,7 +146,7 @@ Non-Python places (same tree, comments excluded): `apps/desktop/electron/*.ts` a
 
 Same branch and group as Task 3.
 
-**Files:** every `GUARD` row of the TSV (23). The pytest seat belts (`agent/credential_pool.py:711`, `hermes_cli/auth.py:486,523`, `hermes_cli/auth_oauth_grants.py:802`, `hermes_cli/auth_xai.py:120`) compare against the real default and follow it to `.nyra`. Pattern guards (`approval/*`, `tools/skills_guard*.py`, `hermes_cli/plugins_install_scan_context.py`, `agent/redact.py:1728`, `agent/file_safety.py:684`, `gateway/media_fetch.py:41`) accept `\.(?:hermes|nyra)`. `tools/file_tools_write_guards.py:261` stays `.hermes` only: it asks approval for any file directly in `<repo>/.hermes/`, and `<repo>/.nyra/` holds regula's `PENDENCIAS.md` and `homologacao.md`, edited every session; Task 9 protects the parts of `.nyra` that steer the agent through regula instead. `approval/detection/home_fold.py:175,181` keeps folding to `~/.hermes` (the patterns key on it; the fold already covers the active home through `get_hermes_home()`), and `_home_spellings` gains the `.nyra` default. `hermes_cli/_subprocess_compat.py:797` and `tui_gateway/server.py:410` accept `.nyra` as well (`server.py` goes into group 0009).
+**Files:** every `GUARD` row of the TSV (24, with `backup_restore.py:460` accepting both prefixes and `file_tools_write_guards.py:261` left). The pytest seat belts (`agent/credential_pool.py:711`, `hermes_cli/auth.py:486,523`, `hermes_cli/auth_oauth_grants.py:802`, `hermes_cli/auth_xai.py:120`) compare against the real default and follow it to `.nyra`. Pattern guards (`approval/*`, `tools/skills_guard*.py`, `hermes_cli/plugins_install_scan_context.py`, `agent/redact.py:1728`, `agent/file_safety.py:684`, `gateway/media_fetch.py:41`) accept `\.(?:hermes|nyra)`. `tools/file_tools_write_guards.py:261` stays `.hermes` only: it asks approval for any file directly in `<repo>/.hermes/`, and `<repo>/.nyra/` holds regula's `PENDENCIAS.md` and `homologacao.md`, edited every session; Task 9 protects the parts of `.nyra` that steer the agent through regula instead. `approval/detection/home_fold.py:175,181` keeps folding to `~/.hermes` (the patterns key on it; the fold already covers the active home through `get_hermes_home()`), and `_home_spellings` gains the `.nyra` default. `hermes_cli/_subprocess_compat.py:797` and `tui_gateway/server.py:410` accept `.nyra` as well (`server.py` goes into group 0009).
 
 - [ ] **Step 1:** `testador` contract: for each guard, one case with `~/.nyra/<target>` that must trigger exactly like `~/.hermes/<target>` today (same verdict, same rule id). Mutation per guard: drop `nyra` from its alternation → its case fails. Use the existing upstream test of each guard (`tests/approval/test_approval_hermes_home_spellings.py` for the fold).
 - [ ] **Step 2:** Implement; run the guard tests; commit `feat(core): recognise the .nyra data folder in safety guards`; reviewer.
@@ -163,11 +163,11 @@ Same branch and group as Task 3.
 Runs on the terminal by the owner's agent, with the owner told before step 1 (it stops timers for a few minutes).
 
 - [ ] **Step 1:** Stop `hermes-workspace-sync.timer`, `cliproxy-update.timer`, `cliproxy-update-notify.timer` (user units); confirm no `hermes-agent` process runs from `~/.hermes`.
-- [ ] **Step 2:** `mv ~/.hermes ~/.nyra && ln -s ~/.nyra ~/.hermes` (same btrfs filesystem: a rename). Prove: `readlink ~/.hermes` prints `/home/nyra/.nyra`; `git -C ~/.nyra status` is clean.
+- [ ] **Step 2:** `mv ~/.hermes ~/.nyra && ln -s ~/.nyra ~/.hermes` (same btrfs filesystem: a rename). Prove: `readlink ~/.hermes` prints `<terminal home>/.nyra`; `git -C ~/.nyra status` is clean.
 - [ ] **Step 3:** Restart the three timers; `systemctl --user start hermes-workspace-sync.service` and read its exit status.
-- [ ] **Step 4:** One PR per repo moving every reference in the spec's "Terminal migration" table, in this order: `infra-kubernetes`, `hermes-pessoal`, `hermes-kubernetes`, `manifestos-kubernetes` last (its merge restarts the pod). Each PR's proof: `git grep -n -E '(/home/nyra|%h|~|\$HOME)/\.hermes\b'` prints nothing.
+- [ ] **Step 4:** One PR per repo moving every reference in the spec's "Terminal migration" table, in this order: `infra-kubernetes`, the private instance repo, `hermes-kubernetes`, `manifestos-kubernetes` last (its merge restarts the pod). Each PR's proof: `git grep -n -E '(%h|~|\$HOME)/\.hermes\b'` prints nothing.
 - [ ] **Step 5:** Recreate the `hermes-agent` venv under `~/.nyra/hermes-agent`.
-- [ ] **Step 6:** After every timer ran once and the pod's terminal `cwd` is `/home/nyra/.nyra`, remove the `~/.hermes` symlink.
+- [ ] **Step 6:** After every timer ran once and the pod's terminal `cwd` is `<terminal home>/.nyra`, remove the `~/.hermes` symlink.
 
 ### Task 7: Command name `nyra` (option A)
 
@@ -181,7 +181,7 @@ Same branch as Task 3; desktop lines go into group 0038, the rest into the new g
 - Modify: `pm/environments.py:259` fallback `"hermes"` → `"nyra"`, so messages built from `cli_command_name` name the command a person types; `cli_launcher_names` keeps `hermes` in its set.
 - Create: `hermes_constants.CLI_NAME = "nyra"` (used by Task 1's regula line; a message string, never an executable lookup).
 - Modify: remote candidates `apps/desktop/electron/remote-lifecycle.ts:257` and `hermes_cli/gateway_connections_ssh_remote.py:219` try `~/.local/bin/nyra` before the `hermes` entries; `hermes_cli/uninstall.py:174-176`, `hermes_cli/update_cmd_maint.py:735`, `hermes_cli/linux_desktop_entry.py:515` add the `/usr/local/bin/nyra*` names.
-- Unchanged: `pyproject.toml [project.scripts]` and `_launchers.ENTRY_POINTS` (they name the internal executables; `_launchers.py:131` keeps them in lockstep), every process check, every `.hermes/bin/hermes` path, the Docker shim, the `runtime exec -- hermes` callers (8 files in `hermes-kubernetes`, 43 in `hermes-pessoal`).
+- Unchanged: `pyproject.toml [project.scripts]` and `_launchers.ENTRY_POINTS` (they name the internal executables; `_launchers.py:131` keeps them in lockstep), every process check, every `.hermes/bin/hermes` path, the Docker shim, the `runtime exec -- hermes` callers (8 files in `hermes-kubernetes`, 43 in the private instance repo).
 
 - [ ] **Step 1:** `testador` child card, contract:
   1. Fresh source install in a tmp `HOME`: `~/.local/bin/nyra` exists and `nyra --version` runs; no `~/.local/bin/hermes` is created. Mutation: publish the old names → fails.
@@ -214,10 +214,10 @@ Decided 2026-12-10: Nyra reads a project's `.nyra/` first and uses `.hermes/` on
 
 ### Task 8: Homologation
 
-Authorization recorded on card t_a6b526d4 (namespace `testes-efemeros` only, label `app.kubernetes.io/part-of=nyra-identity-homolog`, delete by label at the end even on failure).
+Authorization recorded on card (only the ephemeral test namespace, label `app.kubernetes.io/part-of=<test label>`, delete by label at the end even on failure).
 
 - [ ] **Part 1 — container:** `scripts/test_image.sh <image>` with the Task 2 image: `image_bootstrap.py` passes, including the alias and backup checks.
-- [ ] **Part 2 — cluster:** one PVC (`longhorn`, 1Gi) and one pod with the same image as user 10000, `HOME=/opt/data`, `HERMES_HOME=/opt/data`, no network (`default-deny` already applies). Run `prepare()`, both `readlink`, `build_snapshot`, restore into a second folder and `diff -r`. In the same pod, `hermes --version` exits 0 through `PATH` (spec "Rollout": `runtime exec -- hermes` callers need no change). Delete by label; `kubectl get pods,pvc -n testes-efemeros -l app.kubernetes.io/part-of=nyra-identity-homolog` prints nothing.
+- [ ] **Part 2 — cluster:** one PVC (`<storage class>`, 1Gi) and one pod with the same image as user 10000, `HOME=/opt/data`, `HERMES_HOME=/opt/data`, no network (`default-deny` already applies). Run `prepare()`, both `readlink`, `build_snapshot`, restore into a second folder and `diff -r`. In the same pod, `hermes --version` exits 0 through `PATH` (spec "Rollout": `runtime exec -- hermes` callers need no change). Delete by label; `kubectl get pods,pvc -n <test namespace> -l app.kubernetes.io/part-of=<test label>` prints nothing.
 - [ ] **Part 3 — desktop:** the homologador checks the three artifacts (`CFBundleIdentifier`, user data folder name, `~/.nyra` created on first run in a fresh HOME). The Mac run is the owner's manual test.
 
 ## Self-review

@@ -1,5 +1,6 @@
-"""Acceptance: hermes-pessoal 1431681b ("bancada") with its real disk-guard files, before and after."""
+"""Acceptance: the private instance repo at 1431681b ("bancada") with its real disk-guard files, before and after."""
 import io
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from sequela.__main__ import check, main
 
-PERSONAL = Path("/home/nyra/code-repos/hermes/hermes-pessoal")
+PERSONAL = Path(os.environ.get("SEQUELA_ACCEPTANCE_REPO", "/nonexistent"))
 COMMIT = "1431681b"
 FILES = ["customizations/default/plugins/disk-guard/__init__.py", "customizations/default/plugins/disk-guard/sweep.py"]
 COUPLINGS = """| resource | kind | component | role | what | notes |
@@ -33,7 +34,7 @@ def tree(rev: str) -> Path:
     return repo
 
 
-@unittest.skipUnless((PERSONAL / ".git").exists(), "hermes-pessoal checkout not present")
+@unittest.skipUnless((PERSONAL / ".git").exists(), "SEQUELA_ACCEPTANCE_REPO unset or not a git checkout of the private instance repo")
 class BancadaAcceptance(unittest.TestCase):
     def run_main(self, repo):
         out = io.StringIO()

@@ -1,16 +1,16 @@
 # Regula Owner Waiver Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Tests are written by the `testador` profile (child card), never by the implementer. This plan carries no code on purpose (card t_13f45ecc: the user approves the design before any code).
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Tests are written by the `testador` profile (child card), never by the implementer. This plan carries no code on purpose (card : the user approves the design before any code).
 
 **Notation.** `S` is regula's state folder, `<HERMES_HOME>/regula` (`/opt/data/regula` in the pod), as in `2026-12-09-regula-protected-state.md`. The full path is not spelled out next to the file names for the same reason given there.
 
-**Goal:** the owner can let one commit through the PR gate without the acceptance tester's GO, without switching regula off. The agent cannot grant this to itself. Without a waiver, the gate asks for both signatures exactly as today.
+**Goal:** the owner can let one commit through the PR gate without the acceptance tester's GO, without switching regula off. The agent cannot grant this to itself. Without a waiver, the gate asks for both signatures and gives the same verdict and message as today, with one exception: when acceptance is the only missing item, the message gains the hint of Decision 5.
 
 **Architecture:** a waiver is an entry in `S/waivers.json`, keyed by the full 40-hex commit sha. It lives next to `S/trust.json` and uses the same protection: written only by `/regula waive`, approved from a messaging chat, pinned at first read, out of reach of the file tools and of the terminal guard. `gate._pr` accepts a missing acceptance status only when the head sha has a waiver. Each grant and each use writes a line to the shared refusal audit log.
 
 **Tech Stack:** Python 3 stdlib, regula plugin (`plugins/regula/gate.py`, `hooks.py`, `__init__.py`), `fundamentum/audit.py` from the refusal-audit-log plan, the `/regula` confirm flow from the protected-state plan.
 
-**Spec:** card t_13f45ecc (board hermes-kubernetes) and its comment "User decision (Jerb, 2026-12-10): option A" (the comment is written in Portuguese). Origin: card t_983fe0bd (board hermes-pessoal), 2026-12-09. Jerb merged the adoption (hermes-pessoal, head `b1e6a435`) without the homologador's GO. `gh pr create` was refused by `_pr` (`plugins/regula/gate.py:478-500`), and the only ways out were `S/SHADOW` and `S/OFF`, which lift every rule.
+**Spec:** the card and its comment "User decision (the owner, 2026-12-10): option A" (the comment is written in Portuguese). Origin: a card on the private instance's board, 2026-12-09. the owner merged the adoption (the private instance repo, head `b1e6a435`) without the homologador's GO. `gh pr create` was refused by `_pr` (`plugins/regula/gate.py:478-500`), and the only ways out were `S/SHADOW` and `S/OFF`, which lift every rule.
 
 ## Global Constraints
 
@@ -33,7 +33,7 @@
 
 | Option | Who can write it today | Verdict |
 |---|---|---|
-| Commit status with its own context (`regula/waiver`) | anyone holding the GitHub token. The terminal's `gh` token is the same for every profile and has the `repo` scope (`gh auth status`, 2026-12-10). The only barrier is regula's text check on `gh api …/statuses` (`gate.py:545-548`), which `execute_code` with a computed URL already bypasses (`gate.py:343`, `shortcut:`). The same limit is recorded for the two signatures today (hermes-pessoal `.nyra/PENDENCIAS.md:33`). | rejected: a waiver would be no harder to forge than a signature, and the agent is the one that wants it |
+| Commit status with its own context (`regula/waiver`) | anyone holding the GitHub token. The terminal's `gh` token is the same for every profile and has the `repo` scope (`gh auth status`, 2026-12-10). The only barrier is regula's text check on `gh api …/statuses` (`gate.py:545-548`), which `execute_code` with a computed URL already bypasses (`gate.py:343`, `shortcut:`). The same limit is recorded for the two signatures today (the private instance repo `.nyra/PENDENCIAS.md:33`). | rejected: a waiver would be no harder to forge than a signature, and the agent is the one that wants it |
 | File in the repo (`.nyra/waivers`, a PR label, a commit trailer) | the agent: it writes and pushes the repo | rejected |
 | Config key or env var | the agent, via `runtime exec -- hermes config set` | rejected |
 | **File in `S`, written by `/regula waive`** | only `/regula`. Core file safety refuses `write_file`/`patch` into `S` (protected-state Task 1). The terminal guard refuses commands that target `S` (Task 3). An edit made outside `/regula` is ignored until restart (pin, Task 4). `/regula` from a local surface only hands out a code, and the code is confirmed from a messaging chat, where the gateway checks the sender (Task 5). | **chosen** |
@@ -50,12 +50,12 @@ What is left is the same-OS-user limit, which the user accepted in the protected
 
 **Only the acceptance signature (`REGULA_ACCEPTANCE_STATUS`, `nyra/homologador` in the pod).** The review signature stays mandatory for every commit.
 
-- The motivating case was acceptance only (card t_983fe0bd).
+- The motivating case was acceptance only.
 - Review is the cheap signature (`revisor`, `PROFUNDIDADE: quick` takes minutes). Acceptance needs a sandbox and base/target runs, and that is what the owner sometimes decides to skip.
 - Waiving both would let one sha through with no signature at all. That is `OFF` for one commit, and the card asks for less than `OFF`.
 - What the gate says about a failed acceptance does not matter. A waiver for sha X accepts `missing`, `failure` and `pending` on X alike. A NO-GO the owner chose to override is exactly the motivating case.
 
-Open to the user: if Jerb wants review waivable too, the change is one more role name accepted by `/regula waive <sha> review` and one more line in `_pr`. It is left out because nobody asked for it.
+Open to the user: if the owner wants review waivable too, the change is one more role name accepted by `/regula waive <sha> review` and one more line in `_pr`. It is left out because nobody asked for it.
 
 ### 3. One sha, how long
 
@@ -97,7 +97,7 @@ The sha is written in full in the hint, so the owner can copy it. When review is
 ## File Structure
 
 - `plugins/regula/hooks.py`: `_read`/`_write` take the store path as a parameter (today they hard-code `_store_path()`). New `waivers_path()`, `waived(sha) -> frozenset[str]`, `waive(sha)`, `unwaive(sha)`.
-- `plugins/regula/gate.py`: `_pr(data, waived=frozenset())`, `check` passes `hooks.waived(data["sha"])`, and a `waiver_used` audit line.
+- `plugins/regula/gate.py`: `_pr(data, waived=frozenset())` returning `(msg, used)`, `check` passes `hooks.waived(data["sha"])`, and a `waiver_used` audit line.
 - `plugins/regula/__init__.py`: `_command` (from protected-state Task 4) gains `waive <sha>` and `unwaive <sha>`, both through the Task 5 confirm. The `register_command` args hint gains them.
 - `fundamentum/audit.py`: `EVENTS` gains `"waived"`; copies via `--sync`.
 - `plugins/README.md`: regula section, one paragraph on waivers.
@@ -143,12 +143,12 @@ Parent: Task 1.
 - Test (testador card): `plugins/regula/tests/test_gate_pr.py` (added cases), `plugins/regula/tests/test_waiver.py`
 
 **Interfaces:**
-- `_pr(data: dict, waived: frozenset[str] = frozenset()) -> str | None`. After `need` is built: if `"acceptance" in waived` and acceptance is in `need`, remove it from `need`. Review is never removed. If `missing` is then empty and acceptance was removed, the caller writes `waiver_used`. The hint of Decision 5 is appended only when acceptance is the only item in `missing` and `waived` is empty.
-- `check`: `waived = hooks.waived(data["sha"]) if kind == "pr" else frozenset()`; on `None` with a waiver applied, `audit.refusal("regula", "waived", <tool>, "waiver_used", detail=f"acceptance {sha}")`. The tool name comes from the caller (`_gate` already has `tool_name`): `check` gains `tool: str = "terminal"`.
+- `_pr(data: dict, waived: frozenset[str] = frozenset()) -> tuple[str | None, bool]`, returning `(msg, used)`. After `need` is built: if `"acceptance" in waived`, acceptance is in `need` and its status is not `success`, remove it from `need` and set `used = True`. Review is never removed. `used` is `False` on every other path: the PENDING_BODY refusal, the docs-only early return, acceptance not in `need` (no `gate:` match), acceptance already `success`, and any block (`msg` not `None`). So `used` is `True` only when `msg` is `None` and the waiver removed an acceptance that was missing, `failure` or `pending`. The hint of Decision 5 is appended only when acceptance is the only item in `missing` and `waived` is empty.
+- `check`: `waived = hooks.waived(data["sha"]) if kind == "pr" else frozenset()`; `msg, used = _pr(data, waived)`; only when `msg is None and used`, `audit.refusal("regula", "waived", <tool>, "waiver_used", detail=f"acceptance {sha}")`. A `None` without `used` (docs-only, acceptance already `success`, no acceptance required) writes nothing. `check` still returns `msg` only. The tool name comes from the caller (`_gate` already has `tool_name`): `check` gains `tool: str = "terminal"`.
 - The PENDING_BODY check and the docs-only early return come first, as today. A waiver does not lift the ledger rule.
 
 - [ ] **Step 1: testador card (RED).** Built on the existing `test_gate_pr.py` fixtures (real git repo, fake `gh` on PATH). Normal path, none of these may change on `main`:
-  - no waiver, review `success`, acceptance missing → today's message plus the hint, with the 40-char sha;
+  - no waiver, review `success`, acceptance missing → today's message plus the hint, with the 40-char sha (the one allowed difference from today);
   - no waiver, both missing → today's message exactly, no hint;
   - no waiver, both `success` → `None`;
   - `gate:` globs with no match → review only, as today (`test_gate_glob_sem_match_dispensa_homologador_mas_exige_revisor`).
@@ -219,21 +219,21 @@ The change sits on `pre_tool_call` for every `gh pr create|merge`, so the `homol
   ALVO: origin/main..<branch head>
   AMBIENTE: disposable sandbox (docs/operations/sandbox.md) with regula on, a scratch GitHub-like fake gh, one messaging adapter (or REGULA_CONFIRM=messaging with a fake adapter)
   DEVE: gh pr create on a head with review success and acceptance missing -> blocked with the hint; /regula waive <sha> from the CLI -> confirm code, nothing waived; /regula confirm <code> from the chat -> waiver listed; same gh pr create -> passes, one waiver_used line; one more commit -> blocked again
-  NAO DEVE MUDAR: the verdict and the message of the gate for 20 fixed PR cases with no waiver (base vs target); trust.json handling; /regula list output apart from the waivers block
+  MUST NOT CHANGE: the verdict for 20 fixed PR cases with no waiver, and their message apart from the Decision 5 hint when only acceptance is missing (base vs target); trust.json handling; /regula list output apart from the waivers block
   ```
-- [ ] **Step 3:** PR, merge and release are the user's (a manual-action card with `assignee="jerb"`, Prova: `git merge-base --is-ancestor <sha> origin/main`).
+- [ ] **Step 3:** PR, merge and release are the user's (a manual-action card with `assignee="owner"`, Proof: `git merge-base --is-ancestor <sha> origin/main`).
 
 ---
 
 ## What this plan does not cover
 
 1. The same OS user that stops the gateway, edits `S/waivers.json` and starts it again. This is accepted in the protected-state plan and recorded there in `.nyra/pending.md` (its Task 5 Step 4). The ledger line names "OFF, SHADOW, trust.json". Task 3 here appends `waivers.json` to that same line instead of adding a new one.
-2. Jerb merging in the GitHub UI. That merge is not gated today and still is not (hermes-pessoal `docs/development/plans/2026-12-06-review-gate.md`, Global Constraints: no branch protection on the free plan). The audit log only sees waivers granted through `/regula`.
-3. GitLab work repos. The PR gate covers `gh` only, and merges there stay with Jerb.
+2. the owner merging in the GitHub UI. That merge is not gated today and still is not (the private instance repo `docs/development/plans/2026-12-06-review-gate.md`, Global Constraints: no branch protection on the free plan). The audit log only sees waivers granted through `/regula`.
+3. GitLab work repos. The PR gate covers `gh` only, and merges there stay with the owner.
 
 ## Self-review
 
 - Card items: how the owner grants and why the agent cannot → Decision 1, Tasks 1 and 3; what it lifts and that it covers one sha → Decisions 2 and 3, Task 2; audit → Decision 4, Tasks 1-2; tests proving the agent cannot write it → Task 4, with the mutation check in Step 2.
-- Two signatures on the normal path: Task 2's normal-path cases and the homologador's NAO DEVE MUDAR. `test_gate_pr.py` only gains lines.
+- Two signatures on the normal path: Task 2's normal-path cases and the homologador's MUST NOT CHANGE line (the hint is its one stated exception). `test_gate_pr.py` only gains lines.
 - Names used across tasks: `waivers_path`, `waived`, `waive`, `unwaive`, `_read(path)`, `_write(path, data)`, `_pr(data, waived)`, `check(..., tool)`, `audit.EVENTS` with `"waived"`, reasons `waiver_granted`, `waiver_revoked`, `waiver_used`, `outside_change`.
 - Read, not run: everything about the protection layers comes from the protected-state plan, whose code does not exist yet. This plan's Task 4 is where those layers are first tested against a waiver.
