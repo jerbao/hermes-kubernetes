@@ -6,6 +6,7 @@ Skipped when Hermes or its test fakes are not available.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -96,7 +97,8 @@ def stop_gateway(tmp_path):
         except OSError:
             return
         time.sleep(0.1)
-    os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(ProcessLookupError):
+        os.kill(pid, signal.SIGKILL)
 
 
 def test_agent_runs_real_hermes_turn_with_plugin_in_bot_mode(tmp_path, monkeypatch, stop_gateway):

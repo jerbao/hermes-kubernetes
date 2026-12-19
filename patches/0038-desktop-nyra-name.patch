@@ -1,3 +1,159 @@
+diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
+index e5681115..14a368b7 100644
+--- a/apps/desktop/electron/product-identity.test.ts
++++ b/apps/desktop/electron/product-identity.test.ts
+@@ -118,7 +118,7 @@ test('nonstable runtime pins userData before the app name can change', async ():
+ })
+ 
+ test.each([
+-  [undefined, 'Hermes', 'hermes', 'latest', 'canary'],
++  [undefined, 'Nyra', 'hermes', 'latest', 'canary'],
+   ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
+   ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
+ ] as const)(
+@@ -306,3 +306,84 @@ test('store carries the Partner Center MSIX identity and no other variant does',
+     assert.equal((await identityForVariant(v)).storeMsix, undefined, `variant ${v} must carry no storeMsix`)
+   }
+ })
++
++async function migrateWith(
++  appData: string,
++  identity: Partial<ProductIdentity>,
++  cpSync?: (...args: unknown[]) => void
++): Promise<void> {
++  if (cpSync) {
++    vi.doMock('node:fs', async (importOriginal): Promise<object> => ({
++      ...(await importOriginal<typeof import('node:fs')>()),
++      cpSync
++    }))
++  }
++
++  const runtime: typeof import('./product-identity') = await import('./product-identity')
++  const base: ProductIdentity = runtime.PRODUCT_IDENTITY
++
++  runtime.migrateLegacyUserData({ getPath: (): string => appData }, { ...base, ...identity } as ProductIdentity)
++  vi.doUnmock('node:fs')
++}
++
++function appDataWith(...folders: string[]): string {
++  const root: string = fs.mkdtempSync(path.join(os.tmpdir(), 'nyra-migrate-'))
++
++  for (const folder of folders) {
++    fs.mkdirSync(path.join(root, folder), { recursive: true })
++    fs.writeFileSync(path.join(root, folder, 'state.txt'), folder)
++  }
++
++  return root
++}
++
++const NYRA: Partial<ProductIdentity> = { appNamePascal: 'Nyra', artifactNamePascal: 'Nyra' }
++
++test('legacy Hermes userData is copied to Nyra when only Hermes exists', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  await migrateWith(root, NYRA)
++  assert.equal(fs.readFileSync(path.join(root, 'Nyra', 'state.txt'), 'utf8'), 'Hermes')
++})
++
++test('legacy userData migration keeps the legacy folder untouched', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  await migrateWith(root, NYRA)
++  assert.equal(fs.readFileSync(path.join(root, 'Hermes', 'state.txt'), 'utf8'), 'Hermes')
++})
++
++test('legacy userData migration is a no-op when Nyra already exists', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes', 'Nyra')
++  await migrateWith(root, NYRA)
++  assert.equal(fs.readFileSync(path.join(root, 'Nyra', 'state.txt'), 'utf8'), 'Nyra')
++})
++
++test('legacy userData migration is a no-op when neither folder exists', async (): Promise<void> => {
++  const root: string = appDataWith()
++  await migrateWith(root, NYRA)
++  assert.deepEqual(fs.readdirSync(root), [])
++})
++
++test('a failing legacy copy is logged and does not throw', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  const error = vi.spyOn(console, 'error').mockImplementation((): void => {})
++
++  await migrateWith(root, NYRA, (): void => {
++    throw new Error('disk full')
++  })
++  assert.equal(error.mock.calls.length, 1)
++  error.mockRestore()
++})
++
++test('legacy userData migration is a no-op for a non-Nyra identity', async (): Promise<void> => {
++  const other: string[] = [
++    appDataWith('Hermes'),
++    appDataWith('Hermes')
++  ]
++
++  await migrateWith(other[0], { appNamePascal: 'Hermes', artifactNamePascal: 'Hermes' })
++  await migrateWith(other[1], { appNamePascal: 'Nyra', artifactNamePascal: 'NyraCanary' })
++
++  for (const root of other) {
++    assert.equal(fs.existsSync(path.join(root, 'Nyra')), false)
++  }
++})
+diff --git a/apps/desktop/electron/product-identity.ts b/apps/desktop/electron/product-identity.ts
+index 8ca5f6cf..c3ecbabc 100644
+--- a/apps/desktop/electron/product-identity.ts
++++ b/apps/desktop/electron/product-identity.ts
+@@ -5,7 +5,7 @@
+ // test runs import the .cjs itself so the derivation exists in exactly
+ // one place.
+ 
+-import { mkdirSync } from 'node:fs'
++import { cpSync, existsSync, mkdirSync } from 'node:fs'
+ // without this rename it breaks due to some bundler injection of the same name
+ import { createRequire as nodeCreateRequire } from 'node:module'
+ import path from 'node:path'
+@@ -23,6 +23,35 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
+     ? Object.freeze(nodeCreateRequire(import.meta.url)('../product-identity.cjs') as ProductIdentity)
+     : Object.freeze(__HERMES_PRODUCT_IDENTITY__)
+ 
++/** One-time carry-over of the pre-rename state: productName Hermes became Nyra, so Electron's
++ * default userData moved to an empty <appData>/Nyra. Copies only when the new folder is missing
++ * and never deletes or overwrites; a failed copy is logged and the app starts with a fresh folder.
++ * Call before anything reads userData.
++ */
++export function migrateLegacyUserData(
++  app: { getPath(name: 'appData'): string },
++  identity: Readonly<ProductIdentity> = PRODUCT_IDENTITY
++): void {
++  // Only the stable Nyra build uses the default folder; other identities pin their own.
++  if (identity.appNamePascal !== 'Nyra' || identity.appNamePascal !== identity.artifactNamePascal) {
++    return
++  }
++
++  const appData: string = app.getPath('appData')
++  const legacy: string = path.join(appData, 'Hermes')
++  const current: string = path.join(appData, identity.appNamePascal)
++
++  if (existsSync(current) || !existsSync(legacy)) {
++    return
++  }
++
++  try {
++    cpSync(legacy, current, { recursive: true, errorOnExist: false })
++  } catch (error) {
++    console.error(`[hermes] could not migrate ${legacy} to ${current}; starting with an empty folder`, error)
++  }
++}
++
+ /** Pin before the first userData lookup and single-instance lock. Electron's
+  * later display-name changes must not redirect an installed build's state.
+  * Stable keeps its historical userData and runtime naming behavior.
+@@ -35,6 +64,8 @@ export function applyDesktopIdentity(
+   },
+   identity: Readonly<ProductIdentity> = PRODUCT_IDENTITY
+ ): string | null {
++  migrateLegacyUserData(app, identity)
++
+   if (!identity.token && identity.appNamePascal === identity.artifactNamePascal) {
+     return null
+   }
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
 index 7bf60de0..c816c89d 100644
 --- a/apps/desktop/package.json

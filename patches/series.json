@@ -477,6 +477,8 @@
       "path": "patches/0038-desktop-nyra-name.patch",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "files": [
+        "apps/desktop/electron/product-identity.test.ts",
+        "apps/desktop/electron/product-identity.ts",
         "apps/desktop/package.json",
         "apps/desktop/product-identity.cjs"
       ],

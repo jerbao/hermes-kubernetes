@@ -287,7 +287,7 @@
     },
     {
       "path": "patches/0038-desktop-nyra-name.patch",
-      "sha256": "41dc81122474f84929b8ca5321e64a6f85418bb1d533b76ccf19d06d7505848d",
+      "sha256": "80baf583693361c3436339da85f8f4e5266a6909f2d7c14dc8f5e0001076f8aa",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
     },
