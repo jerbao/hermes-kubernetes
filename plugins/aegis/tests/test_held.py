@@ -330,7 +330,27 @@ class Wiring(Env):
         # Derruba: held sem teto, passando do prazo da chamada.
         with mock.patch.object(plugin.waiting, "hermes_deadline", return_value=123.0):
             _, _, run = self.go("read_file")
-        self.assertEqual(run.call_args[0][-1], 123.0)
+        self.assertAlmostEqual(run.call_args[0][-1], 123.0, delta=1.0)    # minus the instant the first call took
+
+    def test_the_time_of_the_first_call_is_taken_off_the_budget(self):
+        # Covers: held.run gets hermes_deadline minus what the first next_call spent (7 s); no deadline stays None.
+        # Breaks: dropping `budget -= time.monotonic() - began` (the retries would outlive Hermes' clock).
+        now = [100.0]
+
+        def slow(args):
+            now[0] += 7.0
+            return block()
+
+        for deadline, expected in ((123.0, 116.0), (None, None)):
+            with self.subTest(deadline=deadline):
+                now[0] = 100.0
+                with mock.patch.object(plugin.waiting, "hermes_deadline", return_value=deadline), \
+                        mock.patch.object(plugin.time, "monotonic", side_effect=lambda: now[0]), \
+                        mock.patch.object(plugin.held, "run", return_value="held") as run, \
+                        mock.patch.object(plugin.held, "hooked", return_value="AGAIN"):
+                    plugin.tool_execution(tool_name="read_file", args={"path": "x"}, next_call=slow,
+                                          session_id="s", turn_id="t")
+                self.assertEqual(run.call_args[0][-1], expected)
 
 
 class Switch(Env):
