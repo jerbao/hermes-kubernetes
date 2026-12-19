@@ -476,7 +476,7 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
     if cmd in ("cp", "mv", "install", "ln", "rsync"):
         _copy(cmd, args, cwd, plan)
         return True
-    if cmd == "tar":
+    if cmd in ("tar", "bsdtar", "gtar"):
         _tar(args, cwd, plan)
         return True
     if cmd == "unzip":
@@ -706,7 +706,12 @@ def _git(args: List[str], cwd: Optional[str], plan: Plan) -> None:
                 cwd = _path(args[i].partition("=")[2], cwd)
             i += 1
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
-    if sub in ("apply", "am"):
+    if sub == "clone":
+        plain, _ = _options(rest, {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", "--reference",
+                                   "--template", "-j", "--jobs", "--separate-git-dir", "-u", "--upload-pack"})
+        if plain:
+            plan.tree(plain[1] if len(plain) > 1 else re.split(r"[/:]", plain[0].rstrip("/"))[-1].removesuffix(".git"), cwd)
+    elif sub in ("apply", "am"):
         if not any(a in ("--check", "--stat", "--numstat", "--summary", "--cached") for a in rest):
             plan.unresolved = True                        # the patch decides which files change
     elif sub == "restore":
