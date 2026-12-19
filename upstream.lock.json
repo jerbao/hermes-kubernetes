@@ -318,6 +318,22 @@
       "sha256": "acf61e33a4ec666d69e959026f86c16586a0ced20491a13783577aa290a78eac",
       "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
       "native_tests": []
+    },
+    {
+      "path": "patches/0044-kanban-show-dedup.patch",
+      "sha256": "f9ba0410ba0863f2f926f6eb23e532029e5a585cff7eafa643d42d2e14983c6e",
+      "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
+      "native_tests": [
+        "tests/tools/test_kanban_tools.py",
+        "tests/hermes_cli/test_kanban_cli.py",
+        "tests/agent/test_system_prompt.py"
+      ]
+    },
+    {
+      "path": "patches/0045-desktop-answer-before-background-fold.patch",
+      "sha256": "6907871a56ec945e47d7654dd6384effe54c003236ccb387450f14b08671d741",
+      "description": "Backport of upstream 61d58e3a5b, 8f5c2508ea and b8d667eff5: the answer written before a background delivery or late work stays visible under \"Worked for\"",
+      "native_tests": []
     }
   ],
   "native_tests": [
@@ -377,6 +393,9 @@
     "tests/hermes_cli/test_webapp_desktop_plugins.py",
     "tests/hermes_cli/test_desktop_plugin_install.py",
     "tests/tui_gateway/test_plugins_manage_settings.py",
-    "tests/tui_gateway/test_plugins_manage_remove.py"
+    "tests/tui_gateway/test_plugins_manage_remove.py",
+    "tests/tools/test_kanban_tools.py",
+    "tests/hermes_cli/test_kanban_cli.py",
+    "tests/agent/test_system_prompt.py"
   ]
 }
