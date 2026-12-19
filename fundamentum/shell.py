@@ -217,6 +217,7 @@ class Plan:
     pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
     blind: bool = False   # a recursive delete whose target path is unknown: it may land anywhere
     runs: List[Run] = field(default_factory=list)                  # every command it runs, cd followed
+    roots: List[str] = field(default_factory=list)                 # literal folders a find/rsync deletes under
 
     def empty(self) -> bool:
         return not (self.files or self.args or self.copies or self.unresolved)
@@ -241,6 +242,12 @@ class Plan:
         elif required:
             self.unresolved = True
 
+    def delete_root(self, raw: str, cwd: Optional[str]) -> None:
+        path = _path(raw, cwd)
+        if path is not None and path not in self.roots:
+            self.roots.append(path)
+        self.unresolved = True                # what it deletes below is only known when it runs
+
     def copy(self, dest: str, sources: List[str], cwd: Optional[str]) -> None:
         path = _path(dest, cwd)
         if path is None or _glob(path):
@@ -256,6 +263,7 @@ class Plan:
         self.copies += other.copies
         self.unresolved = self.unresolved or other.unresolved
         self.blind = self.blind or other.blind
+        self.roots += [r for r in other.roots if r not in self.roots]
         self.pending += [p for p in other.pending if p not in self.pending]
         self.runs += other.runs
 
@@ -465,7 +473,8 @@ def _ungroup(args: List[str], valued: Set[str]) -> List[str]:
 
 def _xargs_cp_blind(head: List[str], args: List[str], cwd: Optional[str]) -> bool:
     """``xargs cp``: true unless the copies land in a known folder (``-t DIR``, or ``-I`` with a literal dest)."""
-    opts = head[max(i for i, w in enumerate(head) if posixpath.basename(w) == "xargs") + 1:]
+    opts = _ungroup(head[max(i for i, w in enumerate(head) if posixpath.basename(w) == "xargs") + 1:],
+                    _WRAPPERS["xargs"])
     mark = None
     for i, o in enumerate(opts):
         if o == "-I" and i + 1 < len(opts):
@@ -684,7 +693,7 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
         plan.tool(sources, cwd, recursive=True, required=False)
     if cmd == "rsync" and any(o.startswith("--del") for o in opts):   # the dest loses what the source lacks
         plan.blind = plan.blind or _blind(dest, cwd)
-        plan.tool([dest], cwd, recursive=True, required=False)
+        plan.delete_root(dest, cwd)
     if cmd == "rsync" and "--remove-source-files" in opts:          # a move: the sources go away
         if any(_blind(s, cwd) for s in sources):
             plan.unresolved = plan.blind = True
@@ -781,7 +790,7 @@ def _find(args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> None:
                 if i + 1 < j else False
             if writes or not inner.empty():
                 plan.unresolved = True                    # it writes to whatever find matched
-                deletes = deletes or inner.blind or (_name(args[i + 1]) in ("cp", "mv")
+                deletes = deletes or inner.blind or (_name(args[i + 1]) == "mv"
                                                      or (_name(args[i + 1]) == "rm" and _recursive(args[i + 2:j]))
                                                      or (_name(args[i + 1]) in _SHELLS   # `sh -c 'rm -r {}'`
                                                          and any(a.recursive for a in inner.args)))
@@ -793,7 +802,8 @@ def _find(args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> None:
             k += 1
         roots = list(itertools.takewhile(lambda a: not a.startswith(("-", "(", "!")), args[k:])) or ["."]
         plan.blind = plan.blind or any(_blind(r, cwd) for r in roots)
-        plan.tool(roots, cwd, recursive=True, required=False)
+        for r in roots:
+            plan.delete_root(r, cwd)
 
 
 def _rewriter(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool:
