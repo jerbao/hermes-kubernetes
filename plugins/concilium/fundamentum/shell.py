@@ -676,9 +676,16 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     if cmd == "install":
         valued |= {"-m", "--mode", "-o", "--owner", "-g", "--group"}
     elif cmd == "rsync":                               # rsync -t is --times and -S is --sparse: no value
-        valued = (valued - {"-t", "--target-directory", "-S"}) | {
-            "-e", "--rsh", "--exclude", "--include", "--filter", "-f", "--chown", "--chmod", "--backup-dir",
-            "--exclude-from", "--include-from", "--files-from", "--password-file", "--log-file"}
+        # every option that takes a value in `rsync --help` (3.5.0): a missing one makes its value the dest
+        valued = (valued - {"-t", "--target-directory", "-S"}) | {"-B", "-e", "-@", "-T", "-f", "-M"} | {
+            "--" + o for o in (
+                "address backup-dir block-size bwlimit checksum-choice checksum-seed chmod chown compare-dest "
+                "compress-choice compress-level compress-threads confine-root contimeout copy-as copy-dest debug "
+                "early-input exclude exclude-from files-from filter groupmap iconv include include-from info "
+                "link-dest log-file log-file-format max-alloc max-delete max-size min-size modify-window "
+                "only-write-batch outbuf out-format partial-dir password-file port protocol read-batch "
+                "remote-option rsh rsync-path skip-compress sockopts stderr stop-after stop-at temp-dir timeout "
+                "usermap write-batch").split()}
     plain, opts = _options(_ungroup(args, valued), valued)
     if cmd == "rsync":
         plain = [a for a in plain if not re.match(r"^[^/]*:", a)]   # host:path is not here
