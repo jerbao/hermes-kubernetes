@@ -6,7 +6,7 @@
 ## Problem
 
 A change in one component can require a matching change in another component that nothing links to
-it. The case that started this: commit `1431681b` in `jerbao/hermes-pessoal` made
+it. The case that started this: commit `1431681b` in the private instance repo made
 `~/mesh-worktrees/bancada` the only scratch folder (`SYSONE_SCRATCH_DIRS`). The agent proposed that
 change without noticing that `disk-guard` also deletes throwaway files on the same disk and had to
 learn the new folder. It was caught by the user, not by any tool.
@@ -20,7 +20,7 @@ the agent's memory.
 | Piece | What it links | Limit |
 |---|---|---|
 | CodeGraph (`@colbymchenry/codegraph` 1.6.0, on the terminal PC) | symbols inside one repo: `calls`, `imports`, `references`, `contains`; `route` nodes for FastAPI and 16 other frameworks | one SQLite per repo; anything outside the repo is an `unresolved_ref` |
-| `scripts/checks/couplings.py` + `docs/architecture/couplings.md` (hermes-pessoal, PR #165) | env vars and paths used by 2+ plugins, SOULs, skills or `scripts/<domain>` | one repo; `reads/writes/deletes` are free text, so no rule can use them |
+| `scripts/checks/couplings.py` + `docs/architecture/couplings.md` (the private instance repo, PR #165) | env vars and paths used by 2+ plugins, SOULs, skills or `scripts/<domain>` | one repo; `reads/writes/deletes` are free text, so no rule can use them |
 | `regula` plugin (today `nyra-project`) | loads the agent folder of the current repo into the session; gates commit/push/PR | per project; no knowledge of other repos |
 | Second brain plan (`jerbao/planejamento-segundo-cerebro`) | memories about the person (`memory_relations`) | not about code; has decay and PII handling a derived index must not inherit |
 
@@ -38,7 +38,7 @@ second brain.
 ## Phase 1 scope
 
 - Repos: this repository (the plugin monorepo: `aegis`, `regula`, `concilium`, `aedilis`,
-  `vestigium`, `sequela`) and the private instance that configures it (`hermes-pessoal`: profile
+  `vestigium`, `sequela`) and the private instance that configures it (the private instance repo: profile
   envs, SOULs, skills, `scripts/<domain>`). With the plugins in one repo, most couplings are
   in-repo; the cross-repo pair left is "code here, configuration there", which is exactly the
   originating case (`SYSONE_SCRATCH_DIRS` set in the instance, read by the gate and the cleaner).
@@ -54,12 +54,12 @@ repos through the repo list.
 
 Replay of the original case, run against real trees (names as they were at the time):
 
-- `hermes-pessoal` at `1431681b^` with only the bancada declared as `generates-disposable`
+- the private instance repo at `1431681b^` with only the bancada declared as `generates-disposable`
   (as the agent first proposed) must fail with "no cleaner for `~/mesh-worktrees/bancada` (any entry)".
 - The same tree must not count `disk-guard` `ROOTS` (`~/mesh-worktrees`) as a cleaner, because
   `ROOTS` only sweeps build output (`find_builds` in `sweep.py`: git-ignored `target`,
   `node_modules`, `.venv`).
-- `hermes-pessoal` at `1431681b` (disk-guard `_scratch()` reads `SYSONE_SCRATCH_DIRS`) must pass.
+- the private instance repo at `1431681b` (disk-guard `_scratch()` reads `SYSONE_SCRATCH_DIRS`) must pass.
 
 ## The file: `docs/architecture/couplings.md`
 
@@ -82,7 +82,7 @@ columns, one row per component and resource:
 - `component` is a plugin name, `scripts/<domain>`, `soul:<profile>`, `skill:<name>`, a repo-level
   name for repos without plugins, or `profile .env` / a manifest path for definitions outside code.
 - The env names above assume the renamed plugins; the real names come from each plugin's migration.
-- The 15 rows in hermes-pessoal today migrate to this format; the old columns go away.
+- The 15 rows in the private instance repo today migrate to this format; the old columns go away.
 
 ## Components
 

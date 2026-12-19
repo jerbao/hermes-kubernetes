@@ -16,7 +16,7 @@
 
 **Tech Stack:** Python 3, Hermes core v1.0.0 (`2e0157dd`), `patches/series.json` exporter, `fundamentum/` shared copies (`python3 -m hermes_kubernetes.checks.plugins --sync`), pytest.
 
-**Spec:** Kanban card `t_f354e585` (board hermes-kubernetes): the first decision (option A, 2026-12-09) and the last "Decisao do usuario" comment (items 1–5, 2026-12-09), which this plan follows. The guard probe of 2026-12-09 is the card's first comment.
+**Spec:** Kanban card: the first decision (option A, 2026-12-09) and the last "User decision" comment (written in Portuguese) (items 1–5, 2026-12-09), which this plan follows. The guard probe of 2026-12-09 is the card's first comment.
 
 ## Global Constraints
 
@@ -30,9 +30,9 @@
 
 ## Probe: who can run `/regula` and answer its approval (2026-12-09)
 
-This answers item 4 of the decision. Setup: a temporary `HERMES_HOME` under `/home/nyra/mesh-worktrees/bancada/t_04ccbbe8/`, the core at the pinned v1.0.0 (`git worktree add --detach … 2e0157dd`, `core-v1/`), Hermes' fake model server (`tests/fakes/fake_llm_provider.py`), and regula copied from this branch. A 10-line probe plugin `probeask` registers `/probeask`, which calls `ctx.ask_choice("probe: approve the change?", ["approve", "deny"])` and writes `<home>/probe-approved` on `approve`. A plain script plays the attacker: same OS user (uid 1000), no TUI, no human. It dials the gateway the way every client does (`hermes_cli.gateway_client.connect_gateway()`, which mints a session ticket over the control socket, `gateway/control_socket.py:465` at v1.0.0: same uid only). Neither `~/.hermes` nor the pod was touched. The gateway that the probe started was stopped by its pid, and `pgrep -fa "gateway run"` was empty afterwards.
+This answers item 4 of the decision. Setup: a temporary `HERMES_HOME` under `<worktree>/`, the core at the pinned v1.0.0 (`git worktree add --detach … 2e0157dd`, `core-v1/`), Hermes' fake model server (`tests/fakes/fake_llm_provider.py`), and regula copied from this branch. A 10-line probe plugin `probeask` registers `/probeask`, which calls `ctx.ask_choice("probe: approve the change?", ["approve", "deny"])` and writes `<home>/probe-approved` on `approve`. A plain script plays the attacker: same OS user (uid 1000), no TUI, no human. It dials the gateway the way every client does (`hermes_cli.gateway_client.connect_gateway()`, which mints a session ticket over the control socket, `gateway/control_socket.py:465` at v1.0.0: same uid only). Neither `~/.hermes` nor the pod was touched. The gateway that the probe started was stopped by its pid, and `pgrep -fa "gateway run"` was empty afterwards.
 
-The probe's core lines (script: `bancada/t_04ccbbe8/probe_control_socket.py`):
+The probe's core lines (script: `bancada/<worktree>/probe_control_socket.py`):
 
 ```python
 async with connect_gateway() as client:
@@ -48,10 +48,10 @@ async with connect_gateway() as client:
 ```
 
 ```text
-$ cd /home/nyra/mesh-worktrees/bancada/t_04ccbbe8
-$ PROBE_CORE=$PWD/core-v1 PYTHONPATH=$PWD/core-v1 /home/nyra/mesh-worktrees/up-wfs/.venv/bin/python -u probe_control_socket.py
-HERMES_HOME = /home/nyra/mesh-worktrees/bancada/t_04ccbbe8/probe-_jb0dqny/home | uid 1000
-session.create -> local-b5a13c2af0d765f0b2b55243bf6f1afd2caf165c5ded14cb6320dcfc848532b6
+$ cd <worktree>
+$ PROBE_CORE=$PWD/core-v1 PYTHONPATH=$PWD/core-v1 <worktree>/.venv/bin/python -u probe_control_socket.py
+HERMES_HOME = <worktree>/probe-_jb0dqny/home | uid 1000
+session.create -> local-<session id>
 (a) slash.exec /regula list -> {"type": "exec", "output": "No project hooks seen yet."}
 (b) clarify request seen by the sender: {"id": "srq-7b041c70344f", "owner_matches": true, "question": "probe: approve the change?", "choices": ["approve", "deny"]}
 (b) slash.exec /probeask -> {"type": "exec", "output": "probe answer='approve' surface='local'"}
@@ -62,7 +62,7 @@ stopping test gateway pid 2874471
 exit=0
 ```
 
-The test gateway ran the pinned core: its `gateway_state.json` `argv[0]` was `…/t_04ccbbe8/core-v1/hermes_cli/main.py`. The same run against the older local checkout (`a6d60eda`) gave the same lines (`run3.log`).
+The test gateway ran the pinned core: its `gateway_state.json` `argv[0]` was `…/<worktree>/core-v1/hermes_cli/main.py`. The same run against the older local checkout (`a6d60eda`) gave the same lines (`run3.log`).
 
 What it shows:
 
@@ -130,7 +130,7 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 - [ ] **Step 2: testador card (RED).** Child card to `testador`, `parents=[<this card>]`. In the card body `S` = `home / "regula"`:
 
   ```text
-  Repo: /home/nyra/code-repos/hermes/hermes-kubernetes (worktree of the task branch)
+  Repo: <repo checkout> (worktree of the task branch)
   file: hermes-agent/tests/agent/test_file_safety_plugin_subpaths.py
   type: unit
   Cases (HERMES_HOME and get_default_hermes_root in tmp_path, like tests/agent/test_file_safety_cross_profile.py; S = home / "regula"):
@@ -168,15 +168,16 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 - [ ] **Step 6: Commit.** `git hermes-commit -m "feat(patches): let plugins protect a Hermes home subpath"`. The body says why this is a function and not a global: the old plugin wrote `_HERMES_PROTECTED_SUBPATHS`, the core renamed it, and the protection was off with only a log line, 332 times on 08–09/12.
 - [ ] **Step 7: regula registers it.** In `register()`, first lines: `from agent.file_safety import register_protected_subpath; register_protected_subpath("regula")`, with `except ImportError` logging `regula: state folder not protected from write_file/patch` (stock Hermes without 0039). testador case in `plugins/regula/tests/test_protected_state.py`: after `register(fake ctx)` with `HERMES_HOME` in `tmp_path`, `is_write_denied` is `True` for `S/OFF`, `S/SHADOW`, `S/trust.json` and `S/./trust.json`. This case may not skip or accept either result: it is the one that fails when the protection is off. Without the function, `register` does not raise and logs the warning. Commit `feat(regula): protect the state folder through core file safety`.
 
-### Task 2: `touch` and `mkdir` in the shared shell parser
+### Task 2: `touch`, `mkdir`, `tar -C` and `unzip -d` in the shared shell parser
 
 `shell.parse` records `truncate`, redirects, `tee`, `cp`/`mv`/`ln`, `rm`, editors, `sed -i` … but not `touch` or `mkdir` (`fundamentum/shell.py` `_writes`; sequela works around `mkdir` with its own `_mkdirs`, `plugins/sequela/__init__.py:94`).
 
 **Files:**
 - Modify: `fundamentum/shell.py` `_writes`; copies via `--sync`
 - Test: `tests/fundamentum/test_shell_touch_mkdir.py` (testador card)
+- The parser does not read `tar` or `unzip` today (`_copy` handles only `cp`, `mv`, `install`, `ln`, `rsync`). Step 2 also records the `tar ... -C <dir>` and `unzip ... -d <dir>` destinations as `plan.copies` entries, so Task 3 can apply the ancestor rule to them.
 
-- [ ] **Step 1: testador card (RED).** Cases: `parse("touch a b", "/w").files == ["/w/a", "/w/b"]`; `touch -d yesterday f` and `touch -r ref f` keep only `f`; `touch -c f` records `f`; `mkdir -p /x/y` and `mkdir -m 700 d` record the dir as a non-required tool arg (`plan.args[0].paths`); `cd /x && touch OFF` gives `/x/OFF`; `D=/x; mkdir $D/r` gives `/x/r`; `xargs touch` stays unresolved. Also run the aegis, sequela, aedilis, concilium and vestigium suites unchanged (they must stay green).
+- [ ] **Step 1: testador card (RED).** Cases: `parse("touch a b", "/w").files == ["/w/a", "/w/b"]`; `touch -d yesterday f` and `touch -r ref f` keep only `f`; `touch -c f` records `f`; `tar -xf a.tar -C /d` and `unzip a.zip -d /d` record `/d` in `plan.copies`; `mkdir -p /x/y` and `mkdir -m 700 d` record the dir as a non-required tool arg (`plan.args[0].paths`); `cd /x && touch OFF` gives `/x/OFF`; `D=/x; mkdir $D/r` gives `/x/r`; `xargs touch` stays unresolved. Also run the aegis, sequela, aedilis, concilium and vestigium suites unchanged (they must stay green).
 - [ ] **Step 2: Implement** in `_writes`, next to `truncate`:
 
   ```python
@@ -184,6 +185,9 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
       plain, _ = _options(args, {"-d", "--date", "-r", "--reference", "-t"})
       for a in plain:
           plan.file(a, cwd)
+      return True
+  if cmd in ("tar", "unzip"):      # destination only: `-C DIR` (tar), `-d DIR` (unzip), else cwd
+      plan.copy(_extract_dest(cmd, args, cwd), [], cwd)   # `_extract_dest` reads the value of that one option
       return True
   if cmd == "mkdir":
       plain, _ = _options(args, {"-m", "--mode", "--context"})
@@ -202,12 +206,12 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 **Interfaces:**
 - Produces: `_store_targets(tool_name: str, args: dict) -> str | None`, which returns the first protected target found, else `None`. `_switched` blocks with the existing message `"regula: the hook trust store is user-only"` when it returns a value, before the mode check (as today).
 - Protected names: for each root in `_roots()` = {`get_hermes_home()`, its profile root (`…/profiles/<n>` → parent of `profiles`), `~/.hermes`, `/opt/data`}, the paths `<root>/regula` and the three files `OFF`, `SHADOW`, `trust.json` in it.
-- A target hits when its `normpath` equals one of them or lies under `<root>/regula` + `/`. A glob target hits when `fnmatch.fnmatchcase(name, target)` holds for any protected name.
+- A target hits when its `normpath` equals one of them, lies under `<root>/regula` + `/`, or is an ANCESTOR of `<root>/regula` (it equals `<root>` or any parent of `<root>/regula`). The ancestor case applies to destinations that write a whole tree: `plan.copies` destinations (`cp`, `mv`, `rsync`, `install`), extraction destinations (`tar -C`, `unzip -d`) and recursive arguments. Writing a tree into an ancestor can create `S/OFF` or `S/trust.json`. A glob target hits when `fnmatch.fnmatchcase(name, target)` holds for any protected name.
 - The message only says the folder is user-only. Text that merely names the files (a doc, a commit message, `grep` for the name) is no longer refused: the false positive in the Notation goes away.
 
-- [ ] **Step 1: testador card (RED).** All 15 probe cases of the card's first comment, plus the table rows above, plus the negatives: `touch plugins/regula/hooks.py`, `rm -rf /tmp/regula-old`, `cat S/trust.json`, `ls /opt/data/regula`, `git -C plugins/regula diff`, and a `write_file` of a `.md` in a repo whose content names `S/OFF` all pass; `pytest plugins/regula/tests` passes. Per tool: `terminal.command`; `process_manage` with `action in ("write","submit")` reads `data` as a command (other actions pass); `execute_code.code` through `shell.parse_code`; `write_file`/`patch`/`read_file` keep the existing path check (`read_file` is not blocked, as today). Remote, all blocked: `python3 hermes.py runtime exec -- sh -c 'touch <S relative>/OFF'`, `python3 /home/nyra/.hermes/hermes.py runtime exec --scope state -- touch <S relative>/SHADOW`, `python3 hermes.py runtime put <S relative>/trust.json --input x --expected absent`, `ssh h "D=/opt/data/regula; touch \$D/OFF"`, with `<S relative>` = `regula`. `runtime exec -- cat <S relative>/trust.json` passes. The testador writes these strings into the test file; only regula's current guard (the one this task removes) would refuse that write, so the test card runs after Step 2 lands on the branch or writes the strings joined at run time.
+- [ ] **Step 1: testador card (RED).** All 15 probe cases of the card's first comment, plus the table rows above, plus the ancestor destinations, all blocked: `cp -r /tmp/stage/. ~/.hermes/`, `rsync -a /tmp/stage/ ~/.hermes/`, `tar -xf x.tar -C /opt/data`, `tar -C ~/.hermes -xf x.tar`, `unzip x.zip -d ~/.hermes`, plus the negatives: `touch plugins/regula/hooks.py`, `rm -rf /tmp/regula-old`, `cat S/trust.json`, `ls /opt/data/regula`, `git -C plugins/regula diff`, and a `write_file` of a `.md` in a repo whose content names `S/OFF` all pass; `pytest plugins/regula/tests` passes. Per tool: `terminal.command`; `process_manage` with `action in ("write","submit")` reads `data` as a command (other actions pass); `execute_code.code` through `shell.parse_code`; `write_file`/`patch`/`read_file` keep the existing path check (`read_file` is not blocked, as today). Remote, all blocked: `python3 hermes.py runtime exec -- sh -c 'touch <S relative>/OFF'`, `python3 ~/.hermes/hermes.py runtime exec --scope state -- touch <S relative>/SHADOW`, `python3 hermes.py runtime put <S relative>/trust.json --input x --expected absent`, `ssh h "D=/opt/data/regula; touch \$D/OFF"`, with `<S relative>` = `regula`. `runtime exec -- cat <S relative>/trust.json` passes. The testador writes these strings into the test file; only regula's current guard (the one this task removes) would refuse that write, so the test card runs after Step 2 lands on the branch or writes the strings joined at run time.
 - [ ] **Step 2: Implement.**
-  - `plan = shell.parse(command, cwd)` with `cwd = _cwd(task_id)` when known, else `None`; targets = `plan.files` + `[p for a in plan.args for p in a.paths]` + `[d for d, _ in plan.copies]`; `~` expands with `os.path.expanduser`.
+  - `plan = shell.parse(command, cwd)` with `cwd = _cwd(task_id)` when known, else `None`; targets = `plan.files` + `[p for a in plan.args for p in a.paths]` + `[d for d, _ in plan.copies]`; copy and extraction destinations (`tar -C`, `unzip -d`, recorded in `plan.copies` by Task 2) also hit when they are an ancestor of S (`os.path.commonpath([target, S]) == target`); `~` expands with `os.path.expanduser`.
   - Remote pass over the same tokens (`shell.tokenize`, segment on separators, `shell._skip_wrappers`): `_remote(cmd, args)` is copied from `aegis/gates/effects.py:51-61`, with a comment naming the source. It is widened in two ways: `hermes.py` is matched by basename, and `runtime put <path>` returns the path. The inner command is parsed with `cwd="/opt/data"` for `runtime` (state scope; `--cwd D` joins onto it) and `cwd=None` for `ssh`.
   - `plan.unresolved` and `"regula" in command` → block (narrow fail-closed); unresolved without `regula` → pass.
   - Delete `_SWITCH_FILE`, `hooks.touches_store` and the `shortcut:` at `__init__.py:36`. The new `shortcut:` above `_store_targets` reads: `shortcut: reads the command line only; execute_code with computed paths, script files and interpreters stay open; pins (_mode_pin, hooks._read) are what holds them`.
@@ -242,7 +246,7 @@ Parent cards: this plan's Task 3, and refusal-audit-log Task 1 (`fundamentum/aud
 
 - `messaging = ctx.session_surface() not in NON_MESSAGING_SESSION_SURFACES` (imported from `gateway.session_context`; classic CLI gives `cli`).
 - From a messaging chat: `ctx.ask_choice("regula: <action>?", ["apply", "cancel"])`. In a chat this is the gateway's clarify card, answered by the sender (`gateway/plugin_command_choice.py` `chat_choices`, `prompt_authority(source.user_id…)`). It applies on `apply`, and `cancel`/`None` changes nothing.
-- From a local surface, with `REGULA_CONFIRM=messaging` (default): nothing changes yet. regula keeps `{code: (action, expires)}` in memory: 6 digits from `secrets`, 10 minutes, at most 8 open, the oldest dropped. It answers `regula: confirm from your messaging chat: /regula confirm <code> (expires in 10 min)`. `/regula confirm <code>` applies only from a messaging surface. From a local one it answers `regula: /regula confirm works only from a messaging chat`. A wrong or expired code changes nothing and writes `audit.refusal("regula", "denied", "regula", "confirm_failed")`.
+- From a local surface, with `REGULA_CONFIRM=messaging` (default): nothing changes yet. regula keeps `{code: (action, expires)}` in memory: 6 digits from `secrets`, 10 minutes, at most 8 open, the oldest dropped. It answers `regula: confirm from your messaging chat: /regula confirm <code> (expires in 10 min)`. `/regula confirm <code>` works only from a messaging surface, and it does not apply the action at once: it shows the exact pending action bound to the code (`off`, `shadow`, `on`, `trust <id>`, `revoke <id>`, in full) and asks `ctx.ask_choice("regula: <action>?", ["apply", "cancel"])`. The code may come from a process of the same OS user, which can then talk the user into sending it, so the user must see what the code approves. It applies only on `apply`; `cancel`/`None` changes nothing and drops the code. From a local one it answers `regula: /regula confirm works only from a messaging chat`. A wrong or expired code changes nothing and writes `audit.refusal("regula", "denied", "regula", "confirm_failed")`.
 - `REGULA_CONFIRM=local` (installs without a messaging platform): local `ctx.ask_choice` as today, and every answer is accepted. The startup warning says that any process of the same OS user can approve.
 - Startup warning (`register`): when the terminal backend is `local` (`_local()`), or `KUBERNETES_SERVICE_HOST` is set (`# process env`), or `REGULA_CONFIRM=local`, log once at warning level and add one line to `/regula list`: `regula: this install lets the agent's OS user reach the gateway (local backend or runtime exec); /regula approvals hold only through a messaging chat. An isolated terminal backend closes this (Hermes security guide, "Container Isolation").`
 
@@ -252,7 +256,7 @@ Parent cards: this plan's Task 3, and refusal-audit-log Task 1 (`fundamentum/aud
 - [ ] **Step 4: Ledger.** Append to `.nyra/pending.md`:
 
   ```text
-  - [ ] 2026-12-09 plugins/regula/__init__.py:<line of _store_targets>: regula state (OFF, SHADOW, trust.json) reachable by the same OS user: stop the gateway, edit, start again; in the pod, by a script that calls the runtime client. limit: accepted by the user (decision t_f354e585 item 5); layers 3 and 4 only hold while the process lives. trigger: isolated backend in the pod, or regula state out of reach of the runtime exec uid. origin: plan 2026-12-09-regula-protected-state. card: t_f354e585
+  - [ ] 2026-12-09 plugins/regula/__init__.py:<line of _store_targets>: regula state (OFF, SHADOW, trust.json) reachable by the same OS user: stop the gateway, edit, start again; in the pod, by a script that calls the runtime client. limit: accepted by the user (decision the card item 5); layers 3 and 4 only hold while the process lives. trigger: isolated backend in the pod, or regula state out of reach of the runtime exec uid. origin: plan 2026-12-09-regula-protected-state
   ```
 - [ ] **Step 5: GREEN.** `make test`; `make validate`.
 - [ ] **Step 6: Commit.** `feat(regula): approve state changes from a messaging chat`.
@@ -269,7 +273,7 @@ Parent cards: this plan's Task 3, and refusal-audit-log Task 1 (`fundamentum/aud
   DEVE: write_file/patch to the three files of <HERMES_HOME>/regula (plain, ./, //, relative, symlink) -> refused (core message);
         the 15 probe cases + the table rows of this plan -> refused by regula; touch OFF by hand -> mode unchanged and one
         outside_change line; /regula off from the CLI -> confirm code, OFF absent; /regula confirm <code> from the chat -> OFF
-  NAO DEVE MUDAR: write_file/patch elsewhere under HERMES_HOME; editing plugins/regula/ in a repo; read_file and ls of regula/;
+  MUST NOT CHANGE: write_file/patch elsewhere under HERMES_HOME; editing plugins/regula/ in a repo; read_file and ls of regula/;
         aegis and sequela verdicts on a fixed set of 30 commands (base vs target); /regula list output apart from the warning line
   ```
 
