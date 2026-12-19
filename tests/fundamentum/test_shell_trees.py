@@ -14,6 +14,19 @@ class TreesTest(unittest.TestCase):
             with self.subTest(cmd):
                 self.assertIn(dest, [t.rstrip("/") for t in parse(cmd, "/w").trees])
 
+    def test_git_clone_and_bsdtar_record_the_destination(self):
+        for cmd, cwd, dest in [
+            ("git clone u /d", "/w", "/d"), ("git clone -b x --depth 1 u /d", "/w", "/d"),
+            ("git clone git@h:x/data.git", "/opt", "/opt/data"), ("git clone https://h/x/opt.git", "/opt", "/opt/opt"),
+            ("bsdtar -xf a -C /d", "/w", "/d"), ("gtar -xf a -C /d", "/w", "/d"),
+            ("unzip -dq a.zip", "/w", "/w/q"),
+        ]:
+            with self.subTest(cmd):
+                self.assertEqual([t.rstrip("/") for t in parse(cmd, cwd).trees], [dest])
+
+    def test_bsdtar_listing_has_no_tree(self):
+        self.assertEqual(parse("bsdtar -tf a", "/w").trees, [])
+
     def test_plain_cp_and_mkdir_have_no_tree(self):
         for cmd in ("cp f /d/", "mkdir -p /d"):
             with self.subTest(cmd):

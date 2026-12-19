@@ -70,6 +70,27 @@ def _hit(hooks, cmd, cwd="/tmp/w"):
     return hooks._command_hit(cmd, cwd, {os.path.expanduser("~/.hermes"), "/opt/data"})
 
 
+CLONE_BLOCKS = [
+    ("git clone u /opt/data", "/tmp/w"), ("git clone -b x --depth 1 u /opt/data", "/tmp/w"),
+    ("git clone git@h:x/data.git", "/opt"), ("git clone https://h/x/data", "/opt"),
+    ("bsdtar -xf a -C /opt/data", "/tmp/w"), ("gtar -xf a -C /opt/data", "/tmp/w"),
+]
+CLONE_PASSES = [
+    ("git clone u /tmp/y", "/tmp/w"), ("git status", "/opt/data"), ("bsdtar -tf a -C /opt/data", "/tmp/w"),
+    ("git clone https://h/x/opt.git", "/opt"), ("unzip -dq a.zip", "/tmp/w"),
+]
+
+
+def test_git_clone_and_bsdtar_into_a_root_are_blocked(hooks):
+    for cmd, cwd in CLONE_BLOCKS:
+        assert _hit(hooks, cmd, cwd), (cmd, cwd)
+
+
+def test_git_clone_elsewhere_and_bsdtar_listing_pass(hooks):
+    for cmd, cwd in CLONE_PASSES:
+        assert _hit(hooks, cmd, cwd) is None, (cmd, cwd)
+
+
 def test_tree_writes_into_a_root_are_blocked(hooks):
     for cmd, cwd in BLOCKS:
         assert _hit(hooks, cmd, cwd), cmd
