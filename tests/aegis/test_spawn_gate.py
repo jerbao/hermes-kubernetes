@@ -432,6 +432,46 @@ class SpawnGateTest(unittest.TestCase):
             self.run_cell("print(1)", lambda c, w, r=False: {"allow": True}, child=boom)
         self.assertFalse(os.path.exists(self.channels[0]))
 
+    def prune_cell(self, tmp, run=None):
+        with patch.object(spawn, "PREFIX", os.path.join(tmp, "aegis-spawn.")):
+            return self.run_cell("print(1)", lambda c, w, r=False: {"allow": True}, run=run)
+
+    def test_stale_sibling_channel_is_pruned_and_fresh_or_foreign_kept(self):
+        import time
+
+        with TemporaryDirectory() as tmp:
+            old, fresh, other = (
+                os.path.join(tmp, n) for n in ("aegis-spawn.old", "aegis-spawn.fresh", "other-old")
+            )
+            for d in (old, fresh, other):
+                os.mkdir(d)
+            for d in (old, other):
+                os.utime(d, (time.time() - 7200,) * 2)
+            self.prune_cell(tmp)
+            self.assertFalse(os.path.exists(old))
+            self.assertTrue(os.path.isdir(fresh))
+            self.assertTrue(os.path.isdir(other))
+
+    def test_channel_30_minutes_old_is_kept(self):
+        import time
+
+        with TemporaryDirectory() as tmp:
+            edge = os.path.join(tmp, "aegis-spawn.edge")
+            os.mkdir(edge)
+            t = time.time() - 30 * 60
+            os.utime(edge, (t, t))
+            self.prune_cell(tmp)
+            self.assertTrue(os.path.isdir(edge))
+
+    def test_failing_find_does_not_stop_the_cell(self):
+        with TemporaryDirectory() as tmp:
+            out = self.prune_cell(
+                tmp, run=lambda c, t: sh(c.replace("find ", "find-does-not-exist ", 1), t)
+            )
+            self.assertIn("1", out)
+            self.assertEqual(len(self.channels), 1)
+            self.assertTrue(self.channels[0].startswith(os.path.join(tmp, "aegis-spawn.")))
+
     def test_mktemp_failing_blocks_without_running(self):
         ran = []
         for run in (
