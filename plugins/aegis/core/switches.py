@@ -41,7 +41,7 @@ def _configured() -> Dict[str, Any]:
 
 
 def home() -> Path:
-    """The active profile's Hermes home; outside Hermes, ~/.hermes."""
+    """The active profile's Hermes home; outside Hermes, ~/.nyra."""
     try:
         from hermes_constants import get_hermes_home
     except ImportError:

@@ -1,4 +1,4 @@
-"""Bootstrap the Git project at ~/.hermes without replacing personal state."""
+"""Bootstrap the Git project at ~/.nyra without replacing personal state."""
 
 import sys as _sys
 from pathlib import Path as _Path

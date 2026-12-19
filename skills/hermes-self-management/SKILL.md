@@ -4,7 +4,7 @@ description: Manage this Hermes Kubernetes instance through its active runtime, 
 ---
 
 The shell tool runs on an external SSH terminal. Gateway and Desktop/API run in
-Kubernetes. The private instance Git repository is `~/.hermes` on the terminal;
+Kubernetes. The private instance Git repository is `~/.nyra` on the terminal;
 the active `HERMES_HOME` is on the pod's PVC. Similar paths do not mean that the
 terminal and pod share a Python runtime or a writable core installation.
 
@@ -23,7 +23,7 @@ invent an email or reuse another assistant's identity to obtain its avatar.
 ## Inspect before administering the active runtime
 
 ```sh
-cd ~/.hermes
+cd ~/.nyra
 python3 hermes.py runtime info
 ```
 
@@ -141,7 +141,7 @@ the operator can restore the existing user unit with
 `systemctl --user enable --now hermes-workspace-sync.timer` and recheck
 `sync-status`. If a service run failed, inspect its user journal with
 `journalctl --user -u hermes-workspace-sync.service -n 50 --no-pager`. Git
-commits and pushes stay in `~/.hermes` as its owner.
+commits and pushes stay in `~/.nyra` as its owner.
 
 ## Source ownership and delivery evidence
 

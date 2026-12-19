@@ -5,7 +5,7 @@
   "terminal_transport": "direct",
   "terminal_port": 22,
   "ssh_user": "hermes",
-  "workspace": "~/.hermes",
+  "workspace": "~/.nyra",
   "model": "default",
   "timezone": "UTC",
   "proxy": {

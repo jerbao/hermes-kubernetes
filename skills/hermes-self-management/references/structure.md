@@ -23,7 +23,7 @@ Persistence survives recreation; backups recover deletions.
 
 ## Paths and repositories
 
-On the terminal, `~/.hermes` is the private Git root. `hermes-agent/` is an ignored,
+On the terminal, `~/.nyra` is the private Git root. `hermes-agent/` is an ignored,
 independent checkout reconstructed from pinned upstream plus patches. Shared code
 is cached in `.local/platform/<revision>/`, selected by `platform.lock.json`.
 `.local/` also contains private diagnostics, development environments and
@@ -32,7 +32,7 @@ controller state. Terminal projections do not replace active pod state.
 Bridge scopes are `state` (active HERMES_HOME), `source` (core image code) and
 `integration` (distribution). `info` reports their roots; image defaults are
 `/opt/data`, `/opt/hermes` and `/opt/hermes-personal`. The latter two are read-only.
-The terminal socket defaults to `~/.hermes/.local/runtime/control.sock`;
+The terminal socket defaults to `~/.nyra/.local/runtime/control.sock`;
 `--socket` selects another socket.
 
 | Repository | Responsibility |

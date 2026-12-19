@@ -636,7 +636,7 @@ def notice_text(conflicts, assistant="Hermes"):
         elif isinstance(detail, int):
             detail = "%d hunk(s)" % detail
         lines.append("- %s: %s" % (name.removeprefix("customizations/"), detail))
-    footer = "Details: ~/.hermes/.local/versioning/conflicts.json"
+    footer = "Details: ~/.nyra/.local/versioning/conflicts.json"
     body = "\n".join(lines)[: 600 - len(footer) - 1]
     return body + "\n" + footer
 

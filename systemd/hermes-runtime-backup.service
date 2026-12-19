@@ -4,6 +4,6 @@ Description=Verified private backup of the Kubernetes Hermes state
 [Service]
 Type=oneshot
 UMask=0077
-ExecStart=/usr/bin/python3 %h/.hermes/hermes.py backup --directory %h/hermes-backups/default --keep 6
+ExecStart=/usr/bin/python3 %h/.nyra/hermes.py backup --directory %h/hermes-backups/default --keep 6
 TimeoutStartSec=30min
 Nice=10
