@@ -818,7 +818,9 @@ def _hits(target: str, roots: set[str]) -> bool:
 
 def _contains_state(target: str, roots: set[str]) -> bool:
     t = posixpath.normpath(os.path.expanduser(target))
-    return any(f"{root}/regula".startswith(t.rstrip("/") + "/") for root in roots)
+    t = t.rstrip("/")
+    return any(f"{root}/regula".startswith(t + "/") or t == f"{root}/profiles"
+               or posixpath.dirname(t) == f"{root}/profiles" for root in roots)
 
 
 def _plan_hit(plan: Any, text: str, roots: set[str]) -> str | None:

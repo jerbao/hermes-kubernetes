@@ -480,9 +480,16 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
         _tar(args, cwd, plan)
         return True
     if cmd == "unzip":
-        _, opts = _options(args, {"-d", "-x", "-P"})
-        for d in opts.get("-d", []):
-            plan.tree(d, cwd)
+        dest, i = ".", 0
+        while i < len(args):
+            m = re.fullmatch(r"-[a-zA-Z]*?d(.*)", args[i])
+            if args[i] in ("-x", "-P"):
+                i += 1
+            elif m:
+                dest = m[1] or (args[i + 1] if i + 1 < len(args) else ".")
+                i += 0 if m[1] else 1
+            i += 1
+        plan.tree(dest, cwd)
         return True
     if cmd in ("rm", "unlink", "shred"):
         plain, opts = _options(args, {"-n", "--iterations", "-s", "--size"})
@@ -648,7 +655,7 @@ def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:
     if not ("x" in old or "--extract" in opts or "--get" in opts
             or any(o[:2] != "--" and "x" in o for o in opts)):
         return
-    for d in opts.get("-C", []) + opts.get("--directory", []):
+    for d in opts.get("-C", []) + opts.get("--directory", []) or ["."]:
         plan.tree(d, cwd)
 
 
