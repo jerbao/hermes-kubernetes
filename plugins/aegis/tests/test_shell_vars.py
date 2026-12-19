@@ -275,6 +275,57 @@ class RunsCwdTest(unittest.TestCase):
                           ("{ { pytest; } }; pytest", ["/s", "/s"])):
             self.assertEqual(self.checks_cwds(cmd), want, cmd)
 
+    def plan_view(self, cmd):
+        p = parse(cmd, "/w")
+        return [a.paths for a in p.args], p.copies, p.unresolved
+
+    def test_cd_in_a_called_body_moves_the_caller_where_the_body_lands(self):
+        for cmd, args, copies in (
+                ("f() { cd /r; }; f; rm -rf tree", [["/r/tree"]], []),
+                ("f() { cd /r; rm -rf x; }; f; rm -rf tree", [["/r/x"], ["/r/tree"]], []),
+                ("g() { f; }; f() { cd /r; }; g; rm x", [["/r/x"]], []),
+                ("function f { cd /r; }; f; mv a /b; cp c d", [["/r/a"]], [("/b", ["a"]), ("/r/d", ["c"])])):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.plan_view(cmd), (args, copies, False))
+
+    def test_the_body_cd_is_replayed_from_the_callers_cwd(self):
+        for cmd, args in (("f() { cd r; }; cd /q; f; rm x", [["/q/r/x"]]),
+                          ("f() { cd ..; }; cd /q/z; f; rm x", [["/q/x"]]),
+                          ("f() { cd /r; cd s; }; cd /q; f; rm x", [["/r/s/x"]])):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.plan_view(cmd), (args, [], False))
+
+    def test_a_body_cd_to_an_unknown_dir_leaves_the_delete_unresolved(self):
+        self.assertEqual(self.plan_view("f() { cd $D; }; cd /q; f; rm x"), ([], [], True))
+
+    def test_a_body_cd_does_not_move_a_caller_that_never_calls_it_or_calls_a_subshell(self):
+        for cmd in ("f() { cd /r; }; rm x", "f() ( cd /r ); f; rm x"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.plan_view(cmd), ([["/w/x"]], [], False))
+
+    def test_a_check_after_a_cd_body_keeps_an_unknown_cwd(self):
+        self.assertEqual(self.checks_cwds("f() { cd /r; }; f; pytest"), [None])
+
+    def checks_cwds_from_w(self, cmd):
+        from aegis.gates import verify
+        return [r.cwd for r in verify.checks(parse(cmd, "/w"))]
+
+    def test_the_time_keyword_before_a_call_still_calls_the_function(self):
+        for cmd, want in (("f() { cd /r; }; time f; pytest", [None]),
+                          ("f() { cd /r; }; time -p f; pytest", [None]),
+                          ("f() { pytest; }; time f", ["/w"]),
+                          ("time pytest", ["/w"]),
+                          ("pytest() { :; }; time pytest", [])):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.checks_cwds_from_w(cmd), want)
+
+    def test_time_before_a_call_with_a_cd_body_moves_the_caller(self):
+        self.assertEqual(self.plan_view("f() { cd /r; }; time f; rm -rf tree"), ([["/r/tree"]], [], False))
+
+    def test_a_bare_cd_in_a_body_lands_in_home_and_a_backtick_cd_is_unknown(self):
+        self.assertEqual(self.plan_view("f() { cd; }; cd /q; f; rm x"), ([["~/x"]], [], False))
+        self.assertEqual(self.plan_view("f() { cd `pwd`/r; }; cd /q; f; rm x"), ([], [], True))
+
     def test_function_keyword_body_is_seen_by_the_delete_and_copy_gates_like_the_paren_form(self):
         for cmd in ("function g { rm -rf /x; }; g", "function g { rm -rf /x; }"):
             self.assertEqual([a.paths for a in parse(cmd, "/start").args], [["/x"]], cmd)

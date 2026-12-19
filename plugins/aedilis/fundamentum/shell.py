@@ -440,8 +440,8 @@ def _skip_wrappers(words: List[str]) -> Tuple[List[str], bool]:
 def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:
     """Add what one simple command writes; return the working directory after it."""
     line = words
-    while line and (_ASSIGN.fullmatch(line[0]) or line[0] in _KEYWORDS):
-        line = line[1:]
+    while line and (_ASSIGN.fullmatch(line[0]) or line[0] in _KEYWORDS or line[0] == "time"):
+        line = line[2:] if line[0] == "time" and line[1:2] == ["-p"] else line[1:]   # `time` is a keyword: `time f` calls f
     words, via_xargs = _skip_wrappers(words)
     if not words:
         return cwd
@@ -927,6 +927,11 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     defined: Dict[int, Optional[str]] = {}   # per body, the cwd where it was defined
     members: Dict[int, Set[int]] = {}   # per body, the ids of the Runs already in it
     moves: Set[int] = set()   # bodies whose `cd` changes the caller's cwd
+    ends: Dict[int, Optional[str]] = {}   # per moving body, the cwd it leaves when called where it was defined
+    later: Dict[int, Set[str]] = {}   # per body, the bare names it runs (functions defined later included)
+    guessed = [False]   # the cwd went through a function `cd` that may land elsewhere
+    absolute: Set[int] = set()   # bodies with a `cd` to an absolute path: they land there from any caller
+    unknown: Set[int] = set()   # bodies whose cwd changes in a way not replayable from another caller
     emitted: Set[Tuple[int, bool]] = set()
     budget = [0]   # body Runs copied so far
     owners: List[Tuple[str, str, int]] = []   # open function bodies: name, `{` or `(`, depth where it opened
@@ -951,15 +956,37 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                 defines = opens and len(rest) == 1 and len(segment) == len(words)
                 segment = _assign(segment, known, twice)
                 part = Plan()
+                before = current
                 current = _segment(segment, current, part, depth)
+                if owners and current != before:   # how a body's `cd` lands decides where it moves a caller
+                    target = next((words[k + 1] for k, w in enumerate(words[:-1]) if w in ("cd", "pushd")),
+                                  "~" if current == "~" else None)
+                    if target is None or "$" in target or "`" in target:
+                        unknown.add(id(bodies[owners[-1][0]]))
+                    elif target.startswith(("/", "~")):
+                        absolute.add(id(bodies[owners[-1][0]]))
                 if defines:
                     pending = rest[0]
                     part.runs.clear()
                 # only a bare name calls a function: `command make`, `sudo pytest`, `uvx ruff` run the binary
                 called = [run for run in part.runs if run.tool in bodies and run.line[:1] == [run.tool]]
                 calls = [(run.cwd, bodies[run.tool]) for run in called]
-                if any(id(lst) in moves for _, lst in calls):
-                    current = None   # the function's `cd` moves the caller too
+                if guessed[0]:
+                    part.runs = [r._replace(cwd=None) for r in part.runs]
+                for where, lst in calls:
+                    # a callee defined after this body was may move the cwd too
+                    late = [bodies[n] for n in later.get(id(lst), ()) if n in bodies and id(bodies[n]) in moves]
+                    if id(lst) in moves or late:   # the function's `cd` moves the caller to where the body ended
+                        mover = late[-1] if late else lst
+                        end, home = ends[id(mover)], defined.get(id(mover))
+                        if where != home:   # replay the body's `cd` from the caller's cwd
+                            if id(mover) in unknown or not where or not home:
+                                end = None
+                            elif id(mover) not in absolute and end:
+                                end = posixpath.normpath(posixpath.join(where, posixpath.relpath(end, home)))
+                        current = end
+                        # writes keep the replayed cwd (the gate must see the path); checks drop it (only a false flag)
+                        guessed[0] = True
                 # a call is its body: only other commands are runs; past the budget calls are no longer
                 # followed (shortcut: a check only run through such a call stays unseen, a false flag; raise the budget if one shows up)
                 part.runs = [r for r in part.runs if not any(r is c for c in called)]
@@ -968,6 +995,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                 if owners:   # a body calling a function takes each callee's Runs once: chains grow linearly
                     own = owners[-1][0]
                     body = bodies[own]
+                    later.setdefault(id(body), set()).update(r.tool for r in part.runs if r.line[:1] == [r.tool])
                     seen = members[id(body)]
                     for lst in [part.runs] + [lst for _, lst in calls if id(lst) not in taken[own] and lst is not body]:
                         taken[own].add(id(lst))
@@ -994,6 +1022,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                         body = bodies[owners.pop()[0]]
                         if current != defined[id(body)]:   # a body is defined, not run: its `cd` waits for a call
                             moves.add(id(body))
+                            ends[id(body)] = current
                             current = defined[id(body)]
             segment = []
             if tok.text == "(":
