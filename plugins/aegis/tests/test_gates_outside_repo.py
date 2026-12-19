@@ -668,6 +668,30 @@ class FindRsyncRoots(Env):
                 v = self.verdict(cmd)
                 self.assertEqual((v.allow, v.reason), (False, reason))
 
+    def test_rsync_delete_into_repo_blocks_whatever_the_flags_or_source(self):
+        # Cobre: destino em repo sem evidência bloqueia com flags agrupadas (-at, -aS), opção com valor depois do destino, opção desconhecida e origem remota.
+        # Derruba: parser de rsync que perde o destino (-T/--timeout/--zl/--nosuch) ou trata origem host:/rsync:// como raiz.
+        sc, pl = self.sc, self.repo / "plugins"
+        for cmd in (f"rsync -at --delete {sc}/ {pl}/", f"rsync -aS --delete {sc}/ {pl}/",
+                    f"rsync -a --delete {sc}/ {pl}/ --timeout 5", f"rsync -a --delete {sc}/ {pl}/ -T /tmp",
+                    f"rsync -a --delete {sc}/ {pl}/ --zl 1", f"rsync -a --delete {sc}/ {pl}/ --nosuch v",
+                    f"rsync -a --delete host:x/ {pl}/", f"rsync -a --delete user@host:x/ {pl}/",
+                    f"rsync -a --delete rsync://h/m/ {pl}/"):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertEqual((v.allow, v.reason), (False, "uncovered"))
+
+    def test_rsync_without_a_delete_into_a_repo_or_with_other_roots_is_allowed(self):
+        # Cobre: --delay-updates não é --delete; opção desconhecida ou origem remota com destino fora de repo; origem em repo -> scratch/remoto; remoto sem delete.
+        # Derruba: prefixo --de* tratado como delete, ou raiz errada (origem/remoto) contada como destino do delete.
+        sc, o, pl = self.sc, self.o, self.repo / "plugins"
+        for cmd in (f"rsync -a --delay-updates {sc}/ {pl}/", f"rsync -a --delete {sc}/ {o}/ --nosuch v",
+                    f"rsync -a --delete host:x/ {o}/", f"rsync -a --delete {pl}/ host:x/",
+                    f"rsync -a host:x/ {pl}/", f"rsync -at --delete {pl}/ {sc}/x/"):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertTrue(v.allow, v)
+
 
 if __name__ == "__main__":
     unittest.main()
