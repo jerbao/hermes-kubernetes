@@ -30,6 +30,7 @@ class Env(unittest.TestCase):
         plugin._drain_shadow()      # a shadow worker of the previous test must not write into this one's HERMES_HOME
         env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "OPENROUTER_API_KEY")}
         env["HERMES_HOME"] = str(self.dir / "hermes")
+        env["HOME"] = env["HERMES_HOME"]    # without hermes_constants, switches.home() is Path.home()/.hermes: the real kill switches
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)

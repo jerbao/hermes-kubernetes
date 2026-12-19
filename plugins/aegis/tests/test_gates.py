@@ -37,7 +37,7 @@ class Tmp(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.dir = Path(os.path.realpath(t.name))
         env = {k: v for k, v in os.environ.items() if k != "HERMES_HOME"}
-        env["HERMES_HOME"] = str(self.dir / "hermes")
+        env["HERMES_HOME"] = env["HOME"] = str(self.dir / "hermes")
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)

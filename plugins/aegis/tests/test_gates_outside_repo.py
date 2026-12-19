@@ -161,6 +161,155 @@ class BlindTarget(Env):
         self.assertFalse(v.allow)
         self.assertEqual(v.reason, "unresolved")
 
+    def shell(self, command, workdir=None):
+        tmp = self.out / "tmp"
+        tmp.mkdir(exist_ok=True)
+        with mock.patch.dict(os.environ, {"TMPDIR": str(tmp)}):
+            return gate._check_shell({"command": command, "workdir": str(workdir or self.out)}, set())
+
+    def test_find_xargs_and_rsync_delete_with_an_unknown_target_block(self):
+        for cmd in ("cd $U && find . -name tree -exec rm -rf {} +", "cd $U && echo tree | xargs rm -rf",
+                    "cd $U && find tree -delete", "find $X -delete", "echo a | xargs mv -t /x",
+                    "rsync -a --delete sc/ $D/", 'rm -rf "$TMPDIR"/../x', 'rm -rf "$TMPDIR$X"',
+                    'TMP=$(mktemp -d); TMP=$Y; rm -rf "$TMP"', 'cd $U; rm -rf "$PWD/build"',
+                    "cp -at $D a", "cd $U; xargs rm -rf < list", "echo a | xargs -I% cp % $D",
+                    "echo a | xargs cp /tmp/x"):
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "unresolved")
+                self.assertTrue(v.message.startswith(
+                    "A recursive delete (rm -r, mv, cp, find -delete or -exec, xargs, rsync --delete)"))
+                self.assertIn("literal absolute path", v.message)
+
+    def test_find_xargs_rsync_and_pwd_tmpdir_mktemp_that_resolve_pass(self):
+        for cmd in ("find . -name '*.pyc' -delete", "find sc -delete", "find . -name '*.pyc' -exec rm -f {} +",
+                    "echo a | xargs rm -f", "rsync -a --delete sc/ Q2/", "rsync -a sc/ $D/",
+                    'rm -rf -- "$PWD/sc"', 'TMP=$(mktemp -d); rm -rf "$TMP"', 'rm -rf "$TMPDIR"/x',
+                    'rm -rf "$(mktemp -d)"', 'find "$TMPDIR" -name x -delete',
+                    "echo a | xargs -I{} cp {} /tmp/x", "echo a | xargs -i cp {} /tmp/x",
+                    "echo a | xargs cp -t /tmp/x"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.shell(cmd).allow)
+
+    def test_a_recursive_delete_through_a_reassigned_pwd_tmpdir_or_mktemp_var_or_a_nested_shell_blocks(self):
+        for cmd in ('T=$(mktemp -d); read T; rm -rf "$T"', 'T=$(mktemp -d); unset T; rm -rf "$T/tree"',
+                    'T=$(mktemp -d); T+=/../../@P; rm -rf "$T"',
+                    'T=$(mktemp -d); for T in @P; do :; done; rm -rf "$T/tree"',
+                    'T=$(mktemp -d); printf -v T %s @P; rm -rf "$T/tree"',
+                    'T=$(mktemp -d); mapfile T < f; rm -rf "$T/tree"',
+                    'TMPDIR=$(echo @P); rm -rf "$TMPDIR/tree"', 'read TMPDIR; rm -rf "$TMPDIR/tree"',
+                    'PWD=$(echo @P); rm -rf "$PWD/tree"', 'export PWD=$X; rm -rf "$PWD/tree"',
+                    'read PWD; rm -rf "$PWD/tree"', 'cd /tmp; PWD=$(echo @P); rm -rf "$PWD/tree"',
+                    'f() { rm -rf "$PWD/tree"; }; cd @P; f',
+                    "find \"$X\" -exec sh -c 'rm -rf \"$1\"' _ {} \\;", 'find "$X" -exec bash -c "rm -rf {}" \\;',
+                    'rsync -a --remove-source-files "$X"/ Q2/'):
+            cmd = cmd.replace("@P", str(self.repo))
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "unresolved")
+
+    def test_sourcing_evaluating_or_defaulting_drops_trust_in_pwd_tmpdir_and_mktemp_vars(self):
+        for cmd in ('T=$(mktemp -d); source ./env.sh; rm -rf "$T"', 'T=$(mktemp -d); . ./env.sh; rm -rf "$T"',
+                    'T=$(mktemp -d); eval "$CMD"; rm -rf "$T"', 'source ./env.sh; rm -rf "$TMPDIR/tree"',
+                    ': ${TMPDIR:=@P}; rm -rf "$TMPDIR/tree"', 'T=$(mktemp -d); IFS= read -r T; rm -rf "$T"'):
+            cmd = cmd.replace("@P", str(self.repo))
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "unresolved")
+
+    MENTIONED = (
+        'tmp=$(mktemp -d -t tmp.XXXX); rm -rf "$tmp"',
+        'TMP=$(mktemp -d); echo "TMP is $TMP"; rm -rf "$TMP"',
+        'out=$(mktemp -d); echo out; rm -rf "$out"',
+        'tmp=$(mktemp -d); ls tmp; rm -rf "$tmp"',
+        'T=$(mktemp -d); rm -rf "$T"; echo T done',
+        'echo PWD; rm -rf "$PWD/sc"',
+        'ls TMPDIR; rm -rf "$TMPDIR"/x',
+        'grep -r TMPDIR .; rm -rf "$TMPDIR"/x',
+        'echo "read T"; T=$(mktemp -d); rm -rf "$T"',
+        'git commit -m "for T in x"; T=$(mktemp -d); rm -rf "$T"',
+    )
+    BLOCKS_PROBE33 = (
+        'T=$(mktemp -d); while IFS= read -r T; do break; done < f; rm -rf "$T"',
+        'T=$(mktemp -d); if IFS= read -r T < f; then :; fi; rm -rf "$T"',
+        'T=$(mktemp -d); ! IFS= read T < f; rm -rf "$T"',
+        'T=$(mktemp -d); until IFS= read T; do :; done < f; rm -rf "$T"',
+        'T=$(mktemp -d); \\read T < f; rm -rf "$T"',
+        'T=$(mktemp -d); "read" T < f; rm -rf "$T"',
+        'T=$(mktemp -d); \'read\' T < f; rm -rf "$T"',
+        'T=$(mktemp -d); r\\ead T < f; rm -rf "$T"',
+        'T=$(mktemp -d); exec {T}<f; rm -rf "$T/tree"',
+        'T=$(mktemp -d); (( T = 1 )); rm -rf "$T/tree"',
+        'T=$(mktemp -d); : $(( T = 1 )); rm -rf "$T/tree"',
+        'T=$(mktemp -d); (( T++ )); rm -rf "$T/tree"',
+        'T=$(mktemp -d); trap "read T < f" DEBUG; rm -rf "$T"',
+        'T=$(mktemp -d); "source" f; rm -rf "$T"',
+        'T=$(mktemp -d); \\eval "$C"; rm -rf "$T"',
+        'while IFS= read -r PWD; do break; done < f; rm -rf "$PWD/tree"',
+        '\\read TMPDIR < f; rm -rf "$TMPDIR/tree"',
+    )
+
+    def test_a_name_mentioned_twice_is_not_trusted_even_as_plain_text(self):
+        # accepted false blocks: `read "T"` rebinds too, so quoting cannot exempt a mention (same as 2211233)
+        for cmd in self.MENTIONED:
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "unresolved")
+
+    def test_quoted_escaped_or_compound_rebinding_forms_block(self):
+        for cmd in self.BLOCKS_PROBE33:
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "unresolved")
+
+    def test_a_name_built_by_a_parameter_expansion_or_glob_in_read_blocks(self):
+        rm_td, rm_pwd = 'TD=$(mktemp -d); %s; rm -rf "$TD"/tree', 'read %s <<< @P; rm -rf "$PWD"/tree'
+        cmds = [rm_td % f"read {w} <<< @P" for w in ("${X-TD}", "${X:-TD}", '"${X-TD}"', "T?", "T*", "T[D]")]
+        cmds += [rm_pwd % w for w in ("${X-PWD}", "${X:-PWD}")]
+        for cmd in cmds:
+            cmd = cmd.replace("@P", str(self.repo))
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "unresolved")
+
+    def test_backslash_newline_inside_cd_declare_or_read_names_still_blocks(self):
+        cmds = (
+            'HOME=@P; c\\\nd; rm -rf "$PWD"/tree',
+            'HOME=@P; pu\\\nshd ~; rm -rf "$PWD"/tree',
+            'TD=$(mktemp -d); printf \'\\124\\104\' > n; read R < n; de\\\nclare -n R; read R <<< @P; rm -rf "$TD"/tree',
+            'TD=$(mktemp -d); read T\\\nD <<< @P; rm -rf "$TD"/tree',
+            'read PW\\\nD <<< @P; rm -rf "$PWD"/tree',
+        )
+        for cmd in cmds:
+            cmd = cmd.replace("@P", str(self.repo))
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "unresolved")
+
+    def test_pwd_and_mktemp_var_used_plainly_still_pass(self):
+        for cmd in ('rm -rf "$PWD/x"', 'T=$(mktemp -d); rm -rf "$T"', 'T=$(mktemp -d); cp a "$T"/; rm -rf "$T"'):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.shell(cmd).allow)
+
+    def test_an_exported_mktemp_var_and_a_find_exec_shell_that_only_echoes_pass(self):
+        for cmd in ('export T=$(mktemp -d); rm -rf "$T"', 'find . -name x -exec sh -c "echo {}" \\;'):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.shell(cmd).allow)
+
+    def test_pwd_inside_a_protected_repo_resolves_and_blocks_by_path(self):
+        for cmd, wd in (('rm -rf "$PWD/tree"', self.repo), (f'cd {self.repo}; rm -rf "$PWD/tree"', self.out)):
+            with self.subTest(cmd=cmd):
+                v = self.shell(cmd, wd)
+                self.assertFalse(v.allow)
+                self.assertEqual(v.reason, "uncovered")
+
 
 class RmTreeMessage(Env):
     check = OutsideRepo.check
