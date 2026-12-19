@@ -7,6 +7,7 @@ Modes (``core.switches``), from the profile config unless a command set them, el
                                     that says checks pass when code changed after they last ran
   ``polling`` off | on            - refuse a foreground ``sleep N; check`` (on unless set off)
   ``waiting`` off | on            - wait inside the plugin for a ``sleep N; check`` instead (on unless set off)
+  ``held``    off | on            - retry a call regula blocked only because it could not load permissions (on unless set off)
   ``gaps``    off | shadow | on   - on hands the turn back when the answer leaves a test gap in changed code
 """
 from __future__ import annotations
@@ -18,15 +19,16 @@ import posixpath
 import re
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .core import limits, switches
-from .fundamentum import shell, terminal as workspace
+from .fundamentum import audit as refusals, shell, terminal as workspace
 from .fundamentum.config import setting
-from .gates import activation, audit, evidence, gaps, gate, handoff, polling, research, skills, spawn, verify, waiting
+from .gates import activation, audit, evidence, gaps, gate, handoff, held, polling, research, skills, spawn, verify, waiting
 
-FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps", "handoff", "skills")
+FEATURES = ("gates", "research", "verify", "polling", "waiting", "held", "gaps", "handoff", "skills")
 _MIDDLEWARE = threading.Event()   # set by register() once Hermes took the tool_execution middleware
 RESEARCH_WAIT_SECONDS = 6.0
 # Hermes gives pre_tool_call 30 s; past that it blocks the call, and keeps blocking the agent's later
@@ -38,6 +40,7 @@ _SEARCH_COUNTS: Dict[tuple, int] = {}  # (session, turn) -> count
 _GATE_WORKERS: list = []
 _PENDING: Dict[tuple, Optional[Dict[str, Any]]] = {}   # (session, turn, call id) -> snapshot before a command
 _LOCK = threading.Lock()
+_SKILLS_SHADOW = threading.Lock()   # one shadow selector run at a time; a busy one skips the turn
 # How to reach the machine the agent's terminal runs on; register() points it at Hermes' terminal.
 # Unset (tests, scripts), the local disk is that machine.
 _WORKSPACE: Optional[Callable[[str], workspace.Workspace]] = None
@@ -89,8 +92,8 @@ def _gate_call(tool_name: str, args: Any, session_id: str, turn_id: str, task_id
     if mode != "off":
         verdict = gate.check(tool_name, args, session_id, turn_id, workspace=space)
         if not verdict.allow:
-            audit.write("gates", {"ev": "block" if mode == "on" else "would_block", "tool": tool_name,
-                                  "reason": verdict.reason, "s": session_id, "t": turn_id})
+            refusals.refusal("aegis", "block" if mode == "on" else "would_block", tool_name, verdict.reason,
+                             mode=mode, session=session_id, call=tool_call_id)
         if mode == "on" and not verdict.allow:
             return verdict.as_hook()
     if watch:
@@ -113,7 +116,7 @@ def _gate_call(tool_name: str, args: Any, session_id: str, turn_id: str, task_id
 
 def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", turn_id: str = "",
                   task_id: str = "", tool_call_id: str = "", **_: Any) -> Optional[Dict[str, str]]:
-    if tool_name == "search_files" and session_id and turn_id:
+    if tool_name == "search_files" and session_id and turn_id and not held.RETRYING.get():
         key = (session_id, turn_id)
         with _LOCK:
             cnt = _SEARCH_COUNTS.get(key, 0) + 1
@@ -123,14 +126,15 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
         if cnt > MAX_SEARCHES_PER_TURN:
             msg = ("Aegis loop breaker: too many granular searches (search_files) in this turn. "
                    "If the file is already found, read its context at once with read_file, or use codegraph_explore.")
-            audit.write("gates", {"ev": "block", "tool": tool_name, "reason": "search_loop", "s": session_id, "t": turn_id})
+            refusals.refusal("aegis", "block", tool_name, "search_loop", session=session_id, call=tool_call_id)
             return {"action": "block", "message": msg}
     if tool_name == "terminal" and _mode("polling") == "on":
         # the waiting middleware (below) takes `sleep N; check` itself, so refusing it here would defeat it
-        takes = _MIDDLEWARE.is_set() and _mode("waiting") == "on" and waiting.plan(args) is not None
+        takes = _MIDDLEWARE.is_set() and _mode("waiting") == "on" \
+            and waiting.plan(args, waiting.hermes_deadline(tool_name, args)) is not None
         refusal = None if takes else polling.check(args)    # regex only: no worker, no terminal host
         if refusal:
-            audit.write("gates", {"ev": "block", "tool": tool_name, "reason": "polling", "s": session_id, "t": turn_id})
+            refusals.refusal("aegis", "block", tool_name, "polling", session=session_id, call=tool_call_id)
             return {"action": "block", "message": refusal}
     mode = _mode("gates")
     watch = tool_name in ("terminal", "agent_integrate") and isinstance(args, dict) and _mode("verify") == "on"
@@ -231,7 +235,10 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
             _TESTED.add(session_id)
     if handoff.looks_for_access(tool_name, args):
         with _LOCK:
-            _LOOKED.add(session_id)
+            _LOOKED.pop(session_id, None)
+            _LOOKED[session_id] = None
+            while len(_LOOKED) > 256:
+                _LOOKED.pop(next(iter(_LOOKED)))
     moved: List[str] = []
     if before and before.get("shot") is not None:
         moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"],
@@ -253,20 +260,26 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
     if not isinstance(args, dict):
         return
     command = args.get("command") if tool_name == "terminal" and isinstance(args.get("command"), str) else None
+    plan = shell.parse(command, before["cwd"] if before else None) if command else None
     edited: List[str] = []
     if tool_name in gate.EDIT_TOOLS and isinstance(args.get("path"), str):
         edited = [args["path"]]
-    elif command:
-        edited = shell.parse(command, before["cwd"] if before else None).files + moved   # moved: what it really wrote
+    elif plan:
+        edited = plan.files + moved   # moved: what it really wrote
     elif tool_name == "agent_integrate":
         edited = moved
     edited = [p for p in edited if gate._is_source(p)]   # docs and data do not make a test run stale
-    if not edited and not (command and verify.is_check(command)):
+    # where each check ran, `cd` followed; None is a `cd` we cannot follow, or no known cwd at all
+    ran = [r.cwd for r in verify.checks(plan)] if plan else []
+    if not edited and not ran:
         return
     try:
         host = before["host"] if before else _space(task_id).get()
         cwd = before["cwd"] if before else host.cwd
-        dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ([cwd] if command else [])
+        if not before and command:   # parsed above with no cwd, where a `cd` cannot be followed
+            ran = [r.cwd for r in verify.checks(shell.parse(command, cwd))]
+        ran = [d if d.startswith(("/", "~")) else posixpath.join(cwd, d) for d in ran if d]
+        dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ran
         repos = host.inspect({"cwd": cwd, "repos": dirs}).get("repos") or {}
     except workspace.ProbeError:
         return
@@ -275,8 +288,9 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
         for d in dirs[:len(edited)]:
             if repos.get(d) in seen:
                 seen[repos[d]] = True
-        if command and verify.is_check(command) and repos.get(cwd):   # a run after its own edits is fresh
-            seen[repos[cwd]] = False
+        for d in ran:   # a run after its own edits is fresh
+            if repos.get(d):
+                seen[repos[d]] = False
         while len(_CHECKS) > 256:
             _CHECKS.pop(next(iter(_CHECKS)))
 
@@ -368,8 +382,13 @@ def _remind(session: str) -> bool:
         return True
 
 
-# a copy of the flag is a line that starts with its "⚠️ Aegis:" prefix
-_FLAG_COPY = re.compile(r"^[ \t]*⚠\ufe0f?[ \t]*Aegis:[^\n]*", re.M)
+# a copy of the flag starts a line, after any quote/list marker; a wrapped copy goes on only after a
+# line cut at a comma, semicolon or dash, at most 3 times. The exact text is also dropped anywhere.
+_FLAG_COPY = re.compile(
+    r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*⚠\ufe0f?[ \t]*Aegis:"
+    r"(?:[^\n]*?[,;\-\u2013\u2014][ \t\r]*\n[ \t]*(?=[a-zß-öø-ÿ])){0,3}[^\n]*",
+    re.M,
+)
 FLAG_ONLY_REPLY = "(Aegis removed a copied warning; the answer had no other text.)"
 
 
@@ -378,7 +397,7 @@ def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any
     if not isinstance(response_text, str):
         return None
     # the model echoes, paraphrases or translates the flag it saw on earlier answers; only Aegis may add it
-    clean = _FLAG_COPY.sub("", response_text)
+    clean = _FLAG_COPY.sub("", response_text).replace(verify.FLAG.strip(), "")
     clean = clean.rstrip() if clean != response_text else clean
     _shadow_handoff(session_id, clean)
     if _mode("verify") == "on" and clean.strip() \
@@ -425,7 +444,7 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
     if text and not text.startswith(_RUNTIME_NOTICE):
         with _LOCK:
             _TESTED.discard(session_id)     # a new request: an earlier dispatch does not cover it
-            _LOOKED.discard(session_id)
+            _LOOKED.pop(session_id, None)
     if not text or text.startswith(_RUNTIME_NOTICE):
         return None
     activation.record_user(session_id, text)
@@ -433,7 +452,21 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
         if session_id in _REMINDED:
             _REMINDED[session_id] += 1
     parts = [_evaluate_research(text, _mode("research"), session_id, turn_id)]
-    if (mode := _mode("skills")) != "off":
+    if (mode := _mode("skills")) == "shadow":
+        # shadow only audits: the turn must not wait up to the intent call and index load for nothing
+        if _SKILLS_SHADOW.acquire(blocking=False):
+            history = _history(conversation_history)
+
+            def shadow() -> None:
+                try:
+                    skills.suggest(text, history, session_id, turn_id, mode)
+                except Exception:
+                    audit.write("skills", {"s": session_id, "t": turn_id, "ev": "error"})
+                finally:
+                    _SKILLS_SHADOW.release()
+
+            threading.Thread(target=contextvars.copy_context().run, args=(shadow,), daemon=True).start()
+    elif mode != "off":
         try:
             parts.append(skills.suggest(text, _history(conversation_history), session_id, turn_id, mode))
         except Exception:   # the selector never fails a turn
@@ -444,7 +477,7 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
 
 # -- handoff: an answer that hands the user work the agent could do (shadow: log only) ----------
 
-_LOOKED: set = set()   # sessions that looked for access since the last user request
+_LOOKED: Dict[str, None] = {}   # sessions that looked for access since the last user request
 
 
 def _shadow_handoff(session: str, response_text: Any) -> None:
@@ -559,14 +592,15 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
 
     def check(command: str, cwd: str, refuse: bool = False) -> Dict[str, Any]:
         if refuse:  # ctypes reaching a libc spawn: there is no argv to judge
-            reason = f"Aegis: {command} through ctypes is blocked; use subprocess."
+            reason, code = f"Aegis: {command} through ctypes is blocked; use subprocess.", "ctypes_spawn"
         else:
             verdict = gate.check("terminal", {"command": command, "workdir": cwd}, session, turn, workspace=space)
             if verdict.allow:
                 return {"allow": True}
-            reason = verdict.reason
-        audit.write("gates", {"ev": "block" if mode == "on" else "would_block", "tool": "execute_code.spawn",
-                              "reason": reason, "s": session, "t": turn})
+            reason = code = verdict.reason
+        refusals.refusal("aegis", "block" if mode == "on" else "would_block", "execute_code.spawn", code,
+                         mode=mode, session=session, call=kw.get("tool_call_id") or "",
+                         detail=command if refuse else "")
         return {"allow": mode != "on", "reason": reason}
 
     def run(command: str, timeout: int):
@@ -576,25 +610,43 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
         done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
         return done.returncode, done.stdout
 
-    return spawn.run(kw.get("args"), kw["next_call"], run, check, on=mode != "off")
+    return spawn.run(kw.get("args"), kw["next_call"], run, check, on=mode != "off", strict=mode == "on")
 
 
 def tool_execution(**kw: Any) -> Any:
-    """Middleware: a foreground `sleep N; check` waits here, not in a model turn; execute_code gets the
-    subprocess gate. Anything else, and any failure before the first check, goes down the normal chain."""
-    next_call, args = kw["next_call"], kw.get("args")
-    if kw.get("tool_name") == "execute_code":
+    """Middleware: a foreground `sleep N; check` waits here, not in a model turn; a regula block that is only a
+    failed permission load is held and retried; execute_code gets the subprocess gate. Anything else, and any
+    failure before the first check, goes down the normal chain."""
+    next_call, args, name = kw["next_call"], kw.get("args"), kw.get("tool_name") or ""
+    if name == "execute_code":
         return _spawn_gate(kw)
-    taken = waiting.plan(args, session=kw.get("session_id") or "") \
-        if kw.get("tool_name") == "terminal" and _mode("waiting") == "on" else None
-    if taken is None:
-        return next_call(args)
+    session, turn = kw.get("session_id") or "", kw.get("turn_id") or ""
+    ids = {k: kw.get(k) for k in ("task_id", "session_id", "tool_call_id", "turn_id", "api_request_id",
+                                  "conversation_id")}
+    if name == "terminal" and _mode("waiting") == "on":
+        deadline = waiting.hermes_deadline(name, args)
+        taken = waiting.plan(args, deadline, session)
+        if taken is not None:
+            return waiting.run(taken[0], taken[1], args, next_call, held.hooked(name, ids), session, turn, deadline)
+    began = time.monotonic()
+    result = next_call(args)
+    message = held.blocked(result) if name in held.TOOLS and _mode("held") == "on" else None
+    if message is None:
+        return result
+    budget = waiting.hermes_deadline(name, args)
+    if budget is not None:   # Hermes' clock started before the first call, which can take ~10 s on a cold regula load
+        budget -= time.monotonic() - began
+    return held.run(result, message, args, held.hooked(name, ids), session, turn, budget)
 
-    def again(step: Dict[str, Any]) -> Any:
-        from tools.registry import registry
-        return registry.dispatch("terminal", step, task_id=kw.get("task_id") or "", session_id=kw.get("session_id") or "")
 
-    return waiting.run(taken[0], taken[1], args, next_call, again, kw.get("session_id") or "", kw.get("turn_id") or "")
+def _timed(**kw: Any) -> Optional[Dict[str, str]]:
+    start = time.monotonic()
+    try:
+        return pre_tool_call(**kw)
+    finally:
+        if time.monotonic() - start >= refusals.HOOK_LIMIT:
+            refusals.refusal("aegis", "slow", kw.get("tool_name") or "", "over_hook_limit", mode=_mode("gates"),
+                             session=kw.get("session_id") or "", call=kw.get("tool_call_id") or "")
 
 
 def register(ctx: Any) -> None:
@@ -612,7 +664,7 @@ def register(ctx: Any) -> None:
     else:
         _MIDDLEWARE.clear()
     ctx.register_hook("pre_llm_call", pre_llm_call)
-    ctx.register_hook("pre_tool_call", pre_tool_call)
+    ctx.register_hook("pre_tool_call", _timed)
     ctx.register_hook("post_tool_call", post_tool_call)
     ctx.register_hook("subagent_start", subagent_start)
     ctx.register_hook("transform_llm_output", transform_llm_output)

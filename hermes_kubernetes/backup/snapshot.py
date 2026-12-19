@@ -68,7 +68,7 @@ def require_stopped():
             ["systemctl", *scope, "is-active", service], capture_output=True, text=True
         )
         if result.stdout.strip() in {"active", "activating", "deactivating"}:
-            raise RuntimeError(f"Pare {service} antes do snapshot final")
+            raise RuntimeError(f"Stop {service} before the final snapshot")
 
 
 def snapshot(home, output):
@@ -102,7 +102,7 @@ def snapshot(home, output):
                         continue
                     if path.is_symlink():
                         raise RuntimeError(
-                            f"Materialize o arquivo vinculado antes do snapshot: {relative}"
+                            f"Materialize the linked file before the snapshot: {relative}"
                         )
                     if not path.is_file():
                         continue

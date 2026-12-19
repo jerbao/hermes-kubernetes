@@ -19,15 +19,20 @@ docker run --rm --pull=never --platform "$HERMES_RUN_PLATFORM" --network none --
     --entrypoint /opt/hermes/.venv/bin/hermes "$HERMES_IMAGE" --version
 docker run --rm --pull=never --platform "$HERMES_RUN_PLATFORM" --network none --read-only --tmpfs /tmp \
     --entrypoint /usr/local/bin/rclone "$HERMES_IMAGE" version
-HERMES_FIXTURE_DIR=$(mktemp -d)
-trap 'rm -rf "$HERMES_FIXTURE_DIR"' EXIT
-chmod 755 "$HERMES_FIXTURE_DIR"
+HERMES_FIXTURE_ROOT=$(mktemp -d)
+trap 'rm -rf "$HERMES_FIXTURE_ROOT"' EXIT
+chmod 755 "$HERMES_FIXTURE_ROOT"
+HERMES_FIXTURE_DIR=$HERMES_FIXTURE_ROOT/ssh
+mkdir -m 755 "$HERMES_FIXTURE_DIR"
 printf 'fixture-only-no-real-key\n' > "$HERMES_FIXTURE_DIR/id_ed25519"
 printf 'fixture-only-no-real-host\n' > "$HERMES_FIXTURE_DIR/known_hosts"
+# Copy instead of binding the repo file: the ",z" relabel below must not touch the checkout.
+cp "$HERMES_PROJECT_DIR/tests/integration/image_bootstrap.py" "$HERMES_FIXTURE_ROOT/bootstrap-check.py"
+chmod 644 "$HERMES_FIXTURE_ROOT/bootstrap-check.py"
 docker run --rm --pull=never --platform "$HERMES_RUN_PLATFORM" --network none --read-only \
     --env "HERMES_EXPECTED_REVISION=$HERMES_REVISION" \
     --tmpfs /tmp --tmpfs /opt/data:rw,uid=10000,gid=10000,mode=0700 \
-    --mount "type=bind,src=$HERMES_FIXTURE_DIR,dst=/opt/hermes-ssh,readonly" \
-    --mount "type=bind,src=$HERMES_PROJECT_DIR/tests/integration/image_bootstrap.py,dst=/tmp/bootstrap-check.py,readonly" \
+    -v "$HERMES_FIXTURE_DIR:/opt/hermes-ssh:ro,z" \
+    -v "$HERMES_FIXTURE_ROOT/bootstrap-check.py:/tmp/bootstrap-check.py:ro,z" \
     --entrypoint /usr/bin/tini "$HERMES_IMAGE" -g -- \
     /opt/hermes/.venv/bin/python /tmp/bootstrap-check.py

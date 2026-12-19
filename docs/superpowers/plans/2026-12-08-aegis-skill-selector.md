@@ -36,7 +36,7 @@
 | `plugins/aegis/tests/test_skills.py` | new (testador) |
 | `plugins/aegis/eval_skills.py` | new: evaluation script (Task 5) |
 | `docs/superpowers/specs/2026-12-07-superpowers-port-design.md:31` | fix the "not listed" sentence |
-| hermes-pessoal `customizations/*/config.json` (10) | `skills.index_desc_limit: 240`; default also `auxiliary.aegis_skill_intent`, `plugins.entries.aegis.settings.modes.skills: shadow` |
+| the private instance repo `customizations/*/config.json` (10) | `skills.index_desc_limit: 240`; default also `auxiliary.aegis_skill_intent`, `plugins.entries.aegis.settings.modes.skills: shadow` |
 
 ---
 
@@ -315,7 +315,7 @@ Tasks 1-3 are one branch (`feat/aegis-skill-selector`, from `docs/aegis-skill-se
 
 ---
 
-### Task 4: instance config (hermes-pessoal)
+### Task 4: instance config (the private instance repo)
 
 **Files:** `~/.hermes/customizations/<profile>/config.json`, 10 profiles: analista, default, homologador, perf-auditor, pesquisa, quadro, revisor, seguranca, testador-bg, testador.
 

@@ -74,7 +74,7 @@ class EncryptedBackupTests(unittest.TestCase):
             "upload_preflight_verify",
             "remote_preflight",
             "upload",
-            "download_verify",
+            "remote_verify",
             "receipt",
             "retention",
             "done",
@@ -133,18 +133,41 @@ class EncryptedBackupTests(unittest.TestCase):
         second = self.archive()
         run = self.remote.run
 
-        def corrupt_download(command, *args, **kwargs):
+        def corrupt_remote(command, *args, **kwargs):
             result = run(command, *args, **kwargs)
-            if command == "copyto" and str(args[0]).startswith("hermes-backup:"):
-                Path(args[1]).write_bytes(b"corrupted transfer")
+            if command == "copyto" and Path(args[0]) == second:
+                stored = max(
+                    (p for p in (self.base / "encrypted").rglob("*") if p.is_file()),
+                    key=lambda p: p.stat().st_mtime_ns,
+                )
+                content = bytearray(stored.read_bytes())
+                content[-1] ^= 1
+                stored.write_bytes(content)
             return result
 
-        with patch.object(self.remote, "run", side_effect=corrupt_download):
-            with self.assertRaises(ValueError):
+        with patch.object(self.remote, "run", side_effect=corrupt_remote):
+            with self.assertRaises(RuntimeError):
                 self.remote.upload(second, "state", keep=1)
         self.assertEqual(self.remote.list("state"), [first])
         self.assertIsNone(self.remote.receipt("state", second.name.removesuffix(".tar.gz")))
         self.remote.download("state", first["snapshot"], self.base / "still-restorable.tar.gz")
+
+    def test_archive_changed_during_upload_is_refused_without_receipt(self):
+        archive = self.archive()
+        run = self.remote.run
+
+        def rewrite_archive(command, *args, **kwargs):
+            result = run(command, *args, **kwargs)
+            if command == "copyto" and Path(args[0]) == archive:
+                with archive.open("ab") as output:
+                    output.write(b"changed")
+            return result
+
+        with patch.object(self.remote, "run", side_effect=rewrite_archive):
+            with self.assertRaises(ValueError):
+                self.remote.upload(archive, "state")
+        self.assertIsNone(self.remote.receipt("state", archive.name.removesuffix(".tar.gz")))
+        self.assertEqual(self.remote.list("state"), [])
 
     def test_retention_is_collection_scoped_and_preserves_unknown_objects(self):
         workspace = self.remote.upload(self.archive("workspace"), "workspace")
