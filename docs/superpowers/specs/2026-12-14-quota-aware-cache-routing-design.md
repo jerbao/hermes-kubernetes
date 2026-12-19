@@ -5,7 +5,7 @@ Status: approved by the owner on 2026-12-15: approach A, drain at 90%, `min_swit
 Implementation:
 - the private gateway repo: `gptload/plugin/autodrain.go` (GPT-Load plugin 0.5.0).
 - hermes-kubernetes `fix/quota-routing-0039` (a5fcd95): patch 0039 clears the flag in `restore_primary_runtime`.
-- the private instance repo: `fallback.min_switch_reset_seconds` on the seven Claude-primary profiles.
+- the private instance repo: `fallback.min_switch_reset_seconds` on the Claude-primary profiles.
 
 Replaces the open questions of `2026-12-10-quota-aware-cache-routing-notes.md`.
 
@@ -16,13 +16,13 @@ GPT-Load's account-scope `five_hour` utilization, resolution 1 percentage point 
 
 | Question | Result | Evidence |
 |---|---|---|
-| Is the cache shared between two Claude accounts? | **No.** A prefix written on account 7 was written again (8831 tokens, read 0) on account 3 when 7 was drained; the next call on 3 read it. | `xacct2.log` |
-| Is it shared between two AccessKeys on the same account? | Yes: Open WebUI's key read the prefix Hermes's key wrote (3 of 3 trials). | `xacct.log` |
+| Is the cache shared between two Claude accounts? | **No.** A prefix written on account A was written again (8831 tokens, read 0) on account B when A was drained; the next call on B read it. | `xacct2.log` |
+| Is it shared between two AccessKeys on the same account? | Yes: a second client's key read the prefix Hermes's key wrote (3 of 3 trials). | `xacct.log` |
 | Does a Claude cache read spend 5h quota? | **Not measurably.** 10 Opus calls reading 1,431,700 cached tokens: 0.16 → 0.16. Three uncached writes of 418,265 tokens: +2 pp. At the 2026-12-10 rate (1.50 pp per ~102k uncached tokens) the same reads uncached would be ~21 pp, so a read weighs under ~5% of uncached input. | `quota2.log` |
 | Does a Codex cached read spend quota? | Yes, less. 10 `gpt-5.6-luna` calls with 95,872 of 96,040 tokens cached: +2 pp; 4 uncached calls of ~96k: +3 pp. A cached call costs ~0.27 of an uncached one (0.1–0.6 at this resolution). | `codex.log` |
 | Does GPT-Load have a per-credential usage ceiling? | No. Limits exist per AccessKey (RPM, concurrency, estimated cost) and per group; subscription quota is read, not enforced ("Quota values do not determine rotation order", gpt-load.com/en/docs/groups/subscription). | `pesquisa` report |
 
-Caveats: other Hermes traffic hit account 7 during the Claude run; it can only raise the deltas,
+Caveats: other Hermes traffic hit account A during the Claude run; it can only raise the deltas,
 so the read result is an upper bound and the +2 pp for writes may include it. One run per question.
 Docs agree in direction: Claude's help center says cached content "counts less against your limits"
 (support.claude.com/en/articles/9797557); Anthropic documents cache isolation by organization and
@@ -105,5 +105,5 @@ one full rewrite per active conversation when GPT-Load moves it.
 ## Not covered
 
 - Sonnet/Haiku quota weights and Codex across several accounts (one Codex account exists).
-- The fallback chain lists `cli-proxy-anthropic/claude-opus-5-5`, the primary itself, as its second
-  entry (the private instance repo's default profile config); out of scope here.
+- A fallback chain that repeats the primary as its second entry; a separate configuration issue,
+  out of scope here.
