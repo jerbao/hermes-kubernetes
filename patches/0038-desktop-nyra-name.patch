@@ -18,10 +18,18 @@ index 4ff43183..19f77ddf 100644
    await import('./main')
  }
 diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
-index e5681115..7c1379c3 100644
+index e5681115..5b108219 100644
 --- a/apps/desktop/electron/product-identity.test.ts
 +++ b/apps/desktop/electron/product-identity.test.ts
-@@ -118,7 +118,7 @@ test('nonstable runtime pins userData before the app name can change', async ():
+@@ -15,6 +15,7 @@ import type { AppInfo as BuilderAppInfo, Configuration, Metadata, Packager, Prot
+ import { build, type BuildResult } from 'esbuild'
+ import { afterEach, beforeEach, test, vi } from 'vitest'
+ 
++import type * as Runtime from './product-identity'
+ import type { applyDesktopIdentity, ProductIdentity } from './product-identity'
+ 
+ type PackagingConfiguration = Omit<Configuration, 'extraMetadata' | 'mac' | 'msix' | 'protocols' | 'win'> & {
+@@ -118,7 +119,7 @@ test('nonstable runtime pins userData before the app name can change', async ():
  })
  
  test.each([
@@ -30,7 +38,7 @@ index e5681115..7c1379c3 100644
    ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
    ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
  ] as const)(
-@@ -306,3 +306,121 @@ test('store carries the Partner Center MSIX identity and no other variant does',
+@@ -306,3 +307,142 @@ test('store carries the Partner Center MSIX identity and no other variant does',
      assert.equal((await identityForVariant(v)).storeMsix, undefined, `variant ${v} must carry no storeMsix`)
    }
  })
@@ -42,12 +50,12 @@ index e5681115..7c1379c3 100644
 +): Promise<void> {
 +  if (cpSync) {
 +    vi.doMock('node:fs', async (importOriginal): Promise<object> => ({
-+      ...(await importOriginal<typeof import('node:fs')>()),
++      ...(await importOriginal<typeof fs>()),
 +      cpSync
 +    }))
 +  }
 +
-+  const runtime: typeof import('./product-identity') = await import('./product-identity')
++  const runtime: typeof Runtime = await import('./product-identity')
 +  const base: ProductIdentity = runtime.PRODUCT_IDENTITY
 +
 +  runtime.migrateLegacyUserData({ getPath: (): string => appData }, { ...base, ...identity } as ProductIdentity)
@@ -120,13 +128,34 @@ index e5681115..7c1379c3 100644
 +  assert.deepEqual(fs.readdirSync(root).sort(), ['Hermes', 'Nyra'])
 +})
 +
-+test('a stale Nyra.partial from an earlier crash is replaced, not merged', async (): Promise<void> => {
++test("another pid's leftover partial is left untouched and Nyra gets only the legacy content", async (): Promise<void> => {
 +  const root: string = appDataWith('Hermes')
-+  fs.mkdirSync(path.join(root, 'Nyra.partial'))
-+  fs.writeFileSync(path.join(root, 'Nyra.partial', 'stale.txt'), 'stale')
++  const other: string = path.join(root, `Nyra.partial-${process.pid + 1}`)
++  fs.mkdirSync(other)
++  fs.writeFileSync(path.join(other, 'stale.txt'), 'stale')
 +  await migrateWith(root, NYRA)
 +  assert.deepEqual(fs.readdirSync(path.join(root, 'Nyra')), ['state.txt'])
-+  assert.equal(fs.existsSync(path.join(root, 'Nyra.partial')), false)
++  assert.deepEqual(fs.readdirSync(other), ['stale.txt'])
++})
++
++test('losing the race to another instance keeps its full Nyra, leaves no partial and stays silent', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++
++  for (let i: number = 0; i < 200; i++) {
++    fs.writeFileSync(path.join(root, 'Hermes', `f${i}.txt`), String(i))
++  }
++
++  const error = vi.spyOn(console, 'error').mockImplementation((): void => {})
++
++  await migrateWith(root, NYRA, (from: unknown, to: unknown): void => {
++    fs.cpSync(from as string, path.join(root, 'Nyra'), { recursive: true })
++    fs.cpSync(from as string, to as string, { recursive: true })
++  })
++  const calls: number = error.mock.calls.length
++  error.mockRestore()
++  assert.equal(fs.readdirSync(path.join(root, 'Nyra')).length, 201)
++  assert.deepEqual(fs.readdirSync(root).sort(), ['Hermes', 'Nyra'])
++  assert.equal(calls, 0)
 +})
 +
 +test('entry.ts migrates legacy userData before it loads main', (): void => {
@@ -153,7 +182,7 @@ index e5681115..7c1379c3 100644
 +  }
 +})
 diff --git a/apps/desktop/electron/product-identity.ts b/apps/desktop/electron/product-identity.ts
-index 8ca5f6cf..a56e7378 100644
+index 8ca5f6cf..10b4daef 100644
 --- a/apps/desktop/electron/product-identity.ts
 +++ b/apps/desktop/electron/product-identity.ts
 @@ -5,7 +5,7 @@
@@ -165,7 +194,7 @@ index 8ca5f6cf..a56e7378 100644
  // without this rename it breaks due to some bundler injection of the same name
  import { createRequire as nodeCreateRequire } from 'node:module'
  import path from 'node:path'
-@@ -23,6 +23,41 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
+@@ -23,6 +23,44 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
      ? Object.freeze(nodeCreateRequire(import.meta.url)('../product-identity.cjs') as ProductIdentity)
      : Object.freeze(__HERMES_PRODUCT_IDENTITY__)
  
@@ -192,15 +221,18 @@ index 8ca5f6cf..a56e7378 100644
 +  }
 +
 +  // Copy aside and rename, so an interrupted copy never leaves a half folder that blocks the next try.
-+  const partial: string = `${current}.partial`
++  // The pid keeps two first-launch instances from sharing, or deleting, each other's copy; the rename picks one.
++  // shortcut: a crash mid-copy leaves its .partial-<pid> folder behind, sweep stale ones if users report them.
++  const partial: string = `${current}.partial-${process.pid}`
 +
 +  try {
-+    rmSync(partial, { recursive: true, force: true })
 +    cpSync(legacy, partial, { recursive: true, errorOnExist: false })
 +    renameSync(partial, current)
 +  } catch (error) {
 +    rmSync(partial, { recursive: true, force: true })
-+    console.error(`[hermes] could not migrate ${legacy} to ${current}; starting with an empty folder`, error)
++    if (!existsSync(current)) {
++      console.error(`[hermes] could not migrate ${legacy} to ${current}; starting with an empty folder`, error)
++    }
 +  }
 +}
 +
