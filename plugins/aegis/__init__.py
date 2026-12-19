@@ -7,6 +7,7 @@ Modes (``core.switches``), from the profile config unless a command set them, el
                                     that says checks pass when code changed after they last ran
   ``polling`` off | on            - refuse a foreground ``sleep N; check`` (on unless set off)
   ``waiting`` off | on            - wait inside the plugin for a ``sleep N; check`` instead (on unless set off)
+  ``held``    off | on            - retry a call regula blocked only because it could not load permissions (on unless set off)
   ``gaps``    off | shadow | on   - on hands the turn back when the answer leaves a test gap in changed code
 """
 from __future__ import annotations
@@ -25,9 +26,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .core import limits, switches
 from .fundamentum import audit as refusals, shell, terminal as workspace
 from .fundamentum.config import setting
-from .gates import activation, audit, evidence, gaps, gate, handoff, polling, research, skills, spawn, verify, waiting
+from .gates import activation, audit, evidence, gaps, gate, handoff, held, polling, research, skills, spawn, verify, waiting
 
-FEATURES = ("gates", "research", "verify", "polling", "waiting", "gaps", "handoff", "skills")
+FEATURES = ("gates", "research", "verify", "polling", "waiting", "held", "gaps", "handoff", "skills")
 _MIDDLEWARE = threading.Event()   # set by register() once Hermes took the tool_execution middleware
 RESEARCH_WAIT_SECONDS = 6.0
 # Hermes gives pre_tool_call 30 s; past that it blocks the call, and keeps blocking the agent's later
@@ -115,7 +116,7 @@ def _gate_call(tool_name: str, args: Any, session_id: str, turn_id: str, task_id
 
 def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", turn_id: str = "",
                   task_id: str = "", tool_call_id: str = "", **_: Any) -> Optional[Dict[str, str]]:
-    if tool_name == "search_files" and session_id and turn_id:
+    if tool_name == "search_files" and session_id and turn_id and not held.RETRYING.get():
         key = (session_id, turn_id)
         with _LOCK:
             cnt = _SEARCH_COUNTS.get(key, 0) + 1
@@ -129,7 +130,8 @@ def pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", t
             return {"action": "block", "message": msg}
     if tool_name == "terminal" and _mode("polling") == "on":
         # the waiting middleware (below) takes `sleep N; check` itself, so refusing it here would defeat it
-        takes = _MIDDLEWARE.is_set() and _mode("waiting") == "on" and waiting.plan(args) is not None
+        takes = _MIDDLEWARE.is_set() and _mode("waiting") == "on" \
+            and waiting.plan(args, waiting.hermes_deadline(tool_name, args)) is not None
         refusal = None if takes else polling.check(args)    # regex only: no worker, no terminal host
         if refusal:
             refusals.refusal("aegis", "block", tool_name, "polling", session=session_id, call=tool_call_id)
@@ -612,21 +614,29 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
 
 
 def tool_execution(**kw: Any) -> Any:
-    """Middleware: a foreground `sleep N; check` waits here, not in a model turn; execute_code gets the
-    subprocess gate. Anything else, and any failure before the first check, goes down the normal chain."""
-    next_call, args = kw["next_call"], kw.get("args")
-    if kw.get("tool_name") == "execute_code":
+    """Middleware: a foreground `sleep N; check` waits here, not in a model turn; a regula block that is only a
+    failed permission load is held and retried; execute_code gets the subprocess gate. Anything else, and any
+    failure before the first check, goes down the normal chain."""
+    next_call, args, name = kw["next_call"], kw.get("args"), kw.get("tool_name") or ""
+    if name == "execute_code":
         return _spawn_gate(kw)
-    taken = waiting.plan(args, session=kw.get("session_id") or "") \
-        if kw.get("tool_name") == "terminal" and _mode("waiting") == "on" else None
-    if taken is None:
-        return next_call(args)
-
-    def again(step: Dict[str, Any]) -> Any:
-        from tools.registry import registry
-        return registry.dispatch("terminal", step, task_id=kw.get("task_id") or "", session_id=kw.get("session_id") or "")
-
-    return waiting.run(taken[0], taken[1], args, next_call, again, kw.get("session_id") or "", kw.get("turn_id") or "")
+    session, turn = kw.get("session_id") or "", kw.get("turn_id") or ""
+    ids = {k: kw.get(k) for k in ("task_id", "session_id", "tool_call_id", "turn_id", "api_request_id",
+                                  "conversation_id")}
+    if name == "terminal" and _mode("waiting") == "on":
+        deadline = waiting.hermes_deadline(name, args)
+        taken = waiting.plan(args, deadline, session)
+        if taken is not None:
+            return waiting.run(taken[0], taken[1], args, next_call, held.hooked(name, ids), session, turn, deadline)
+    began = time.monotonic()
+    result = next_call(args)
+    message = held.blocked(result) if name in held.TOOLS and _mode("held") == "on" else None
+    if message is None:
+        return result
+    budget = waiting.hermes_deadline(name, args)
+    if budget is not None:   # Hermes' clock started before the first call, which can take ~10 s on a cold regula load
+        budget -= time.monotonic() - began
+    return held.run(result, message, args, held.hooked(name, ids), session, turn, budget)
 
 
 def _timed(**kw: Any) -> Optional[Dict[str, str]]:

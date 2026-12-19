@@ -179,9 +179,9 @@ def test_load_failure_in_task_a_does_not_block_task_b_in_the_same_cwd(hooks):
     hooks._runner = runner
     assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="A")["action"] == "block"
     assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="A")["action"] == "block"
-    assert calls == ["A"]
+    assert calls == ["A", "A"]      # a falha rápida não é guardada
     assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="B") is None
-    assert calls == ["A", "B"]
+    assert calls == ["A", "A", "B"]
 
 
 def test_file_touched_in_session_s1_does_not_activate_paths_rule_in_s2(tmp_path, hooks):

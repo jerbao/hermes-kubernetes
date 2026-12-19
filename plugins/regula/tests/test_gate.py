@@ -98,22 +98,23 @@ def test_non_dict_args_do_not_raise(hooks):
         assert hooks.pre_tool_call(tool_name="read_file", args=args, task_id="t") is None
 
 
-def test_load_failure_blocks_with_retry_in_and_negative_cache(hooks):
+def test_quick_load_failure_blocks_with_retry_now_and_is_not_cached(hooks):
     fake = setup(hooks, Fake((1, "boom")), warm=False)
     first = pre(hooks, "read_file", path="x")
-    assert first["action"] == "block" and "retry in" in first["message"] and len(fake.calls) == 1
+    assert first["action"] == "block" and first["message"].endswith("; retry now)") and len(fake.calls) == 1
     again = pre(hooks, "terminal", command="ls")
-    assert again["action"] == "block" and "retry in" in again["message"] and len(fake.calls) == 1
-    assert pre(hooks, "web_search", query="q") is None and len(fake.calls) == 1
+    assert again["action"] == "block" and "retry now" in again["message"] and len(fake.calls) == 2
+    assert pre(hooks, "web_search", query="q") is None and len(fake.calls) == 2
 
 
 def test_negative_cache_expires_after_30s(hooks):
     fake = setup(hooks, Fake((1, "boom")), warm=False)
-    pre(hooks, "read_file", path="x")
     key = ("t", "/repo")
-    hooks._FAILED[key] = (hooks._FAILED[key][0] - hooks._FAIL_TTL - 1, "old")
+    hooks._FAILED[key] = (hooks.time.monotonic() - 1, "old", float(hooks._FAIL_TTL))
+    assert "retry in" in pre(hooks, "read_file", path="x")["message"] and len(fake.calls) == 0
+    hooks._FAILED[key] = (hooks.time.monotonic() - hooks._FAIL_TTL - 1, "old", float(hooks._FAIL_TTL))
     pre(hooks, "read_file", path="x")
-    assert len(fake.calls) == 2
+    assert len(fake.calls) == 1
 
 
 def test_not_a_repo_exit_3_returns_none(hooks):

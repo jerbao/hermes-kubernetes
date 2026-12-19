@@ -25,7 +25,7 @@ from test_project_hooks import local, mkroot, proj, trusted
 def test_execute_code_and_process_manage_fail_closed_when_loading_fails(hooks, tool, args):
     setup(hooks, Fake((1, "boom")), warm=False)
     out = hooks.pre_tool_call(tool_name=tool, args=args, task_id="t")
-    assert out["action"] == "block" and "retry in" in out["message"]
+    assert out["action"] == "block" and "retry now" in out["message"]
 
 
 def test_gate_blocks_execute_code_and_process_manage_with_denied_path(hooks):
