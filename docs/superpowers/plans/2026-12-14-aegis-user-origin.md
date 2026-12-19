@@ -89,9 +89,9 @@ Rows B and C are "verified by reading"; A, A+ and D come from the probe above.
 - Produces: `activation.command(raw_args: str = "", platform: str = "", **_) -> str`; slash command `/plugin-enable NAME [PROFILE]`.
 
 - [ ] **Step 1: testador card (RED).** Contract, in `plugins/aegis/tests/test_activation.py`, replacing the judge tests (`Activation` class) and keeping `EnableFallsBackToTheDesktop`:
-  1. `command("quota")` calls `enable("quota", "default")` once and returns its JSON.
-  2. `command("quota analista")` calls `enable("quota", "analista")`.
-  3. `command("")` and `command("a b c")` return the usage text; `enable` is not called.
+  1. `command("quota", platform="cli")` calls `enable("quota", "default")` once and returns its JSON.
+  2. `command("quota analista", platform="cli")` calls `enable("quota", "analista")`.
+  3. `command("")` and `command("a b c")` return the usage text with or without `platform`; `enable` is not called and no audit line is written.
   4. `command("quota", platform="webhook")`, `platform="msgraph_webhook"` and `platform=""` refuse; `enable` is not called.
   5. `enable` raising `ValueError("bad profile")` → `{"ok": false, "error": "bad profile"}`, no exception.
   6. Each call with one or two arguments, and each refused call, writes one `activation` audit line with `plugin`, `profile`, `platform`, `ev` (`enabled`, `failed`, `refused`); a usage error writes none.
@@ -123,12 +123,11 @@ def enable(name: str, profile: str) -> Dict[str, Any]:
 
 def command(raw_args: str = "", platform: str = "", **_: Any) -> str:
     parts = (raw_args or "").split()
-    if not platform or platform in NO_PERSON:   # every core surface names its platform; an unnamed caller is not trusted
-        audit.write("activation", {"ev": "refused", "plugin": parts[0] if parts else "", "profile": "",
-                                   "platform": platform})
-        return "Not enabled: only a person on a named surface can enable a plugin."
     if not 1 <= len(parts) <= 2:
         return USAGE
+    if not platform or platform in NO_PERSON:   # every core surface names its platform; an unnamed caller is not trusted
+        audit.write("activation", {"ev": "refused", "plugin": parts[0], "profile": "", "platform": platform})
+        return "Not enabled: only a person on a named surface can enable a plugin."
     name, profile = parts[0], parts[1] if len(parts) == 2 else "default"
     try:
         result = enable(name, profile)
