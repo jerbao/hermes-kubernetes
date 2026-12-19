@@ -175,7 +175,7 @@ def test_profile_other_than_quadro_without_live_session_fires_with_the_profile(b
 
 @pytest.fixture
 def inproc(monkeypatch):
-    """Fakes de hermes_cli.kanban_db_notify/kanban_db_connect + subprocess que falha: nada sai do processo."""
+    """Fakes for hermes_cli.kanban_db_notify/kanban_db_connect + a failing subprocess: nothing leaves the process."""
     import contextlib
     import subprocess
     import sys
