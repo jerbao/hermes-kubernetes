@@ -18,7 +18,7 @@ index 4ff43183..19f77ddf 100644
    await import('./main')
  }
 diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
-index e5681115..14a368b7 100644
+index e5681115..7c1379c3 100644
 --- a/apps/desktop/electron/product-identity.test.ts
 +++ b/apps/desktop/electron/product-identity.test.ts
 @@ -118,7 +118,7 @@ test('nonstable runtime pins userData before the app name can change', async ():
@@ -30,7 +30,7 @@ index e5681115..14a368b7 100644
    ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
    ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
  ] as const)(
-@@ -306,3 +306,84 @@ test('store carries the Partner Center MSIX identity and no other variant does',
+@@ -306,3 +306,121 @@ test('store carries the Partner Center MSIX identity and no other variant does',
      assert.equal((await identityForVariant(v)).storeMsix, undefined, `variant ${v} must carry no storeMsix`)
    }
  })
@@ -100,6 +100,43 @@ index e5681115..14a368b7 100644
 +  })
 +  assert.equal(error.mock.calls.length, 1)
 +  error.mockRestore()
++})
++
++test('a failed copy leaves neither Nyra nor Nyra.partial, and a later call migrates', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  const error = vi.spyOn(console, 'error').mockImplementation((): void => {})
++
++  await migrateWith(root, NYRA, (_from: unknown, to: unknown): void => {
++    fs.mkdirSync(to as string, { recursive: true })
++    fs.writeFileSync(path.join(to as string, 'half.txt'), 'half')
++    throw new Error('disk full')
++  })
++  error.mockRestore()
++  assert.deepEqual(fs.readdirSync(root), ['Hermes'])
++
++  vi.resetModules()
++  await migrateWith(root, NYRA)
++  assert.equal(fs.readFileSync(path.join(root, 'Nyra', 'state.txt'), 'utf8'), 'Hermes')
++  assert.deepEqual(fs.readdirSync(root).sort(), ['Hermes', 'Nyra'])
++})
++
++test('a stale Nyra.partial from an earlier crash is replaced, not merged', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  fs.mkdirSync(path.join(root, 'Nyra.partial'))
++  fs.writeFileSync(path.join(root, 'Nyra.partial', 'stale.txt'), 'stale')
++  await migrateWith(root, NYRA)
++  assert.deepEqual(fs.readdirSync(path.join(root, 'Nyra')), ['state.txt'])
++  assert.equal(fs.existsSync(path.join(root, 'Nyra.partial')), false)
++})
++
++test('entry.ts migrates legacy userData before it loads main', (): void => {
++  const source: string = fs.readFileSync(path.join(import.meta.dirname, 'entry.ts'), 'utf8')
++  const migrate: number = source.indexOf('migrateLegacyUserData(app)')
++  const load: number = source.indexOf("import('./main')")
++
++  assert.ok(migrate > 0, 'entry.ts must call migrateLegacyUserData(app)')
++  assert.ok(load > migrate, "migrateLegacyUserData must run before import('./main')")
++  assert.doesNotMatch(source, /^import .*['"]\.\/main['"]/m, 'main must not be imported statically')
 +})
 +
 +test('legacy userData migration is a no-op for a non-Nyra identity', async (): Promise<void> => {
