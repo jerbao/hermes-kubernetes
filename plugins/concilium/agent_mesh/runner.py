@@ -348,7 +348,7 @@ def initial_query(record: dict[str, Any]) -> str:
     elif record.get("workdir"):
         parts.append(f"Working directory on the terminal host: {record['workdir']}.")
     # os.environ, not setting(): the runner has no secret scope, and get_secret raises under multiplexing
-    scratch = [d for d in os.environ.get("AEGIS_SCRATCH_DIRS", "").split(os.pathsep) if d]
+    scratch = [d for d in os.environ.get("AEGIS_SCRATCH_DIRS", "").split(os.pathsep) if d]  # process env
     if scratch:
         parts.append(
             f"Scratch: create anything you will delete later (scripts, logs, venvs, copies) under "
