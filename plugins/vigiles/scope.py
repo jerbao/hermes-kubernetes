@@ -17,7 +17,7 @@ from typing import Any, Optional, Tuple
 
 HOST = Path(__file__).resolve().parent / "host"
 CELL = (Path(__file__).resolve().parent / "cell.py").read_text(encoding="utf-8")
-BACKGROUND_SECONDS = 24 * 3600   # Jerb's default for background jobs; more only when the command asks
+BACKGROUND_SECONDS = 24 * 3600   # the owner's default for background jobs; more only when the command asks
 SLACK_SECONDS = 60               # past the core's own timeout kill, so the core always acts first
 # the explicit request for a longer background deadline: `VIGILES_MAX_SEC=172800 ./serve`
 _MAX = re.compile(r"\A\s*VIGILES_MAX_SEC=(\d+)\s")

@@ -1,4 +1,4 @@
-"""regula: pre_tool_call sem terminal ativo nao cria terminal nem roda comando; runner remoto sem file sync."""
+"""regula: pre_tool_call with no active terminal creates no terminal and runs no command; remote runner without file sync."""
 
 import contextlib
 import json
@@ -15,11 +15,11 @@ from test_gate import Fake, pre, setup
 from test_hooks import hooks  # noqa: F401  (fixture)
 from test_live import ShOps, backend, spy_file_ops
 
-CASOS = [("terminal", {"command": "ls"}), ("read_file", {"path": "a.txt"})]
+CASES = [("terminal", {"command": "ls"}), ("read_file", {"path": "a.txt"})]
 
 
-@pytest.mark.parametrize("tool,args", CASOS)
-def test_sem_terminal_e_sem_session_cwd_nao_chama_file_ops_nem_runner(hooks, monkeypatch, tool, args):
+@pytest.mark.parametrize("tool,args", CASES)
+def test_no_terminal_and_no_session_cwd_calls_neither_file_ops_nor_runner(hooks, monkeypatch, tool, args):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
     hooks.state.cwd = None
@@ -28,8 +28,8 @@ def test_sem_terminal_e_sem_session_cwd_nao_chama_file_ops_nem_runner(hooks, mon
     assert seen == [] and hooks._runner.calls == []
 
 
-@pytest.mark.parametrize("tool,args", CASOS)
-def test_sem_terminal_cache_vazio_com_session_cwd_nao_faz_cold_load(hooks, monkeypatch, tool, args):
+@pytest.mark.parametrize("tool,args", CASES)
+def test_no_terminal_empty_cache_with_session_cwd_does_no_cold_load(hooks, monkeypatch, tool, args):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
     hooks.state.cwd = "/repo"
@@ -41,14 +41,14 @@ def test_sem_terminal_cache_vazio_com_session_cwd_nao_faz_cold_load(hooks, monke
     assert seen == [] and loads == [] and hooks._runner.calls == []
 
 
-def com_regras(hooks, *deny):
+def with_rules(hooks, *deny):
     cfg = {"permissions": {"deny": list(deny)}}
     hooks._CACHE["/repo"] = ("", project.Project("/repo", ".claude", {".claude/settings.json": json.dumps(cfg)}, False))
     hooks.state.cwd = "/repo"
     hooks._runner = Fake((0, ""))
 
 
-def test_sem_terminal_regra_com_home_sem_home_em_cache_bloqueia_sem_file_ops_nem_runner(hooks, monkeypatch):
+def test_no_terminal_home_rule_with_no_home_in_cache_blocks_without_file_ops_or_runner(hooks, monkeypatch):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
     setup(hooks)
@@ -57,52 +57,52 @@ def test_sem_terminal_regra_com_home_sem_home_em_cache_bloqueia_sem_file_ops_nem
     assert seen == [] and hooks._runner.calls == []
 
 
-def test_sem_terminal_deny_com_regra_home_ainda_bloqueia_arquivo_comum(hooks, monkeypatch):
+def test_no_terminal_deny_with_home_rule_still_blocks_a_regular_file(hooks, monkeypatch):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
-    com_regras(hooks, "Read(.env)", "Read(~/.ssh/**)")
+    with_rules(hooks, "Read(.env)", "Read(~/.ssh/**)")
     assert pre(hooks, "read_file", path=".env")["action"] == "block"
     assert seen == [] and hooks._runner.calls == []
 
 
-def test_sem_terminal_cd_home_bloqueia_com_dica_e_pwd_em_seguida_passa(hooks, monkeypatch):
+def test_no_terminal_cd_home_blocks_with_hint_and_pwd_right_after_passes(hooks, monkeypatch):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
-    com_regras(hooks, "Read(.env)")
+    with_rules(hooks, "Read(.env)")
     out = pre(hooks, "terminal", command="cd ~/x")
     assert out["action"] == "block" and "no terminal yet" in out["message"]
     assert pre(hooks, "terminal", command="pwd") is None
     assert seen == [] and hooks._runner.calls == []
 
 
-def test_com_terminal_block_por_til_nao_resolvivel_nao_tem_a_dica(hooks, monkeypatch):
+def test_with_terminal_unresolvable_tilde_block_has_no_hint(hooks, monkeypatch):
     backend(monkeypatch, "ssh", object())
-    com_regras(hooks, "Read(.env)")
+    with_rules(hooks, "Read(.env)")
     hooks._runner = Fake((0, "/repo\n/home/u\n"))
     out = pre(hooks, "read_file", path="~user/x")
     assert out["action"] == "block" and "cannot resolve" in out["message"]
     assert "no terminal yet" not in out["message"]
 
 
-def test_sem_terminal_glob_sob_deny_bloqueia_sem_runner(hooks, monkeypatch):
+def test_no_terminal_glob_under_deny_blocks_without_runner(hooks, monkeypatch):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
-    com_regras(hooks, "Read(.env)")
+    with_rules(hooks, "Read(.env)")
     assert pre(hooks, "terminal", command="cat .e*")["action"] == "block"
     assert seen == [] and hooks._runner.calls == []
 
 
-def test_sem_terminal_home_ja_resolvido_em_cache_aplica_regra_home_sem_runner(hooks, monkeypatch):
+def test_no_terminal_home_already_resolved_in_cache_applies_home_rule_without_runner(hooks, monkeypatch):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
-    com_regras(hooks, "Read(~/.ssh/**)")
+    with_rules(hooks, "Read(~/.ssh/**)")
     hooks._RESOLVED[("t", "~")] = "/home/u"
     assert pre(hooks, "read_file", path="~/.ssh/id")["action"] == "block"
     assert pre(hooks, "read_file", path="~/ok") is None
     assert seen == [] and hooks._runner.calls == []
 
 
-def test_remoto_runner_executa_exec_dentro_de_without_file_sync(hooks, monkeypatch):
+def test_remote_runner_runs_exec_inside_without_file_sync(hooks, monkeypatch):
     backend(monkeypatch, "ssh", object())
     flag = {"on": False, "during": None}
 
@@ -127,14 +127,14 @@ def test_remoto_runner_executa_exec_dentro_de_without_file_sync(hooks, monkeypat
     assert flag["during"] is True and flag["on"] is False
 
 
-def test_remoto_runner_sem_without_file_sync_ainda_executa(hooks, monkeypatch):
+def test_remote_runner_without_without_file_sync_still_runs(hooks, monkeypatch):
     backend(monkeypatch, "ssh", object())
     spy_file_ops(hooks, monkeypatch, ShOps())
     monkeypatch.setitem(sys.modules, "tools.environments.file_sync", None)  # None => ImportError
     assert hooks._runner("t", None)("echo ok", 5) == (0, "ok\n")
 
 
-# --- fallback local de _without_file_sync (nenhum core traz without_file_sync) ---
+# --- local fallback of _without_file_sync (no core ships without_file_sync) ---
 
 
 
@@ -146,75 +146,75 @@ class Manager:
         self.calls.append((args, kwargs))
 
 
-def sem_core(monkeypatch, terminal_backends="ausente"):
-    """terminal_backends: 'ausente' | 'sem_funcao'; tools.environments.file_sync sempre sem a funcao."""
+def no_core(monkeypatch, terminal_backends="missing"):
+    """terminal_backends: 'missing' | 'no_function'; tools.environments.file_sync always without the function."""
     monkeypatch.setitem(sys.modules, "tools.environments.file_sync", None)
-    if terminal_backends == "ausente":
+    if terminal_backends == "missing":
         monkeypatch.setitem(sys.modules, "terminal_backends.file_sync", None)
     else:
         monkeypatch.setitem(sys.modules, "terminal_backends", types.ModuleType("terminal_backends"))
         monkeypatch.setitem(sys.modules, "terminal_backends.file_sync", types.ModuleType("terminal_backends.file_sync"))
 
 
-def ops_com(manager):
+def ops_with(manager):
     return types.SimpleNamespace(env=types.SimpleNamespace(cwd=None, _sync_manager=manager))
 
 
 @pytest.fixture
-def alvo(hooks):
+def target(hooks):
     return hooks._without_file_sync
 
 
-@pytest.mark.parametrize("core", ["ausente", "sem_funcao"])
-def test_fallback_local_sync_vira_noop_na_thread_dona_e_e_restaurado(alvo, monkeypatch, core):
-    sem_core(monkeypatch, core)
+@pytest.mark.parametrize("core", ["missing", "no_function"])
+def test_local_fallback_sync_becomes_noop_on_the_owner_thread_and_is_restored(target, monkeypatch, core):
+    no_core(monkeypatch, core)
     manager = Manager()
-    antes = manager.sync
-    with alvo(ops_com(manager)):
+    before = manager.sync
+    with target(ops_with(manager)):
         manager.sync("a")
         assert manager.calls == []
     manager.sync("b")
     assert manager.calls == [(("b",), {})]
-    assert manager.sync == antes
+    assert manager.sync == before
 
 
-def test_fallback_local_outra_thread_aciona_o_sync_real(alvo, monkeypatch):
-    sem_core(monkeypatch)
+def test_local_fallback_other_thread_triggers_the_real_sync(target, monkeypatch):
+    no_core(monkeypatch)
     manager = Manager()
-    with alvo(ops_com(manager)):
+    with target(ops_with(manager)):
         t = threading.Thread(target=manager.sync, args=("x",), kwargs={"k": 1})
         t.start()
         t.join(5)
         assert manager.calls == [(("x",), {"k": 1})]
 
 
-def test_fallback_local_restaura_o_sync_mesmo_com_excecao(alvo, monkeypatch):
-    sem_core(monkeypatch)
+def test_local_fallback_restores_the_sync_even_with_an_exception(target, monkeypatch):
+    no_core(monkeypatch)
     manager = Manager()
     with pytest.raises(RuntimeError):
-        with alvo(ops_com(manager)):
+        with target(ops_with(manager)):
             raise RuntimeError("boom")
     manager.sync()
     assert len(manager.calls) == 1
 
 
 @pytest.mark.parametrize("ops", [None, types.SimpleNamespace(), types.SimpleNamespace(env=types.SimpleNamespace())])
-def test_fallback_local_sem_ops_ou_sem_sync_manager_nao_levanta(alvo, monkeypatch, ops):
-    sem_core(monkeypatch)
-    with alvo(ops):
+def test_local_fallback_without_ops_or_sync_manager_does_not_raise(target, monkeypatch, ops):
+    no_core(monkeypatch)
+    with target(ops):
         pass
 
 
-def test_fallback_local_runner_sem_sync_manager_ainda_executa(hooks, monkeypatch):
+def test_local_fallback_runner_without_sync_manager_still_runs(hooks, monkeypatch):
     backend(monkeypatch, "ssh", object())
-    sem_core(monkeypatch)
+    no_core(monkeypatch)
     spy_file_ops(hooks, monkeypatch, ShOps())
     assert hooks._runner("t", None)("echo ok", 5) == (0, "ok\n")
 
 
-def test_fallback_local_runner_suprime_sync_durante_exec(hooks, monkeypatch):
+def test_local_fallback_runner_suppresses_sync_during_exec(hooks, monkeypatch):
     backend(monkeypatch, "ssh", object())
-    sem_core(monkeypatch)
+    no_core(monkeypatch)
     manager = Manager()
 
     class Ops(ShOps):
@@ -229,12 +229,12 @@ def test_fallback_local_runner_suprime_sync_durante_exec(hooks, monkeypatch):
     assert manager.calls == []
 
 
-# --- ordem dos cores ---
+# --- core order ---
 
-def stub_tools(monkeypatch, usado):
+def stub_tools(monkeypatch, used):
     @contextlib.contextmanager
     def without_file_sync():
-        usado.append("tools")
+        used.append("tools")
         yield
 
     for name in ("tools.environments", "tools.environments.file_sync"):
@@ -242,39 +242,39 @@ def stub_tools(monkeypatch, usado):
     sys.modules["tools.environments.file_sync"].without_file_sync = without_file_sync
 
 
-def test_terminal_backends_ausente_usa_stub_de_tools_environments(hooks, monkeypatch):
-    usado = []
+def test_terminal_backends_missing_uses_the_tools_environments_stub(hooks, monkeypatch):
+    used = []
     monkeypatch.setitem(sys.modules, "terminal_backends.file_sync", None)
-    stub_tools(monkeypatch, usado)
+    stub_tools(monkeypatch, used)
     manager = Manager()
-    with hooks._without_file_sync(ops_com(manager)):
+    with hooks._without_file_sync(ops_with(manager)):
         manager.sync()
-    assert usado == ["tools"] and len(manager.calls) == 1  # o fallback local nao entrou
+    assert used == ["tools"] and len(manager.calls) == 1  # the local fallback did not kick in
 
 
-def test_terminal_backends_sem_without_file_sync_cai_para_tools_environments(hooks, monkeypatch):
-    usado = []
-    sem_core(monkeypatch, "sem_funcao")
-    stub_tools(monkeypatch, usado)
+def test_terminal_backends_without_without_file_sync_falls_back_to_tools_environments(hooks, monkeypatch):
+    used = []
+    no_core(monkeypatch, "no_function")
+    stub_tools(monkeypatch, used)
     manager = Manager()
-    with hooks._without_file_sync(ops_com(manager)):
+    with hooks._without_file_sync(ops_with(manager)):
         manager.sync()
-    assert usado == ["tools"] and len(manager.calls) == 1
+    assert used == ["tools"] and len(manager.calls) == 1
 
 
-def test_terminal_backends_com_without_file_sync_tem_prioridade(hooks, monkeypatch):
-    usado = []
+def test_terminal_backends_with_without_file_sync_has_priority(hooks, monkeypatch):
+    used = []
     stub_tools(monkeypatch, [])
 
     @contextlib.contextmanager
-    def novo():
-        usado.append("novo")
+    def new():
+        used.append("novo")
         yield
 
     monkeypatch.setitem(sys.modules, "terminal_backends", types.ModuleType("terminal_backends"))
     mod = types.ModuleType("terminal_backends.file_sync")
-    mod.without_file_sync = novo
+    mod.without_file_sync = new
     monkeypatch.setitem(sys.modules, "terminal_backends.file_sync", mod)
-    with hooks._without_file_sync(ops_com(Manager())):
+    with hooks._without_file_sync(ops_with(Manager())):
         pass
-    assert usado == ["novo"]
+    assert used == ["novo"]

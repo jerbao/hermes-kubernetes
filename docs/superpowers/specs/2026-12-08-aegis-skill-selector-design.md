@@ -41,7 +41,7 @@ agent opened, a habit, not ground truth):
 - Giving the model the agent's previous reply (last 600 characters) with the request, on 150
   pairs: top 3 from 0.353 to 0.407, top 10 from 0.513 to 0.533; on the 10 requests under 8 words,
   top 3 from 2 to 6. Latency p50 1.16 s, p90 1.96 s, 0 failures.
-- Context sent with the request, on the 150 labelled requests (`hermes-pessoal`
+- Context sent with the request, on the 150 labelled requests (the private instance repo
   `docs/aegis/skill-labels.jsonl`, 65 need a skill, 18 of them under 8 words), Haiku 5.5 at
   temperature 0, BM25 top 3, 10 runs each because the same input gives different keywords across
   runs (0 to 2 of 150 identical between two runs):

@@ -42,15 +42,15 @@ TABLE = [
 
 
 @pytest.fixture
-def pasta(tmp_path, monkeypatch):
+def regula_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     p = tmp_path / "home" / "regula"
     p.mkdir(parents=True)
     return p
 
 
-def linhas(pasta):
-    return [json.loads(x) for f in sorted((pasta.parent / "audit").glob("refusals-*.jsonl"))
+def audit_lines(regula_dir):
+    return [json.loads(x) for f in sorted((regula_dir.parent / "audit").glob("refusals-*.jsonl"))
             for x in f.read_text().splitlines()]
 
 
@@ -75,112 +75,112 @@ def test_first_match_wins_infra_over_hook_and_ledger_over_other(hooks):
     assert hooks._reason("regula: hook commit blocked: x")[0] == "hook"
 
 
-def test_block_in_on_gives_one_line_and_the_hook_returns_the_same_dict(hooks, pasta):
+def test_block_in_on_gives_one_line_and_the_hook_returns_the_same_dict(hooks, regula_dir):
     got = {"action": "block", "message": INFRA_MSG}
     out = hooks._audited("pre_tool_call", hooks._switched("pre_tool_call", spy(got)))(
         tool_name="terminal", session_id="s1", tool_call_id="c1", args={})
     assert out is got
-    (rec,) = linhas(pasta)
+    (rec,) = audit_lines(regula_dir)
     assert (rec["plugin"], rec["ev"], rec["mode"], rec["tool"], rec["reason"]) == (
         "regula", "block", "on", "terminal", "gate_infra")
     assert (rec["detail"], rec["s"], rec["call"]) == ("ProjectError: exit code 255", "s1", "c1")
 
 
-def test_no_token_and_no_message_in_any_line(hooks, pasta):
+def test_no_token_and_no_message_in_any_line(hooks, regula_dir):
     hooks._audited("pre_tool_call", hooks._switched("pre_tool_call", spy({"action": "block", "message": INFRA_MSG})))(
         tool_name="terminal", args={})
-    text = "".join(f.read_text() for f in (pasta.parent / "audit").glob("*.jsonl"))
+    text = "".join(f.read_text() for f in (regula_dir.parent / "audit").glob("*.jsonl"))
     assert SECRET not in text and "fatal" not in text
 
 
-def test_real_rule_block_end_to_end_writes_one_block_line(hooks, pasta):
+def test_real_rule_block_end_to_end_writes_one_block_line(hooks, regula_dir):
     setup(hooks)
     out = hooks.pre_tool_call(tool_name="read_file", args={"path": ".env"}, task_id="t", session_id="s", tool_call_id="c9")
     assert out["action"] == "block"
-    (rec,) = linhas(pasta)
+    (rec,) = audit_lines(regula_dir)
     assert (rec["ev"], rec["reason"], rec["mode"], rec["call"]) == ("block", "rule", "on", "c9")
 
 
-def test_rule_block_in_shadow_stays_enforced_and_is_recorded_as_block(hooks, pasta):
+def test_rule_block_in_shadow_stays_enforced_and_is_recorded_as_block(hooks, regula_dir):
     setup(hooks)
-    (pasta / "SHADOW").write_text("")
+    (regula_dir / "SHADOW").write_text("")
     out = hooks.pre_tool_call(tool_name="read_file", args={"path": ".env"}, task_id="t", tool_call_id="c")
     assert out["action"] == "block"
-    (rec,) = linhas(pasta)
+    (rec,) = audit_lines(regula_dir)
     assert (rec["ev"], rec["mode"], rec["reason"]) == ("block", "shadow", "rule")
 
 
-def test_load_failure_in_shadow_is_would_block_and_the_hook_returns_none(hooks, pasta):
-    (pasta / "SHADOW").write_text("")
+def test_load_failure_in_shadow_is_would_block_and_the_hook_returns_none(hooks, regula_dir):
+    (regula_dir / "SHADOW").write_text("")
     got = {"action": "block", "message": "regula: project permissions could not be loaded (x)"}
     out = hooks._audited("pre_tool_call", hooks._switched("pre_tool_call", spy(got)))(tool_name="t", args={})
     assert out is None
-    (rec,) = linhas(pasta)
+    (rec,) = audit_lines(regula_dir)
     assert (rec["ev"], rec["mode"], rec["reason"]) == ("would_block", "shadow", "permissions_load")
-    assert not (pasta / "shadow.jsonl").exists()
+    assert not (regula_dir / "shadow.jsonl").exists()
 
 
-def test_off_with_trust_store_args_still_blocks_and_records_mode_off(hooks, pasta):
-    (pasta / "OFF").write_text("")
+def test_off_with_trust_store_args_still_blocks_and_records_mode_off(hooks, regula_dir):
+    (regula_dir / "OFF").write_text("")
     out = hooks.pre_tool_call(tool_name="terminal", args={"command": "touch regula/OFF"}, task_id="t")
     assert out == {"action": "block", "message": "regula: the hook trust store is user-only"}
-    (rec,) = linhas(pasta)
+    (rec,) = audit_lines(regula_dir)
     assert (rec["ev"], rec["mode"], rec["reason"]) == ("block", "off", "trust_store")
 
 
-def test_trust_store_block_in_on_is_recorded_once(hooks, pasta):
+def test_trust_store_block_in_on_is_recorded_once(hooks, regula_dir):
     hooks.pre_tool_call(tool_name="terminal", args={"command": "rm regula/trust.json"}, task_id="t")
-    assert [(r["ev"], r["reason"]) for r in linhas(pasta)] == [("block", "trust_store")]
+    assert [(r["ev"], r["reason"]) for r in audit_lines(regula_dir)] == [("block", "trust_store")]
 
 
-def test_allow_and_off_without_block_write_nothing(hooks, pasta):
+def test_allow_and_off_without_block_write_nothing(hooks, regula_dir):
     hooks._audited("pre_tool_call", spy(None))(tool_name="t")
-    (pasta / "OFF").write_text("")
+    (regula_dir / "OFF").write_text("")
     hooks.pre_tool_call(tool_name="read_file", args={"path": ".env"}, task_id="t")
-    assert linhas(pasta) == []
+    assert audit_lines(regula_dir) == []
 
 
 def approve(hooks, call):
     hooks._audited("pre_tool_call", spy({"action": "approve", "message": "ask"}))(tool_name="terminal", tool_call_id=call)
 
 
-def test_approve_then_blocked_is_denied(hooks, pasta):
+def test_approve_then_blocked_is_denied(hooks, regula_dir):
     approve(hooks, "c1")
     hooks._audited("post_tool_call", spy(None))(tool_name="terminal", status="blocked", tool_call_id="c1", session_id="s")
-    (rec,) = linhas(pasta)
+    (rec,) = audit_lines(regula_dir)
     assert (rec["ev"], rec["reason"], rec["tool"], rec["call"], rec["s"]) == ("denied", "approval", "terminal", "c1", "s")
 
 
-def test_approve_then_ok_writes_nothing_and_forgets_the_id(hooks, pasta):
+def test_approve_then_ok_writes_nothing_and_forgets_the_id(hooks, regula_dir):
     approve(hooks, "c1")
     post = hooks._audited("post_tool_call", spy(None))
     post(tool_name="terminal", status="ok", tool_call_id="c1")
     post(tool_name="terminal", status="blocked", tool_call_id="c1")
-    assert linhas(pasta) == [] and "c1" not in hooks._APPROVED
+    assert audit_lines(regula_dir) == [] and "c1" not in hooks._APPROVED
 
 
-def test_blocked_without_an_approval_is_not_denied(hooks, pasta):
+def test_blocked_without_an_approval_is_not_denied(hooks, regula_dir):
     hooks._audited("post_tool_call", spy(None))(tool_name="terminal", status="blocked", tool_call_id="never")
-    assert linhas(pasta) == []
+    assert audit_lines(regula_dir) == []
 
 
-def test_denied_is_recorded_even_in_off_with_mode_off(hooks, pasta):
+def test_denied_is_recorded_even_in_off_with_mode_off(hooks, regula_dir):
     approve(hooks, "c1")
-    (pasta / "OFF").write_text("")
+    (regula_dir / "OFF").write_text("")
     hooks._audited("post_tool_call", hooks._switched("post_tool_call", spy(None)))(
         tool_name="terminal", status="blocked", tool_call_id="c1")
-    (rec,) = linhas(pasta)
+    (rec,) = audit_lines(regula_dir)
     assert (rec["ev"], rec["mode"]) == ("denied", "off")
 
 
-def test_post_hook_still_runs_the_inner_hook_and_returns_its_result(hooks, pasta):
+def test_post_hook_still_runs_the_inner_hook_and_returns_its_result(hooks, regula_dir):
     seen = []
     approve(hooks, "c1")
     out = hooks._audited("post_tool_call", lambda **k: seen.append(k) or "r")(tool_name="t", status="blocked", tool_call_id="c1")
     assert out == "r" and len(seen) == 1
 
 
-def test_approved_ids_are_bounded_to_256_dropping_the_oldest(hooks, pasta):
+def test_approved_ids_are_bounded_to_256_dropping_the_oldest(hooks, regula_dir):
     for i in range(300):
         approve(hooks, f"c{i}")
     assert len(hooks._APPROVED) == 256
@@ -188,7 +188,7 @@ def test_approved_ids_are_bounded_to_256_dropping_the_oldest(hooks, pasta):
     assert "c44" in hooks._APPROVED and "c299" in hooks._APPROVED
 
 
-def test_approve_without_a_call_id_stores_nothing(hooks, pasta):
+def test_approve_without_a_call_id_stores_nothing(hooks, regula_dir):
     hooks._audited("pre_tool_call", spy({"action": "approve", "message": "ask"}))(tool_name="terminal")
     assert "" not in hooks._APPROVED and not hooks._APPROVED
 
@@ -205,11 +205,11 @@ def clock(hooks, monkeypatch, seconds):
 
 
 @pytest.mark.parametrize("seconds,slow", [(29.9, False), (30.0, True), (45.0, True)])
-def test_slow_hook_is_recorded_from_30_seconds(hooks, pasta, monkeypatch, seconds, slow):
+def test_slow_hook_is_recorded_from_30_seconds(hooks, regula_dir, monkeypatch, seconds, slow):
     out = hooks._audited("pre_tool_call", clock(hooks, monkeypatch, seconds))(
         tool_name="terminal", session_id="s", tool_call_id="c")
     assert out is None
-    recs = linhas(pasta)
+    recs = audit_lines(regula_dir)
     if not slow:
         assert recs == []
         return
@@ -218,13 +218,13 @@ def test_slow_hook_is_recorded_from_30_seconds(hooks, pasta, monkeypatch, second
         "slow", "over_hook_limit", "terminal", "on", "c")
 
 
-def test_slow_block_writes_both_lines(hooks, pasta, monkeypatch):
+def test_slow_block_writes_both_lines(hooks, regula_dir, monkeypatch):
     fn = clock(hooks, monkeypatch, 31.0)
     hooks._audited("pre_tool_call", lambda **k: fn() or {"action": "block", "message": "x"})(tool_name="t")
-    assert [r["ev"] for r in linhas(pasta)] == ["block", "slow"]
+    assert [r["ev"] for r in audit_lines(regula_dir)] == ["block", "slow"]
 
 
-def test_slow_hook_that_raises_propagates_and_still_writes_the_slow_line(hooks, pasta, monkeypatch):
+def test_slow_hook_that_raises_propagates_and_still_writes_the_slow_line(hooks, regula_dir, monkeypatch):
     tick = clock(hooks, monkeypatch, 31.0)
 
     def boom(**k):
@@ -233,11 +233,11 @@ def test_slow_hook_that_raises_propagates_and_still_writes_the_slow_line(hooks, 
 
     with pytest.raises(RuntimeError):
         hooks._audited("pre_tool_call", boom)(tool_name="terminal", session_id="s", tool_call_id="c")
-    (rec,) = linhas(pasta)
+    (rec,) = audit_lines(regula_dir)
     assert (rec["ev"], rec["reason"], rec["tool"], rec["call"]) == ("slow", "over_hook_limit", "terminal", "c")
 
 
-def test_a_failing_recorder_never_changes_what_the_hook_returns(hooks, pasta, monkeypatch):
+def test_a_failing_recorder_never_changes_what_the_hook_returns(hooks, regula_dir, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("disk")
 
@@ -252,16 +252,16 @@ def test_other_hooks_are_not_wrapped(hooks, name):
     assert hooks._audited(name, fn) is fn
 
 
-def test_the_seven_real_hooks_still_take_the_off_switch(hooks, pasta):
-    (pasta / "OFF").write_text("")
+def test_the_seven_real_hooks_still_take_the_off_switch(hooks, regula_dir):
+    (regula_dir / "OFF").write_text("")
     for name in ("pre_llm_call", "post_tool_call", "pre_tool_call", "transform_tool_result", "post_llm_call",
                  "on_session_finalize", "pre_verify"):
         assert getattr(hooks, name)(tool_name="read_file", args={"path": ".env"}, task_id="t", session_id="s",
                                     result="r") is None, name
 
 
-def test_no_shadow_file_and_no_shadow_record_left(hooks, pasta):
+def test_no_shadow_file_and_no_shadow_record_left(hooks, regula_dir):
     assert not hasattr(hooks, "_shadow_record")
-    (pasta / "SHADOW").write_text("")
+    (regula_dir / "SHADOW").write_text("")
     hooks.pre_tool_call(tool_name="read_file", args={"path": ".env"}, task_id="t")
-    assert not (pasta / "shadow.jsonl").exists()
+    assert not (regula_dir / "shadow.jsonl").exists()

@@ -39,6 +39,7 @@ _SEARCH_COUNTS: Dict[tuple, int] = {}  # (session, turn) -> count
 _GATE_WORKERS: list = []
 _PENDING: Dict[tuple, Optional[Dict[str, Any]]] = {}   # (session, turn, call id) -> snapshot before a command
 _LOCK = threading.Lock()
+_SKILLS_SHADOW = threading.Lock()   # one shadow selector run at a time; a busy one skips the turn
 # How to reach the machine the agent's terminal runs on; register() points it at Hermes' terminal.
 # Unset (tests, scripts), the local disk is that machine.
 _WORKSPACE: Optional[Callable[[str], workspace.Workspace]] = None
@@ -232,7 +233,10 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
             _TESTED.add(session_id)
     if handoff.looks_for_access(tool_name, args):
         with _LOCK:
-            _LOOKED.add(session_id)
+            _LOOKED.pop(session_id, None)
+            _LOOKED[session_id] = None
+            while len(_LOOKED) > 256:
+                _LOOKED.pop(next(iter(_LOOKED)))
     moved: List[str] = []
     if before and before.get("shot") is not None:
         moved = verify.changed(before["shot"], verify.snapshot(before["cwd"], workspace=before["host"],
@@ -369,8 +373,13 @@ def _remind(session: str) -> bool:
         return True
 
 
-# a copy of the flag is a line that starts with its "⚠️ Aegis:" prefix
-_FLAG_COPY = re.compile(r"^[ \t]*⚠\ufe0f?[ \t]*Aegis:[^\n]*", re.M)
+# a copy of the flag starts a line, after any quote/list marker; a wrapped copy goes on only after a
+# line cut at a comma, semicolon or dash, at most 3 times. The exact text is also dropped anywhere.
+_FLAG_COPY = re.compile(
+    r"^[ \t]*(?:(?:>|[-*+]|\d+[.)])[ \t]*)*⚠\ufe0f?[ \t]*Aegis:"
+    r"(?:[^\n]*?[,;\-\u2013\u2014][ \t\r]*\n[ \t]*(?=[a-zß-öø-ÿ])){0,3}[^\n]*",
+    re.M,
+)
 FLAG_ONLY_REPLY = "(Aegis removed a copied warning; the answer had no other text.)"
 
 
@@ -379,7 +388,7 @@ def transform_llm_output(response_text: str = "", session_id: str = "", **_: Any
     if not isinstance(response_text, str):
         return None
     # the model echoes, paraphrases or translates the flag it saw on earlier answers; only Aegis may add it
-    clean = _FLAG_COPY.sub("", response_text)
+    clean = _FLAG_COPY.sub("", response_text).replace(verify.FLAG.strip(), "")
     clean = clean.rstrip() if clean != response_text else clean
     _shadow_handoff(session_id, clean)
     if _mode("verify") == "on" and clean.strip() \
@@ -426,7 +435,7 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
     if text and not text.startswith(_RUNTIME_NOTICE):
         with _LOCK:
             _TESTED.discard(session_id)     # a new request: an earlier dispatch does not cover it
-            _LOOKED.discard(session_id)
+            _LOOKED.pop(session_id, None)
     if not text or text.startswith(_RUNTIME_NOTICE):
         return None
     activation.record_user(session_id, text)
@@ -434,7 +443,21 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
         if session_id in _REMINDED:
             _REMINDED[session_id] += 1
     parts = [_evaluate_research(text, _mode("research"), session_id, turn_id)]
-    if (mode := _mode("skills")) != "off":
+    if (mode := _mode("skills")) == "shadow":
+        # shadow only audits: the turn must not wait up to the intent call and index load for nothing
+        if _SKILLS_SHADOW.acquire(blocking=False):
+            history = _history(conversation_history)
+
+            def shadow() -> None:
+                try:
+                    skills.suggest(text, history, session_id, turn_id, mode)
+                except Exception:
+                    audit.write("skills", {"s": session_id, "t": turn_id, "ev": "error"})
+                finally:
+                    _SKILLS_SHADOW.release()
+
+            threading.Thread(target=contextvars.copy_context().run, args=(shadow,), daemon=True).start()
+    elif mode != "off":
         try:
             parts.append(skills.suggest(text, _history(conversation_history), session_id, turn_id, mode))
         except Exception:   # the selector never fails a turn
@@ -445,7 +468,7 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
 
 # -- handoff: an answer that hands the user work the agent could do (shadow: log only) ----------
 
-_LOOKED: set = set()   # sessions that looked for access since the last user request
+_LOOKED: Dict[str, None] = {}   # sessions that looked for access since the last user request
 
 
 def _shadow_handoff(session: str, response_text: Any) -> None:
@@ -578,7 +601,7 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
         done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
         return done.returncode, done.stdout
 
-    return spawn.run(kw.get("args"), kw["next_call"], run, check, on=mode != "off")
+    return spawn.run(kw.get("args"), kw["next_call"], run, check, on=mode != "off", strict=mode == "on")
 
 
 def tool_execution(**kw: Any) -> Any:

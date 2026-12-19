@@ -28,8 +28,8 @@ EVENTS = (
 # libc entry points that start a process (any prefix such as __libc_, any exec*/spawn suffix);
 # ctypes reaching them, or raw syscall(), would bypass the events above
 LIBC_SPAWN = re.compile(
-    r"_*(?:libc_)?(?:system|popen|v?fork|clone\d*|syscall|\w*spawn\w*|f?exec\w*)", re.I
-)
+    r"_*(?:libc_)?(?:system|popen|v?fork|clone\d*|syscall|\w*spawn\w*|f?exec\w*|dl\w*sym)", re.I
+)  # dlsym/dlvsym hand out any symbol's address, which a CFUNCTYPE then calls without another event
 # shortcut: the gate stops model mistakes, not a script built to escape: editing sys._aegis_spawn
 # turns it off; Python started with -I/-E/-S or a clean env does not inherit the hook (starting it is
 # checked, what it runs after is not); a script can rewrite the channel's sitecustomize or forge
@@ -60,17 +60,28 @@ def _inherit(old, new):
     if new:
         tail = f"\ninstall({new!r})"
         # multiprocessing workers are fresh interpreters
-        with open(f"{new}/sitecustomize.py", "w") as f:
-            f.write(
-                f"__import__('builtins').exec(__import__('base64').b64decode({_SRC!r}).decode()"
-                f" + {tail!r}, {{'__name__': 'aegis_spawn', '_SRC': {_SRC!r}}})\n"
-                # this file shadows the environment's own sitecustomize: run the next one too
-                "import os, sys, importlib.util\n"
-                "from importlib.machinery import PathFinder\n"
-                f"_next = PathFinder.find_spec(__name__, [p for p in sys.path if os.path.abspath(p) != {new!r}])\n"
-                "if _next:\n"
-                "    _next.loader.exec_module(importlib.util.module_from_spec(_next))\n"
-            )
+        # written once per content, swapped in whole: a child starting meanwhile never reads half a file
+        body = (
+            f"__import__('builtins').exec(__import__('base64').b64decode({_SRC!r}).decode()"
+            f" + {tail!r}, {{'__name__': 'aegis_spawn', '_SRC': {_SRC!r}}})\n"
+            # this file shadows the environment's own sitecustomize: run the next one too
+            "import os, sys, importlib.util\n"
+            "from importlib.machinery import PathFinder\n"
+            f"_next = PathFinder.find_spec(__name__, [p for p in sys.path if os.path.abspath(p) != {new!r}])\n"
+            "if _next:\n"
+            "    _next.loader.exec_module(importlib.util.module_from_spec(_next))\n"
+        )
+        target = f"{new}/sitecustomize.py"
+        try:
+            with open(target) as f:
+                current = f.read()
+        except OSError:
+            current = None
+        if current != body:
+            temporary = f"{target}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(temporary, "w") as f:
+                f.write(body)
+            os.replace(temporary, target)
         parts.insert(0, new)
     os.environ["PYTHONPATH"] = os.pathsep.join(parts)  # process env
 
@@ -121,7 +132,7 @@ def install(channel):
         if getattr(local, "busy", False):
             return
         libc = (
-            event == "ctypes.dlsym"
+            event in ("ctypes.dlsym", "ctypes.dlsym/handle")
             and isinstance(args[1], str)
             and bool(LIBC_SPAWN.fullmatch(args[1]))
         )

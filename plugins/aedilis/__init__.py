@@ -126,11 +126,11 @@ def _gib(n: Any) -> str:
 
 def _describe(result: dict) -> str:
     if result.get("error"):
-        return f"aedilis: a limpeza falhou: {result['error']}"
+        return f"aedilis: the sweep failed: {result['error']}"
     parts = [f"aedilis: disco {result.get('usage_before')}% → {result.get('usage_after')}%, "
-             f"liberou {_gib(result.get('freed'))} em {len(result.get('removed') or [])} item(ns)"]
+             f"freed {_gib(result.get('freed'))} in {len(result.get('removed') or [])} item(s)"]
     if result.get("usage_after", 0) >= result.get("threshold", _threshold()):
-        parts.append(f"continua acima do limite: não há mais saída de build com {_max_age_days()} dias sem uso")
+        parts.append(f"still above the threshold: no build output left that is {_max_age_days()} days unused")
     return "; ".join(parts) + "."
 
 
@@ -187,7 +187,7 @@ def pre_llm_call(task_id: str = "", **_: Any) -> Optional[dict]:
     _pending.clear()
     if not (result.get("removed") or result.get("error")):
         return None
-    return {"context": _describe(result) + " Diga isso ao usuário em uma linha."}
+    return {"context": _describe(result) + " Tell the user this in one line."}
 
 
 def _command(raw: str = "") -> str:
@@ -195,13 +195,13 @@ def _command(raw: str = "") -> str:
     if argv and argv[0] == "run":
         code, out = _run(_launch_command(force=True), "")
         if _started(out):
-            return "aedilis: limpeza iniciada no terminal."
+            return "aedilis: sweep started on the terminal."
         if "AEDILIS-BUSY" in out:
-            return "aedilis: já há uma limpeza rodando no terminal."
+            return "aedilis: a sweep is already running on the terminal."
         return f"aedilis: {out.strip()}"
     result = _last("")
     if not result:
-        return "aedilis: nenhuma limpeza registrada ainda."
+        return "aedilis: no sweep recorded yet."
     lines = [_describe(result)]
     lines += [f"  {_gib(r['bytes'])}  {r['path']}" for r in sorted(result.get("removed") or [],
                                                                   key=lambda r: -r["bytes"])[:15]]
