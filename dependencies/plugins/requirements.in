@@ -2,5 +2,5 @@
 # uv pip compile --generate-hashes --no-deps --universal --python-version 3.13 --no-header \
 #   -o dependencies/plugins/requirements.txt dependencies/plugins/requirements.in
 PyYAML==6.0.3
-regex==2026.12.6
+regex==2026.12.10
 tiktoken==0.14.0
