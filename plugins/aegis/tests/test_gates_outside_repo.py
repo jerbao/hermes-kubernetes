@@ -669,8 +669,8 @@ class FindRsyncRoots(Env):
                 self.assertEqual((v.allow, v.reason), (False, reason))
 
     def test_rsync_delete_into_repo_blocks_whatever_the_flags_or_source(self):
-        # Cobre: destino em repo sem evidência bloqueia com flags agrupadas (-at, -aS), opção com valor depois do destino, opção desconhecida e origem remota.
-        # Derruba: parser de rsync que perde o destino (-T/--timeout/--zl/--nosuch) ou trata origem host:/rsync:// como raiz.
+        # Covers: a repo destination without evidence is blocked with grouped flags (-at, -aS), an option with a value after the destination, an unknown option and a remote source.
+        # Breaks if: the rsync parser loses the destination (-T/--timeout/--zl/--nosuch) or treats a host:/rsync:// source as a root.
         sc, pl = self.sc, self.repo / "plugins"
         for cmd in (f"rsync -at --delete {sc}/ {pl}/", f"rsync -aS --delete {sc}/ {pl}/",
                     f"rsync -a --delete {sc}/ {pl}/ --timeout 5", f"rsync -a --delete {sc}/ {pl}/ -T /tmp",
@@ -682,8 +682,8 @@ class FindRsyncRoots(Env):
                 self.assertEqual((v.allow, v.reason), (False, "uncovered"))
 
     def test_rsync_without_a_delete_into_a_repo_or_with_other_roots_is_allowed(self):
-        # Cobre: --delay-updates não é --delete; opção desconhecida ou origem remota com destino fora de repo; origem em repo -> scratch/remoto; remoto sem delete.
-        # Derruba: prefixo --de* tratado como delete, ou raiz errada (origem/remoto) contada como destino do delete.
+        # Covers: --delay-updates is not --delete; unknown option or remote source with a destination outside a repo; repo source -> scratch/remote; remote without delete.
+        # Breaks if: a --de* prefix is treated as delete, or a wrong root (source/remote) is counted as the delete destination.
         sc, o, pl = self.sc, self.o, self.repo / "plugins"
         for cmd in (f"rsync -a --delay-updates {sc}/ {pl}/", f"rsync -a --delete {sc}/ {o}/ --nosuch v",
                     f"rsync -a --delete host:x/ {o}/", f"rsync -a --delete {pl}/ host:x/",
