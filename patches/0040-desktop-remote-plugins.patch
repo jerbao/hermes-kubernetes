@@ -89,10 +89,10 @@ index 714946a8..7038a745 100644
      handle.deactivate()
 diff --git a/apps/desktop/src/contrib/runtime-loader.remote.test.ts b/apps/desktop/src/contrib/runtime-loader.remote.test.ts
 new file mode 100644
-index 00000000..ab8bdfcd
+index 00000000..98cde0a6
 --- /dev/null
 +++ b/apps/desktop/src/contrib/runtime-loader.remote.test.ts
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,271 @@
 +// @vitest-environment jsdom
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 +
@@ -319,6 +319,30 @@ index 00000000..ab8bdfcd
 +    expect($pluginRecords.get()['quota:disk-shadowed']).toMatchObject({ status: 'disabled' })
 +    expect(registered).toEqual(['quota'])
 +  })
++
++  it('a plugin already loaded from this disk hands the id to the gateway on connect and gets it back on leaving', async () => {
++    remoteTree = { quota: { '.hermes-package.json': marker('quota'), 'plugin.js': plugin('quota') } }
++    localTree = { quota: { 'plugin.js': plugin('quota') } }
++    server.agent = { quota: 'enabled' }
++    connect('local')
++    await discoverRuntimePlugins()
++    expect($pluginRecords.get().quota).toMatchObject({ status: 'loaded' })
++    expect($pluginRecords.get().quota.remote).toBeUndefined()
++
++    connect('remote')
++    await expect(discoverRuntimePlugins()).resolves.toBeUndefined()
++
++    expect($pluginRecords.get().quota).toMatchObject({ remote: true, status: 'loaded' })
++    expect($pluginRecords.get()['quota:disk-shadowed']).toMatchObject({ status: 'disabled' })
++
++    connect('local')
++    await discoverRuntimePlugins()
++    await vi.waitFor(() => expect($pluginRecords.get().quota.remote).toBeUndefined())
++
++    expect($pluginRecords.get().quota).toMatchObject({ status: 'loaded' })
++    expect($pluginRecords.get()['quota:disk-shadowed']).toBeUndefined()
++    expect(registered).toEqual(['quota', 'quota', 'quota'])
++  })
 +})
 +
 +describe('a local connection', () => {
@@ -341,7 +365,7 @@ index 00000000..ab8bdfcd
 +  })
 +})
 diff --git a/apps/desktop/src/contrib/runtime-loader.ts b/apps/desktop/src/contrib/runtime-loader.ts
-index a89ae9b6..7f8b3fd5 100644
+index a89ae9b6..2f7eaed7 100644
 --- a/apps/desktop/src/contrib/runtime-loader.ts
 +++ b/apps/desktop/src/contrib/runtime-loader.ts
 @@ -39,14 +39,25 @@ import { INSTALL_ORIGIN, PACKAGE_MARKER } from '@hermes/shared'
@@ -400,18 +424,54 @@ index a89ae9b6..7f8b3fd5 100644
          kind: options.kind ?? 'disk',
          file: options.file,
          status: 'disabled'
-@@ -462,9 +480,7 @@ export async function loadRuntimePlugin(
-     // copy): the FIRST loaded owns the id. Silently letting the second win
-     // disposed the first's registrations and made each file's hot-reload flip
-     // ownership; instead the later file errors on its own folder row.
+@@ -458,16 +476,40 @@ export async function loadRuntimePlugin(
+       return null
+     }
+ 
+-    // Two files claiming one id (a standalone install beside a unified-package
+-    // copy): the FIRST loaded owns the id. Silently letting the second win
+-    // disposed the first's registrations and made each file's hot-reload flip
+-    // ownership; instead the later file errors on its own folder row.
 -    const owner = $pluginRecords.get()[plugin.id]
--
++    // This window loaded the id from this PC before connecting: the gateway's copy takes over and the local
++    // one shows as shadowed. Its disk entry stays, so leaving the gateway reloads it (scanDiskPlugins(true)).
++    if (owner && options.remote && !owner.remote) {
++      unloadRuntimePlugin(plugin.id)
++      dropPlugin(plugin.id)
+ 
 -    if (owner && owner.file !== options.file) {
-+    if (owner && (owner.file !== options.file || Boolean(owner.remote) !== Boolean(options.remote))) {
++      // Cleared so the local entry's next reload (shadowed, null) doesn't unload the gateway's copy as its "previous id".
++      for (const entry of disk.values()) {
++        if (!entry.remote && entry.id === plugin.id) {
++          entry.id = null
++        }
++      }
++
++      publishPlugin({
++        id: `${plugin.id}:disk-shadowed`,
++        name: `${owner.name} (stale disk copy)`,
++        description: `Shadowed by the connected gateway's "${plugin.id}" plugin — this local folder is not used while connected to it.`,
++        kind: owner.kind,
++        file: owner.file,
++        status: 'disabled'
++      })
++    } else if (owner && (owner.file !== options.file || Boolean(owner.remote) !== Boolean(options.remote))) {
++      // Two files claiming one id (a standalone install beside a unified-package
++      // copy): the FIRST loaded owns the id. Silently letting the second win
++      // disposed the first's registrations and made each file's hot-reload flip
++      // ownership; instead the later file errors on its own folder row.
        throw new Error(`duplicate id "${plugin.id}", already loaded from ${owner.file ?? owner.kind}`)
      }
  
-@@ -478,7 +494,8 @@ export async function loadRuntimePlugin(
++    // The local copy owns the id again (the gateway is gone): its shadow row is stale.
++    if (!options.remote) {
++      dropPlugin(`${plugin.id}:disk-shadowed`)
++    }
++
+     const capabilities = declaredCapabilities(plugin)
+ 
+     const record = {
+@@ -478,7 +520,8 @@ export async function loadRuntimePlugin(
        kind: options.kind ?? 'disk',
        file: options.file,
        packageName: options.packageName,
@@ -421,7 +481,7 @@ index a89ae9b6..7f8b3fd5 100644
      }
  
      const failRegistration = (error: unknown) => {
-@@ -529,13 +546,26 @@ export async function loadRuntimePlugin(
+@@ -529,13 +572,26 @@ export async function loadRuntimePlugin(
        }
      }
  
@@ -450,7 +510,7 @@ index a89ae9b6..7f8b3fd5 100644
        activate()
      }
  
-@@ -581,17 +611,37 @@ const DISK_POLL_MS = 5_000
+@@ -581,17 +637,37 @@ const DISK_POLL_MS = 5_000
  
  interface DiskRoot {
    dir: string
@@ -482,16 +542,16 @@ index a89ae9b6..7f8b3fd5 100644
 +      roots.push({ dir, door: remoteDoor, entrySegments: ['plugin.js'], scope })
 +    }
 +  }
- 
--  return root ? [{ dir: root, entrySegments: ['plugin.js'] }] : []
++
 +  const desktop = window.hermesDesktop
 +  const root = await desktop?.desktopPluginsRoot?.()
-+
+ 
+-  return root ? [{ dir: root, entrySegments: ['plugin.js'] }] : []
 +  return root ? [...roots, { dir: root, door: desktop, entrySegments: ['plugin.js'], scope: '' }] : roots
  }
  
  /** Marker Electron writes beside a materialized unified-package half (`PACKAGE_MARKER`). Its presence
-@@ -609,7 +659,7 @@ interface PackageMarker {
+@@ -609,7 +685,7 @@ interface PackageMarker {
  /** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
   *  listing of the folder. */
  async function readFolderJson(
@@ -500,7 +560,7 @@ index a89ae9b6..7f8b3fd5 100644
    folder: string,
    names: readonly string[]
  ): Promise<(null | Record<string, unknown>)[]> {
-@@ -665,7 +715,7 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
+@@ -665,7 +741,7 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
   *  standalone plugin, which carries the catalog entry it was installed from, if any. A scan reads this for a
   *  new folder and, on a reload, again for a known one: an install can change what a loaded folder is. */
  async function readFolderIdentity(
@@ -509,7 +569,7 @@ index a89ae9b6..7f8b3fd5 100644
    folder: string
  ): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'sourceFile'>> {
    const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
-@@ -684,6 +734,8 @@ async function readFolderIdentity(
+@@ -684,6 +760,8 @@ async function readFolderIdentity(
  interface DiskPlugin {
    /** Root posture, forwarded on every (re)load of this entry. */
    defaultEnabled?: boolean
@@ -518,7 +578,7 @@ index a89ae9b6..7f8b3fd5 100644
    file: string
    /** Agent package this folder is the desktop half of (unified packages). */
    packageName?: string
-@@ -692,6 +744,8 @@ interface DiskPlugin {
+@@ -692,6 +770,8 @@ interface DiskPlugin {
    id: null | string
    /** Origin label (folder name) — the toast/inventory name for load errors. */
    origin: string
@@ -527,7 +587,7 @@ index a89ae9b6..7f8b3fd5 100644
    /** Linked dev package only: the SOURCE `desktop/plugin.js` this copy came from. */
    sourceFile?: string
    /** Watch on `sourceFile` — a save re-syncs the copy, then reloads it. */
-@@ -727,9 +781,7 @@ class PluginSourceOversizeError extends Error {}
+@@ -727,9 +807,7 @@ class PluginSourceOversizeError extends Error {}
   *  IPC (16 MiB cap, no truncation). Older shells predate it and only offer
   *  the preview read, which silently truncates at 512 KiB — there the read
   *  fails loudly instead of handing a partial file to the evaluator. */
@@ -538,7 +598,7 @@ index a89ae9b6..7f8b3fd5 100644
    if (desktop.readPluginSource) {
      return (await desktop.readPluginSource(file)).text
    }
-@@ -756,13 +808,14 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+@@ -756,13 +834,14 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
    const prevId = entry.id
  
    try {
@@ -555,7 +615,7 @@ index a89ae9b6..7f8b3fd5 100644
      })
  
      // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
-@@ -811,7 +864,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+@@ -811,7 +890,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
  }
  
  async function resolveDiskPluginEntry(
@@ -564,7 +624,7 @@ index a89ae9b6..7f8b3fd5 100644
    folderPath: string,
    segments: readonly string[]
  ): Promise<string | null> {
-@@ -943,13 +996,21 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+@@ -943,13 +1022,21 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
        return
      }
  
@@ -587,7 +647,7 @@ index a89ae9b6..7f8b3fd5 100644
        } catch {
          continue // Root missing (no plugins yet) — the poll/watch reconciles.
        }
-@@ -962,7 +1023,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+@@ -962,7 +1049,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
          let file: string | null
  
          try {
@@ -596,7 +656,7 @@ index a89ae9b6..7f8b3fd5 100644
          } catch {
            continue // Folder changed during the metadata walk; the next tick reconciles.
          }
-@@ -971,45 +1032,59 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+@@ -971,45 +1058,59 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
            continue // Ordinary agent package with no Desktop half — not an error.
          }
  
@@ -616,12 +676,12 @@ index a89ae9b6..7f8b3fd5 100644
              // plugin): re-read it, or the card keeps offering Install until restart.
 -            Object.assign(known, await readFolderIdentity(desktop, dir.path))
 +            const identity = await readFolderIdentity(door, dir.path)
++
++            Object.assign(known, identity, root.scope ? { remote: remoteTarget(dir.name, identity) } : {})
  
 -            if (await loadDiskPlugin(known)) {
 -              await watchDiskPluginFile(desktop, known)
 -              await watchDiskPluginSource(desktop, known)
-+            Object.assign(known, identity, root.scope ? { remote: remoteTarget(dir.name, identity) } : {})
-+
 +            if ((await loadDiskPlugin(known)) && watcher) {
 +              await watchDiskPluginFile(watcher, known)
 +              await watchDiskPluginSource(watcher, known)
@@ -667,7 +727,7 @@ index a89ae9b6..7f8b3fd5 100644
        }
      }
  
-@@ -1019,13 +1094,25 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+@@ -1019,13 +1120,25 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
          continue
        }
  
@@ -693,7 +753,7 @@ index a89ae9b6..7f8b3fd5 100644
  /** Forget a disk entry whose folder is gone: unload its registration, drop
   *  its inventory rows and its preview-script grants, stop its file watch. */
  function retireDiskPlugin(file: string, record: DiskPlugin): void {
-@@ -1156,7 +1243,7 @@ export function watchRuntimePlugins(): void {
+@@ -1156,7 +1269,7 @@ export function watchRuntimePlugins(): void {
        return false
      }
  
@@ -702,7 +762,7 @@ index a89ae9b6..7f8b3fd5 100644
  
      if (roots.length === 0) {
        return false
-@@ -1181,26 +1268,36 @@ export function watchRuntimePlugins(): void {
+@@ -1181,26 +1294,36 @@ export function watchRuntimePlugins(): void {
      return all
    }
  

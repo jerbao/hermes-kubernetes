@@ -303,7 +303,7 @@
     },
     {
       "path": "patches/0040-desktop-remote-plugins.patch",
-      "sha256": "6edfbd6f63a0a17c8bc53390fa479caf46cfc7ea133a2d10414bb48d3e1f27f5",
+      "sha256": "5fd8836685aac2692c1bf5a8d3608b6834bc748ead660ecb9584b128cf10a126",
       "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
       "native_tests": [
         "tests/hermes_cli/test_web_server_surface.py",

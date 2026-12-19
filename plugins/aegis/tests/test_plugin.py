@@ -806,6 +806,91 @@ class StaleTestClaim(Env):
         self.term("ls")
         self.assertIsNone(self.reply("O prefixo ⚠️ Aegis: aparece no meio da frase."))
 
+    def test_flag_copy_in_a_quote_is_stripped(self):
+        self.term("ls")
+        self.assertEqual(self.reply("Pronto.\n\n> " + verify.FLAG.strip()), "Pronto.")
+
+    def test_flag_copy_in_a_list_item_is_stripped(self):
+        self.term("ls")
+        self.assertEqual(self.reply("Pronto.\n- " + verify.FLAG.strip()), "Pronto.")
+
+    def test_flag_copy_inside_a_sentence_is_dropped(self):
+        self.term("ls")
+        out = self.reply("Pronto, veja " + verify.FLAG.strip() + " e siga.")
+        self.assertIsNotNone(out)
+        self.assertNotIn(verify.FLAG.strip(), out)
+
+    def test_paraphrased_flag_wrapped_on_two_lines_is_stripped_whole(self):
+        self.term("ls")
+        text = "Pronto.\n\n⚠️ Aegis: o código mudou depois do último teste;\nrode de novo antes de confiar"
+        self.assertEqual(self.reply(text), "Pronto.")
+
+    def test_a_blank_line_ends_the_flag_copy(self):
+        self.term("ls")
+        out = self.reply(verify.FLAG.strip() + "\n\nResposta real.")
+        self.assertIn("Resposta real.", out)
+        self.assertNotIn("Aegis:", out)
+
+    def test_real_lines_glued_to_a_list_item_warning_survive(self):
+        self.term("ls")
+        out = self.reply("- ⚠️ Aegis: nota\nEsta é a resposta real.\nMais real.")
+        self.assertIn("Esta é a resposta real.", out)
+        self.assertIn("Mais real.", out)
+
+    def test_next_list_item_after_a_warning_survives(self):
+        self.term("ls")
+        self.assertIn("2. passo real", self.reply("1. ⚠️ Aegis: x\n2. passo real"))
+
+    def test_heading_and_code_after_a_warning_survive(self):
+        self.term("ls")
+        out = self.reply("Resposta.\n⚠️ Aegis: x\n## Título\ncódigo")
+        self.assertIn("## Título", out)
+        self.assertIn("código", out)
+
+    def test_lowercase_line_after_a_finished_warning_survives(self):
+        self.term("ls")
+        self.assertIn("resposta real em minúscula", self.reply("⚠️ Aegis: aviso.\nresposta real em minúscula"))
+
+    def test_a_lone_warning_line_before_the_real_answer_keeps_the_answer(self):
+        self.term("ls")
+        out = self.reply("⚠️ Aegis: nota\nresposta real")
+        self.assertIn("resposta real", out)
+        self.assertNotEqual(out, plugin.FLAG_ONLY_REPLY)
+
+    def test_a_warning_line_inside_a_code_fence_keeps_the_code(self):
+        self.term("ls")
+        out = self.reply("texto\n```\n⚠️ Aegis: no código\nprint(1)\n```\nfim")
+        self.assertIn("print(1)", out)
+
+    def test_a_copy_cut_at_a_comma_before_a_markdown_line_break_is_removed_whole(self):
+        self.term("ls")
+        for text in ("⚠️ Aegis: a,  \nb real", "⚠️ Aegis: a,\t\t\nb real"):
+            with self.subTest(text=text):
+                self.assertEqual(self.reply(text), plugin.FLAG_ONLY_REPLY)
+
+    def test_a_copy_cut_at_a_dash_before_a_markdown_line_break_is_removed_whole(self):
+        # Cobre: a cópia da bandeira cortada num travessão também sai inteira, não sobra metade.
+        self.term("ls")
+        for dash in ("-", "–", "—"):
+            with self.subTest(dash=dash):
+                self.assertEqual(self.reply(f"⚠️ Aegis: a{dash}  \nb real"), plugin.FLAG_ONLY_REPLY)
+
+    def test_only_three_continuations_of_a_cut_copy_are_removed(self):
+        # Cobre: a cópia quebrada em mais de três linhas para de ser removida; o resto da resposta fica.
+        self.term("ls")
+        out = self.reply("⚠️ Aegis: a,\nb,\nc,\nd,\ne real")
+        self.assertIn("e real", out)
+        self.assertNotIn("b,", out)
+
+    def test_an_uppercase_line_after_a_comma_does_not_continue_the_copy(self):
+        # Cobre: só uma linha em minúscula continua a cópia quebrada; maiúscula é resposta real.
+        self.term("ls")
+        self.assertIn("B real", self.reply("⚠️ Aegis: a,\nB real"))
+
+    def test_list_and_quote_without_a_warning_are_untouched(self):
+        self.term("ls")
+        self.assertIsNone(self.reply("Pronto.\n- item\n> citação"))
+
     def test_paraphrased_copy_on_a_stale_turn_leaves_one_true_flag(self):
         self.term("pytest")
         self.write("m.py")

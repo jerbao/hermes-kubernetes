@@ -52,7 +52,8 @@ class BundledPluginTests(unittest.TestCase):
         member = self.source / "plugins/regula"
         member.mkdir(parents=True)
         record = self.installation(member)
-        self.assertEqual(list(record["members"]), ["${HERMES_SOURCE}/plugins/regula"])
+        self.assertEqual(list(record["source_members"]), ["plugins/regula"])
+        self.assertEqual(record["members"], {})
         self.assertEqual(record["lock"], "lock home=${HERMES_HOME} source=${HERMES_SOURCE}")
 
     def test_member_outside_home_and_source_is_refused(self):
@@ -74,6 +75,13 @@ class BundledPluginTests(unittest.TestCase):
     def test_source_key_resolves_member_key_against_source(self):
         (self.source / "plugins/regula").mkdir(parents=True)
         record = {"lock": "old", "members": {"${HERMES_SOURCE}/plugins/regula": "old"}}
+        with fake_pm(()):
+            text = native.portable_python_lock(self.home, self.source, record)
+        self.assertEqual(text, "key:" + str(self.source / "plugins/regula"))
+
+    def test_source_members_field_resolves_against_source(self):
+        (self.source / "plugins/regula").mkdir(parents=True)
+        record = {"lock": "old", "members": {}, "source_members": {"plugins/regula": "old"}}
         with fake_pm(()):
             text = native.portable_python_lock(self.home, self.source, record)
         self.assertEqual(text, "key:" + str(self.source / "plugins/regula"))

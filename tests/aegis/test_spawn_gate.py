@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import unittest
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -202,6 +203,48 @@ class SpawnGateTest(unittest.TestCase):
         )
         self.assertIn("FORK False", out)
         self.assertIn("PID True", out)
+
+    def test_ctypes_dlsym_and_dlvsym_are_blocked_but_puts_is_not(self):
+        out = self.libc_cell(
+            "for name in ('dlsym', 'dlvsym'):\n"
+            "    try:\n"
+            "        getattr(libc, name)\n"
+            '        print("PASSOU", name)\n'
+            "    except AttributeError as e:\n"
+            '        print("BLOQ", name, e)\n'
+            'print("PUTS", libc.puts is not None)\n'
+        )
+        self.assertNotIn("PASSOU", out)
+        for name in ("dlsym", "dlvsym"):
+            self.assertIn(f"BLOQ {name} Aegis: ctypes {name}() through ctypes is blocked", out)
+        self.assertIn("PUTS True", out)
+
+    def install_in_child(self, channel):
+        code = f"from plugins.aegis.gates import spawn_hook\nspawn_hook.install({channel!r})"
+        env = {**os.environ, "PYTHONPATH": os.getcwd()}
+        subprocess.run([sys.executable, "-c", code], check=True, env=env, capture_output=True)
+
+    def test_install_writes_sitecustomize_once_per_content_and_leaves_no_tmp(self):
+        channel = self.enterContext(TemporaryDirectory())
+        target = os.path.join(channel, "sitecustomize.py")
+        self.install_in_child(channel)
+        first = os.stat(target)
+        self.assertIn(f"install({channel!r})", Path(target).read_text())
+        self.install_in_child(channel)
+        second = os.stat(target)
+        self.assertEqual((second.st_ino, second.st_mtime_ns), (first.st_ino, first.st_mtime_ns))
+        self.assertEqual(os.listdir(channel), ["sitecustomize.py"])
+
+    def test_install_swaps_a_stale_sitecustomize_in_whole(self):
+        channel = self.enterContext(TemporaryDirectory())
+        target = os.path.join(channel, "sitecustomize.py")
+        with open(target, "w") as f:
+            f.write("stale\n")
+        before = os.stat(target).st_ino
+        self.install_in_child(channel)
+        self.assertNotEqual(os.stat(target).st_ino, before)
+        self.assertIn("aegis_spawn", Path(target).read_text())
+        self.assertEqual(os.listdir(channel), ["sitecustomize.py"])
 
     def test_ctypes_common_libc_symbols_pass(self):
         for name in ("getpid", "malloc", "strlen", "uname", "sysconf", "dlopen"):
