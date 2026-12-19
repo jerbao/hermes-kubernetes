@@ -337,7 +337,7 @@
     },
     {
       "path": "patches/0046-delegation-route-toolsets.patch",
-      "sha256": "fd42802e4397f1a383b9de379f5842b9c2b81192c31c6a6a460bcae45c229e57",
+      "sha256": "01dfd8114872fe91148bbcc9ae88e9174e3b81f6d5b1ed2fe9d2335937546f47",
       "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider; an empty intersection refuses the task instead of storing [] that a continue would widen). The spawn wiring (spawn.py, toolsets=route.toolsets) lives in 0029, which owns spawn.py",
       "native_tests": [
         "tests/agent/subagents/test_delegation_route_fields.py",

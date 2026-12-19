@@ -129,7 +129,7 @@ index 09c4ce3e..87142d96 100644
          if entry.get(field) not in (None, "", [], {}):
              row[field] = entry[field]
 diff --git a/tests/agent/subagents/test_delegation_route_fields.py b/tests/agent/subagents/test_delegation_route_fields.py
-index a698646c..1ddbb6c1 100644
+index a698646c..52023067 100644
 --- a/tests/agent/subagents/test_delegation_route_fields.py
 +++ b/tests/agent/subagents/test_delegation_route_fields.py
 @@ -33,8 +33,10 @@ class _Backend(DelegationProvider):
@@ -144,7 +144,7 @@ index a698646c..1ddbb6c1 100644
      parent.base_url, parent.api_key, parent.provider = "https://openrouter.ai/api/v1", "parent-key", "openrouter"
      parent.api_mode, parent.model, parent.platform = "chat_completions", "anthropic/claude-sonnet-4", "cli"
      parent.request_overrides = request_overrides or {}
-@@ -194,3 +196,110 @@ def test_an_inherited_fast_tier_is_reported_as_what_ran():
+@@ -194,3 +196,135 @@ def test_an_inherited_fast_tier_is_reported_as_what_ran():
      entry = _build_result_entry(child, {"final_response": "ok", "completed": True}, 0, 1.0,
                                  _SchemaOutcome(None, None, [], 0))
      assert entry["route"]["service_tier"] == "fast"
@@ -255,6 +255,31 @@ index a698646c..1ddbb6c1 100644
 +        result, error = continuation._start("sa-1", "go on", spec, _parent(enabled_toolsets=PARENT_TOOLSETS), False)
 +    assert error is None and result == "{}"
 +    assert _toolsets(agent.call_args.kwargs) == {"file", "mcp-github"}
++
++
++def test_a_continued_orchestrator_whose_route_toolsets_miss_the_parent_keeps_only_delegation():
++    from agent.subagents import continuation
++    from agent.subagents.routes import TaskRoute
++
++    parent = _parent(enabled_toolsets=["file", "delegation", "terminal"])
++    spec = {"route": TaskRoute(_CREDS, {}, toolsets=["web"]), "session_id": "s1", "goal": "g", "context": None,
++            "toolsets": ["delegation"], "model": "m"}
++    with (
++        # parent depth 0 + max_spawn_depth 2: the rebuilt child (depth 1) is an orchestrator
++        patch("agent.subagents.config._load_config",
++              return_value={"max_spawn_depth": 2, "inherit_mcp_toolsets": False}),
++        patch("run_agent.AIAgent", side_effect=_construct) as agent,
++        patch.object(continuation, "_transcript_store"),
++        patch.object(continuation, "_conversation", return_value=[{"role": "user", "content": "hi"}]),
++        patch.object(continuation, "_segment_tip", return_value="s1"),
++        patch("agent.subagents.spawn._oneshot_spawn_budget", return_value=None),
++        patch("agent.subagents.live_log.create_live_transcripts", return_value=("live", [], [])),
++        patch("agent.subagents.batch._run_batch", return_value="{}"),
++        patch("agent.subagents.resumable.last_workspace", return_value=None),
++    ):
++        result, error = continuation._start("sa-1", "go on", spec, parent, False)
++    assert error is None and result == "{}"
++    assert _toolsets(agent.call_args.kwargs) == {"delegation"}
 diff --git a/tests/agent/test_subagent_lifecycle.py b/tests/agent/test_subagent_lifecycle.py
 index ae96a2d9..766ebb6f 100644
 --- a/tests/agent/test_subagent_lifecycle.py
