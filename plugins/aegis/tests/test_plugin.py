@@ -900,10 +900,26 @@ class StaleTestClaim(Env):
 
     def test_is_check_takes_runners_of_several_languages_and_refuses_a_grep(self):
         for yes in ("pytest -q", "python -m pytest", "go test ./...", "cargo test", "cargo clippy",
-                    "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check ."):
+                    "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check .",
+                    "cd hk-kody2 && for i in 1 2 3; do env -u PYTHONPATH python3 -m unittest tests.aegis.test_spawn_gate 2>&1 | tail -1; done",
+                    "uvx ruff@0.14.0 check hermes_kubernetes tests"):
             self.assertTrue(verify.is_check(yes), yes)
-        for no in ("grep pytest README", "echo pytest", "git commit -m test", "ls", "cat go.mod"):
+        for no in ("bash run.sh", "grep pytest README", "echo pytest", "git commit -m test", "ls", "cat go.mod"):
             self.assertFalse(verify.is_check(no), no)
+
+    def test_check_run_from_a_non_repo_dir_with_cd_clears_the_repo_it_cd_into(self):
+        outside = self.dir / "outside"
+        outside.mkdir()
+        self.term("pytest")
+        self.write("m.py")
+        self.term(f"cd {self.repo} && env -u X python3 -m pytest", repo=outside)
+        self.assertIsNone(self.answer())
+
+    def test_check_run_in_another_repo_after_the_edit_still_flags(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.term("pytest", repo=self.other)
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
 
 
 class ResearchBot(Env):

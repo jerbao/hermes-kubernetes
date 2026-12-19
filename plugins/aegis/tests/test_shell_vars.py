@@ -158,5 +158,16 @@ class GateVarsTest(unittest.TestCase):
                 self.assertEqual(verdict.reason, "uncovered")
 
 
+class RunsCwdTest(unittest.TestCase):
+    def cwds(self, cmd):
+        return [(r.tool, r.cwd) for r in parse(cmd, "/start").runs]
+
+    def test_cd_moves_the_cwd_of_later_runs(self):
+        self.assertEqual(self.cwds("cd /a && pytest"), [("pytest", "/a")])
+
+    def test_subshell_cd_does_not_leak_to_the_next_run(self):
+        self.assertEqual(self.cwds("(cd /a && pytest); pytest"), [("pytest", "/a"), ("pytest", "/start")])
+
+
 if __name__ == "__main__":
     unittest.main()

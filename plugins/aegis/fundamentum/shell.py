@@ -26,6 +26,15 @@ class Tok(NamedTuple):
     op: bool = False
 
 
+class Run(NamedTuple):
+    """One simple command that runs: where, which tool (wrappers skipped), its arguments, and the words
+    as typed after leading assignments and keywords (``bun run test`` names its check only as typed)."""
+    cwd: Optional[str]
+    tool: str
+    args: List[str]
+    line: List[str]
+
+
 _OPERATORS = sorted(("&>>", "<<<", "<<-", ">>", ">|", "&>", "<<", "<>", ">&", "<&", "&&", "||", "|&",
                      ";;", ">", "<", "|", "&", ";", "(", ")", "\n"), key=len, reverse=True)
 _OP_CHARS = set(";&|()<>\n")
@@ -203,6 +212,7 @@ class Plan:
     copies: List[Tuple[str, List[str]]] = field(default_factory=list)   # (destination, sources)
     unresolved: bool = False
     pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
+    runs: List[Run] = field(default_factory=list)                  # every command it runs, cd followed
 
     def empty(self) -> bool:
         return not (self.files or self.args or self.copies or self.unresolved)
@@ -242,6 +252,7 @@ class Plan:
         self.copies += other.copies
         self.unresolved = self.unresolved or other.unresolved
         self.pending += [p for p in other.pending if p not in self.pending]
+        self.runs += other.runs
 
     def request(self) -> Dict[str, List[str]]:
         """The ``probe`` request whose answer ``resolve`` needs."""
@@ -426,6 +437,9 @@ def _skip_wrappers(words: List[str]) -> Tuple[List[str], bool]:
 
 def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:
     """Add what one simple command writes; return the working directory after it."""
+    line = words
+    while line and (_ASSIGN.fullmatch(line[0]) or line[0] in _KEYWORDS):
+        line = line[1:]
     words, via_xargs = _skip_wrappers(words)
     if not words:
         return cwd
@@ -437,6 +451,7 @@ def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Op
         return _path(plain[0], cwd) if plain[0] != "-" else None
     if cmd == "popd":
         return None
+    plan.runs.append(Run(cwd, cmd, args, line))
     if _writes(cmd, args, cwd, plan, depth) and via_xargs:
         plan.unresolved = True            # xargs appends the real file names
     return cwd

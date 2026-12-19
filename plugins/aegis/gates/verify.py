@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import gate
 from ..core import client, privacy
+from ..fundamentum import shell
 from ..fundamentum import terminal as spaces
 
 MAX_FILES = 3000
@@ -43,12 +44,13 @@ def changed(before: Optional[Snapshot], after: Optional[Snapshot]) -> List[str]:
 
 # -- an answer that says the checks pass, after code changed since they last ran -------------
 
-# shortcut: a fixed list of runners at the start of a shell segment; a runner not listed never counts,
-# so the flag only goes quiet (never a false alarm). Extend the list when a missed runner shows up.
+# shortcut: a fixed list of runners, matched on each command the shell line runs (wrappers, `cd` and
+# loops followed). A check hidden in a script (`bash run.sh`) or an unlisted runner is not seen, so an
+# edit before it stays stale and a later passing claim gets a false flag. Extend the list when one shows up.
 _CHECK = re.compile(
-    r"(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:\w+=\S*\s+)*(?:\S*/)?(?:"
+    r"(?:\S*/)?(?:"
     r"pytest|py\.test|tox|nox|jest|vitest|mocha|ctest|ruff|eslint|tsc|mypy|basedpyright|pyright|flake8|pylint"
-    r"|(?:python3?|uv\s+run(?:\s+python3?)?)\s+-m\s+(?:pytest|unittest|mypy|basedpyright|ruff|tox)"
+    r"|(?:python[0-9.]*|uv\s+run(?:\s+python[0-9.]*)?)\s+-m\s+(?:pytest|unittest|mypy|basedpyright|ruff|tox)"
     r"|uv\s+run\s+(?:pytest|ruff|mypy|basedpyright|tox)"
     r"|go\s+(?:test|vet|build)|cargo\s+(?:test|clippy|check|build|nextest)"
     r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|typecheck|check)"
@@ -67,8 +69,17 @@ FLAG = ("\n\n⚠️ Aegis: this answer says the checks pass, but code changed af
         "run them again before relying on it.")
 
 
+def checks(plan: shell.Plan) -> List[shell.Run]:
+    """The commands of ``plan`` that run tests, lint, type checks or a build."""
+    found = []
+    for run in plan.runs:
+        if any(_CHECK.match(" ".join(words)) for words in (run.line, [run.tool, *run.args])):
+            found.append(run)
+    return found
+
+
 def is_check(command: str) -> bool:
-    return bool(_CHECK.search(command))
+    return bool(checks(shell.parse(command)))
 
 
 def claims_checks_pass(answer: str, *, ask: Any = client.ask, timeout: float = 6.0) -> Tuple[Optional[float], float]:
