@@ -279,29 +279,84 @@ class RunsCwdTest(unittest.TestCase):
         p = parse(cmd, "/w")
         return [a.paths for a in p.args], p.copies, p.unresolved
 
+    def seen(self, cmd, start="/w"):
+        """(every path the delete gate sees, unresolved)"""
+        p = parse(cmd, start)
+        return {x for a in p.args for x in a.paths}, p.unresolved
+
     def test_cd_in_a_called_body_moves_the_caller_where_the_body_lands(self):
         for cmd, args, copies in (
                 ("f() { cd /r; }; f; rm -rf tree", [["/r/tree"]], []),
                 ("f() { cd /r; rm -rf x; }; f; rm -rf tree", [["/r/x"], ["/r/tree"]], []),
-                ("g() { f; }; f() { cd /r; }; g; rm x", [["/r/x"]], []),
                 ("function f { cd /r; }; f; mv a /b; cp c d", [["/r/a"]], [("/b", ["a"]), ("/r/d", ["c"])])):
             with self.subTest(cmd=cmd):
                 self.assertEqual(self.plan_view(cmd), (args, copies, False))
 
+    def test_a_callee_defined_after_its_caller_is_unresolved_but_keeps_the_flat_path(self):
+        paths, unresolved = self.seen("g() { f; }; f() { cd /r; }; g; rm x")
+        self.assertIn("/r/x", paths)
+        self.assertTrue(unresolved)
+
     def test_the_body_cd_is_replayed_from_the_callers_cwd(self):
-        for cmd, args in (("f() { cd r; }; cd /q; f; rm x", [["/q/r/x"]]),
-                          ("f() { cd ..; }; cd /q/z; f; rm x", [["/q/x"]]),
-                          ("f() { cd /r; cd s; }; cd /q; f; rm x", [["/r/s/x"]])):
+        # bash: /q/r/x, /q/x, /r/s/x; the flat path (5af1ae3: a body's cd takes effect where it is written) stays
+        for cmd, bash, flat in (("f() { cd r; }; cd /q; f; rm x", "/q/r/x", "/q/x"),
+                                ("f() { cd ..; }; cd /q/z; f; rm x", "/q/x", "/q/z/x"),
+                                ("f() { cd /r; cd s; }; cd /q; f; rm x", "/r/s/x", "/q/x")):
             with self.subTest(cmd=cmd):
-                self.assertEqual(self.plan_view(cmd), (args, [], False))
+                paths, unresolved = self.seen(cmd)
+                self.assertLessEqual({bash, flat}, paths)
+                self.assertFalse(unresolved)
 
     def test_a_body_cd_to_an_unknown_dir_leaves_the_delete_unresolved(self):
-        self.assertEqual(self.plan_view("f() { cd $D; }; cd /q; f; rm x"), ([], [], True))
+        paths, unresolved = self.seen("f() { cd $D; }; cd /q; f; rm x")
+        self.assertTrue(unresolved)
+        self.assertIn("/q/x", paths)
 
     def test_a_body_cd_does_not_move_a_caller_that_never_calls_it_or_calls_a_subshell(self):
+        # bash: /w/x; the flat path of an uncalled body's cd (/r/x) is the extra one 5af1ae3 also gave
         for cmd in ("f() { cd /r; }; rm x", "f() ( cd /r ); f; rm x"):
             with self.subTest(cmd=cmd):
-                self.assertEqual(self.plan_view(cmd), ([["/w/x"]], [], False))
+                paths, unresolved = self.seen(cmd)
+                self.assertIn("/w/x", paths)
+                self.assertFalse(unresolved)
+
+    def test_a_redefined_callee_still_gives_the_path_5af1ae3_gave(self):
+        # start /s/w; bash target /s/a/x in 1-4, 5af1ae3 gave the same
+        for cmd in ("g() { :; }; f() { g; }; g() { cd /s/a; }; f; rm -rf x",
+                    "f() { g; }; g() { h; }; h() { cd /s/a; }; f; rm -rf x",
+                    "g() { cd sub; }; f() { g; }; g() { cd /s/a; }; f; rm -rf x",
+                    "f() { g; }; g() { :; }; g() { h; }; h() { cd /s/a; }; f; rm -rf x"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("/s/a/x", self.seen(cmd, "/s/w")[0])
+
+    def test_a_call_whose_cd_is_unknown_stays_unresolved_and_keeps_the_flat_path(self):
+        # bash: /s/z/y/sub/x, 5af1ae3: /s/z/y/x
+        paths, unresolved = self.seen("f() { g; }; g() { cd sub; }; cd /s/z/y; f; f; rm -rf x", "/s/w")
+        self.assertTrue(unresolved)
+        self.assertIn("/s/z/y/x", paths)
+
+    def test_a_body_that_calls_a_moving_callee_then_cds_keeps_the_bash_path(self):
+        # bash: /s/a/sub/x; 5af1ae3: /s/z/y/x
+        paths, _ = self.seen("g() { cd /s/a; }; f() { g; cd sub; }; cd /s/z/y; f; rm -rf x", "/s/w")
+        self.assertLessEqual({"/s/a/sub/x", "/s/z/y/x"}, paths)
+
+    def test_redefining_a_callee_many_times_stays_fast_and_flat_paths_match_5af1ae3(self):
+        n = 2000
+        chain = "f0() { cd d; }; " + "; ".join(f"f{k}() {{ f{k - 1}; }}" for k in range(1, n))
+        cmd = chain + "; " + "; ".join(f"f0() {{ cd e{k}; }}; f{n - 1}" for k in range(n)) + "; rm -rf x"
+        start = time.monotonic()
+        paths, _ = self.seen(cmd, "/s/w")
+        self.assertLess(time.monotonic() - start, 2.0)
+        self.assertLessEqual(max(map(len, paths)), 10898)    # measured on 5af1ae3 with this command: 2000 relative cds at top level
+
+    def test_a_late_wide_call_graph_stays_fast_and_bounded(self):
+        n = 150
+        defs = [f"f{k}() {{ {'; '.join(f'f{j}' for j in range(k + 1, n))}; cd d; }}" if k < n - 1 else
+                f"f{k}() {{ cd d; }}" for k in range(n)]
+        start = time.monotonic()
+        paths, _ = self.seen("; ".join(defs) + "; f0; rm -rf x", "/s/w")
+        self.assertLess(time.monotonic() - start, 2.0)
+        self.assertLessEqual(max(map(len, paths), default=0), 4096)
 
     def test_a_check_after_a_cd_body_keeps_an_unknown_cwd(self):
         self.assertEqual(self.checks_cwds("f() { cd /r; }; f; pytest"), [None])
@@ -336,19 +391,28 @@ class RunsCwdTest(unittest.TestCase):
                 self.assertTrue(all(len(p) <= 4096 for a in args for p in a))
 
     def test_a_body_that_moves_and_calls_a_later_defined_moving_body_is_unknown(self):
-        self.assertEqual(self.plan_view("f() { cd /s/a; g; }; g() { cd sub; }; f; rm -rf x"), ([], [], True))
+        paths, unresolved = self.seen("f() { cd /s/a; g; }; g() { cd sub; }; f; rm -rf x", "/s/w")
+        self.assertTrue(unresolved)
+        self.assertIn("/s/a/sub/x", paths)    # flat; bash: /s/a/sub/x
 
     def test_exact_paths_are_kept_through_nested_calls_of_moving_bodies(self):
-        for cmd, want in (("f0() { cd d; }; f1() { cd d; f0; }; f2() { cd d; f0; f1; }; cd /q; f2; rm x",
-                           [["/q/d/d/d/d/x"]]),
-                          ("g() { f; }; f() { cd /r; }; cd /q; g; rm x", [["/r/x"]]),
-                          ("g() { f; }; f() { cd r; }; cd /q; g; rm x", [["/q/r/x"]])):
-            with self.subTest(cmd=cmd):
-                self.assertEqual(self.plan_view(cmd), (want, [], False))
+        paths, unresolved = self.seen("f0() { cd d; }; f1() { cd d; f0; }; f2() { cd d; f0; f1; }; cd /q; f2; rm x")
+        self.assertIn("/q/d/d/d/d/x", paths)    # bash
+        self.assertIn("/q/x", paths)            # flat
+        self.assertFalse(unresolved)
+        for cmd in ("g() { f; }; f() { cd /r; }; cd /q; g; rm x", "g() { f; }; f() { cd r; }; cd /q; g; rm x"):
+            with self.subTest(cmd=cmd):    # f is defined after g: unresolved, the flat path stays
+                paths, unresolved = self.seen(cmd)
+                self.assertIn("/q/x", paths)
+                self.assertTrue(unresolved)
 
     def test_a_bare_cd_in_a_body_lands_in_home_and_a_backtick_cd_is_unknown(self):
-        self.assertEqual(self.plan_view("f() { cd; }; cd /q; f; rm x"), ([["~/x"]], [], False))
-        self.assertEqual(self.plan_view("f() { cd `pwd`/r; }; cd /q; f; rm x"), ([], [], True))
+        paths, unresolved = self.seen("f() { cd; }; cd /q; f; rm x")
+        self.assertLessEqual({"~/x", "/q/x"}, paths)
+        self.assertFalse(unresolved)
+        paths, unresolved = self.seen("f() { cd `pwd`/r; }; cd /q; f; rm x")
+        self.assertIn("/q/x", paths)
+        self.assertTrue(unresolved)
 
     def test_function_keyword_body_is_seen_by_the_delete_and_copy_gates_like_the_paren_form(self):
         for cmd in ("function g { rm -rf /x; }; g", "function g { rm -rf /x; }"):
