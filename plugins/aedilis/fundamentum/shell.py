@@ -688,7 +688,14 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
                 "usermap write-batch cc zc zl zt log-format").split()}
     plain, opts = _options(_ungroup(args, valued), valued)
     if cmd == "rsync":
-        plain = [a for a in plain if not re.match(r"^[^/]*:", a)]   # host:path is not here
+        remote = [a for a in plain if re.match(r"^[^/]*:", a)]        # host:path is not here
+        if any(o in ("--del", "--delete") or o.startswith("--delete-") for o in opts):   # the dest loses what the source lacks
+            # an option value the list misses lands in plain: any local word after the first may be the dest
+            for d in plain[1:]:
+                if d not in remote:
+                    plan.blind = plan.blind or _blind(d, cwd)
+                    plan.delete_root(d, cwd)
+        plain = [a for a in plain if a not in remote]
     target = (opts.get("-t") or opts.get("--target-directory") or [None])[-1]
     if target is not None:
         dest, sources = target, plain
@@ -699,11 +706,6 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     plan.copy(dest, sources, cwd)
     if cmd == "mv":                                    # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
-    if cmd == "rsync" and any(o in ("--del", "--delete") or o.startswith("--delete-") for o in opts):   # the dest loses what the source lacks
-        # an option value the list misses lands in plain: any word after the first may be the dest
-        for d in plain[1:]:
-            plan.blind = plan.blind or _blind(d, cwd)
-            plan.delete_root(d, cwd)
     if cmd == "rsync" and "--remove-source-files" in opts:          # a move: the sources go away
         if any(_blind(s, cwd) for s in sources):
             plan.unresolved = plan.blind = True
