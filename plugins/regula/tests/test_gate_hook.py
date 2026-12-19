@@ -10,9 +10,9 @@ from test_live import spy_file_ops
 
 @pytest.mark.parametrize("code", [
     "print('rode git push depois')", "x=1  # depois: gh pr create", "s='use git commit -m'", "print(1)",
-    "c='com'+'mit'; subprocess.run(['git',c])",  # limite declarado: comando montado por variável
+    "c='com'+'mit'; subprocess.run(['git',c])",  # declared limit: command built through a variable
 ])
-def test_code_kinds_vazio(code):
+def test_code_kinds_empty(code):
     assert gate.code_kinds(code) == []
 
 
@@ -24,11 +24,11 @@ def test_code_kinds_vazio(code):
     ("s = 'gh api repos/o/r/statuses/a -f context=regula/review'", ["status"]),
     ("def broken(:\n git push", ["push"]),
 ])
-def test_code_kinds_acha(code, want):
+def test_code_kinds_finds(code, want):
     assert gate.code_kinds(code) == want
 
 
-def test_terminal_fechado_bloqueia_commit_sem_runner_nem_file_ops(hooks, monkeypatch):
+def test_closed_terminal_blocks_commit_without_runner_or_file_ops(hooks, monkeypatch):
     seen = spy_file_ops(hooks, monkeypatch)
     fake = setup(hooks)
     monkeypatch.setattr(hooks, "_live", lambda task_id: False)
@@ -37,7 +37,7 @@ def test_terminal_fechado_bloqueia_commit_sem_runner_nem_file_ops(hooks, monkeyp
     assert fake.calls == [] and seen == []
 
 
-def test_terminal_fechado_ls_nao_bloqueia(hooks, monkeypatch):
+def test_closed_terminal_ls_does_not_block(hooks, monkeypatch):
     seen = spy_file_ops(hooks, monkeypatch)
     fake = setup(hooks)
     monkeypatch.setattr(hooks, "_live", lambda task_id: False)
@@ -45,16 +45,16 @@ def test_terminal_fechado_ls_nao_bloqueia(hooks, monkeypatch):
     assert fake.calls == [] and seen == []
 
 
-def test_terminal_vivo_segue_para_o_gate_normal(hooks, monkeypatch):
+def test_live_terminal_goes_on_to_the_normal_gate(hooks, monkeypatch):
     fake = setup(hooks)
     monkeypatch.setattr(hooks, "_live", lambda task_id: True)
     monkeypatch.setattr(hooks, "_abs", lambda *a, **k: "/repo")
     got = pre(hooks, "terminal", command="git commit -m x")
     assert not (got and "not open" in got.get("message", ""))
-    assert fake.calls  # o gate rodou comandos no runner
+    assert fake.calls  # the gate ran commands in the runner
 
 
-def test_process_manage_examina_data_e_nao_session_id(hooks, monkeypatch):
+def test_process_manage_examines_data_not_session_id(hooks, monkeypatch):
     spy_file_ops(hooks, monkeypatch)
     setup(hooks)
     monkeypatch.setattr(hooks, "_live", lambda task_id: False)

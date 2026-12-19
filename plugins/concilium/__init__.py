@@ -208,7 +208,7 @@ def register(ctx: Any) -> None:
     ctx.register_hook("transform_tool_result", transform_tool_result)
     ctx.register_hook("on_session_finalize", mesh.on_session_finalize)
     ctx.register_hook("on_session_reset", mesh.on_session_reset)
-    ctx.register_command("mesh", mesh.command, description="Agentes do agent-mesh: estado, custo e mensagens",
+    ctx.register_command("mesh", mesh.command, description="agent-mesh agents: status, cost and messages",
                          args_hint="[stop <id>|all]")
     ctx.register_command("concilium-review", review_command, description="Review a diff, PR or MR with the reviewer bot",
                          args_hint="<mr|pr-url|repo base..head>")

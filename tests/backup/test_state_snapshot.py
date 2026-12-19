@@ -5,13 +5,17 @@ import sqlite3
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
-from hermes_kubernetes.backup.state import MANIFEST, build_snapshot, digest
+from hermes_kubernetes.backup.state import MANIFEST, build_snapshot, digest, sqlite_snapshot
 from hermes_kubernetes.backup.remote import retain_backups, verify_archive
 from hermes_kubernetes.backup.drive import restore_state
 
@@ -162,6 +166,69 @@ class StateSnapshotTests(unittest.TestCase):
             finally:
                 for database in databases:
                     database.close()
+
+    def test_sqlite_snapshot_finishes_under_concurrent_wal_writer_and_keeps_prior_commits(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            path = base / "live.db"
+            writer = sqlite3.connect(path, check_same_thread=False)
+            self.addCleanup(writer.close)
+            writer.execute("PRAGMA journal_mode=WAL")
+            writer.execute("CREATE TABLE rows (n INTEGER, pad BLOB)")
+            writer.executemany(
+                "INSERT INTO rows VALUES (?, zeroblob(2048))", [(n,) for n in range(4000)]
+            )
+            writer.commit()
+            stop = threading.Event()
+            extra = []
+
+            def write():
+                n = 4000
+                while not stop.is_set():
+                    writer.execute("INSERT INTO rows VALUES (?, zeroblob(2048))", (n,))
+                    writer.commit()
+                    extra.append(n)
+                    n += 1
+                    time.sleep(0.01)
+
+            thread = threading.Thread(target=write)
+            thread.start()
+            try:
+                time.sleep(0.05)
+                output = base / "copy.db"
+                started = time.monotonic()
+                calls = []
+                connect = sqlite3.connect
+
+                class Spy:
+                    def __init__(self, real):
+                        self.real = real
+
+                    def __getattr__(self, name):
+                        return getattr(self.real, name)
+
+                    def backup(self, target, **kwargs):
+                        calls.append(kwargs)
+                        return self.real.backup(getattr(target, "real", target), **kwargs)
+
+                with patch(
+                    "hermes_kubernetes.backup.state.sqlite3.connect",
+                    side_effect=lambda *a, **k: Spy(connect(*a, **k)),
+                ):
+                    sqlite_snapshot(path, output)
+                self.assertLess(time.monotonic() - started, 30)
+                # A stepped backup restarts whenever the live writer commits; one step cannot.
+                self.assertEqual(len(calls), 1)
+                self.assertLessEqual(calls[0].get("pages", -1), 0)
+            finally:
+                stop.set()
+                thread.join()
+            self.assertGreater(len(extra), 0)
+            with closing(sqlite3.connect(output)) as copy:
+                self.assertEqual(copy.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(
+                    copy.execute("SELECT count(*) FROM rows WHERE n < 4000").fetchone()[0], 4000
+                )
 
     def test_failure_does_not_publish_partial_archive_or_overwrite_existing_backup(
         self,

@@ -21,7 +21,7 @@ ports and URLs. Add those rows by hand when you create such a link.
 | `HERMES_HOME` | env | scripts/operations | reads | | falls back to /opt/data |
 | `SYSONE_SCRATCH_DIRS` | env | sysone | reads | | gate lets agents delete there without CodeGraph |
 | `SYSONE_SCRATCH_DIRS` | env | disk-guard | reads | | `_scratch()`, split on `:` |
-| `SYSONE_SCRATCH_DIRS` | env | profile .env | defines | | `/home/nyra/mesh-worktrees/bancada` in every profile .env at once |
+| `SYSONE_SCRATCH_DIRS` | env | profile .env | defines | | `<worktree root>` in every profile .env at once |
 | `~/mesh-worktrees/bancada` | path | sysone | generates-disposable | any | the only scratch since /tmp and /var/tmp were dropped |
 | `~/mesh-worktrees/bancada` | path | disk-guard | cleans | any, idle > 3 days | via SYSONE_SCRATCH_DIRS; at any disk usage |
 | `XDG_CONFIG_HOME` | env | ponytail | reads | | |

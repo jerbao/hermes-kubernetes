@@ -1,5 +1,6 @@
-"""Acceptance: hermes-pessoal 1431681b ("bancada") with its real disk-guard files, before and after."""
+"""Acceptance: the private instance repo at 1431681b ("bancada") with its real disk-guard files, before and after."""
 import io
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from sequela.__main__ import check, main
 
-PESSOAL = Path("/home/nyra/code-repos/hermes/hermes-pessoal")
+PERSONAL = Path(os.environ.get("SEQUELA_ACCEPTANCE_REPO", "/nonexistent"))
 COMMIT = "1431681b"
 FILES = ["customizations/default/plugins/disk-guard/__init__.py", "customizations/default/plugins/disk-guard/sweep.py"]
 COUPLINGS = """| resource | kind | component | role | what | notes |
@@ -24,7 +25,7 @@ MISSING = "no cleaner for ~/mesh-worktrees/bancada (any)"
 
 def tree(rev: str) -> Path:
     repo = Path(tempfile.mkdtemp())
-    data = subprocess.run(["git", "-C", str(PESSOAL), "archive", rev, *FILES], check=True, capture_output=True).stdout
+    data = subprocess.run(["git", "-C", str(PERSONAL), "archive", rev, *FILES], check=True, capture_output=True).stdout
     tarfile.open(fileobj=io.BytesIO(data)).extractall(repo)
     (repo / "docs/architecture").mkdir(parents=True)
     (repo / "docs/architecture/couplings.md").write_text(COUPLINGS)
@@ -33,7 +34,7 @@ def tree(rev: str) -> Path:
     return repo
 
 
-@unittest.skipUnless((PESSOAL / ".git").exists(), "hermes-pessoal checkout not present")
+@unittest.skipUnless((PERSONAL / ".git").exists(), "SEQUELA_ACCEPTANCE_REPO unset or not a git checkout of the private instance repo")
 class BancadaAcceptance(unittest.TestCase):
     def run_main(self, repo):
         out = io.StringIO()
