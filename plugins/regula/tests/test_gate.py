@@ -54,7 +54,9 @@ def test_register_wires_the_command_when_the_host_has_register_command(hooks):
     ctx = type("C", (), {"register_hook": lambda self, n, f: None,
                          "register_command": lambda self, name, fn, *a, **k: cmds.__setitem__(name, fn)})()
     hooks.register(ctx)
-    assert cmds == {"regula": hooks.hooks.command}
+    assert cmds == {"regula": hooks._command}
+    listed = hooks.hooks.command("list")
+    assert hooks._command("list") == "\n".join([listed] + ([hooks._RISK] if hooks._exposed() else []))
 
 
 def test_denied_read_file_blocks(hooks):

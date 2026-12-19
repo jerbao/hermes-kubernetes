@@ -194,5 +194,5 @@ def test_real_pre_tool_call_read_env_blocks_in_on_and_in_shadow(hooks, regula_di
     for _ in range(2):
         out = pre(hooks, "read_file", path=".env")
         assert out["action"] == "block" and "Read(.env)" in out["message"]
-        (regula_dir / "SHADOW").write_text("")
+        hooks._set_mode("shadow")
     assert [(r["ev"], r["mode"], r["reason"]) for r in audit_lines(regula_dir)] == [("block", "on", "rule"), ("block", "shadow", "rule")]
