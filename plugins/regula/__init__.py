@@ -9,6 +9,7 @@ import logging
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import subprocess
 import threading
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import board_notify, context, gate, hooks, mcp_servers, permissions, project
-from .fundamentum import audit
+from .fundamentum import audit, config
 
 try:
     from .fundamentum import shell
@@ -788,12 +789,49 @@ def transform_tool_result(
         return None
 
 
+_MODE_PIN: dict[Path, tuple[bool, bool]] = {}
+_MODE_NOTED: set[tuple[Path, tuple[bool, bool]]] = set()
+_MODE_LOCK = threading.Lock()
+
+
+def _disk(base: Path) -> tuple[bool, bool]:
+    return (base / "OFF").exists(), (base / "SHADOW").exists()
+
+
+def _label(state: tuple[bool, bool]) -> str:
+    return "off" if state[0] else "shadow" if state[1] else "on"
+
+
 def mode() -> str:
-    # files, not config: `ls` proves the state and `rm` undoes it without a restart
+    # files, not config: `ls` proves the state and `/regula` changes it; the first read pins it, like hooks._read
     base = hooks._store_path().parent
-    if (base / "OFF").exists():
-        return "off"
-    return "shadow" if (base / "SHADOW").exists() else "on"
+    disk = _disk(base)
+    with _MODE_LOCK:
+        pinned = _MODE_PIN.setdefault(base, disk)
+        first = disk != pinned and (base, disk) not in _MODE_NOTED
+        if first:
+            _MODE_NOTED.add((base, disk))
+    if first:
+        log.warning("regula: OFF/SHADOW changed outside /regula; ignored until /regula off|shadow|on")
+        audit.refusal("regula", "denied", "OFF" if disk[0] != pinned[0] else "SHADOW", "outside_change", mode=_label(pinned))
+    return _label(pinned)
+
+
+def _set_mode(new: str) -> None:
+    base = hooks._store_path().parent
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for name, want in (("OFF", new == "off"), ("SHADOW", new == "shadow")):
+        path = base / name
+        if want:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
+        elif new != "off" or name == "OFF":
+            path.unlink(missing_ok=True)
+    with _MODE_LOCK:
+        _MODE_PIN[base] = _disk(base)
 
 
 _REASONS = (
@@ -1080,19 +1118,100 @@ for _name in ("pre_llm_call", "post_tool_call", "pre_tool_call", "transform_tool
     globals()[_name] = _audited(_name, _switched(_name, globals()[_name]))
 
 
+_CONFIRM_TTL = 600  # chosen, not measured: long enough to open a chat, short enough that a leaked code dies
+_CONFIRM_MAX = 8
+_CODES: dict[str, tuple[str, float]] = {}
+_CTX: Any = None
+_RISK = (
+    "regula: this install lets the agent's OS user reach the gateway (local backend or runtime exec); "
+    "/regula approvals hold only through a messaging chat. An isolated terminal backend closes this "
+    "(Hermes security guide, \"Container Isolation\")."
+)
+_USAGE = "Usage: /regula list | trust <id> | revoke <id> | off | shadow | on | confirm <code>"
+
+
+def _confirm_where() -> str:
+    return "local" if config.setting("REGULA_CONFIRM", "messaging") == "local" else "messaging"
+
+
+def _exposed() -> bool:
+    try:
+        local = _local()
+    except Exception:
+        local = False
+    return local or bool(os.environ.get("KUBERNETES_SERVICE_HOST")) or _confirm_where() == "local"  # process env
+
+
+def _messaging() -> bool:
+    from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
+
+    # acp is a local client the core's set does not list
+    return _CTX.session_surface() not in NON_MESSAGING_SESSION_SURFACES | {"acp"}
+
+
+def _apply(action: str) -> str:
+    if action in ("off", "shadow", "on"):
+        _set_mode(action)
+        return f"regula: {action}"
+    return hooks.command(action)
+
+
+def _asked(action: str) -> str:
+    if _CTX.ask_choice(f"regula: {action}?", ["apply", "cancel"]) == "apply":
+        return _apply(action)
+    return "regula: cancelled"
+
+
+def _approve(action: str) -> str:
+    if _messaging() or _confirm_where() == "local":
+        return _asked(action)
+    code = f"{secrets.randbelow(10**6):06d}"
+    with _MODE_LOCK:
+        _CODES[code] = (action, time.monotonic() + _CONFIRM_TTL)
+        while len(_CODES) > _CONFIRM_MAX:
+            del _CODES[next(iter(_CODES))]
+    return f"regula: confirm from your messaging chat: /regula confirm {code} (expires in {_CONFIRM_TTL // 60} min)"
+
+
+def _confirm(args: list[str]) -> str:
+    if not _messaging():
+        return "regula: /regula confirm works only from a messaging chat"
+    with _MODE_LOCK:
+        entry = _CODES.pop(args[0], None) if len(args) == 1 else None
+    if entry is None or time.monotonic() > entry[1]:
+        audit.refusal("regula", "denied", "regula", "confirm_failed", mode=mode())
+        return "regula: unknown or expired code"
+    return _asked(entry[0])
+
+
+def _command(raw_args: str = "") -> str:
+    argv = raw_args.split()
+    if not argv or argv == ["list"]:
+        return "\n".join([hooks.command(raw_args)] + ([_RISK] if _exposed() else []))
+    if argv[0] == "confirm":
+        return _confirm(argv[1:])
+    if argv in (["off"], ["shadow"], ["on"]) or (len(argv) == 2 and argv[0] in ("trust", "revoke")):
+        return _approve(" ".join(argv))
+    return _USAGE
+
+
 def register(ctx: Any) -> None:
+    global _CTX
+    _CTX = ctx
+    if _exposed():
+        log.warning(_RISK)
     try:
         from agent.file_safety import register_protected_subpath
 
         register_protected_subpath("regula")
-    except ImportError:  # stock Hermes without patch 0039
+    except ImportError:  # stock Hermes without patch 0042
         log.warning("regula: state folder not protected from write_file/patch")
     if hasattr(ctx, "register_command"):  # older Hermes hosts lack it; hooks then stay untrusted
         ctx.register_command(
             "regula",
-            hooks.command,
-            "List or trust project hooks",
-            "list | trust <id> | revoke <id>",
+            _command,
+            "List or trust project hooks, switch regula",
+            "list | trust <id> | revoke <id> | off | shadow | on | confirm <code>",
         )
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("post_tool_call", post_tool_call)
