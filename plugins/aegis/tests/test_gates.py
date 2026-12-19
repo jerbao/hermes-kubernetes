@@ -7,13 +7,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from aegis.core import client  # noqa: E402
+from aegis.core import client, switches  # noqa: E402
 from aegis.gates import audit, evidence, gate, research, verify
-from aegis.fundamentum import probe, shell, terminal as workspace  # noqa: E402
+from aegis.fundamentum import audit as shared, probe, shell, terminal as workspace  # noqa: E402
 
 
 def git_baseline(repo):
@@ -39,6 +40,22 @@ class Tmp(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k != "HERMES_HOME"}
         env["HERMES_HOME"] = str(self.dir / "hermes")
         p = mock.patch.dict(os.environ, env, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+        # Without hermes_constants on sys.path, switches.home() falls back to the real
+        # ~/.hermes and the audit logs land in the user's real folder: pin it to the
+        # temporary HERMES_HOME, the same way test_plugin.Env does.
+        for target, name in ((switches, "home"), (shared, "_home")):
+            p = mock.patch.object(target, name, lambda: Path(os.environ["HERMES_HOME"]))
+            p.start()
+            self.addCleanup(p.stop)
+        # Without agent.secret_scope importable, setting() answers its default and
+        # AEGIS_SCRATCH_DIRS is invisible: read the env vars the way Hermes does.
+        scope = types.ModuleType("agent.secret_scope")
+        scope.get_secret = lambda name, default=None: os.environ.get(name, default)
+        agent = types.ModuleType("agent")
+        agent.secret_scope = scope
+        p = mock.patch.dict(sys.modules, {"agent": agent, "agent.secret_scope": scope})
         p.start()
         self.addCleanup(p.stop)
         evidence.forget_all()
