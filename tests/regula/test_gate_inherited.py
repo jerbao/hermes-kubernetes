@@ -123,8 +123,7 @@ if "--jq" in argv and argv[argv.index("--jq") + 1] == ".owner.login":
     print("acme")
 elif "--paginate" in argv:
     log.write(" ".join(argv[:3]) + "\\n")
-    who = re.search(r'owner.login == "([^"]*)"', argv[argv.index("--jq") + 1]).group(1)
-    print({{"alice": "alice/renamed-fork"}}.get(who, ""))
+    print("alice\\talice/renamed-fork")
 else:
     q = next(t for t in argv if t.startswith("query="))
     flags = dict(t.split("=", 1) for t in argv if t[:2] in ("o=", "n="))
