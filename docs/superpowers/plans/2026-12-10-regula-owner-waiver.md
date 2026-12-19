@@ -227,7 +227,7 @@ The change sits on `pre_tool_call` for every `gh pr create|merge`, so the `homol
 
 ## What this plan does not cover
 
-1. The same OS user that stops the gateway, edits `S/waivers.json` and starts it again. This is accepted in the protected-state plan and recorded there in `.nyra/PENDENCIAS.md` (its Task 5 Step 4). The ledger line names "OFF, SHADOW, trust.json". Task 3 here appends `waivers.json` to that same line instead of adding a new one.
+1. The same OS user that stops the gateway, edits `S/waivers.json` and starts it again. This is accepted in the protected-state plan and recorded there in `.nyra/pending.md` (its Task 5 Step 4). The ledger line names "OFF, SHADOW, trust.json". Task 3 here appends `waivers.json` to that same line instead of adding a new one.
 2. Jerb merging in the GitHub UI. That merge is not gated today and still is not (hermes-pessoal `docs/development/plans/2026-12-06-review-gate.md`, Global Constraints: no branch protection on the free plan). The audit log only sees waivers granted through `/regula`.
 3. GitLab work repos. The PR gate covers `gh` only, and merges there stay with Jerb.
 

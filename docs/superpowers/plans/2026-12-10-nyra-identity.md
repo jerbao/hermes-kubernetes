@@ -208,7 +208,7 @@ Decided 2026-12-10: Nyra reads a project's `.nyra/` first and uses `.hermes/` on
   1. `project_dir`: only `.hermes` → `.hermes`; only `.nyra` → `.nyra`; both → `.nyra`; neither → `.nyra`, and the call creates nothing.
   2. Trusted root with `.hermes/skills` and no `.nyra`: those skills load. With `.nyra/skills` present: those load and `.hermes/skills` does not.
   3. `hermes verify` writes `<root>/.nyra/environment.json` where neither folder exists, and `.hermes/environment.json` where only `.hermes` exists.
-  4. regula: `write_file` to `.nyra/skills/x/SKILL.md` returns `approve` with the rule-files reason; to `.nyra/PENDENCIAS.md` returns `None`. Mutation: drop the new names → the first case fails.
+  4. regula: `write_file` to `.nyra/skills/x/SKILL.md` returns `approve` with the rule-files reason; to `.nyra/pending.md` returns `None`. Mutation: drop the new names → the first case fails.
 - [ ] **Step 2:** Implement; native tests and the regula suite.
 - [ ] **Step 3:** Commit `feat: read the project .nyra folder before .hermes`; reviewer.
 

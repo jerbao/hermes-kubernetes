@@ -1,4 +1,4 @@
-"""regula: _live — backend remoto sem terminal ativo nao cria terminal dentro de pre_llm_call/_fire."""
+"""regula: _live — a remote backend without an active terminal does not create a terminal inside pre_llm_call/_fire."""
 
 import subprocess
 import sys
@@ -8,11 +8,11 @@ import pytest
 
 from test_gate import Fake, found, pre, setup
 from test_hooks import hooks, make_repo  # noqa: F401  (fixture)
-from test_fire_cache_vazio import CALLS
+from test_fire_cache_empty import CALLS
 
 
 def backend(monkeypatch, env_type, active, lifecycle=True):
-    """env_type do terminal; active = o que get_active_env devolve (None = sem terminal vivo)."""
+    """terminal env_type; active = what get_active_env returns (None = no live terminal)."""
     sys.modules["tools.terminal_tool"]._get_env_config = lambda: {"env_type": env_type}
     if lifecycle:
         asked = []
@@ -20,7 +20,7 @@ def backend(monkeypatch, env_type, active, lifecycle=True):
         mod.get_active_env = lambda task_id: asked.append(task_id) or active
         monkeypatch.setitem(sys.modules, "tools.terminal_tool_lifecycle", mod)
         return asked
-    # sem get_active_env o `from ... import` levanta ImportError; um None em sys.modules quebraria o rebind_loaded_modules do skeleton
+    # without get_active_env the `from ... import` raises ImportError; a None in sys.modules would break the skeleton's rebind_loaded_modules
     monkeypatch.setitem(sys.modules, "tools.terminal_tool_lifecycle", types.ModuleType("tools.terminal_tool_lifecycle"))
 
 
@@ -30,7 +30,7 @@ def spy_file_ops(hooks, monkeypatch, ops=None):
     def get_file_ops(task_id):
         seen.append(task_id)
         if ops is None:
-            raise AssertionError("_get_file_ops chamado: criaria um terminal")
+            raise AssertionError("_get_file_ops called: it would create a terminal")
         return ops
 
     monkeypatch.setattr(sys.modules["tools.file_tools"], "_get_file_ops", get_file_ops)
@@ -38,7 +38,7 @@ def spy_file_ops(hooks, monkeypatch, ops=None):
 
 
 class ShOps:
-    """ops remoto falso: _exec roda sh local, como um terminal ssh ja ativo."""
+    """fake remote ops: _exec runs local sh, like an already-active ssh terminal."""
 
     env = types.SimpleNamespace(cwd=None)
 
@@ -47,16 +47,16 @@ class ShOps:
         return types.SimpleNamespace(exit_code=done.returncode, stdout=done.stdout)
 
 
-def test_ssh_sem_terminal_ativo_pre_llm_call_devolve_none_sem_tocar_no_terminal(hooks, monkeypatch):
+def test_ssh_without_active_terminal_pre_llm_call_returns_none_without_touching_terminal(hooks, monkeypatch):
     asked = backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
     hooks.state.cwd = "/repo"
-    monkeypatch.setattr(hooks, "_cwd", lambda t: pytest.fail("_cwd chamado"))
+    monkeypatch.setattr(hooks, "_cwd", lambda t: pytest.fail("_cwd called"))
     assert hooks.pre_llm_call(session_id="s", task_id="t") is None
     assert seen == [] and asked == ["t"]
 
 
-def test_ssh_sem_terminal_ativo_task_id_vazio_pergunta_por_default(hooks, monkeypatch):
+def test_ssh_without_active_terminal_empty_task_id_asks_for_default(hooks, monkeypatch):
     asked = backend(monkeypatch, "ssh", None)
     spy_file_ops(hooks, monkeypatch)
     assert hooks.pre_llm_call(session_id="s", task_id="") is None
@@ -64,18 +64,18 @@ def test_ssh_sem_terminal_ativo_task_id_vazio_pergunta_por_default(hooks, monkey
 
 
 @pytest.mark.parametrize("name", CALLS)
-def test_ssh_sem_terminal_ativo_ganchos_com_cache_populado_nao_tocam_no_terminal(hooks, monkeypatch, name):
+def test_ssh_without_active_terminal_hooks_with_populated_cache_do_not_touch_terminal(hooks, monkeypatch, name):
     backend(monkeypatch, "ssh", None)
     setup(hooks, Fake((0, "")))  # _CACHE populado
     seen = spy_file_ops(hooks, monkeypatch)
     ran = []
-    monkeypatch.setattr(hooks, "_cwd", lambda t: pytest.fail("_cwd chamado"))
+    monkeypatch.setattr(hooks, "_cwd", lambda t: pytest.fail("_cwd called"))
     monkeypatch.setattr(hooks.hooks, "run", lambda *a, **k: ran.append(a))
     CALLS[name](hooks)
     assert seen == [] and ran == [] and hooks._runner.calls == []
 
 
-def test_ssh_com_terminal_ativo_pre_llm_call_carrega_o_projeto(tmp_path, hooks, monkeypatch):
+def test_ssh_with_active_terminal_pre_llm_call_loads_the_project(tmp_path, hooks, monkeypatch):
     root = make_repo(tmp_path, {"AGENTS.md": "RULES-A"})
     backend(monkeypatch, "ssh", object())
     seen = spy_file_ops(hooks, monkeypatch, ShOps())
@@ -85,7 +85,7 @@ def test_ssh_com_terminal_ativo_pre_llm_call_carrega_o_projeto(tmp_path, hooks, 
     assert seen
 
 
-def test_local_sem_terminal_ativo_pre_llm_call_segue_normal(tmp_path, hooks, monkeypatch):
+def test_local_without_active_terminal_pre_llm_call_proceeds_normally(tmp_path, hooks, monkeypatch):
     root = make_repo(tmp_path, {"AGENTS.md": "RULES-A"})
     backend(monkeypatch, "local", None)
     hooks.state.cwd = str(root)
@@ -93,7 +93,7 @@ def test_local_sem_terminal_ativo_pre_llm_call_segue_normal(tmp_path, hooks, mon
     assert out and "RULES-A" in out["context"]
 
 
-def test_sem_modulo_lifecycle_mantem_comportamento_antigo(tmp_path, hooks, monkeypatch):
+def test_without_lifecycle_module_keeps_old_behavior(tmp_path, hooks, monkeypatch):
     root = make_repo(tmp_path, {"AGENTS.md": "RULES-A"})
     backend(monkeypatch, "ssh", None, lifecycle=False)
     seen = spy_file_ops(hooks, monkeypatch, ShOps())
@@ -103,7 +103,7 @@ def test_sem_modulo_lifecycle_mantem_comportamento_antigo(tmp_path, hooks, monke
     assert seen
 
 
-def test_sem_modulo_lifecycle_fire_segue_para_hooks_run(hooks, monkeypatch):
+def test_without_lifecycle_module_fire_proceeds_to_hooks_run(hooks, monkeypatch):
     backend(monkeypatch, "ssh", None, lifecycle=False)
     setup(hooks, Fake((0, "")))
     seen = []
@@ -113,7 +113,7 @@ def test_sem_modulo_lifecycle_fire_segue_para_hooks_run(hooks, monkeypatch):
 
 
 @pytest.mark.parametrize("tool,args", [("read_file", {"path": ".env"}), ("terminal", {"command": "cat .env"})])
-def test_ssh_sem_terminal_ativo_pre_tool_call_ainda_avalia_regras_deny(hooks, monkeypatch, tool, args):
+def test_ssh_without_active_terminal_pre_tool_call_still_evaluates_deny_rules(hooks, monkeypatch, tool, args):
     backend(monkeypatch, "ssh", None)
     setup(hooks)
     out = pre(hooks, tool, **args)

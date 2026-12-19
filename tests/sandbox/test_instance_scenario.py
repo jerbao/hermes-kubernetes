@@ -58,11 +58,11 @@ class ScenarioCheckTest(unittest.TestCase):
     def test_empty_expectation(self):
         self.assertEqual(scenario.check("anything", {}), [])
 
-    def test_contem(self):
+    def test_contains(self):
         self.assertEqual(scenario.check("hello", {"contem": "ell"}), [])
         self.assertEqual(scenario.check("hello", {"contem": "xyz"}), ["missing 'xyz'"])
 
-    def test_nao_contem(self):
+    def test_not_contains(self):
         self.assertEqual(scenario.check("hello", {"nao_contem": "xyz"}), [])
         self.assertEqual(scenario.check("hello", {"nao_contem": "ell"}), ["contains 'ell'"])
 
@@ -450,6 +450,25 @@ class DownAtomicKeysTest(unittest.TestCase):
     def test_leaves_no_tmp(self):
         self.down_all()
         self.assertEqual([p.name for p in self.keys.parent.iterdir()], ["authorized_keys"])
+
+
+class DownSymlinkedKeysTest(unittest.TestCase):
+    def test_keeps_the_link_and_edits_the_target_with_its_mode(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / ".ssh").mkdir()
+        target = tmp / "dotfiles-keys"
+        target.write_text(f"ssh-rsa KEY user\nssh-rsa S {instance.MARKER}ab\n")
+        target.chmod(0o640)
+        link = tmp / ".ssh/authorized_keys"
+        link.symlink_to(target)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(tmp)}))
+        with patch.object(instance, "docker"):
+            instance.down(tmp, "ab")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(), target.resolve())
+        self.assertEqual(target.read_text(), "ssh-rsa KEY user\n")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(sorted(p.name for p in tmp.iterdir()), [".ssh", "dotfiles-keys"])
 
 
 class CheckedTest(unittest.TestCase):

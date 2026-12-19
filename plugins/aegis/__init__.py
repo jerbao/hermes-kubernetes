@@ -39,6 +39,7 @@ _SEARCH_COUNTS: Dict[tuple, int] = {}  # (session, turn) -> count
 _GATE_WORKERS: list = []
 _PENDING: Dict[tuple, Optional[Dict[str, Any]]] = {}   # (session, turn, call id) -> snapshot before a command
 _LOCK = threading.Lock()
+_SKILLS_SHADOW = threading.Lock()   # one shadow selector run at a time; a busy one skips the turn
 # How to reach the machine the agent's terminal runs on; register() points it at Hermes' terminal.
 # Unset (tests, scripts), the local disk is that machine.
 _WORKSPACE: Optional[Callable[[str], workspace.Workspace]] = None
@@ -442,7 +443,21 @@ def pre_llm_call(user_message: Any = None, session_id: str = "", turn_id: str = 
         if session_id in _REMINDED:
             _REMINDED[session_id] += 1
     parts = [_evaluate_research(text, _mode("research"), session_id, turn_id)]
-    if (mode := _mode("skills")) != "off":
+    if (mode := _mode("skills")) == "shadow":
+        # shadow only audits: the turn must not wait up to the intent call and index load for nothing
+        if _SKILLS_SHADOW.acquire(blocking=False):
+            history = _history(conversation_history)
+
+            def shadow() -> None:
+                try:
+                    skills.suggest(text, history, session_id, turn_id, mode)
+                except Exception:
+                    audit.write("skills", {"s": session_id, "t": turn_id, "ev": "error"})
+                finally:
+                    _SKILLS_SHADOW.release()
+
+            threading.Thread(target=contextvars.copy_context().run, args=(shadow,), daemon=True).start()
+    elif mode != "off":
         try:
             parts.append(skills.suggest(text, _history(conversation_history), session_id, turn_id, mode))
         except Exception:   # the selector never fails a turn
@@ -586,7 +601,7 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
         done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
         return done.returncode, done.stdout
 
-    return spawn.run(kw.get("args"), kw["next_call"], run, check, on=mode != "off")
+    return spawn.run(kw.get("args"), kw["next_call"], run, check, on=mode != "off", strict=mode == "on")
 
 
 def tool_execution(**kw: Any) -> Any:

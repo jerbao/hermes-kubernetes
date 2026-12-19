@@ -56,7 +56,7 @@ def call(hooks, session="s1"):
     return hooks.pre_llm_call(session_id=session, task_id="t")
 
 
-def test_pre_llm_call_devolve_contexto_na_primeira_vez_e_none_quando_nada_mudou(tmp_path, hooks):
+def test_pre_llm_call_returns_context_the_first_time_and_none_when_nothing_changed(tmp_path, hooks):
     root = make_repo(tmp_path, {"AGENTS.md": "RULES-A"})
     hooks.state.cwd = str(root)
     first = call(hooks)
@@ -65,13 +65,13 @@ def test_pre_llm_call_devolve_contexto_na_primeira_vez_e_none_quando_nada_mudou(
     assert call(hooks) is None
 
 
-def test_sessoes_diferentes_recebem_o_contexto_cada_uma(tmp_path, hooks):
+def test_different_sessions_each_receive_the_context(tmp_path, hooks):
     hooks.state.cwd = str(make_repo(tmp_path, {"AGENTS.md": "A"}))
     assert call(hooks, "one") is not None and call(hooks, "two") is not None
     assert call(hooks, "one") is None
 
 
-def test_devolve_de_novo_depois_de_editar_arquivo(tmp_path, hooks):
+def test_returns_again_after_editing_a_file(tmp_path, hooks):
     root = make_repo(tmp_path, {"AGENTS.md": "OLD-TEXT"})
     hooks.state.cwd = str(root)
     assert call(hooks) is not None
@@ -81,7 +81,7 @@ def test_devolve_de_novo_depois_de_editar_arquivo(tmp_path, hooks):
     assert call(hooks) is None
 
 
-def test_devolve_de_novo_depois_de_apagar_arquivo(tmp_path, hooks):
+def test_returns_again_after_deleting_a_file(tmp_path, hooks):
     root = make_repo(tmp_path, {"AGENTS.md": "AGENTS-BODY", "CLAUDE.local.md": "LOCAL-BODY"})
     hooks.state.cwd = str(root)
     assert "LOCAL-BODY" in call(hooks)["context"]
@@ -90,7 +90,7 @@ def test_devolve_de_novo_depois_de_apagar_arquivo(tmp_path, hooks):
     assert again and "LOCAL-BODY" not in again["context"] and "AGENTS-BODY" in again["context"]
 
 
-def test_post_tool_call_com_caminho_relativo_ao_cwd_faz_regra_paths_aparecer(tmp_path, hooks):
+def test_post_tool_call_with_cwd_relative_path_makes_paths_rule_appear(tmp_path, hooks):
     root = make_repo(tmp_path, {"AGENTS.md": "A", ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE",
                                 "src/a/x.py": ""})
     hooks.state.cwd = str(root / "src")
@@ -101,7 +101,7 @@ def test_post_tool_call_com_caminho_relativo_ao_cwd_faz_regra_paths_aparecer(tmp
     assert again and "TS-RULE" in again["context"]
 
 
-def test_post_tool_call_ignora_ferramenta_sem_caminho_e_caminho_fora_da_raiz(tmp_path, hooks):
+def test_post_tool_call_ignores_tool_without_path_and_path_outside_the_root(tmp_path, hooks):
     root = make_repo(tmp_path, {"AGENTS.md": "A", ".claude/rules/all.md": "---\npaths: ['**']\n---\nALL-RULE"})
     hooks.state.cwd = str(root)
     call(hooks)
@@ -115,7 +115,7 @@ def test_post_tool_call_ignora_ferramenta_sem_caminho_e_caminho_fora_da_raiz(tmp
     assert "ALL-RULE" in call(hooks)["context"]
 
 
-def test_cwd_fora_de_repo_devolve_none_sem_excecao(tmp_path, hooks):
+def test_cwd_outside_repo_returns_none_without_exception(tmp_path, hooks):
     plain = tmp_path / "plain"
     plain.mkdir()
     hooks.state.cwd = str(plain)
@@ -123,13 +123,13 @@ def test_cwd_fora_de_repo_devolve_none_sem_excecao(tmp_path, hooks):
     hooks.post_tool_call(tool_name="read_file", args={"path": "x"}, task_id="t", session_id="s1")
 
 
-def test_erro_interno_nao_levanta(hooks, monkeypatch):
+def test_internal_error_does_not_raise(hooks, monkeypatch):
     monkeypatch.setitem(sys.modules, "tools.approval", None)
     assert call(hooks) is None
     hooks.post_tool_call(tool_name="read_file", args={"path": "x"}, task_id="t", session_id="s1")
 
 
-def test_post_tool_call_com_status_error_nao_marca_o_caminho(tmp_path, hooks):
+def test_post_tool_call_with_error_status_does_not_mark_the_path(tmp_path, hooks):
     root = make_repo(tmp_path, {"AGENTS.md": "A", ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE"})
     hooks.state.cwd = str(root)
     call(hooks)
