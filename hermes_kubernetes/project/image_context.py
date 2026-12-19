@@ -22,17 +22,21 @@ def prepare(root, output, component="hermes"):
     assert_paths(root, files, value)
     dockerfile = f"containers/{component}.Dockerfile"
     prefixes = (
-        ("hermes_kubernetes/", "config/", "skills/", "plugins/")
+        ("hermes_kubernetes/", "config/", "skills/", "plugins/", "dependencies/plugins/")
         if component == "hermes"
         else ("hermes_kubernetes/executors/", "dependencies/mcp/")
     )
     selected = [
         name
         for name in files
-        if name == dockerfile
-        or name.startswith(prefixes)
-        or component == "mcp"
-        and name == "hermes_kubernetes/__init__.py"
+        if (
+            name == dockerfile
+            or name.startswith(prefixes)
+            or component == "mcp"
+            and name == "hermes_kubernetes/__init__.py"
+        )
+        # Only the Desktop build reads these icons; the pod never does.
+        and not name.startswith("hermes_kubernetes/source/desktop-icons/")
     ]
     if dockerfile not in selected:
         raise ValueError("Stage the image source before building")

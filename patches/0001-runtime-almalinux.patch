@@ -1,5 +1,5 @@
 diff --git a/Dockerfile b/Dockerfile
-index ea927e99..e13da595 100644
+index a6a4fef6..b00df055 100644
 --- a/Dockerfile
 +++ b/Dockerfile
 @@ -1,17 +1,16 @@
@@ -99,3 +99,12 @@ index ea927e99..e13da595 100644
  
  # Prefer the fixed SQLite over Debian's vulnerable libsqlite3.so.0. Keep the
  # public library name stable so both the system interpreter and the uv-created
+@@ -318,6 +314,8 @@ FROM python_deps AS icons
+ COPY scripts/generate_icons.py scripts/
+ COPY assets/ assets/
+ RUN /opt/hermes/.venv/bin/python -I scripts/generate_icons.py --source /opt/hermes --out /tmp/hermes-icons
++# The dashboard shows the distribution's own favicon, not the generated one.
++COPY web/public/favicon.ico /tmp/hermes-icons/web/public/favicon.ico
+ 
+ # Frontend dependencies never enter the runtime layers.
+ FROM runtime_base AS frontend_build

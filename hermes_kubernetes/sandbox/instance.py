@@ -231,7 +231,21 @@ def down(root, sandbox):
             text = path.read_text()
             kept = drop_key(text, sandbox)
             if kept != text:
-                path.write_text(kept)
+                # sshd may read mid-write: swap whole file; a fixed tmp name is safe under the lock.
+                # A symlinked authorized_keys keeps its link: the swap happens at the target.
+                target = path.resolve()
+                tmp = target.with_name(target.name + ".tmp")
+                with open(tmp, "w") as out:
+                    out.write(kept)
+                    out.flush()
+                    os.fsync(out.fileno())
+                shutil.copymode(target, tmp)
+                os.replace(tmp, target)
+                dirfd = os.open(target.parent, os.O_RDONLY)
+                try:
+                    os.fsync(dirfd)
+                finally:
+                    os.close(dirfd)
 
 
 def resolve(root, sandbox):

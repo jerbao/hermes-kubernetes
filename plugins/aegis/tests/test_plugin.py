@@ -1,6 +1,8 @@
 """The Hermes adapter: hooks registered, modes respected, nothing leaves the repo, nothing installed."""
 from __future__ import annotations
 
+import datetime
+import json
 import os
 import shutil
 import subprocess
@@ -16,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 import aegis as plugin  # noqa: E402
 from aegis.core import client, switches  # noqa: E402
 from aegis.gates import audit, evidence, research, verify
-from aegis.fundamentum import terminal as workspace  # noqa: E402
+from aegis.fundamentum import audit as shared, terminal as workspace  # noqa: E402
 from .test_gates import fake_ask, git_baseline  # noqa: E402
 
 
@@ -64,6 +66,10 @@ class Env(unittest.TestCase):
 
     def events(self, prefix):
         return list(audit.read(prefix))
+
+    def refusals(self):
+        # the shared log (<root>/audit/refusals-*.jsonl); HERMES_HOME of this test is its root
+        return list(shared.read(datetime.date.min, datetime.date.max))
 
     def edit(self):
         return plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py"), "content": "y"}, "s", "t")
@@ -113,19 +119,80 @@ class Gates(Env):
     def test_shadow_allows_but_records_what_it_would_have_blocked(self):
         self.mode(gates="shadow")
         self.assertIsNone(self.edit())
-        self.assertEqual([e["ev"] for e in self.events("gates")], ["would_block"])
+        (line,) = self.refusals()
+        self.assertEqual((line["plugin"], line["ev"], line["mode"], line["reason"]),
+                         ("aegis", "would_block", "shadow", "uncovered"))
+        self.assertEqual([e for e in self.events("gates") if e["ev"] in ("block", "would_block")], [])
 
     def test_on_blocks_with_the_hook_shape_and_records_it(self):
         self.mode(gates="on")
-        out = self.edit()
+        out = plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py"), "content": "y"}, "s", "t",
+                                   tool_call_id="call-1")
         self.assertEqual(out["action"], "block")
         self.assertIn("CodeGraph", out["message"])
-        self.assertEqual([e["ev"] for e in self.events("gates")], ["block"])
+        (line,) = self.refusals()
+        self.assertEqual((line["plugin"], line["ev"], line["mode"], line["tool"], line["reason"]),
+                         ("aegis", "block", "on", "write_file", "uncovered"))
+        self.assertEqual((line["s"], line["call"]), ("s", "call-1"))
+        self.assertEqual([e for e in self.events("gates") if e["ev"] in ("block", "would_block")], [])
 
     def test_the_audit_line_holds_no_path_and_no_command(self):
         self.mode(gates="on")
         self.edit()
-        self.assertEqual(set(self.events("gates")[0]), {"ev", "tool", "reason", "s", "t"})
+        (line,) = self.refusals()
+        self.assertEqual(set(line), {"ts", "profile", "plugin", "ev", "mode", "tool", "reason", "detail", "s", "call",
+                                     "card"})
+        self.assertNotIn(str(self.repo), json.dumps(line))
+
+    def test_the_wrapper_registered_for_pre_tool_call_still_returns_the_block(self):
+        seen = {}
+        plugin.register(mock.Mock(register_hook=lambda name, fn: seen.__setitem__(name, fn)))
+        # the timed wrapper, not the bare hook: the slow line is only written by the one Hermes calls
+        self.assertIs(seen["pre_tool_call"], plugin._timed)
+        self.mode(gates="on")
+        out = seen["pre_tool_call"](tool_name="write_file", args={"path": str(self.repo / "m.py"), "content": "y"},
+                                    session_id="s", turn_id="t", tool_call_id="c")
+        self.assertEqual(out["action"], "block")
+        self.assertEqual([r["ev"] for r in self.refusals()], ["block"])
+
+    def test_a_hook_that_takes_the_limit_leaves_a_slow_line(self):
+        ticks = iter([100.0, 100.0 + shared.HOOK_LIMIT])
+        with mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)):
+            self.assertIsNone(plugin._timed(tool_name="read_file", args={}, session_id="s", tool_call_id="c"))
+        (line,) = self.refusals()
+        self.assertEqual((line["plugin"], line["ev"], line["reason"], line["tool"], line["call"]),
+                         ("aegis", "slow", "over_hook_limit", "read_file", "c"))
+
+    def test_a_hook_under_the_limit_leaves_nothing(self):
+        ticks = iter([100.0, 100.0 + shared.HOOK_LIMIT - 0.1])
+        with mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)):
+            plugin._timed(tool_name="read_file", args={}, session_id="s", tool_call_id="c")
+        self.assertEqual(self.refusals(), [])
+
+    def test_a_slow_hook_that_raises_still_leaves_the_slow_line_and_the_error_surfaces(self):
+        ticks = iter([100.0, 200.0])
+        with mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)), \
+                mock.patch.object(plugin, "pre_tool_call", side_effect=RuntimeError("x")):
+            with self.assertRaises(RuntimeError):
+                plugin._timed(tool_name="terminal", session_id="s")
+        self.assertEqual([r["ev"] for r in self.refusals()], ["slow"])
+
+    def test_a_ctypes_spawn_refusal_logs_ctypes_spawn_with_the_command_and_answers_with_the_sentence(self):
+        self.mode(gates="on")
+        got, stricts = {}, []
+
+        def fake_run(args, next_call, run, check, on=True, strict=True):
+            stricts.append(strict)
+            got.update(check("ctypes system()", "/", True))
+
+        with mock.patch.object(plugin.spawn, "run", fake_run):
+            plugin._spawn_gate({"session_id": "s", "tool_call_id": "c", "next_call": None})
+        self.assertEqual(stricts, [True])
+        (line,) = self.refusals()
+        self.assertEqual((line["ev"], line["reason"], line["detail"], line["tool"]),
+                         ("block", "ctypes_spawn", "ctypes system()", "execute_code.spawn"))
+        self.assertEqual(got, {"allow": False,
+                               "reason": "Aegis: ctypes system() through ctypes is blocked; use subprocess."})
 
     def test_codegraph_evidence_persists_across_recent_turns_in_same_session(self):
         self.mode(gates="on")
@@ -180,8 +247,8 @@ class GateStall(Env):
     """The gate check runs in a worker: a hung terminal must not hold the turn forever."""
 
     def test_a_stuck_check_lets_the_call_through_and_records_a_stall(self):
-        # Cobre: a checagem não responde a tempo; a chamada passa e o audit marca 'stalled'.
-        # Derruba: um pre_tool_call que trava o turno (ou o Hermes) esperando a checagem.
+        # Covers: the check does not answer in time; the call passes and the audit marks 'stalled'.
+        # Breaks: a pre_tool_call that hangs the turn (or Hermes) waiting for the check.
         self.mode(gates="on")
         release = threading.Event()
         entered = threading.Event()
@@ -196,7 +263,7 @@ class GateStall(Env):
 
         def stuck(*_a, **_k):
             entered.set()
-            release.wait(30)      # a checagem não termina: bounded, so a broken wait cannot hang the test
+            release.wait(30)      # the check never ends: bounded, so a broken wait cannot hang the test
             return plugin.gate.ALLOW
 
         with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2), \
@@ -217,9 +284,9 @@ class GateStall(Env):
         self.assertEqual((events[0]["tool"], events[0]["s"], events[0]["t"]), ("write_file", "s", "t"))
 
     def test_a_normal_check_still_blocks_through_the_gate_worker(self):
-        # Cobre: a checagem que responde a tempo continua bloqueando, agora dentro da thread nova.
-        # Derruba: um caminho novo que devolve a resposta errada (ou deixa passar) na thread.
-        # O prazo é folgado: a checagem real roda o git e a máquina está carregada.
+        # Covers: the check that answers in time still blocks, now inside the new thread.
+        # Breaks: a new path that returns the wrong answer (or lets it pass) in the thread.
+        # The deadline is generous: the real check runs git and the machine is loaded.
         self.mode(gates="on")
         real = plugin.gate.check
         where = []
@@ -236,8 +303,8 @@ class GateStall(Env):
         self.assertIsNot(where[0], threading.current_thread())
 
     def test_an_exception_in_the_gate_worker_reaches_the_caller(self):
-        # Cobre: exceção na checagem continua propagando como antes, e não vira 'stalled'.
-        # Derruba: a thread engolindo a exceção e devolvendo um bloqueio/None silencioso.
+        # Covers: an exception in the check keeps propagating as before, and does not become 'stalled'.
+        # Breaks: the thread swallowing the exception and returning a silent block/None.
         self.mode(gates="on")
         with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 10.0), \
                 mock.patch.object(plugin.gate, "check", side_effect=RuntimeError("boom")):
@@ -246,8 +313,8 @@ class GateStall(Env):
         self.assertEqual(self.events("gates"), [])
 
     def test_three_stuck_gate_workers_stop_the_next_check(self):
-        # Cobre: com MAX_STUCK_GATES checagens penduradas a próxima nem é iniciada e a chamada passa.
-        # Derruba: um worker novo a cada chamada, mesmo com a tabela cheia de checagens presas.
+        # Covers: with MAX_STUCK_GATES hung checks the next one is not even started and the call passes.
+        # Breaks: a new worker on every call, even with the table full of stuck checks.
         self.mode(gates="on")
         release = threading.Event()
         stuck = []
@@ -274,8 +341,8 @@ class GateStall(Env):
         self.assertEqual(events[0]["tool"], "write_file")
 
     def test_finished_gate_workers_leave_the_table(self):
-        # Cobre: workers que terminaram saem de _GATE_WORKERS na chamada seguinte.
-        # Derruba: a tabela acumulando threads mortas (cada worker preso para sempre).
+        # Covers: workers that finished leave _GATE_WORKERS on the next call.
+        # Breaks: the table accumulating dead threads (every worker stuck forever).
         self.mode(gates="on")
         verdict = plugin.gate.Verdict(False, "bloqueado", "uncovered")
         with mock.patch.object(plugin.gate, "check", return_value=verdict):
@@ -394,10 +461,13 @@ class TerminalHost(Env):
         self.assertEqual(seen, [])
 
     def test_register_points_the_hooks_at_hermes_only_inside_hermes(self):
-        import importlib.util
         plugin.register(mock.Mock())
-        inside = importlib.util.find_spec("tools") is not None and importlib.util.find_spec("tools.file_tools")
-        self.assertEqual(plugin._WORKSPACE is workspace.for_task, bool(inside))
+        try:
+            import tools.file_tools  # noqa: F401  find_spec is not enough: a spec can exist and still fail to import
+            inside = True
+        except ImportError:
+            inside = False
+        self.assertEqual(plugin._WORKSPACE is workspace.for_task, inside)
 
 
 class RemoteRunSkipsFileSync(Env):
@@ -410,8 +480,8 @@ class RemoteRunSkipsFileSync(Env):
         class Ops:
             env = types.SimpleNamespace(cwd="/r")
 
-            def _exec(self, command, timeout):
-                log.append(("exec", command, timeout))
+            def _exec(self, command, timeout, stdin_data=None):
+                log.append(("exec", command, timeout, stdin_data))
                 return types.SimpleNamespace(exit_code=3, stdout="out")
 
         def mod(name, **attrs):
@@ -447,12 +517,12 @@ class RemoteRunSkipsFileSync(Env):
     def test_exec_runs_inside_without_file_sync(self):
         log = []
         self.assertEqual(self.remote_run(log, file_sync=True), (3, "out"))
-        self.assertEqual(log, [("enter",), ("exec", "ls", 7), ("exit",)])
+        self.assertEqual(log, [("enter",), ("exec", "ls", 7, None), ("exit",)])
 
     def test_exec_still_runs_on_a_hermes_without_the_opt_out(self):
         log = []
         self.assertEqual(self.remote_run(log, file_sync=False), (3, "out"))
-        self.assertEqual(log, [("exec", "ls", 7)])
+        self.assertEqual(log, [("exec", "ls", 7, None)])
 
 
 class ProfileConfig(Env):
@@ -500,14 +570,14 @@ class Snapshot(unittest.TestCase):
             dest = Path(tmp) / "aegis"
             shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "tests"))
             self.assertEqual(sorted(p.name for p in dest.iterdir()),
-                             ["__init__.py", "core", "fundamentum", "gates", "plugin.yaml"])
+                             ["__init__.py", "core", "eval_skills.py", "fundamentum", "gates", "plugin.yaml"])
             out = subprocess.run([sys.executable, "-c", self.PROBE, str(dest), str(dest)], cwd=tmp,
                                  capture_output=True, text=True, check=True,
                                  env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}).stdout.split("\n")
         self.assertEqual(out[0], "True False True")
 
 
-ANSWER = "No Python 3.11, asyncio.TaskGroup cancela as outras tarefas quando uma falha."
+ANSWER = "In Python 3.11, asyncio.TaskGroup cancels the other tasks when one fails."
 
 
 class Research(Env):
@@ -529,10 +599,10 @@ class Research(Env):
         self.assertIn("Do not answer from memory", out["context"])
         self.assertIn("agent_spawn(bot=\"research-bot\"", out["context"])
         with self.answers(need=0.02):
-            self.assertIsNone(plugin.pre_llm_call(user_message="bom dia", session_id="s", turn_id="t2"))
+            self.assertIsNone(plugin.pre_llm_call(user_message="good morning", session_id="s", turn_id="t2"))
 
     def test_runtime_notices_are_not_user_requests(self):
-        # Cobre: avisos do Hermes/mesh entram como mensagem de usuário, mas ninguém perguntou nada.
+        # Covers: Hermes/mesh notices come in as a user message, but nobody asked anything.
         self.mode(research="on")
         notices = ("[IMPORTANT: Background process proc_1 exited (exit code 0).]",
                    "[agent-mesh] helper-bot (helper-bot-1) done after 3m, 1 run(s).",
@@ -546,7 +616,7 @@ class Research(Env):
         needs.assert_not_called()
 
     def test_the_reminder_is_not_repeated_on_consecutive_turns(self):
-        # Cobre: o mesmo lembrete a cada turno vira ruído; volta após uma pausa de turnos.
+        # Covers: the same reminder every turn becomes noise; it comes back after a pause of turns.
         self.mode(research="on")
         with self.answers(need=0.97):
             first = plugin.pre_llm_call(user_message="como uso o TaskGroup?", session_id="s", turn_id="t1")
@@ -582,12 +652,14 @@ class SearchLoopBreaker(Env):
         for i in range(plugin.MAX_SEARCHES_PER_TURN):
             res = plugin.pre_tool_call("search_files", {"pattern": f"p{i}"}, session_id="s1", turn_id="t1")
             self.assertIsNone(res)
-        # 9ª busca consecutiva no mesmo turno
+        # 9th consecutive search in the same turn
         blocked = plugin.pre_tool_call("search_files", {"pattern": "overflow"}, session_id="s1", turn_id="t1")
         self.assertIsNotNone(blocked)
         self.assertEqual(blocked["action"], "block")
         self.assertIn("Aegis loop breaker", blocked["message"])
-        self.assertEqual([(e["ev"], e["reason"]) for e in self.events("gates")], [("block", "search_loop")])
+        self.assertEqual([(e["plugin"], e["ev"], e["reason"], e["tool"]) for e in self.refusals()],
+                         [("aegis", "block", "search_loop", "search_files")])
+        self.assertEqual([e for e in self.events("gates") if e["ev"] == "block"], [])
 
     def test_search_files_count_is_scoped_per_turn(self):
         for _ in range(plugin.MAX_SEARCHES_PER_TURN):
@@ -661,6 +733,24 @@ class StaleTestClaim(Env):
         self.write("m.py")
         self.assertIsNone(self.answer())
 
+    def shell(self, command):
+        args = {"command": command, "workdir": str(self.repo)}
+        plugin.pre_tool_call("terminal", args, "s", "t")
+        subprocess.run(command, shell=True, cwd=self.repo, check=True, capture_output=True)
+        plugin.post_tool_call("terminal", args, "s", "t", "ok")
+
+    def test_git_commit_after_a_passing_check_is_not_stale(self):
+        (self.repo / "m.py").write_text("x = 2\n")
+        self.term("pytest")
+        self.shell("git -c user.email=t@t -c user.name=t commit -qam c")
+        self.assertIsNone(self.answer())
+
+    def test_git_checkout_after_a_passing_check_is_stale(self):
+        (self.repo / "m.py").write_text("x = 2\n")
+        self.term("pytest")
+        self.shell("git checkout -q -- m.py")
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
     def test_a_shell_write_after_the_test_is_stale(self):
         self.term("pytest")
         self.term("sed -i s/1/2/ m.py")
@@ -680,12 +770,203 @@ class StaleTestClaim(Env):
         self.assertIsNone(self.answer())
         self.asked.assert_not_called()
 
+    def echoed(self):
+        return plugin.transform_llm_output(response_text=self.ANSWER + verify.FLAG, session_id="s", turn_id="t9")
+
+    def test_echoed_flag_on_a_flagged_turn_is_not_doubled(self):
+        self.term("pytest")
+        self.write("m.py")
+        out = self.echoed()
+        self.assertEqual(out, self.ANSWER + verify.FLAG)
+        self.assertEqual(out.count("Aegis:"), 1)
+        self.asked.assert_called_once()
+        self.assertEqual(self.asked.call_args.args, (self.ANSWER,))
+
+    def test_echoed_flag_on_an_unflagged_turn_is_stripped(self):
+        self.term("ls")
+        self.write("m.py")
+        self.assertEqual(self.echoed(), self.ANSWER)
+
+    def reply(self, text):
+        return plugin.transform_llm_output(response_text=text, session_id="s", turn_id="t9")
+
+    def test_paraphrased_flag_line_is_stripped_and_the_answer_loses_the_trailing_blank(self):
+        self.term("ls")
+        self.assertEqual(self.reply(self.ANSWER + "\n\n⚠️ Aegis: the code changed after the last test.\n"), self.ANSWER)
+
+    def test_flag_line_without_the_variation_selector_is_stripped(self):
+        self.term("ls")
+        self.assertEqual(self.reply(self.ANSWER + "\n\n⚠ Aegis: changed after the last run"), self.ANSWER)
+
+    def test_an_answer_that_is_only_the_warning_gets_the_placeholder(self):
+        self.term("ls")
+        out = self.reply("⚠️ Aegis: aviso copiado")
+        self.assertEqual(out, plugin.FLAG_ONLY_REPLY)
+        self.assertTrue(out.strip())
+
+    def test_aegis_prefix_inside_a_sentence_is_kept(self):
+        self.term("ls")
+        self.assertIsNone(self.reply("O prefixo ⚠️ Aegis: aparece no meio da frase."))
+
+    def test_flag_copy_in_a_quote_is_stripped(self):
+        self.term("ls")
+        self.assertEqual(self.reply("Pronto.\n\n> " + verify.FLAG.strip()), "Pronto.")
+
+    def test_flag_copy_in_a_list_item_is_stripped(self):
+        self.term("ls")
+        self.assertEqual(self.reply("Pronto.\n- " + verify.FLAG.strip()), "Pronto.")
+
+    def test_flag_copy_inside_a_sentence_is_dropped(self):
+        self.term("ls")
+        out = self.reply("Pronto, veja " + verify.FLAG.strip() + " e siga.")
+        self.assertIsNotNone(out)
+        self.assertNotIn(verify.FLAG.strip(), out)
+
+    def test_paraphrased_flag_wrapped_on_two_lines_is_stripped_whole(self):
+        self.term("ls")
+        text = "Done.\n\n⚠️ Aegis: the code changed after the last test;\nrun it again before trusting"
+        self.assertEqual(self.reply(text), "Done.")
+
+    def test_a_blank_line_ends_the_flag_copy(self):
+        self.term("ls")
+        out = self.reply(verify.FLAG.strip() + "\n\nReal answer.")
+        self.assertIn("Real answer.", out)
+        self.assertNotIn("Aegis:", out)
+
+    def test_real_lines_glued_to_a_list_item_warning_survive(self):
+        self.term("ls")
+        out = self.reply("- ⚠️ Aegis: note\nThis is the real answer.\nMore real.")
+        self.assertIn("This is the real answer.", out)
+        self.assertIn("More real.", out)
+
+    def test_next_list_item_after_a_warning_survives(self):
+        self.term("ls")
+        self.assertIn("2. real step", self.reply("1. ⚠️ Aegis: x\n2. real step"))
+
+    def test_heading_and_code_after_a_warning_survive(self):
+        self.term("ls")
+        out = self.reply("Answer.\n⚠️ Aegis: x\n## Title\ncode")
+        self.assertIn("## Title", out)
+        self.assertIn("code", out)
+
+    def test_lowercase_line_after_a_finished_warning_survives(self):
+        self.term("ls")
+        self.assertIn("real answer in lowercase", self.reply("⚠️ Aegis: notice.\nreal answer in lowercase"))
+
+    def test_a_lone_warning_line_before_the_real_answer_keeps_the_answer(self):
+        self.term("ls")
+        out = self.reply("⚠️ Aegis: note\nreal answer")
+        self.assertIn("real answer", out)
+        self.assertNotEqual(out, plugin.FLAG_ONLY_REPLY)
+
+    def test_a_warning_line_inside_a_code_fence_keeps_the_code(self):
+        self.term("ls")
+        out = self.reply("text\n```\n⚠️ Aegis: in the code\nprint(1)\n```\nend")
+        self.assertIn("print(1)", out)
+
+    def test_a_copy_cut_at_a_comma_before_a_markdown_line_break_is_removed_whole(self):
+        self.term("ls")
+        for text in ("⚠️ Aegis: a,  \nb real", "⚠️ Aegis: a,\t\t\nb real"):
+            with self.subTest(text=text):
+                self.assertEqual(self.reply(text), plugin.FLAG_ONLY_REPLY)
+
+    def test_a_copy_cut_at_a_dash_before_a_markdown_line_break_is_removed_whole(self):
+        # Covers: the flag copy cut at a dash also comes out whole, no half is left.
+        self.term("ls")
+        for dash in ("-", "–", "—"):
+            with self.subTest(dash=dash):
+                self.assertEqual(self.reply(f"⚠️ Aegis: a{dash}  \nb real"), plugin.FLAG_ONLY_REPLY)
+
+    def test_only_three_continuations_of_a_cut_copy_are_removed(self):
+        # Covers: the copy broken over more than three lines stops being removed; the rest of the reply stays.
+        self.term("ls")
+        out = self.reply("⚠️ Aegis: a,\nb,\nc,\nd,\ne real")
+        self.assertIn("e real", out)
+        self.assertNotIn("b,", out)
+
+    def test_an_uppercase_line_after_a_comma_does_not_continue_the_copy(self):
+        # Covers: only a lowercase line continues the broken copy; uppercase is a real reply.
+        self.term("ls")
+        self.assertIn("B real", self.reply("⚠️ Aegis: a,\nB real"))
+
+    def test_list_and_quote_without_a_warning_are_untouched(self):
+        self.term("ls")
+        self.assertIsNone(self.reply("Done.\n- item\n> quote"))
+
+    def test_paraphrased_copy_on_a_stale_turn_leaves_one_true_flag(self):
+        self.term("pytest")
+        self.write("m.py")
+        out = self.reply(self.ANSWER + "\n\n⚠️ Aegis: the code changed after the tests.")
+        self.assertEqual(out, self.ANSWER + verify.FLAG)
+        self.assertEqual(out.count("Aegis:"), 1)
+
     def test_is_check_takes_runners_of_several_languages_and_refuses_a_grep(self):
         for yes in ("pytest -q", "python -m pytest", "go test ./...", "cargo test", "cargo clippy",
-                    "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check ."):
+                    "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check .",
+                    "cd hk-kody2 && for i in 1 2 3; do env -u PYTHONPATH python3 -m unittest tests.aegis.test_spawn_gate 2>&1 | tail -1; done",
+                    "uvx ruff@0.14.0 check hermes_kubernetes tests"):
             self.assertTrue(verify.is_check(yes), yes)
-        for no in ("grep pytest README", "echo pytest", "git commit -m test", "ls", "cat go.mod"):
+        for no in ("bash run.sh", "grep pytest README", "echo pytest", "git commit -m test", "ls", "cat go.mod"):
             self.assertFalse(verify.is_check(no), no)
+
+    def test_check_run_from_a_non_repo_dir_with_cd_clears_the_repo_it_cd_into(self):
+        outside = self.dir / "outside"
+        outside.mkdir()
+        self.term("pytest")
+        self.write("m.py")
+        self.term(f"cd {self.repo} && env -u X python3 -m pytest", repo=outside)
+        self.assertIsNone(self.answer())
+
+    def test_check_run_in_another_repo_after_the_edit_still_flags(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.term("pytest", repo=self.other)
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_check_behind_a_cd_it_cannot_follow_does_not_clear_the_mark(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.term('cd "$D" && pytest')
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_check_without_a_pre_call_snapshot_still_clears_the_mark(self):
+        self.term("pytest")
+        self.write("m.py")
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.repo)
+        plugin.post_tool_call("terminal", {"command": "pytest"}, "s", "t", "ok")
+        self.assertIsNone(self.answer())
+
+    def post_without_snapshot(self, command, cwd):
+        self.term("pytest")
+        self.write("m.py")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(cwd)
+        plugin.post_tool_call("terminal", {"command": command}, "s", "t", "ok")
+
+    def test_cd_into_the_repo_with_no_snapshot_clears_it_from_a_non_repo_dir(self):
+        outside = self.dir / "outside"
+        outside.mkdir()
+        self.post_without_snapshot(f"cd {self.repo} && pytest", outside)
+        self.assertIsNone(self.answer())
+
+    def test_cd_into_another_repo_with_no_snapshot_leaves_this_one_flagged(self):
+        self.post_without_snapshot(f"cd {self.other} && pytest", self.repo)
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_is_check_refuses_help_plans_and_a_format_that_rewrites(self):
+        for yes in ("pytest -n 4", "uvx ruff@0.14.0 format --check x", "ruff check .", "timeout 5 pytest",
+                    "nohup pytest", "xargs pytest", "bash <<EOF\npytest\nEOF"):
+            self.assertTrue(verify.is_check(yes), yes)
+        for no in ("pytest --help", "pytest -h", "pytest --version", "cargo test -V", "pytest --collect-only",
+                   "pytest --co", "go test --dry-run", "make -n test", "make --just-print test", "make --recon test",
+                   "ruff format .", "uvx ruff@0.14.0 format x", "pytest -V", "mvn --version"):
+            self.assertFalse(verify.is_check(no), no)
+
+    def test_maven_show_version_still_builds(self):
+        for yes in ("mvn -V test", "./mvnw -V test"):
+            self.assertTrue(verify.is_check(yes), yes)
 
 
 class ResearchBot(Env):

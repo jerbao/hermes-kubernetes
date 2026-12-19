@@ -1,4 +1,4 @@
-"""regula: _fire sem projeto carregado (_CACHE vazio) nao toca no terminal; com projeto segue como antes."""
+"""regula: _fire with no project loaded (empty _CACHE) does not touch the terminal; with a project it goes on as before."""
 
 import pytest
 
@@ -13,17 +13,17 @@ class Spy:
 
         def get_file_ops(task_id):
             self.cwd.append(task_id)
-            raise AssertionError("_get_file_ops chamado com _CACHE vazio")
+            raise AssertionError("_get_file_ops called with an empty _CACHE")
 
         sys_fo._get_file_ops = get_file_ops
-        hooks.state.cwd = None  # get_session_cwd -> None forca o caminho _get_file_ops
+        hooks.state.cwd = None  # get_session_cwd -> None forces the _get_file_ops path
         monkeypatch.setattr(hooks, "_cwd", self._cwd(hooks))
         monkeypatch.setattr(hooks.hooks, "run", lambda *a, **k: self.run.append(a) or {"action": "x"})
 
     def _cwd(self, hooks):
         def cwd(task_id):
             self.cwd.append(task_id)
-            raise AssertionError("_cwd chamado com _CACHE vazio")
+            raise AssertionError("_cwd called with an empty _CACHE")
         return cwd
 
 
@@ -35,14 +35,14 @@ CALLS = {
 
 
 @pytest.mark.parametrize("name", CALLS)
-def test_cache_vazio_nao_resolve_cwd_nem_roda_gancho(hooks, monkeypatch, name):
+def test_empty_cache_resolves_no_cwd_and_runs_no_hook(hooks, monkeypatch, name):
     hooks._CACHE.clear()
     spy = Spy(hooks, monkeypatch)
     CALLS[name](hooks)
     assert spy.cwd == [] and spy.run == []
 
 
-def test_fire_cache_vazio_devolve_none(hooks, monkeypatch):
+def test_fire_empty_cache_returns_none(hooks, monkeypatch):
     hooks._CACHE.clear()
     spy = Spy(hooks, monkeypatch)
     assert hooks._fire("SessionEnd", "t", "s") is None
@@ -50,7 +50,7 @@ def test_fire_cache_vazio_devolve_none(hooks, monkeypatch):
 
 
 @pytest.mark.parametrize("name,event", [("on_session_finalize", "SessionEnd"), ("post_llm_call", "Stop"), ("post_tool_call", "PostToolUse")])
-def test_cache_com_projeto_resolve_cwd_e_chama_hooks_run(hooks, monkeypatch, name, event):
+def test_cache_with_project_resolves_cwd_and_calls_hooks_run(hooks, monkeypatch, name, event):
     setup(hooks, Fake((0, "")))
     seen = []
     monkeypatch.setattr(hooks.hooks, "run", lambda ev, payload, proj, runner, deadline: seen.append((ev, payload)) or None)
@@ -59,7 +59,7 @@ def test_cache_com_projeto_resolve_cwd_e_chama_hooks_run(hooks, monkeypatch, nam
     assert seen[0][1]["cwd"] == "/repo" and seen[0][1]["session_id"] == "s"
 
 
-def test_pretooluse_gated_com_cache_vazio_nao_bloqueia_nem_levanta(hooks, monkeypatch):
+def test_pretooluse_gated_with_empty_cache_neither_blocks_nor_raises(hooks, monkeypatch):
     hooks._CACHE.clear()
     spy = Spy(hooks, monkeypatch)
     for tool in sorted(hooks._GATED):
@@ -67,23 +67,23 @@ def test_pretooluse_gated_com_cache_vazio_nao_bloqueia_nem_levanta(hooks, monkey
     assert spy.cwd == [] and spy.run == []
 
 
-def _toca(hooks, tool):
+def _touch(hooks, tool):
     return hooks.post_tool_call(tool_name=tool, args={"path": "a.txt"}, task_id="t", status="ok", session_id="s")
 
 
 @pytest.mark.parametrize("tool", ["read_file", "write_file", "patch"])
-def test_touched_cache_vazio_nao_resolve_cwd_nem_file_ops(hooks, monkeypatch, tool):
+def test_touched_empty_cache_resolves_no_cwd_and_no_file_ops(hooks, monkeypatch, tool):
     hooks._CACHE.clear()
     hooks._TOUCHED.clear()
     spy = Spy(hooks, monkeypatch)
-    _toca(hooks, tool)
+    _touch(hooks, tool)
     assert spy.cwd == [] and hooks._TOUCHED == {}
 
 
 @pytest.mark.parametrize("tool", ["read_file", "write_file", "patch"])
-def test_touched_cache_populado_registra_path(hooks, monkeypatch, tool):
+def test_touched_populated_cache_records_path(hooks, monkeypatch, tool):
     setup(hooks, Fake((0, "")))
     hooks._TOUCHED.clear()
     monkeypatch.setattr(hooks.hooks, "run", lambda *a, **k: None)
-    _toca(hooks, tool)
+    _touch(hooks, tool)
     assert hooks._TOUCHED == {("s", "/repo"): {"a.txt"}}

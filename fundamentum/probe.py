@@ -61,14 +61,18 @@ def _fingerprint(path, max_bytes):
         return None
 
 
-def _snapshot(directory, suffixes, names, scratch, max_files, max_bytes):
+def _snapshot(directory, suffixes, names, scratch, max_files, max_bytes, track=()):
     top = _toplevel(directory)
     if not top:
         return None
-    listed = _git(top, "ls-files", "-m", "-o", "--exclude-standard", "-z")
-    if listed is None:
+    # staged changes count too: `git apply --3way` (agent_integrate) leaves its files in the index
+    changes = _git(top, "diff", "--name-only", "-z", "HEAD") or _git(top, "ls-files", "-m", "-z")
+    untracked = _git(top, "ls-files", "-o", "--exclude-standard", "-z")
+    if changes is None or untracked is None:
         return None
-    out = {}
+    listed = changes + b"\0" + untracked
+    # a file that left the list may be committed (same content) or reverted (new content): hash it
+    out = {path: _fingerprint(path, max_bytes) for path in track}
     for raw in listed.split(b"\0"):
         if not raw:
             continue
@@ -159,7 +163,8 @@ def inspect(request):
         "roots": roots,
         "scratch": scratch,
         "snapshot": _snapshot(absolute(snapshot), suffixes, names, scratch, int(request.get("max_files") or 3000),
-                              int(request.get("max_hash_bytes") or 2_000_000)) if snapshot else None,
+                              int(request.get("max_hash_bytes") or 2_000_000),
+                              request.get("track") or ()) if snapshot else None,
     }
 
 

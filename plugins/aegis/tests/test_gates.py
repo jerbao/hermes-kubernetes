@@ -620,9 +620,10 @@ class RemoteTerminal(Tmp):
         self.commands = []
 
     def host(self):
-        def run(command, timeout):        # what a remote shell does with the probe: run it elsewhere
+        def run(command, timeout, stdin=None):        # what a remote shell does with the probe: run it elsewhere
             self.commands.append(command)
-            done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+            done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout,
+                                  input=stdin)
             return done.returncode, done.stdout
         return workspace.Lazy(lambda: workspace.RemoteWorkspace(str(self.repo), run))
 
@@ -638,7 +639,7 @@ class RemoteTerminal(Tmp):
         self.assertEqual(self.commands, [])
 
     def test_an_unreachable_terminal_blocks_and_says_why(self):
-        dead = workspace.Lazy(lambda: workspace.RemoteWorkspace("/x", lambda c, t: (255, "ssh: connection refused")))
+        dead = workspace.Lazy(lambda: workspace.RemoteWorkspace("/x", lambda c, t, s: (255, "ssh: connection refused")))
         v = gate.check("write_file", {"path": "/x/a.py"}, "s", "t", workspace=dead)
         self.assertEqual(v.reason, "error")
         self.assertIn("ssh: connection refused", v.message)
@@ -653,7 +654,7 @@ class RemoteTerminal(Tmp):
 
 class LookupCalls(unittest.TestCase):
     def test_questions_use_the_research_model_and_the_caller_can_override(self):
-        # Cobre: setdefault de model/backup_model em _ask. Derruba: removê-lo, ou sobrescrever o do chamador.
+        # Covers: setdefault of model/backup_model in _ask. Breaks: removing it, or overriding the caller's.
         seen = []
 
         def ask(state, questions, **kw):

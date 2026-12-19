@@ -38,12 +38,13 @@ Use the native interface or the operations bridge for production administration:
 
 ```sh
 python3 hermes.py runtime exec --timeout 3600 -- \
-  hermes --profile default plugins install IDENTIFIER --yes-deps --enable
+  hermes --profile default plugins install IDENTIFIER --yes-deps --no-enable
 ```
 
 Read [plugin management](references/plugins.md) before operating through chat.
-Preserve native prompts and approvals. Use `--no-enable` when only installation
-was requested, and inspect results in the same profile. Desktop-local components
+Preserve native prompts and approvals. Install disabled and inspect results in the
+same profile; enable with the `plugin_enable` tool, passing that profile, only
+after the user asks for it. Desktop-local components
 still require installation on the user's Desktop.
 
 Manage profile identity and lifecycle with Hermes' native profile commands. These
@@ -68,7 +69,20 @@ sync controller converts it to native YAML and preserves unrecognized keys.
 Credentials are replaced with private references; never put tokens, passwords,
 or `.env` contents in plugin metadata. Native description changes and workspace
 metadata edits reconcile with compare-and-swap. If both sides changed since the
-last sync, the controller reports a conflict and preserves both copies.
+last sync, the controller merges them three-way: JSON key by key (lists are
+atomic values), other text with `git merge-file`. The base is the Git blob
+recorded in `.local/versioning/baseline.json`; for an older baseline without a
+blob, or a file missing from it, it is the past Git version equal to the
+baseline (or to the pod's copy). Only the same key or overlapping lines changed
+on both sides, a delete on one side, or no base found is a real conflict:
+`conflicts.json` lists the paths and, under `details`, the JSON keys or hunk
+count. A new conflict set queues one notice to the `notify_target` of
+`instance.json` (installer `NOTIFY_TARGET`, in `hermes send -t` form; without it
+no notice is queued) in `.local/versioning/notify-queue.jsonl`; the sync timer
+sends it from 09:00 in the instance `timezone`, keeps it queued when sending fails and drops it when
+the conflict set is resolved or changes first. The same set failing every
+minute does not repeat the notice; a clean sync resets it. Notice failures never
+change the sync result.
 
 Keep plugin-owned configuration with its source, for example
 `customizations/PROFILE/plugins/PLUGIN/bots.yaml`, and have that plugin read it.

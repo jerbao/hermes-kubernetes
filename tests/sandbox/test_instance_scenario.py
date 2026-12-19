@@ -5,6 +5,7 @@ import multiprocessing
 import os
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -57,11 +58,11 @@ class ScenarioCheckTest(unittest.TestCase):
     def test_empty_expectation(self):
         self.assertEqual(scenario.check("anything", {}), [])
 
-    def test_contem(self):
+    def test_contains(self):
         self.assertEqual(scenario.check("hello", {"contem": "ell"}), [])
         self.assertEqual(scenario.check("hello", {"contem": "xyz"}), ["missing 'xyz'"])
 
-    def test_nao_contem(self):
+    def test_not_contains(self):
         self.assertEqual(scenario.check("hello", {"nao_contem": "xyz"}), [])
         self.assertEqual(scenario.check("hello", {"nao_contem": "ell"}), ["contains 'ell'"])
 
@@ -398,6 +399,76 @@ class KeysLockedConcurrencyTest(unittest.TestCase):
         with patch.object(instance.fcntl, "flock"):
             self.run_workers()
         self.assertNotEqual(self.keys.read_text(), self.user)
+
+
+class DownAtomicKeysTest(unittest.TestCase):
+    USERS = 20000
+    IDS = [f"{i:08x}" for i in range(20)]
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, self.tmp, True)
+        (self.tmp / ".ssh").mkdir()
+        self.keys = self.tmp / ".ssh/authorized_keys"
+        self.user = "".join(f"ssh-rsa KEY{i} user{i}\n" for i in range(self.USERS))
+        self.keys.write_text(
+            self.user + "".join(f"ssh-rsa S {instance.MARKER}{i}\n" for i in self.IDS)
+        )
+        self.keys.chmod(0o600)
+        env = patch.dict(os.environ, {"HOME": str(self.tmp)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def down_all(self):
+        with patch.object(instance, "docker"):
+            for i in self.IDS:
+                instance.down(self.tmp, i)
+
+    def test_reader_never_sees_partial_file(self):
+        bad, stop = [], threading.Event()
+
+        def reader():
+            while not stop.is_set():
+                text = self.keys.read_text()
+                if not text.startswith(self.user):
+                    bad.append(len(text))
+
+        t = threading.Thread(target=reader)
+        t.start()
+        try:
+            self.down_all()
+        finally:
+            stop.set()
+            t.join()
+        self.assertEqual(bad, [])
+        self.assertEqual(self.keys.read_text(), self.user)
+
+    def test_keeps_mode(self):
+        self.down_all()
+        self.assertEqual(self.keys.stat().st_mode & 0o777, 0o600)
+
+    def test_leaves_no_tmp(self):
+        self.down_all()
+        self.assertEqual([p.name for p in self.keys.parent.iterdir()], ["authorized_keys"])
+
+
+class DownSymlinkedKeysTest(unittest.TestCase):
+    def test_keeps_the_link_and_edits_the_target_with_its_mode(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (tmp / ".ssh").mkdir()
+        target = tmp / "dotfiles-keys"
+        target.write_text(f"ssh-rsa KEY user\nssh-rsa S {instance.MARKER}ab\n")
+        target.chmod(0o640)
+        link = tmp / ".ssh/authorized_keys"
+        link.symlink_to(target)
+        self.enterContext(patch.dict(os.environ, {"HOME": str(tmp)}))
+        with patch.object(instance, "docker"):
+            instance.down(tmp, "ab")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(link.resolve(), target.resolve())
+        self.assertEqual(target.read_text(), "ssh-rsa KEY user\n")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(sorted(p.name for p in tmp.iterdir()), [".ssh", "dotfiles-keys"])
 
 
 class CheckedTest(unittest.TestCase):

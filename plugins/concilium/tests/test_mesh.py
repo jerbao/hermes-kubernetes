@@ -125,9 +125,9 @@ def test_command_stop_and_listing(mesh, host):
     wait_status(team, "pesquisa", {"done"})
     listing = mesh.command("")
     assert "lima [lima]" in listing and "pesquisa [pesquisa] done" in listing
-    assert mesh.command("stop lima") == "Encerrados: lima"
+    assert mesh.command("stop lima") == "Closed: lima"
     assert team.read()["agents"]["lima"]["status"] == "closed"
-    assert mesh.command("bogus") == "Uso: /mesh [stop <id>|all]"
+    assert mesh.command("bogus") == "Usage: /mesh [stop <id>|all]"
 
 
 def test_bots_talk_and_parked_bot_wakes_on_reply(mesh, host):
@@ -246,7 +246,7 @@ def test_new_session_closes_team_and_next_spawn_starts_clean(mesh, host):
     team = team_of(mesh)
     first_title = team.read()["agents"]["lima"]["session_title"]
     message = mesh.on_session_finalize(session_id="s1", reason="new_session")
-    assert "1 agente(s) encerrado(s)" in message["message"]
+    assert "1 agent(s) closed with the conversation" in message["message"]
     assert mesh.on_session_finalize(session_id="s1", reason="shutdown") is None
     time.sleep(1.1)
     _spawn(mesh, "lima", "@work 1")
@@ -280,6 +280,28 @@ def test_worktree_starts_from_uncommitted_state_and_integrates_only_agent_work(m
     assert json.loads(mesh.integrate({"id": "test-writer", "action": "apply"}, session_id="s1"))["status"] == "applied"
     assert (repo / "test_app.py").read_text() == "assert True\n"
     assert (repo / "app.py").read_text() == "print('dev wip')\n", "the developer's own changes stay as they were"
+
+
+def test_team_json_contract_read_by_aegis_integrate_repo(mesh, host, settings, tmp_path):
+    """Disk contract read by plugins/aegis/__init__.py:_integrate_repo: team.json found by the
+    `*/*/team.json` glob, open, owned by the spawning session, with agents[id].worktree.repo."""
+    repo = _git_repo(tmp_path / "repo")
+    settings["worktree_root"] = str(tmp_path / "wts")
+    _spawn(mesh, "test-writer", "@work 1", workdir=str(repo))
+    host.finish(team_of(mesh).read()["agents"]["test-writer"]["process_id"])
+    def on_disk():
+        return [json.loads(p.read_text(encoding="utf-8"))
+                for p in sorted(Path(os.environ["HERMES_MESH_ROOT"]).glob("*/*/team.json"))]
+
+    def open_teams():
+        return [s for s in on_disk() if s.get("parent_session_id") == "s1" and not s.get("closed_at")]
+
+    assert len(open_teams()) == 1
+    assert open_teams()[0]["agents"]["test-writer"]["worktree"]["repo"] == str(repo)
+    mesh.on_session_finalize(session_id="s1", reason="new_session")
+    states = on_disk()
+    assert len(states) == 1 and states[0]["parent_session_id"] == "s1" and states[0]["closed_at"]
+    assert open_teams() == []
 
 
 def test_worktree_per_agent_integrate_and_cleanup(mesh, host, settings, tmp_path):

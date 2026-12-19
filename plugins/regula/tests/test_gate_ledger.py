@@ -24,32 +24,32 @@ def check(root, kind, **kw):
     return msg
 
 
-def test_commit_com_shortcut_e_linha_no_livro_libera(tmp_path):
+def test_commit_with_shortcut_and_ledger_line_allows(tmp_path):
     root = mkrepo(tmp_path, BASE)
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n"})
     assert check(root, "commit") is None
 
 
-def test_commit_com_shortcut_sem_linha_no_livro_bloqueia_citando_o_livro(tmp_path):
+def test_commit_with_shortcut_without_ledger_line_blocks_citing_the_ledger(tmp_path):
     root = mkrepo(tmp_path, BASE)
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
     assert msg and LEDGER in msg
 
 
-def test_commit_com_shortcut_sem_linha_usa_o_formato_unico_do_livro(tmp_path):
+def test_commit_with_shortcut_without_line_uses_the_ledger_single_format(tmp_path):
     root = mkrepo(tmp_path, BASE)
     stage(root, {"a.py": "x = 1  # " + "shortcut: x, y\n"})
     assert gate.LEDGER_LINE in check(root, "commit")
 
 
-def test_commit_sem_shortcut_libera(tmp_path):
+def test_commit_without_shortcut_allows(tmp_path):
     root = mkrepo(tmp_path, BASE)
     stage(root, {"a.py": "x = 1\n"})
     assert check(root, "commit") is None
 
 
-def test_repo_com_docs_memoria_usa_esse_livro(tmp_path):
+def test_repo_with_docs_memory_uses_that_ledger(tmp_path):
     root = mkrepo(tmp_path, {"docs/MEMORIA.md": "# Memoria\n"})
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
@@ -58,7 +58,7 @@ def test_repo_com_docs_memoria_usa_esse_livro(tmp_path):
     assert check(root, "commit") is None
 
 
-def test_shortcut_com_id_de_card_passa_no_commit_e_bloqueia_no_push(tmp_path):
+def test_shortcut_with_card_id_passes_on_commit_and_blocks_on_push(tmp_path):
     root = mkrepo(tmp_path, BASE)
     git(root, "checkout", "-q", "-b", "feat")
     stage(root, {"a.py": "x = 1  # shortcut: [t_aaaaaaaa]\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: [t_aaaaaaaa]\n"})
@@ -67,14 +67,14 @@ def test_shortcut_com_id_de_card_passa_no_commit_e_bloqueia_no_push(tmp_path):
     assert check(root, "push")
 
 
-def test_shortcut_com_texto_completo_passa_no_push(tmp_path):
+def test_shortcut_with_full_text_passes_on_push(tmp_path):
     root = mkrepo(tmp_path, BASE)
     git(root, "checkout", "-q", "-b", "feat")
     commit(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n"})
     assert check(root, "push") is None
 
 
-def test_push_sem_upstream_usa_origin_head_e_pega_shortcut_nao_registrado(tmp_path):
+def test_push_without_upstream_uses_origin_head_and_catches_unregistered_shortcut(tmp_path):
     root = mkrepo(tmp_path, BASE)
     git(root, "checkout", "-q", "-b", "feat")
     commit(root, {"a.py": "x = 1  # shortcut: x, y\n"})
@@ -82,28 +82,28 @@ def test_push_sem_upstream_usa_origin_head_e_pega_shortcut_nao_registrado(tmp_pa
     assert msg and LEDGER in msg
 
 
-def test_push_sem_remote_bloqueia_com_o_motivo(tmp_path):
+def test_push_without_remote_blocks_with_the_reason(tmp_path):
     root = mkrepo(tmp_path, BASE, bare=False)
     commit(root, {"a.py": "x = 1\n"})
     msg = check(root, "push")
     assert msg and "remote" in msg.lower()
 
 
-def test_sem_pasta_de_agente_e_sem_memoria_pergunta_uma_vez_quando_origin_e_github(tmp_path):
+def test_no_agent_folder_and_no_memory_asks_once_when_origin_is_github(tmp_path):
     root = mkrepo(tmp_path, bare=False, url="git@github.com:jerbao/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
     assert msg and "ask the user once" in msg and "docs/pending.md" in msg and ".nyra/pending.md" in msg
 
 
-def test_sem_pasta_de_agente_e_sem_memoria_pede_ao_usuario_quando_origin_e_outro_host(tmp_path):
+def test_no_agent_folder_and_no_memory_asks_the_user_when_origin_is_another_host(tmp_path):
     root = mkrepo(tmp_path, bare=False, url="git@gitlab.example.com:team/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
     assert msg and "ask the user before creating docs/pending.md" in msg and ".nyra/pending.md" not in msg
 
 
-def test_comentarios_slash_slash_e_slash_estrela_tambem_contam(tmp_path):
+def test_slash_slash_and_slash_star_comments_also_count(tmp_path):
     root = mkrepo(tmp_path, BASE)
     for name, line in (("a.go", "x := 1 // shortcut: x, y\n"), ("b.c", "int x; /* shortcut: x, y */\n")):
         stage(root, {name: line})
@@ -113,27 +113,27 @@ def test_comentarios_slash_slash_e_slash_estrela_tambem_contam(tmp_path):
         (root / name).unlink()
 
 
-def test_palavra_shortcut_fora_de_comentario_nao_conta(tmp_path):
+def test_shortcut_word_outside_a_comment_does_not_count(tmp_path):
     root = mkrepo(tmp_path, BASE)
     stage(root, {"a.py": 'shortcut = "shortcut: y"\n', "n.md": "shortcut: y\n"})
     assert check(root, "commit") is None
 
 
-def test_commit_com_pathspec_leva_o_working_tree_e_bloqueia_shortcut_sem_linha(tmp_path):
+def test_commit_with_pathspec_takes_the_working_tree_and_blocks_shortcut_without_line(tmp_path):
     root = mkrepo(tmp_path, {**BASE, "a.py": "x = 0\n"})
     write(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = gate.check("commit", "git commit a.py -m x", Run(root), found(root))
     assert msg and LEDGER in msg
 
 
-def test_linha_do_livro_de_outro_arquivo_nao_cobre_o_shortcut(tmp_path):
+def test_ledger_line_for_another_file_does_not_cover_the_shortcut(tmp_path):
     root = mkrepo(tmp_path, BASE)
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 data.py:3: x, y\n"})
     msg = check(root, "commit")
     assert msg and "a.py" in msg and LEDGER in msg
 
 
-def test_linha_do_livro_no_formato_arquivo_linha_cobre_o_shortcut(tmp_path):
+def test_ledger_line_in_file_line_format_covers_the_shortcut(tmp_path):
     root = mkrepo(tmp_path, BASE)
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n"})
     assert check(root, "commit") is None

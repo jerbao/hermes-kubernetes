@@ -377,7 +377,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there",
+      "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "files": [
         "gateway/local_desktop_ui.py",
         "gateway/session_managed_worker.py",
@@ -390,7 +390,9 @@
         "tests/gateway/test_session_ssh_workspace_move.py",
         "tests/hermes_cli/_ssh_host_fake.py",
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
-        "tests/hermes_cli/test_web_git_ssh_routes.py"
+        "tests/hermes_cli/test_web_git_ssh_routes.py",
+        "tests/hermes_cli/test_web_server_git.py",
+        "tests/hermes_cli/test_web_read_confinement.py"
       ],
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
@@ -398,7 +400,191 @@
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
         "tests/hermes_cli/test_web_git_ssh_routes.py",
         "tests/gateway/test_session_policy_remote_cwd.py",
-        "tests/hermes_cli/test_web_server_git.py"
+        "tests/hermes_cli/test_web_server_git.py",
+        "tests/hermes_cli/test_web_read_confinement.py"
+      ]
+    },
+    {
+      "path": "patches/0033-create-if-missing-launch-flags.patch",
+      "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0037) instead of refusing them",
+      "files": [
+        "hermes_cli/gateway_session_store.py",
+        "hermes_cli/main.py",
+        "tests/hermes_cli/test_chat_c_fail_loudly.py",
+        "tests/hermes_cli/test_gateway_session_store.py"
+      ],
+      "native_tests": [
+        "tests/hermes_cli/test_chat_c_fail_loudly.py",
+        "tests/hermes_cli/test_gateway_session_store.py"
+      ]
+    },
+    {
+      "path": "patches/0034-desktop-nyra-name.patch",
+      "description": "Show the Desktop app as Nyra (windows, menu, About, HUD, browser tab, Windows exe description); file names, app id and userData stay Hermes",
+      "files": [
+        "apps/desktop/electron/main.ts",
+        "apps/desktop/index.html",
+        "apps/desktop/src/main.tsx",
+        "apps/desktop/src/store/browser-tab-title.ts",
+        "apps/desktop/scripts/set-exe-identity.mjs",
+        "apps/desktop/src/store/browser-tab-title.test.ts",
+        "apps/desktop/scripts/set-exe-identity.test.mjs",
+        "apps/desktop/electron/hud-hyprland.test.ts"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0035-dashboard-nyra-favicon.patch",
+      "description": "Show the Nyra art as the web dashboard favicon in the image",
+      "files": [
+        "web/public/favicon.ico"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0036-desktop-darwin-pack-on-linux.patch",
+      "description": "Pack the darwin desktop on Linux: darwin targets pass packaging preparation, the darwin Electron runtime is downloaded and the HUD helper compiles through osxcross; signing happens after packing",
+      "files": [
+        "apps/desktop/scripts/build-hud-modifier-monitor.mjs",
+        "apps/desktop/scripts/prepare-packaging-tools.mjs"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0037-session-limits-mutation.patch",
+      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
+      "files": [
+        "cli.py",
+        "gateway/session_mutation_limits.py",
+        "gateway/session_mutations.py",
+        "hermes_cli/_parser.py",
+        "hermes_cli/gateway_chat.py",
+        "hermes_cli/main_tui_launch.py",
+        "persistence/authority/runtime.py",
+        "persistence/sqlite/authority/_mutation.py",
+        "persistence/sqlite/authority/_runtime_picks.py",
+        "tests/contracts/authority/test_mutation_commands_contract.py",
+        "tests/hermes_cli/test_resume_quiet_stderr.py"
+      ],
+      "native_tests": [
+        "tests/contracts/authority/test_mutation_commands_contract.py",
+        "tests/hermes_cli/test_resume_quiet_stderr.py",
+        "tests/hermes_cli/test_gateway_session_store.py",
+        "tests/hermes_cli/test_chat_c_fail_loudly.py"
+      ]
+    },
+    {
+      "path": "patches/0038-desktop-nyra-name.patch",
+      "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
+      "files": [
+        "apps/desktop/electron/entry.ts",
+        "apps/desktop/electron/product-identity.test.ts",
+        "apps/desktop/electron/product-identity.ts",
+        "apps/desktop/package.json",
+        "apps/desktop/product-identity.cjs"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0039-fallback-compaction-hook.patch",
+      "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch",
+      "files": [
+        "hermes_cli/plugins.py",
+        "agent/chat_completion_helpers.py",
+        "agent/turn_context_compaction.py",
+        "agent/turn_preflight_gate.py",
+        "tests/agent/test_fallback_compaction_hook.py"
+      ],
+      "native_tests": [
+        "tests/agent/test_engine_preflight_wire.py",
+        "tests/agent/test_fallback_notice_wake_turns.py",
+        "tests/agent/test_fallback_compaction_hook.py"
+      ]
+    },
+    {
+      "path": "patches/0040-desktop-remote-plugins.patch",
+      "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
+      "files": [
+        "apps/desktop/src/app/capabilities/plugins/plugin-uninstall.ts",
+        "apps/desktop/src/contrib/plugins-store.ts",
+        "apps/desktop/src/contrib/runtime-loader.remote.test.ts",
+        "apps/desktop/src/contrib/runtime-loader.ts",
+        "apps/desktop/src/lib/remote-desktop-plugins.ts",
+        "hermes_cli/desktop_plugin_install.py",
+        "hermes_cli/web_routers/desktop_plugins.py",
+        "hermes_cli/web_server_surface.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tui_gateway/contracts/tools_mcp_plugins.py",
+        "tui_gateway/methods_tools.py"
+      ],
+      "native_tests": [
+        "tests/hermes_cli/test_web_server_surface.py",
+        "tests/hermes_cli/test_webapp_desktop_plugins.py",
+        "tests/hermes_cli/test_desktop_plugin_install.py",
+        "tests/tui_gateway/test_plugins_manage_settings.py",
+        "tests/tui_gateway/test_plugins_manage_remove.py"
+      ]
+    },
+    {
+      "path": "patches/0041-worker-slots-memory-cap.patch",
+      "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
+      "files": [
+        "scripts/worker_slots.py",
+        "CONTRIBUTING.md",
+        "tests-js/vitest-worker-slots.test.mjs"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0044-kanban-show-dedup.patch",
+      "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
+      "files": [
+        "agent/prompt_builder.py",
+        "hermes_cli/kanban_db.py",
+        "hermes_cli/kanban_db_context.py",
+        "tools/kanban_tools.py",
+        "tools/kanban_tools_schemas.py",
+        "tests/tools/test_kanban_tools.py"
+      ],
+      "native_tests": [
+        "tests/tools/test_kanban_tools.py",
+        "tests/hermes_cli/test_kanban_cli.py",
+        "tests/agent/test_system_prompt.py"
+      ]
+    },
+    {
+      "path": "patches/0045-desktop-answer-before-background-fold.patch",
+      "description": "Backport of upstream 61d58e3a5b, 8f5c2508ea and b8d667eff5: the answer written before a background delivery or late work stays visible under \"Worked for\"",
+      "files": [
+        "apps/desktop/src/components/assistant-ui/thread/response-group.tsx",
+        "apps/desktop/src/components/assistant-ui/thread/turn-work-fold.tsx",
+        "apps/desktop/src/components/assistant-ui/thread/turn-work-fold.test.ts",
+        "apps/desktop/src/components/assistant-ui/thread/response-group-background-fold.test.ts"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0046-delegation-route-toolsets.patch",
+      "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider; an empty intersection refuses the task instead of storing [] that a continue would widen). The spawn wiring (spawn.py, toolsets=route.toolsets) lives in 0029, which owns spawn.py",
+      "files": [
+        "agent/subagents/routes.py",
+        "agent/delegation_provider.py",
+        "website/docs/developer-guide/delegation-provider-plugin.md",
+        "tests/agent/subagents/test_delegation_route_fields.py",
+        "agent/subagents/toolsets.py",
+        "agent/subagents/continuation.py",
+        "hermes_cli/web_routers/delegation.py",
+        "agent/subagent_lifecycle.py",
+        "tests/hermes_cli/test_web_delegation_routing.py",
+        "tests/agent/test_subagent_lifecycle.py"
+      ],
+      "native_tests": [
+        "tests/agent/subagents/test_delegation_route_fields.py",
+        "tests/hermes_cli/test_web_delegation_routing.py",
+        "tests/agent/test_subagent_lifecycle.py"
       ]
     }
   ]

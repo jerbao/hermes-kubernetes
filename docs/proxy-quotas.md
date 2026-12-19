@@ -56,7 +56,10 @@ read and remains nonblocking; reopen after its first refresh. The adapter querie
 the upstream endpoints every two minutes, including while Hermes is idle. No
 model requests are made. Readings older than five minutes become unknown; failed
 or empty responses never become a misleading zero. Reset times and window labels
-come from provider data. Telemetry never changes model routing or benches accounts.
+come from provider data. Telemetry never changes model routing or benches accounts. Hermes calls
+`on_fallback_activated` on every provider fallback, and any plugin that answers `{"compact": true}`
+gets one context compaction. The quota plugin answers only for a `rate_limit` or `billing` fallback
+from a proxy route whose quota is exhausted (error text or a cached account at 100%).
 Gemini's reported buckets may omit other enforced limits; a displayed remaining
 quota does not guarantee that a generation request will be accepted.
 
@@ -74,7 +77,7 @@ binary contains its patches:
 ```sh
 python -m hermes_kubernetes.source.desktop --install --test --pack
 # macOS: replace the application and reopen it, preserving its user data.
-python -m hermes_kubernetes.source.desktop --install-app /Applications/Hermes.app
+python -m hermes_kubernetes.source.desktop --install-app /Applications/Nyra.app
 ```
 
 Unsigned builds for macOS (arm64), Linux (x64) and Windows (x64) are attached to
@@ -82,8 +85,10 @@ every distribution release (`hermes-desktop-<target>-<version>`). The `desktop`
 workflow (`.github/workflows/desktop.yml`) also builds them for any branch: run it
 manually and download the artifact from the run page or with
 `gh run download <run-id> --repo <owner>/Nyra-Agent`. Nothing is signed.
+macOS ships as a zip of `Nyra.app`, Linux as an `.AppImage` (`chmod +x` it
+after downloading) and Windows as a portable `.exe` that runs without installing.
 A zip downloaded in a browser needs
-`xattr -dr com.apple.quarantine Hermes.app` on macOS (`gh run download` sets no
+`xattr -dr com.apple.quarantine Nyra.app` on macOS (`gh run download` sets no
 quarantine flag); Windows SmartScreen will warn about the unsigned executable.
 
 Other platforms can run the native `pnpm run builder` targets in the prepared

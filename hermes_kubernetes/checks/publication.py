@@ -13,6 +13,16 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def readable(data):
+    # Binary files (icons) still get scanned: latin-1 maps every byte, so embedded text matches.
+    try:
+        return data.decode()
+    except UnicodeDecodeError:
+        return data.decode("latin-1")
+
+
 PRIVATE_PATHS = {
     ".env",
     "auth.json",
@@ -52,7 +62,7 @@ def audit(root=ROOT, markers=PRIVATE_MARKERS, history=False):
         data = actual.read_bytes()
         if len(data) > 8 * 1024 * 1024:
             raise ValueError("Unexpected source size: " + name)
-        text = data.decode()
+        text = readable(data)
         # The audit's own denylist must describe exactly what it rejects.
         if any(m.lower() in text.lower() for m in markers):
             raise ValueError("Personal identifier in public source: " + name)
@@ -84,9 +94,9 @@ def audit(root=ROOT, markers=PRIVATE_MARKERS, history=False):
                     ("customizations/", "vm/history/", ".local/", ".build/")
                 ):
                     raise ValueError("Private or aliased historical source: " + name)
-                text = subprocess.check_output(
-                    ["git", "-C", str(root), "cat-file", "blob", blob]
-                ).decode()
+                text = readable(
+                    subprocess.check_output(["git", "-C", str(root), "cat-file", "blob", blob])
+                )
                 if TOKENS.search(text) or any(m.lower() in text.lower() for m in markers):
                     raise ValueError("Historical content requires private review: " + name)
     print(

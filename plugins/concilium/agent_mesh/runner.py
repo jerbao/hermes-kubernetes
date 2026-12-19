@@ -159,12 +159,15 @@ class Runner:
                 "--source", "tool", "--in", str(self.team.path), "-c", record["session_title"],
                 "--create-if-missing"]
         budget = record.get("budget") or {}
+        limits = []
         if budget.get("max_turns"):
-            argv += ["--max-turns", str(int(budget["max_turns"]))]
-        left = seconds_left(record)
-        if left is not None:
-            argv += ["--run-budget", str(max(60, int(left)))]
-        return argv
+            limits += ["--max-turns", str(int(budget["max_turns"]))]
+        if budget.get("max_minutes"):
+            # The whole budget, not seconds_left(): it only changes when agent_send raises it, so a
+            # retry sends the same value. _begin/run stop starting runs at the deadline.
+            limits += ["--run-budget", str(max(60, int(budget["max_minutes"] * 60)))]
+        # --update-limits: a resumed session takes a budget raised by agent_send instead of refusing it.
+        return argv + limits + ["--update-limits"] if limits else argv
 
     def run_turn(self, record: dict[str, Any], query: str) -> tuple[int, str, str] | None:
         queries = self.team.path / "queries"
@@ -180,7 +183,23 @@ class Runner:
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                           encoding="utf-8", errors="replace", env=env)
             self._set(child_pid=self.child.pid)
-            out, err = self.child.communicate()
+            while True:
+                left = seconds_left(self._record())
+                try:
+                    # a resumed session keeps its whole --run-budget, so the deadline is enforced here
+                    out, err = self.child.communicate(timeout=None if left is None else max(left, 1))
+                    break
+                except subprocess.TimeoutExpired:
+                    left = seconds_left(self._record())
+                    if left is None or left > 0:  # the budget was raised mid-turn
+                        continue
+                    self.child.terminate()
+                    try:
+                        out, err = self.child.communicate(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        self.child.kill()
+                        out, err = self.child.communicate()
+                    break
             return self.child.returncode, out or "", err or ""
         except OSError as exc:
             return 127, "", str(exc)
@@ -258,6 +277,12 @@ class Runner:
             # stdout also carries the inline diffs of every file edit, so the answer would sit past the
             # notification cut; the session's last assistant message is the answer itself.
             reply = (self._final_reply(session_id, before) or out).strip()
+            left = seconds_left(self._record())
+            if code != 0 and not self.stopping and left is not None and left <= 0:
+                outcome, detail = "paused", f"reached max_minutes={record['budget']['max_minutes']}"
+                if reply:
+                    self._keep_result(reply)
+                break
             if code != 0 and not self.stopping:
                 outcome, detail = "failed", failure_detail(code, out, err)
                 if reply:
