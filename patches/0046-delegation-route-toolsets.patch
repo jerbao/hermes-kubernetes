@@ -1,0 +1,156 @@
+diff --git a/agent/delegation_provider.py b/agent/delegation_provider.py
+index 839b133b..afda9504 100644
+--- a/agent/delegation_provider.py
++++ b/agent/delegation_provider.py
+@@ -27,6 +27,9 @@ Route vocabulary (:meth:`DelegationProvider.route_task` returns a dict with any
+   scope helpers a multiplexed gateway uses for a routed turn. A profile route ignores the other
+   route keys; the profile's own config decides them.
+ * ``label`` - short text shown with the child's progress and result (e.g. the option title).
++* ``toolsets`` - a non-empty list of toolset names the child is narrowed to, intersected with the
++  parent's like any narrowing (never wider; ``delegation.inherit_mcp_toolsets`` decides whether the
++  parent's MCP toolsets are kept). Absent = the parent's toolsets. Ignored on a profile route.
+ 
+ A backend's own settings live under ``delegation.backends.<backend name>`` (:meth:`DelegationProvider.settings`),
+ never beside the core ``delegation`` keys.
+@@ -50,7 +53,7 @@ RESERVED_TASK_PARAMETERS = frozenset({
+ #: Keys a route may carry; anything else in a provider's answer is ignored.
+ ROUTE_KEYS = frozenset({
+     "model", "provider", "base_url", "api_key", "api_mode", "request_overrides",
+-    "reasoning_effort", "service_tier", "fallback_providers", "profile", "label",
++    "reasoning_effort", "service_tier", "fallback_providers", "profile", "label", "toolsets",
+ })
+ 
+ 
+diff --git a/agent/subagents/routes.py b/agent/subagents/routes.py
+index eef5dc33..5548cb5c 100644
+--- a/agent/subagents/routes.py
++++ b/agent/subagents/routes.py
+@@ -43,6 +43,8 @@ class TaskRoute:
+     # The task's provider-declared parameters this route came from (no secrets): what a continue after a restart
+     # re-routes with. None for an internal caller's explicit route (``route_for_config``), which cannot be rebuilt.
+     request: Optional[dict[str, Any]] = None
++    # The route's own toolset narrowing (None = the parent's enabled toolsets); never wider than the parent's.
++    toolsets: Optional[list[str]] = None
+ 
+     def report(self) -> Optional[dict[str, Any]]:
+         """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
+@@ -243,11 +245,19 @@ def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -
+ def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
+     if route.get("profile"):
+         return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
++    toolsets = route.get("toolsets")
++    # An empty list would read as "no narrowing" downstream and hand the child every parent toolset.
++    if toolsets is not None and (not isinstance(toolsets, list) or not toolsets
++                                 or not all(isinstance(name, str) and name.strip() for name in toolsets)):
++        raise DelegationRouteError(
++            f"delegation backend '{backend}' returned toolsets {toolsets!r}; a route's toolsets must be a "
++            "non-empty list of toolset names. Fix the backend's route config.")
+     creds = _resolve_delegation_credentials(route, parent_agent)
+     if route.get("service_tier") not in (None, ""):
+         from agent.subagents.tuning import task_service_tier
+         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
+-    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend)
++    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend,
++                     toolsets=[name.strip() for name in toolsets] if toolsets else None)
+ 
+ 
+ def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[str, TaskRoute],
+diff --git a/tests/agent/subagents/test_delegation_route_fields.py b/tests/agent/subagents/test_delegation_route_fields.py
+index a698646c..baf6834f 100644
+--- a/tests/agent/subagents/test_delegation_route_fields.py
++++ b/tests/agent/subagents/test_delegation_route_fields.py
+@@ -33,8 +33,10 @@ class _Backend(DelegationProvider):
+         return dict(config) if route is None else dict(route)
+ 
+ 
+-def _parent(request_overrides=None):
++def _parent(request_overrides=None, enabled_toolsets=None):
+     parent = MagicMock()
++    if enabled_toolsets is not None:
++        parent.enabled_toolsets = list(enabled_toolsets)
+     parent.base_url, parent.api_key, parent.provider = "https://openrouter.ai/api/v1", "parent-key", "openrouter"
+     parent.api_mode, parent.model, parent.platform = "chat_completions", "anthropic/claude-sonnet-4", "cli"
+     parent.request_overrides = request_overrides or {}
+@@ -194,3 +196,67 @@ def test_an_inherited_fast_tier_is_reported_as_what_ran():
+     entry = _build_result_entry(child, {"final_response": "ok", "completed": True}, 0, 1.0,
+                                 _SchemaOutcome(None, None, [], 0))
+     assert entry["route"]["service_tier"] == "fast"
++
++
++PARENT_TOOLSETS = ["file", "terminal", "web", "mcp-github"]
++
++
++_CREDS = {"model": "m", "provider": "custom", "base_url": LOCAL["base_url"], "api_key": "k", "api_mode": None}
++
++
++def _toolsets(kwargs):
++    return set(kwargs["enabled_toolsets"])
++
++
++def test_route_toolsets_narrow_the_child_and_the_sibling_inherits_the_parents():
++    _, (narrow, sibling), _ = _spawn([{**LOCAL, "toolsets": ["file", "terminal"]}, None],
++                                     cfg={"inherit_mcp_toolsets": False},
++                                     parent=_parent(enabled_toolsets=PARENT_TOOLSETS))
++    assert _toolsets(narrow) == {"file", "terminal"}
++    assert _toolsets(sibling) == set(PARENT_TOOLSETS)
++
++
++def test_route_toolsets_keep_the_parents_mcp_toolsets_by_default_and_add_no_web():
++    _, (child,), _ = _spawn([{**LOCAL, "toolsets": ["file", "terminal"]}],
++                            parent=_parent(enabled_toolsets=PARENT_TOOLSETS))
++    assert _toolsets(child) == {"file", "terminal", "mcp-github"}
++
++
++def test_route_toolsets_never_widen_past_the_parent():
++    _, (child,), _ = _spawn([{**LOCAL, "toolsets": ["file", "browser"]}], cfg={"inherit_mcp_toolsets": False},
++                            parent=_parent(enabled_toolsets=PARENT_TOOLSETS))
++    assert _toolsets(child) == {"file"}
++
++
++@pytest.mark.parametrize("bad", [[], "file", [""]])
++def test_malformed_route_toolsets_refuse_that_task_and_the_sibling_runs(bad):
++    result, built, _ = _spawn([{**LOCAL, "toolsets": bad}, None], parent=_parent(enabled_toolsets=PARENT_TOOLSETS))
++    (refused,) = result["refused"]
++    assert refused["task_index"] == 0 and "toolsets" in refused["error"] and len(built) == 1
++    assert _toolsets(built[0]) == set(PARENT_TOOLSETS)
++
++
++def test_a_profile_route_ignores_route_toolsets():
++    from agent.subagents.routes import TaskRoute
++
++    profile_route = TaskRoute(_CREDS, {})
++    with patch("agent.subagents.routes._profile_home", return_value="/profile"), \
++            patch("agent.subagents.routes._profile_route", return_value=profile_route) as profile:
++        _, (child,), _ = _spawn([{"profile": "other", "toolsets": ["file"]}], cfg={"inherit_mcp_toolsets": False},
++                                parent=_parent(enabled_toolsets=PARENT_TOOLSETS))
++    profile.assert_called_once()
++    assert _toolsets(child) == set(PARENT_TOOLSETS)
++
++
++def test_a_continued_child_keeps_its_own_toolsets_over_the_routes():
++    from agent.subagents.routes import TaskRoute
++    from agent.subagents.spawn import _build_children
++
++    route = TaskRoute(_CREDS, {}, toolsets=["web"])
++    with patch("run_agent.AIAgent", side_effect=_construct) as agent:
++        children, error = _build_children(
++            [{"goal": "go on"}], [None], [route], top_role="leaf", max_iterations=5,
++            parent_agent=_parent(enabled_toolsets=PARENT_TOOLSETS), live_deleg_id=None, live_writers=[],
++            rebuild=[{"toolsets": ["file"]}])
++    assert error is None and len(children) == 1
++    assert _toolsets(agent.call_args.kwargs) >= {"file"} and "web" not in _toolsets(agent.call_args.kwargs)
+diff --git a/website/docs/developer-guide/delegation-provider-plugin.md b/website/docs/developer-guide/delegation-provider-plugin.md
+index 6ad33fca..baf1e75a 100644
+--- a/website/docs/developer-guide/delegation-provider-plugin.md
++++ b/website/docs/developer-guide/delegation-provider-plugin.md
+@@ -123,6 +123,10 @@ A route is a dict with any of:
+   session database (it is the parent's work) and it keeps the parent's toolset. Other route keys are
+   ignored on an agent route.
+ - `label`: short text identifying the route (an option title, an agent name).
++- `toolsets`: a non-empty list of toolset names the child is narrowed to (e.g. `["file", "terminal"]`
++  for a read-and-run verifier). It is intersected with the parent's toolsets like any narrowing, so a
++  route never widens a child; `delegation.inherit_mcp_toolsets: false` drops the parent's MCP toolsets
++  too. Absent, the child keeps the parent's toolsets. Ignored on an agent route.
+ 
+ Unknown keys are dropped. On an agent route, `service_tier` and `reasoning_effort` are ignored too.
+ 

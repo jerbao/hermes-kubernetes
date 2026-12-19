@@ -211,7 +211,7 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "45ffc00f67df25fa781b58db2e9433c155928df6a1e0d99300ec1cdfab8c0d51",
+      "sha256": "87414f52af61eeee02caab5d46e4c9d8245ab7b41cba2f73c86bde69f006ffa7",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
       "native_tests": [
         "tests/tools/test_checkpoint_inheritance.py",
@@ -334,6 +334,14 @@
       "sha256": "6907871a56ec945e47d7654dd6384effe54c003236ccb387450f14b08671d741",
       "description": "Backport of upstream 61d58e3a5b, 8f5c2508ea and b8d667eff5: the answer written before a background delivery or late work stays visible under \"Worked for\"",
       "native_tests": []
+    },
+    {
+      "path": "patches/0046-delegation-route-toolsets.patch",
+      "sha256": "be9ef3cf42ad4491a081d83e4d55edba63276b222de0141afab6e8e55622b971",
+      "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider); absent, the subagent keeps the parent's toolsets",
+      "native_tests": [
+        "tests/agent/subagents/test_delegation_route_fields.py"
+      ]
     }
   ],
   "native_tests": [
@@ -396,6 +404,7 @@
     "tests/tui_gateway/test_plugins_manage_remove.py",
     "tests/tools/test_kanban_tools.py",
     "tests/hermes_cli/test_kanban_cli.py",
-    "tests/agent/test_system_prompt.py"
+    "tests/agent/test_system_prompt.py",
+    "tests/agent/subagents/test_delegation_route_fields.py"
   ]
 }

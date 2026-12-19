@@ -562,6 +562,19 @@
         "apps/desktop/src/components/assistant-ui/thread/response-group-background-fold.test.ts"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0046-delegation-route-toolsets.patch",
+      "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider); absent, the subagent keeps the parent's toolsets",
+      "files": [
+        "agent/subagents/routes.py",
+        "agent/delegation_provider.py",
+        "website/docs/developer-guide/delegation-provider-plugin.md",
+        "tests/agent/subagents/test_delegation_route_fields.py"
+      ],
+      "native_tests": [
+        "tests/agent/subagents/test_delegation_route_fields.py"
+      ]
     }
   ]
 }
