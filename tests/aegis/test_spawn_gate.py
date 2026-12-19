@@ -438,8 +438,11 @@ class SpawnGateTest(unittest.TestCase):
 
     def test_stale_sibling_channel_is_pruned_and_fresh_or_foreign_kept(self):
         import time
+
         with TemporaryDirectory() as tmp:
-            old, fresh, other = (os.path.join(tmp, n) for n in ("aegis-spawn.old", "aegis-spawn.fresh", "other-old"))
+            old, fresh, other = (
+                os.path.join(tmp, n) for n in ("aegis-spawn.old", "aegis-spawn.fresh", "other-old")
+            )
             for d in (old, fresh, other):
                 os.mkdir(d)
             for d in (old, other):
@@ -451,6 +454,7 @@ class SpawnGateTest(unittest.TestCase):
 
     def test_channel_30_minutes_old_is_kept(self):
         import time
+
         with TemporaryDirectory() as tmp:
             edge = os.path.join(tmp, "aegis-spawn.edge")
             os.mkdir(edge)
@@ -461,7 +465,9 @@ class SpawnGateTest(unittest.TestCase):
 
     def test_failing_find_does_not_stop_the_cell(self):
         with TemporaryDirectory() as tmp:
-            out = self.prune_cell(tmp, run=lambda c, t: sh(c.replace("find ", "find-que-nao-existe ", 1), t))
+            out = self.prune_cell(
+                tmp, run=lambda c, t: sh(c.replace("find ", "find-does-not-exist ", 1), t)
+            )
             self.assertIn("1", out)
             self.assertEqual(len(self.channels), 1)
             self.assertTrue(self.channels[0].startswith(os.path.join(tmp, "aegis-spawn.")))
