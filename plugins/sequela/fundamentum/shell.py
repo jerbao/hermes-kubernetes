@@ -675,9 +675,10 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     valued = {"-t", "--target-directory", "-S", "--suffix"}
     if cmd == "install":
         valued |= {"-m", "--mode", "-o", "--owner", "-g", "--group"}
-    elif cmd == "rsync":
-        valued |= {"-e", "--rsh", "--exclude", "--include", "--filter", "-f", "--chown", "--chmod", "--backup-dir",
-                   "--exclude-from", "--include-from", "--files-from", "--password-file", "--log-file"}
+    elif cmd == "rsync":                               # rsync -t is --times and -S is --sparse: no value
+        valued = (valued - {"-t", "--target-directory", "-S"}) | {
+            "-e", "--rsh", "--exclude", "--include", "--filter", "-f", "--chown", "--chmod", "--backup-dir",
+            "--exclude-from", "--include-from", "--files-from", "--password-file", "--log-file"}
     plain, opts = _options(_ungroup(args, valued), valued)
     if cmd == "rsync":
         plain = [a for a in plain if not re.match(r"^[^/]*:", a)]   # host:path is not here
@@ -691,7 +692,7 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     plan.copy(dest, sources, cwd)
     if cmd == "mv":                                    # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
-    if cmd == "rsync" and any(o.startswith("--del") for o in opts):   # the dest loses what the source lacks
+    if cmd == "rsync" and any(o in ("--del", "--delete") or o.startswith("--delete-") for o in opts):   # the dest loses what the source lacks
         plan.blind = plan.blind or _blind(dest, cwd)
         plan.delete_root(dest, cwd)
     if cmd == "rsync" and "--remove-source-files" in opts:          # a move: the sources go away
