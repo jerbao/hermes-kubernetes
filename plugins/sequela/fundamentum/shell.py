@@ -11,12 +11,15 @@ where the command runs. ``scan`` does both against the local disk.
 """
 from __future__ import annotations
 
+import itertools
 import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 MAX_DEPTH = 3
+_BODY_BUDGET = 20_000   # body Runs a parse copies into callers before it stops following calls
+_PATH_MAX = 4096   # Linux PATH_MAX: a longer cwd cannot exist
 
 
 # -- tokens ---------------------------------------------------------------------------------
@@ -24,6 +27,15 @@ MAX_DEPTH = 3
 class Tok(NamedTuple):
     text: str
     op: bool = False
+
+
+class Run(NamedTuple):
+    """One simple command that runs: where, which tool (wrappers skipped), its arguments, and the words
+    as typed after leading assignments and keywords (``bun run test`` names its check only as typed)."""
+    cwd: Optional[str]
+    tool: str
+    args: List[str]
+    line: List[str]
 
 
 _OPERATORS = sorted(("&>>", "<<<", "<<-", ">>", ">|", "&>", "<<", "<>", ">&", "<&", "&&", "||", "|&",
@@ -204,6 +216,8 @@ class Plan:
     trees: List[str] = field(default_factory=list)                 # destinations that receive a whole tree
     unresolved: bool = False
     pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
+    blind: bool = False   # an `rm -r`, `mv` or `cp` whose target path is unknown: it may land anywhere
+    runs: List[Run] = field(default_factory=list)                  # every command it runs, cd followed
 
     def empty(self) -> bool:
         return not (self.files or self.args or self.copies or self.trees or self.unresolved)
@@ -248,7 +262,9 @@ class Plan:
         self.copies += other.copies
         self.trees += [t for t in other.trees if t not in self.trees]
         self.unresolved = self.unresolved or other.unresolved
+        self.blind = self.blind or other.blind
         self.pending += [p for p in other.pending if p not in self.pending]
+        self.runs += other.runs
 
     def request(self) -> Dict[str, List[str]]:
         """The ``probe`` request whose answer ``resolve`` needs."""
@@ -433,6 +449,9 @@ def _skip_wrappers(words: List[str]) -> Tuple[List[str], bool]:
 
 def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:
     """Add what one simple command writes; return the working directory after it."""
+    line = words
+    while line and (_ASSIGN.fullmatch(line[0]) or line[0] in _KEYWORDS or line[0] == "time"):
+        line = line[2:] if line[0] == "time" and line[1:2] == ["-p"] else line[1:]   # `time` is a keyword: `time f` calls f
     words, via_xargs = _skip_wrappers(words)
     if not words:
         return cwd
@@ -444,6 +463,7 @@ def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Op
         return _path(plain[0], cwd) if plain[0] != "-" else None
     if cmd == "popd":
         return None
+    plan.runs.append(Run(cwd, cmd, args, line))
     if _writes(cmd, args, cwd, plan, depth) and via_xargs:
         plan.unresolved = True            # xargs appends the real file names
     return cwd
@@ -474,7 +494,10 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
     if cmd in ("awk", "gawk"):
         return _awk(args, cwd, plan)
     if cmd in ("cp", "mv", "install", "ln", "rsync"):
+        was, plan.unresolved = plan.unresolved, False
         _copy(cmd, args, cwd, plan)
+        plan.blind = plan.blind or (plan.unresolved and cmd in ("cp", "mv"))
+        plan.unresolved = plan.unresolved or was
         return True
     if cmd in ("tar", "bsdtar", "gtar"):
         _tar(args, cwd, plan)
@@ -499,6 +522,7 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
         recursive = any(o in ("-r", "-R", "--recursive") or (o[:2] != "--" and ("r" in o or "R" in o))
                         for o in opts)
         plan.tool(plain, cwd, recursive=recursive, required=False)
+        plan.blind = plan.blind or (cmd == "rm" and recursive and any(_path(a, cwd) is None for a in plain))
         return True
     if cmd == "truncate":
         plain, _ = _options(args, {"-s", "--size", "-r", "--reference"})
@@ -951,23 +975,182 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
             plan.merge(parse(sub, cwd, depth + 1))
     saved: List[Optional[str]] = []
     current = cwd
+    # `flat` is the cwd read line by line, a body's `cd` taking effect where it is written (the pre-function read).
+    # Writes are resolved against both, so a wrong guess about a call can only add a path, never move one away.
+    flat, flat_saved = cwd, []
     segment: List[Tok] = []
     known: Dict[str, str] = {}
     # a name assigned twice anywhere (a nested script, a perl `$B=`) may not hold the value we saw
     names = re.findall(r"\b([A-Za-z_]\w*)=", command)
     twice = {n for n in names if names.count(n) > 1}
-    for tok in tokens + [Tok("\n", True)]:
+    # a function body is defined here, not run: what it writes counts, its commands run when it is called.
+    # A call before the definition or inside `$(...)` is not followed (the check stays unseen: a false flag).
+    bodies: Dict[str, List[Run]] = {}
+    taken: Dict[str, Set[int]] = {}   # per body, the callee bodies already copied into it
+    defined: Dict[int, Optional[str]] = {}   # per body, the cwd where it was defined
+    members: Dict[int, Set[int]] = {}   # per body, the ids of the Runs already in it
+    moves: Set[int] = set()   # bodies whose `cd` changes the caller's cwd
+    ends: Dict[int, Optional[str]] = {}   # per moving body, the cwd it leaves when called where it was defined
+    names_of: Dict[int, Set[str]] = {}   # per body, the bare names it runs
+    refs: Dict[str, Set[int]] = {}   # per name, the bodies that run it
+    dirty: Set[int] = set()   # bodies whose `ends` is stale: a name they run was (re)defined after they ran it
+    alive: List[List[Run]] = []   # every body ever made: keeps the ids above from being reused
+    name_of: Dict[int, str] = {}
+    walked = [0]   # bodies visited by may_move so far
+    guessed = [False]   # the cwd went through a function `cd` that may land elsewhere
+    absolute: Set[int] = set()   # bodies with a `cd` to an absolute path: they land there from any caller
+    unknown: Set[int] = set()   # bodies whose cwd changes in a way not replayable from another caller
+    emitted: Set[Tuple[int, bool]] = set()
+    budget = [0]   # body Runs copied so far
+    owners: List[Tuple[str, str, int]] = []   # open function bodies: name, `{` or `(`, depth where it opened
+    braces, pending = 0, ""
+
+    def new_body(name: str) -> None:   # a (re)definition replaces the body and stales every body that reaches the name
+        stack = list(refs.get(name, ()))
+        while stack:
+            b = stack.pop()
+            if b not in dirty:
+                dirty.add(b)
+                stack += refs.get(name_of[b], ())
+        bodies[name], taken[name] = [], set()
+        alive.append(bodies[name])
+        name_of[id(bodies[name])] = name
+        defined[id(bodies[name])], members[id(bodies[name])] = current, set()
+
+    def may_move(start: List[Run]) -> bool:   # does a call reach a body with a `cd`, through today's definitions
+        stack, seen = [start], set()
+        while stack:
+            b = stack.pop()
+            if id(b) in seen:
+                continue
+            walked[0] += 1
+            if id(b) in moves or id(b) in unknown or walked[0] > _BODY_BUDGET:   # past the budget: unresolved, never wrong
+                return True
+            seen.add(id(b))
+            stack += [bodies[n] for n in names_of.get(id(b), ()) if n in bodies]
+        return False
+    tokens = tokens + [Tok("\n", True)]
+    for i, tok in enumerate(tokens):
         if tok.op and tok.text in _SEPARATORS:
+            opens = tok.text == "(" and i + 1 < len(tokens) and tokens[i + 1].op and tokens[i + 1].text == ")"
+            if segment[:1] and segment[0].text == "function" and len(segment) > 1 and not segment[1].op:
+                pending, segment = segment[1].text, segment[2:]
             if segment:
+                words = [t.text for t in segment if not t.op]
+                rest = list(itertools.dropwhile(lambda w: w == "{", words))
+                lead = len(words) - len(rest)
+                if lead and (pending or braces):   # `{` and `}` are reserved only as a command's first word
+                    if pending:
+                        owners.append((pending, "{", braces + 1))
+                        new_body(pending)
+                        pending = ""
+                    braces += lead
+                defines = opens and len(rest) == 1 and len(segment) == len(words)
                 segment = _assign(segment, known, twice)
                 part = Plan()
+                before = current
                 current = _segment(segment, current, part, depth)
+                if flat != before:   # writes also land where the old linear read put them: function tracking only adds paths
+                    extra = Plan()
+                    flat = _segment(segment, flat, extra, depth)
+                    extra.runs.clear()
+                    _keep(plan, extra, " ".join(t.text for t in segment))
+                else:
+                    flat = current
+                if owners and current != before:   # how a body's `cd` lands decides where it moves a caller
+                    target = next((words[k + 1] for k, w in enumerate(words[:-1]) if w in ("cd", "pushd")),
+                                  "~" if current == "~" else None)
+                    if target is None or "$" in target or "`" in target:
+                        unknown.add(id(bodies[owners[-1][0]]))
+                    elif target.startswith(("/", "~")):
+                        absolute.add(id(bodies[owners[-1][0]]))
+                if defines:
+                    pending = rest[0]
+                    part.runs.clear()
+                # only a bare name calls a function: `command make`, `sudo pytest`, `uvx ruff` run the binary
+                called = [run for run in part.runs if run.tool in bodies and run.line[:1] == [run.tool]]
+                calls = [(run.cwd, bodies[run.tool]) for run in called]
+                if owners:   # every bare name a body runs: (re)defining one later makes the body's end stale
+                    own_id = id(bodies[owners[-1][0]])
+                    for name in {r.tool for r in part.runs if r.line[:1] == [r.tool]}:
+                        names_of.setdefault(own_id, set()).add(name)
+                        refs.setdefault(name, set()).add(own_id)
+                if guessed[0]:
+                    part.runs = [r._replace(cwd=None) for r in part.runs]
+                for where, lst in calls:
+                    if id(lst) in dirty:   # a function it calls changed after its end was computed
+                        if not may_move(lst):
+                            continue
+                        end = None
+                    elif id(lst) in moves:   # the function's `cd` moves the caller to where the body ended
+                        end, home = ends[id(lst)], defined.get(id(lst))
+                        if where != home:   # replay the body's `cd` from the caller's cwd
+                            if id(lst) in unknown or not where or not home:
+                                end = None
+                            elif id(lst) not in absolute and end:
+                                end = posixpath.normpath(posixpath.join(where, posixpath.relpath(end, home)))
+                    else:
+                        continue
+                    if end and len(end) > _PATH_MAX:
+                        end = None   # no real cwd is this long
+                    if owners:   # a call inside a body is one of that body's cwd steps
+                        if end is None:
+                            unknown.add(own_id)
+                        elif id(lst) in absolute:
+                            absolute.add(own_id)
+                    current = end
+                    # writes keep the replayed cwd (the gate must see the path); checks drop it (only a false flag)
+                    guessed[0] = True
+                # a call is its body: only other commands are runs; past the budget calls are no longer
+                # followed (shortcut: a check only run through such a call stays unseen, a false flag; raise the budget if one shows up)
+                part.runs = [r for r in part.runs if not any(r is c for c in called)]
+                if budget[0] > _BODY_BUDGET:
+                    calls = []
+                if owners:   # a body calling a function takes each callee's Runs once: chains grow linearly
+                    own = owners[-1][0]
+                    body = bodies[own]
+                    seen = members[id(body)]
+                    for lst in [part.runs] + [lst for _, lst in calls if id(lst) not in taken[own] and lst is not body]:
+                        taken[own].add(id(lst))
+                        budget[0] += len(lst)
+                        for r in lst:
+                            if id(r) not in seen:
+                                seen.add(id(r))
+                                body.append(r)
+                    part.runs.clear()
+                else:
+                    for where, lst in calls:   # each body Run enters the plan at most twice (known / unknown cwd)
+                        # body cwds hold for a call from where it was defined; elsewhere they are unknown
+                        same = where == defined.get(id(lst))
+                        budget[0] += len(lst)
+                        for r in lst:
+                            if (id(r), same) not in emitted:
+                                emitted.add((id(r), same))
+                                part.runs.append(r if same else r._replace(cwd=None))
                 _keep(plan, part, " ".join(t.text for t in segment))
+                closes = len(words) - len(list(itertools.dropwhile(lambda w: w == "}", words)))
+                for _ in range(min(closes, braces)):   # `} }` closes two bodies
+                    braces -= 1
+                    while owners and owners[-1][1] == "{" and owners[-1][2] > braces:
+                        body = bodies[owners.pop()[0]]
+                        if any(n in bodies and id(bodies[n]) in dirty for n in names_of.get(id(body), ())):
+                            dirty.add(id(body))   # its callees' ends were already stale when it ran them
+                        if current != defined[id(body)]:   # a body is defined, not run: its `cd` waits for a call
+                            moves.add(id(body))
+                            ends[id(body)] = current
+                            current = defined[id(body)]
             segment = []
             if tok.text == "(":
+                if pending and not opens:
+                    owners.append((pending, "(", len(saved)))
+                    new_body(pending)
+                    pending = ""
                 saved.append(current)
+                flat_saved.append(flat)
             elif tok.text == ")" and saved:
-                current = saved.pop()
+                current, flat = saved.pop(), flat_saved.pop()
+                if owners and owners[-1][1] == "(" and owners[-1][2] == len(saved):
+                    owners.pop()
         else:
             segment.append(tok)
     return plan

@@ -162,7 +162,16 @@ def checkpoint_restore(args: dict, task_id: str | None = None, **_: Any) -> str:
     return _out({"project": workdir, **mgr.restore(workdir, commit, safe=True, strict=True)})
 
 
+def post_tool_call(tool_name: str = "", status: str | None = None, session_id: str = "",
+                   tool_call_id: str = "", **_: Any) -> None:
+    if tool_name in {LIST["name"], DIFF["name"], RESTORE["name"]} and status == "error":
+        from .fundamentum import audit  # here, not on top: the tool tests load this file without its package
+
+        audit.refusal("vestigium", "error", tool_name, "tool_error", session=session_id, call=tool_call_id)
+
+
 def register(ctx) -> None:
+    ctx.register_hook("post_tool_call", post_tool_call)
     for schema, handler, emoji in (
         (LIST, checkpoint_list, "📸"),
         (DIFF, checkpoint_diff, "🔍"),

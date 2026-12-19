@@ -67,7 +67,7 @@ def catalog() -> List[Dict]:
         rows[short] = {"name": name, "description": s.get("description") or "",
                        "path": hit[0], "mtime": stamp}
     for gone in set(_LOCATED) - seen:
-        del _LOCATED[gone]
+        _LOCATED.pop(gone, None)   # another session's catalog() may have dropped it first
     return list(rows.values())
 
 

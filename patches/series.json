@@ -477,6 +477,9 @@
       "path": "patches/0038-desktop-nyra-name.patch",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "files": [
+        "apps/desktop/electron/entry.ts",
+        "apps/desktop/electron/product-identity.test.ts",
+        "apps/desktop/electron/product-identity.ts",
         "apps/desktop/package.json",
         "apps/desktop/product-identity.cjs"
       ],
@@ -545,6 +548,55 @@
       "native_tests": [
         "tests/agent/test_file_safety_plugin_subpaths.py",
         "tests/agent/test_file_safety_cross_profile.py"
+      ]
+    },
+    {
+      "path": "patches/0044-kanban-show-dedup.patch",
+      "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
+      "files": [
+        "agent/prompt_builder.py",
+        "hermes_cli/kanban_db.py",
+        "hermes_cli/kanban_db_context.py",
+        "tools/kanban_tools.py",
+        "tools/kanban_tools_schemas.py",
+        "tests/tools/test_kanban_tools.py"
+      ],
+      "native_tests": [
+        "tests/tools/test_kanban_tools.py",
+        "tests/hermes_cli/test_kanban_cli.py",
+        "tests/agent/test_system_prompt.py"
+      ]
+    },
+    {
+      "path": "patches/0045-desktop-answer-before-background-fold.patch",
+      "description": "Backport of upstream 61d58e3a5b, 8f5c2508ea and b8d667eff5: the answer written before a background delivery or late work stays visible under \"Worked for\"",
+      "files": [
+        "apps/desktop/src/components/assistant-ui/thread/response-group.tsx",
+        "apps/desktop/src/components/assistant-ui/thread/turn-work-fold.tsx",
+        "apps/desktop/src/components/assistant-ui/thread/turn-work-fold.test.ts",
+        "apps/desktop/src/components/assistant-ui/thread/response-group-background-fold.test.ts"
+      ],
+      "native_tests": []
+    },
+    {
+      "path": "patches/0046-delegation-route-toolsets.patch",
+      "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider; an empty intersection refuses the task instead of storing [] that a continue would widen). The spawn wiring (spawn.py, toolsets=route.toolsets) lives in 0029, which owns spawn.py",
+      "files": [
+        "agent/subagents/routes.py",
+        "agent/delegation_provider.py",
+        "website/docs/developer-guide/delegation-provider-plugin.md",
+        "tests/agent/subagents/test_delegation_route_fields.py",
+        "agent/subagents/toolsets.py",
+        "agent/subagents/continuation.py",
+        "hermes_cli/web_routers/delegation.py",
+        "agent/subagent_lifecycle.py",
+        "tests/hermes_cli/test_web_delegation_routing.py",
+        "tests/agent/test_subagent_lifecycle.py"
+      ],
+      "native_tests": [
+        "tests/agent/subagents/test_delegation_route_fields.py",
+        "tests/hermes_cli/test_web_delegation_routing.py",
+        "tests/agent/test_subagent_lifecycle.py"
       ]
     }
   ]

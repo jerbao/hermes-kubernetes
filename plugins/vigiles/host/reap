@@ -1,0 +1,16 @@
+#!/bin/bash
+# shellcheck disable=SC2086
+# vigiles: removes the containers and compose projects the shim marked for unit $1
+u=$1 list=${0%/*}/cells/$1.projects
+ids=$(docker ps -aq --filter "label=vigiles.unit=$u")
+[ -n "$ids" ] && docker rm -f $ids >/dev/null && echo "vigiles: removed containers of $u:" $ids
+if [ -f "$list" ]; then
+  while read -r p; do
+    ids=$(docker ps -aq --filter "label=com.docker.compose.project=$p")
+    [ -n "$ids" ] && docker rm -f $ids >/dev/null && echo "vigiles: removed compose project $p"
+    ids=$(docker network ls -q --filter "label=com.docker.compose.project=$p")
+    [ -n "$ids" ] && docker network rm $ids >/dev/null
+  done < "$list"
+  rm -f "$list"
+fi
+true

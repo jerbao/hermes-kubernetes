@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import functools
 import inspect
 import json
 import logging
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import board_notify, context, gate, hooks, mcp_servers, permissions, project
+from .fundamentum import audit
 
 try:
     from .fundamentum import shell
@@ -29,9 +31,12 @@ _TOUCHED: dict[tuple[str, str], set[str]] = {}
 _SENT: dict[str, str] = {}
 _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
-_FAILED: dict[tuple[str, str], tuple[float, str]] = {}
+_FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
-_FAIL_TTL = 30
+_FAIL_TTL = 30  # cap of a cached failure's window
+# chosen, not measured: a load that failed in under 1 s is cheap to retry, so it is not cached; a slower one is
+# blocked for 2x its cost, doubling on each consecutive failure of the same project up to _FAIL_TTL
+_FAIL_MIN_COST = 1.0
 _PATH_TOOLS = {"read_file", "write_file", "patch"}
 _GATED = _PATH_TOOLS | {"terminal", "search_files", "execute_code", "process_manage"}
 _SHELL = {"terminal", "execute_code", "process_manage"}
@@ -69,6 +74,7 @@ _GH_MUTATION = re.compile(
 _SKILLS = (
     ("brainstorming", "Turn an idea into an approved design before any code; spec goes to the project docs root."),
     ("writing-plans", "Write a step-by-step implementation plan from an approved spec, before touching code."),
+    ("grilling", "Stress-test a plan or idea in rounds of clarify questions until no decision is left open."),
 )
 # options that take a value, per launcher: (short letters, long names)
 _LAUNCHERS = {
@@ -502,10 +508,9 @@ def _rules(
         return None
     with _LOCK:
         failed = _FAILED.get((task_id, raw))
-    if cold_load and failed and time.monotonic() - failed[0] < _FAIL_TTL:
-        raise project.ProjectError(
-            f"{failed[1]}; retry in {int(_FAIL_TTL - (time.monotonic() - failed[0])) + 1}s"
-        )
+    if cold_load and failed and (left := failed[2] - (time.monotonic() - failed[0])) > 0:
+        raise project.ProjectError(f"{failed[1]}; retry in {int(left) + 1}s")
+    began = time.monotonic()
     try:
         cwd = _abs(task_id, raw, cold_load, deadline)
         if not cwd:
@@ -517,9 +522,16 @@ def _rules(
             # one load, no stamp call: stamp + load could pass Hermes' pre_tool_call limit
             found = project.load(_bounded(_runner(task_id, cwd), deadline), cwd, _COLD_TIMEOUT)
     except Exception as exc:
+        cost = time.monotonic() - began
+        if cost < _FAIL_MIN_COST:
+            raise project.ProjectError(f"{exc}; retry now") from exc
         with _LOCK:
-            _FAILED[(task_id, raw)] = (time.monotonic(), str(exc))
-        raise project.ProjectError(f"{exc}; retry in {_FAIL_TTL}s") from exc
+            last = _FAILED.get((task_id, raw))
+            if last and time.monotonic() - last[0] > last[2] + _FAIL_TTL:
+                last = None                      # an old failure is not a repeat
+            window = min(_FAIL_TTL, max(2 * cost, 2 * last[2] if last else 0))
+            _FAILED[(task_id, raw)] = (time.monotonic(), str(exc), window)
+        raise project.ProjectError(f"{exc}; retry in {int(window) + 1}s") from exc
     if found is not None and not hit:
         with _LOCK:
             _CACHE[cwd] = ("", found)
@@ -588,6 +600,13 @@ def _ledgers() -> tuple[str, ...]:
             + ("/docs/MEMORIA.md",))
 
 
+# the core shows the reply written after this nudge in place of the one above it
+REWRITE_WHOLE_REPLY = (
+    "Your next reply replaces the one above on the user's screen: write the whole reply again, "
+    "with this settled in it, never only the part about this note."
+)
+
+
 def pre_verify(final_response: Any = "", changed_paths: Any = (), attempt: int = 0, **_: Any) -> dict[str, str] | None:
     # one nudge per turn: a reply that only mentions the words in passing is not trapped
     if attempt or not isinstance(final_response, str):
@@ -601,7 +620,8 @@ def pre_verify(final_response: Any = "", changed_paths: Any = (), attempt: int =
             f"regula: your reply names a pending item ({said.group(0)!r}) but this turn wrote no ledger "
             f"line. Record each one now: {gate.LEDGER_LINE} in the repo's pending.md "
             "(docs/ or the agent folder), plus a Kanban card. "
-            "If nothing is actually pending, finish without changes."
+            "If nothing is actually pending, finish without changes. "
+            f"{REWRITE_WHOLE_REPLY}"
         ),
     }
 
@@ -776,17 +796,95 @@ def mode() -> str:
     return "shadow" if (base / "SHADOW").exists() else "on"
 
 
-def _shadow_record(tool_name: str, verdict: dict[str, str], session_id: str) -> None:
-    try:
-        line = json.dumps(
-            {"ts": time.time(), "tool": tool_name, "action": verdict.get("action"),
-             "message": str(verdict.get("message", ""))[:500], "session": session_id},
-            ensure_ascii=False,
-        )
-        with open(hooks._store_path().parent / "shadow.jsonl", "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except OSError as exc:
-        log.warning("regula: shadow record failed: %s", exc)
+_REASONS = (
+    ("regula: the hook trust store is user-only", "trust_store"),
+    ("regula: only the reviewer and the acceptance tester sign", "sign"),
+    ("regula: the terminal is not open yet", "terminal_not_open"),
+    ("regula: PR blocked", "pr"),
+    ("regula: glob expansion failed", "rule_glob"),
+    ("regula: could not evaluate permissions", "permissions_load"),
+    ("regula: project permissions could not be loaded", "permissions_load"),
+    ("regula: project hooks failed", "hooks_failed"),
+    ("regula: hook ", "hook"),
+)
+_LEDGER = re.compile(r"^regula: (commit|push|add|all) blocked")
+_APPROVED: dict[str, None] = {}  # tool_call_id of calls sent to the user's approval
+
+
+def _reason(message: str) -> tuple[str, str]:
+    """(reason code, safe detail) for a block message; the message itself never leaves here."""
+    if message.startswith(gate.INFRA):
+        hit = re.search(r"\((\w+): exit code (\d+)", message) or re.search(r"\((\w+):", message)
+        return "gate_infra", (": exit code ".join(hit.groups()) if hit else "")
+    ledger = _LEDGER.match(message)
+    if ledger:
+        return "ledger", ledger.group(1)
+    for start, code in _REASONS:
+        if message.startswith(start):
+            return code, ""
+    if "Blocked by project rule" in message:
+        return "rule", ""
+    if "pre_tool_call plugin callback timed out" in message:
+        return "core_timeout", ""
+    return "other", ""
+
+
+def _refused(ev: str, got: Any, kwargs: dict[str, Any], current: str) -> None:
+    reason, detail = _reason(str(got.get("message", "")))
+    audit.refusal("regula", ev, kwargs.get("tool_name", ""), reason, mode=current,
+                  session=kwargs.get("session_id", ""), call=kwargs.get("tool_call_id", ""), detail=detail)
+
+
+def _audited(name: str, run: Any) -> Any:
+    if name == "post_tool_call":
+        @functools.wraps(run)
+        def post(*args: Any, **kwargs: Any) -> Any:
+            # before the mode check: an approval asked in OFF (publication) can still be denied
+            call = kwargs.get("tool_call_id") or ""
+            with _LOCK:
+                asked = bool(call) and call in _APPROVED
+                _APPROVED.pop(call, None)
+            if asked and kwargs.get("status") == "blocked":
+                audit.refusal("regula", "denied", kwargs.get("tool_name", ""), "approval", mode=mode(),
+                              session=kwargs.get("session_id", ""), call=call)
+            return run(*args, **kwargs)
+
+        return post
+    if name != "pre_tool_call":
+        return run
+
+    @functools.wraps(run)
+    def pre(*args: Any, **kwargs: Any) -> Any:
+        start = time.monotonic()
+
+        def slow() -> None:
+            try:
+                if time.monotonic() - start >= audit.HOOK_LIMIT:
+                    audit.refusal("regula", "slow", kwargs.get("tool_name", ""), "over_hook_limit", mode=mode(),
+                                  session=kwargs.get("session_id", ""), call=kwargs.get("tool_call_id", ""))
+            except Exception as exc:
+                log.debug("regula: audit skipped: %s", exc)
+
+        try:
+            got = run(*args, **kwargs)
+        except BaseException:
+            slow()
+            raise
+        try:
+            action = got.get("action") if isinstance(got, dict) else None
+            if action == "block":
+                _refused("block", got, kwargs, mode())
+            elif action == "approve" and kwargs.get("tool_call_id"):
+                with _LOCK:
+                    _APPROVED[kwargs["tool_call_id"]] = None
+                    while len(_APPROVED) > 256:
+                        _APPROVED.pop(next(iter(_APPROVED)))
+        except Exception as exc:
+            log.debug("regula: audit skipped: %s", exc)
+        slow()  # after the block line: readers expect block, then slow
+        return got
+
+    return pre
 
 
 def _roots() -> set[str]:
@@ -972,14 +1070,14 @@ def _switched(name: str, fn: Any) -> Any:
         if got.get("action") != "block" or not str(got.get("message", "")).startswith(_INFRA):
             return got
         log.warning("regula: shadow would %s %s: %s", got.get("action"), kwargs.get("tool_name"), got.get("message"))
-        _shadow_record(kwargs.get("tool_name", ""), got, kwargs.get("session_id", ""))
+        _refused("would_block", got, kwargs, current)
         return None
 
     return run
 
 
 for _name in ("pre_llm_call", "post_tool_call", "pre_tool_call", "transform_tool_result", "post_llm_call", "on_session_finalize", "pre_verify"):
-    globals()[_name] = _switched(_name, globals()[_name])
+    globals()[_name] = _audited(_name, _switched(_name, globals()[_name]))
 
 
 def register(ctx: Any) -> None:
