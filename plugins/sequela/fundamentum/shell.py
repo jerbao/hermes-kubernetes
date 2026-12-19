@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 MAX_DEPTH = 3
+_BODY_BUDGET = 20_000   # body Runs a parse copies into callers before it stops following calls
 
 
 # -- tokens ---------------------------------------------------------------------------------
@@ -920,11 +921,14 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     names = re.findall(r"\b([A-Za-z_]\w*)=", command)
     twice = {n for n in names if names.count(n) > 1}
     # a function body is defined here, not run: what it writes counts, its commands run when it is called.
-    # A call before the definition is not followed (the check stays unseen: a false flag, never a hidden one).
+    # A call before the definition or inside `$(...)` is not followed (the check stays unseen: a false flag).
     bodies: Dict[str, List[Run]] = {}
     taken: Dict[str, Set[int]] = {}   # per body, the callee bodies already copied into it
     defined: Dict[int, Optional[str]] = {}   # per body, the cwd where it was defined
+    members: Dict[int, Set[int]] = {}   # per body, the ids of the Runs already in it
+    moves: Set[int] = set()   # bodies whose `cd` changes the caller's cwd
     emitted: Set[Tuple[int, bool]] = set()
+    budget = [0]   # body Runs copied so far
     owners: List[Tuple[str, str, int]] = []   # open function bodies: name, `{` or `(`, depth where it opened
     braces, pending = 0, ""
     tokens = tokens + [Tok("\n", True)]
@@ -941,7 +945,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     if pending:
                         owners.append((pending, "{", braces + 1))
                         bodies[pending], taken[pending] = [], set()   # a redefinition replaces the body
-                        defined[id(bodies[pending])] = current
+                        defined[id(bodies[pending])], members[id(bodies[pending])] = current, set()
                         pending = ""
                     braces += lead
                 defines = opens and len(rest) == 1 and len(segment) == len(words)
@@ -952,12 +956,20 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     pending = rest[0]
                     part.runs.clear()
                 calls = [(run.cwd, bodies[run.tool]) for run in part.runs if run.tool in bodies]
+                if any(id(lst) in moves for _, lst in calls):
+                    current = None   # the function's `cd` moves the caller too
+                # a call is its body: only other commands are runs; past the budget calls are no longer
+                # followed (shortcut: a check only run through such a call stays unseen, a false flag; raise the budget if one shows up)
+                part.runs = [r for r in part.runs if r.tool not in bodies]
+                if budget[0] > _BODY_BUDGET:
+                    calls = []
                 if owners:   # a body calling a function takes each callee's Runs once: chains grow linearly
                     own = owners[-1][0]
                     body = bodies[own]
-                    seen = {id(r) for r in body}
+                    seen = members[id(body)]
                     for lst in [part.runs] + [lst for _, lst in calls if id(lst) not in taken[own] and lst is not body]:
                         taken[own].add(id(lst))
+                        budget[0] += len(lst)
                         for r in lst:
                             if id(r) not in seen:
                                 seen.add(id(r))
@@ -967,6 +979,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     for where, lst in calls:   # each body Run enters the plan at most twice (known / unknown cwd)
                         # body cwds hold for a call from where it was defined; elsewhere they are unknown
                         same = where == defined.get(id(lst))
+                        budget[0] += len(lst)
                         for r in lst:
                             if (id(r), same) not in emitted:
                                 emitted.add((id(r), same))
@@ -975,13 +988,16 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                 if braces and words[:1] == ["}"]:
                     braces -= 1
                     while owners and owners[-1][1] == "{" and owners[-1][2] > braces:
-                        owners.pop()
+                        body = bodies[owners.pop()[0]]
+                        if current != defined[id(body)]:   # a body is defined, not run: its `cd` waits for a call
+                            moves.add(id(body))
+                            current = defined[id(body)]
             segment = []
             if tok.text == "(":
                 if pending and not opens:
                     owners.append((pending, "(", len(saved)))
                     bodies[pending], taken[pending] = [], set()
-                    defined[id(bodies[pending])] = current
+                    defined[id(bodies[pending])], members[id(bodies[pending])] = current, set()
                     pending = ""
                 saved.append(current)
             elif tok.text == ")" and saved:

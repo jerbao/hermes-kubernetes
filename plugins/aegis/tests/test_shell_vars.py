@@ -222,6 +222,45 @@ class RunsCwdTest(unittest.TestCase):
     def test_call_before_the_definition_is_not_seen(self):
         self.assertEqual(self.checks_cwds("f() { g; }; g() { pytest; }; f"), [])
 
+    def all_prev(self, n, first="true"):
+        defs = [f"f0() {{ {first}; }}"] + [f"f{k}() {{ echo {k}; {'; '.join(f'f{j}' for j in range(k))}; }}" for k in range(1, n)]
+        return "; ".join(defs) + f"; f{n - 1}"
+
+    def timed(self, cmd, bound):
+        start = time.monotonic()
+        plan = parse(cmd, "/s")
+        self.assertLess(time.monotonic() - start, bound)
+        return plan
+
+    def test_a_call_to_every_earlier_function_parses_in_bounded_time(self):
+        from aegis.gates import verify
+        plan = self.timed(self.all_prev(170), 3.0)
+        self.assertEqual(verify.checks(plan), [])
+
+    def test_a_big_body_that_is_never_called_parses_in_bounded_time(self):
+        self.timed("f() { " + "; ".join(f"echo {i}" for i in range(8000)) + "; }; true", 2.0)
+
+    def test_calls_past_the_body_budget_are_not_followed_and_do_not_raise(self):
+        from aegis.gates import verify
+        plan = self.timed(self.all_prev(170, "pytest"), 3.0)
+        self.assertLess(len(plan.runs), 20_000)
+        self.assertEqual(verify.checks(plan), [])    # documented false flag: the check behind the budget is unseen
+
+    def test_a_chain_under_the_budget_still_counts(self):
+        self.assertEqual(self.checks_cwds(self.all_prev(5, "pytest")), ["/s"] * 1)
+
+    def test_cd_in_a_body_moves_the_cwd_only_for_a_caller_that_calls_it(self):
+        for cmd, want in (("f() { cd /r; }; pytest", ["/s"]),
+                          ("f() { cd /r; }; f; pytest", [None]),
+                          ("f() ( cd /r ); f; pytest", ["/s"]),
+                          ("cd /r; f() { cd /s; }; pytest", ["/r"]),
+                          ("t() { cd /r && pytest; }; t", ["/r"])):
+            self.assertEqual(self.checks_cwds(cmd), want, cmd)
+
+    def test_a_function_named_like_a_runner_shadows_it(self):
+        for cmd in ("pytest() { echo hi; }; pytest", "pytest() { command true; }; true"):
+            self.assertEqual(self.checks_cwds(cmd), [], cmd)
+
     def test_function_keyword_body_is_seen_by_the_delete_and_copy_gates_like_the_paren_form(self):
         for cmd in ("function g { rm -rf /x; }; g", "function g { rm -rf /x; }"):
             self.assertEqual([a.paths for a in parse(cmd, "/start").args], [["/x"]], cmd)
