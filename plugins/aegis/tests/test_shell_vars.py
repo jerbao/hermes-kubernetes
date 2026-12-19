@@ -168,6 +168,30 @@ class RunsCwdTest(unittest.TestCase):
     def test_subshell_cd_does_not_leak_to_the_next_run(self):
         self.assertEqual(self.cwds("(cd /a && pytest); pytest"), [("pytest", "/a"), ("pytest", "/start")])
 
+    def tools(self, cmd):
+        return [r.tool for r in parse(cmd, "/start").runs]
+
+    def test_function_defined_and_not_called_runs_nothing(self):
+        for cmd in ("f() { pytest; }; true", "function g { pytest; }; true", "function g() { pytest; }; true",
+                    "h() ( pytest ); true", "f() {\n  pytest\n}\ntrue"):
+            self.assertEqual(self.tools(cmd), ["true"], cmd)
+
+    def test_function_defined_then_called_runs_its_body(self):
+        for cmd in ("f() { pytest; }; f", "function g() { pytest; }; g",
+                    "h() ( pytest ); h", "f() {\n  pytest\n}\nf"):
+            self.assertIn("pytest", self.tools(cmd), cmd)
+
+    def test_function_keyword_without_parens_defined_then_called_runs_its_body(self):
+        self.assertIn("pytest", self.tools("function g { pytest; }; g"))
+
+    def test_nested_definition_runs_only_when_both_are_called(self):
+        cmd = "f() { g() { pytest; }; }; "
+        self.assertNotIn("pytest", self.tools(cmd + "f"))
+        self.assertIn("pytest", self.tools(cmd + "f; g"))
+
+    def test_file_written_in_an_uncalled_function_body_is_still_a_planned_write(self):
+        self.assertIn("/a/f.py", parse("f() { echo x > /a/f.py; }; true", "/start").files)
+
 
 if __name__ == "__main__":
     unittest.main()

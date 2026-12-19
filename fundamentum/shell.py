@@ -11,6 +11,7 @@ where the command runs. ``scan`` does both against the local disk.
 """
 from __future__ import annotations
 
+import itertools
 import posixpath
 import re
 from dataclasses import dataclass, field
@@ -918,18 +919,51 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     # a name assigned twice anywhere (a nested script, a perl `$B=`) may not hold the value we saw
     names = re.findall(r"\b([A-Za-z_]\w*)=", command)
     twice = {n for n in names if names.count(n) > 1}
-    for tok in tokens + [Tok("\n", True)]:
+    # a function body is defined here, not run: what it writes counts, its commands run when it is called
+    bodies: Dict[str, List[Run]] = {}
+    owners: List[Tuple[str, str, int]] = []   # open function bodies: name, `{` or `(`, depth where it opened
+    braces, pending = 0, ""
+    tokens = tokens + [Tok("\n", True)]
+    for i, tok in enumerate(tokens):
         if tok.op and tok.text in _SEPARATORS:
+            opens = tok.text == "(" and i + 1 < len(tokens) and tokens[i + 1].op and tokens[i + 1].text == ")"
+            if segment[:1] and segment[0].text == "function" and len(segment) > 1 and not segment[1].op:
+                pending, segment = segment[1].text, segment[2:]
             if segment:
+                words = [t.text for t in segment if not t.op]
+                rest = list(itertools.dropwhile(lambda w: w == "{", words))
+                lead = len(words) - len(rest)
+                if lead and (pending or braces):   # `{` and `}` are reserved only as a command's first word
+                    if pending:
+                        owners.append((pending, "{", braces + 1))
+                        pending = ""
+                    braces += lead
+                defines = opens and len(rest) == 1 and len(segment) == len(words)
                 segment = _assign(segment, known, twice)
                 part = Plan()
                 current = _segment(segment, current, part, depth)
+                if defines:
+                    pending = rest[0]
+                    part.runs.clear()
+                part.runs += [r for run in list(part.runs) for r in bodies.get(run.tool, [])]
+                if owners:
+                    bodies.setdefault(owners[-1][0], []).extend(part.runs)
+                    part.runs.clear()
                 _keep(plan, part, " ".join(t.text for t in segment))
+                if braces and words[:1] == ["}"]:
+                    braces -= 1
+                    while owners and owners[-1][1] == "{" and owners[-1][2] > braces:
+                        owners.pop()
             segment = []
             if tok.text == "(":
+                if pending and not opens:
+                    owners.append((pending, "(", len(saved)))
+                    pending = ""
                 saved.append(current)
             elif tok.text == ")" and saved:
                 current = saved.pop()
+                if owners and owners[-1][1] == "(" and owners[-1][2] == len(saved):
+                    owners.pop()
         else:
             segment.append(tok)
     return plan

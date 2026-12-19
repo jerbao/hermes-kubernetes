@@ -936,6 +936,32 @@ class StaleTestClaim(Env):
         plugin.post_tool_call("terminal", {"command": "pytest"}, "s", "t", "ok")
         self.assertIsNone(self.answer())
 
+    def post_without_snapshot(self, command, cwd):
+        self.term("pytest")
+        self.write("m.py")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(cwd)
+        plugin.post_tool_call("terminal", {"command": command}, "s", "t", "ok")
+
+    def test_cd_into_the_repo_with_no_snapshot_clears_it_from_a_non_repo_dir(self):
+        outside = self.dir / "outside"
+        outside.mkdir()
+        self.post_without_snapshot(f"cd {self.repo} && pytest", outside)
+        self.assertIsNone(self.answer())
+
+    def test_cd_into_another_repo_with_no_snapshot_leaves_this_one_flagged(self):
+        self.post_without_snapshot(f"cd {self.other} && pytest", self.repo)
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_is_check_refuses_help_plans_and_a_format_that_rewrites(self):
+        for yes in ("pytest -n 4", "uvx ruff@0.14.0 format --check x", "ruff check .", "timeout 5 pytest",
+                    "nohup pytest", "xargs pytest", "bash <<EOF\npytest\nEOF"):
+            self.assertTrue(verify.is_check(yes), yes)
+        for no in ("pytest --help", "pytest -h", "pytest --version", "cargo test -V", "pytest --collect-only",
+                   "pytest --co", "go test --dry-run", "make -n test", "make --just-print test", "make --recon test",
+                   "ruff format .", "uvx ruff@0.14.0 format x"):
+            self.assertFalse(verify.is_check(no), no)
+
 
 class ResearchBot(Env):
     def test_bot_for_reads_only_the_research_entry_of_aegis_bots(self):

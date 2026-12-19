@@ -273,8 +273,9 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
     try:
         host = before["host"] if before else _space(task_id).get()
         cwd = before["cwd"] if before else host.cwd
-        ran = [posixpath.join(cwd, d) if d and not d.startswith("~") else d or cwd
-               for d in ran if d or not before]
+        if not before and command:   # parsed above with no cwd, where a `cd` cannot be followed
+            ran = [r.cwd for r in verify.checks(shell.parse(command, cwd))]
+        ran = [d if d.startswith(("/", "~")) else posixpath.join(cwd, d) for d in ran if d]
         dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ran
         repos = host.inspect({"cwd": cwd, "repos": dirs}).get("repos") or {}
     except workspace.ProbeError:
