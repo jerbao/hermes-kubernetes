@@ -1,4 +1,4 @@
-"""regula: docs/ e pasta de agente por posse (REGULA_OWNERS), teto por arquivo e livro excluído, com repos git reais."""
+"""regula: docs/ and agent folder by ownership (REGULA_OWNERS), per-file cap and excluded ledger, with real git repos."""
 
 import sys
 from pathlib import Path
@@ -12,7 +12,7 @@ import gate  # noqa: E402
 import project  # noqa: E402
 from test_gate_ledger import check, stage  # noqa: E402
 from test_gate_pr import CODE, feature, git, mkrepo, pr, statuses, write  # noqa: E402
-from test_project import home, put, repo, run  # noqa: E402,F401  (home é fixture autouse)
+from test_project import home, put, repo, run  # noqa: E402,F401  (home is an autouse fixture)
 
 SHORT = {"a.py": "x = 1  # short" "cut: x, y\n"}
 LINE = "- [ ] 2026-12-08 a.py:1: x, y\n"
@@ -27,7 +27,7 @@ def owners(monkeypatch, value):
     "git@github.com:jerbao/r.git", "https://github.com/jerbao/r.git", "https://github.com/jerbao/r",
     "ssh://git@github.com/jerbao/r.git", "ssh://git@github.com:22/jerbao/r.git",
 ])
-def test_ownership_sem_lista_github_e_pessoal(monkeypatch, origin):
+def test_ownership_without_list_github_is_personal(monkeypatch, origin):
     owners(monkeypatch, "")
     assert project.ownership(origin) == "personal"
 
@@ -35,7 +35,7 @@ def test_ownership_sem_lista_github_e_pessoal(monkeypatch, origin):
 @pytest.mark.parametrize("origin", [
     "git@gitlab.x.com:team/r.git", "https://gitlab.x.com/team/r.git", "ssh://git@gitlab.x.com/team/r.git",
 ])
-def test_ownership_sem_lista_outro_host_e_trabalho(monkeypatch, origin):
+def test_ownership_without_list_other_host_is_work(monkeypatch, origin):
     owners(monkeypatch, "")
     assert project.ownership(origin) == "work"
 
@@ -50,15 +50,15 @@ def test_ownership_sem_lista_outro_host_e_trabalho(monkeypatch, origin):
     ("git@github.com:outro/r.git", "third-party"),
     ("https://github.com/outro/r", "third-party"),
     ("ssh://git@github.com/outro/r.git", "third-party"),
-    ("git@github.com:jerbao2/r.git", "third-party"),  # prefixo por segmento, não por texto
+    ("git@github.com:jerbao2/r.git", "third-party"),  # prefix per segment, not per text
     ("git@gitlab.y.com:t/r.git", "third-party"),
 ])
-def test_ownership_com_lista_decide_por_host_e_dono(monkeypatch, origin, want):
+def test_ownership_with_list_decides_by_host_and_owner(monkeypatch, origin, want):
     owners(monkeypatch, "github.com/jerbao gitlab.x.com")
     assert project.ownership(origin) == want
 
 
-# ---- gate sem livro e sem pasta de agente, por tipo ----
+# ---- gate without ledger and without agent folder, by type ----
 
 def no_ledger(tmp_path, url):
     root = mkrepo(tmp_path, bare=False, url=url)
@@ -66,14 +66,14 @@ def no_ledger(tmp_path, url):
     return root
 
 
-def test_gate_third_party_manda_criar_em_pasta_propria_e_excluir_no_git(tmp_path, monkeypatch):
+def test_gate_third_party_says_create_in_own_folder_and_exclude_in_git(tmp_path, monkeypatch):
     owners(monkeypatch, "github.com/jerbao")
     root = no_ledger(tmp_path, "git@github.com:outro/x.git")
     msg = check(root, "commit", agent_dir=None)
     assert msg and ".nyra/pending.md" in msg and ".git/info/exclude" in msg and "never .gitignore" in msg
 
 
-def test_gate_personal_pergunta_uma_vez_docs_ou_pasta_propria(tmp_path, monkeypatch):
+def test_gate_personal_asks_once_docs_or_own_folder(tmp_path, monkeypatch):
     owners(monkeypatch, "github.com/jerbao")
     root = no_ledger(tmp_path, "git@github.com:jerbao/x.git")
     msg = check(root, "commit", agent_dir=None)
@@ -81,7 +81,7 @@ def test_gate_personal_pergunta_uma_vez_docs_ou_pasta_propria(tmp_path, monkeypa
     assert "never .gitignore" not in msg
 
 
-def test_gate_work_pede_ao_usuario_antes_de_criar_docs_pending(tmp_path, monkeypatch):
+def test_gate_work_asks_the_user_before_creating_docs_pending(tmp_path, monkeypatch):
     owners(monkeypatch, "github.com/jerbao gitlab.x.com")
     root = no_ledger(tmp_path, "git@gitlab.x.com:team/x.git")
     msg = check(root, "commit", agent_dir=None)
@@ -89,7 +89,7 @@ def test_gate_work_pede_ao_usuario_antes_de_criar_docs_pending(tmp_path, monkeyp
     assert "never .gitignore" not in msg and ".nyra/pending.md" not in msg
 
 
-def test_gate_third_party_usa_a_pasta_propria_configurada(tmp_path, monkeypatch):
+def test_gate_third_party_uses_the_configured_own_folder(tmp_path, monkeypatch):
     owners(monkeypatch, "github.com/jerbao")
     monkeypatch.setenv("REGULA_AGENT_DIR", ".agentx")
     root = no_ledger(tmp_path, "git@github.com:outro/x.git")
@@ -97,7 +97,7 @@ def test_gate_third_party_usa_a_pasta_propria_configurada(tmp_path, monkeypatch)
     assert msg and ".agentx/pending.md" in msg and ".agentx/ to .git/info/exclude" in msg
 
 
-# ---- ordem dos livros existentes ----
+# ---- order of the existing ledgers ----
 
 @pytest.mark.parametrize("books,first", [
     (["docs/pending.md", ".nyra/pending.md", "docs/MEMORIA.md", ".claude/PENDENCIAS.md"], "docs/pending.md"),
@@ -105,21 +105,21 @@ def test_gate_third_party_usa_a_pasta_propria_configurada(tmp_path, monkeypatch)
     (["docs/MEMORIA.md", ".claude/PENDENCIAS.md"], "docs/MEMORIA.md"),
     ([".claude/PENDENCIAS.md"], ".claude/PENDENCIAS.md"),
 ])
-def test_livro_existente_vale_na_ordem_docs_propria_memoria_pendencias(tmp_path, books, first):
+def test_existing_ledger_counts_in_order_docs_own_memory_pending(tmp_path, books, first):
     root = mkrepo(tmp_path, {b: "# livro\n" for b in books})
     stage(root, SHORT)
     msg = check(root, "commit", agent_dir=None)
     assert msg and f"has no line in {first};" in msg
 
 
-def test_pasta_de_agente_sem_livro_espera_pending_md_nela(tmp_path):
+def test_agent_folder_without_ledger_expects_pending_md_in_it(tmp_path):
     root = mkrepo(tmp_path, {".claude/settings.json": "{}\n"})
     stage(root, SHORT)
     msg = check(root, "commit", agent_dir=".claude")
     assert msg and "has no line in .claude/pending.md;" in msg
 
 
-# ---- livro excluído (<own>/ em .git/info/exclude) ----
+# ---- excluded ledger (<own>/ in .git/info/exclude) ----
 
 def exclude(root, entry=".nyra/"):
     with open(Path(root) / ".git" / "info" / "exclude", "a") as fh:
@@ -134,39 +134,39 @@ def excluded_repo(tmp_path, ledger_text):
     return root
 
 
-def test_livro_excluido_com_linha_no_disco_libera_o_commit(tmp_path):
+def test_excluded_ledger_with_line_on_disk_allows_the_commit(tmp_path):
     root = excluded_repo(tmp_path, "# pending\n" + LINE)
     stage(root, SHORT)
     assert check(root, "commit") is None
 
 
-def test_livro_excluido_sem_linha_do_arquivo_bloqueia_citando_o_livro(tmp_path):
+def test_excluded_ledger_without_file_line_blocks_citing_the_ledger(tmp_path):
     root = excluded_repo(tmp_path, "# pending\n- [ ] 2026-12-08 outro.py:3: x, y\n")
     stage(root, SHORT)
     msg = check(root, "commit")
     assert msg and "a.py" in msg and ".nyra/pending.md" in msg
 
 
-def test_pr_com_known_limit_e_linha_no_livro_excluido_libera(tmp_path):
+def test_pr_with_known_limit_and_line_in_excluded_ledger_allows(tmp_path):
     root, sha = feature(tmp_path, CODE)
     exclude(root)
     write(root, {".nyra/pending.md": "# pending\n" + LINE})
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr create --body 'Known limit: no GPU'") is None
 
 
-def test_pr_com_known_limit_e_livro_excluido_sem_linha_bloqueia(tmp_path):
+def test_pr_with_known_limit_and_excluded_ledger_without_line_blocks(tmp_path):
     root, sha = feature(tmp_path, CODE)
     exclude(root)
-    write(root, {".nyra/pending.md": "# pending\n- [x] 2026-12-08 a.py:1: feito\n"})
-    statuses(root, sha, revisor="success", homologador="success")
+    write(root, {".nyra/pending.md": "# pending\n- [x] 2026-12-08 a.py:1: done\n"})
+    statuses(root, sha, reviewer="success", acceptor="success")
     msg = pr(root, "gh pr create --body 'Known limit: no GPU'")
     assert msg and "Known limit" in msg and "pending.md" in msg
 
 
-# ---- resolução de contexto (project.load) ----
+# ---- context resolution (project.load) ----
 
-def test_docs_index_vence_a_pasta_de_agente(home):
+def test_docs_index_wins_over_the_agent_folder(home):
     r = repo(home)
     put(r / "docs" / "index.md", "DOCS")
     put(r / ".nyra" / "index.md", "NYRA")
@@ -174,13 +174,13 @@ def test_docs_index_vence_a_pasta_de_agente(home):
     assert files["docs/index.md"] == "DOCS" and ".nyra/index.md" not in files
 
 
-def test_so_status_na_pasta_de_agente_e_carregado(home):
+def test_status_only_in_agent_folder_is_loaded(home):
     r = repo(home)
     put(r / ".nyra" / "status.md", "STATUS-NYRA")
     assert project.load(run, str(r)).files[".nyra/status.md"] == "STATUS-NYRA"
 
 
-def test_docs_vence_por_arquivo_e_o_outro_cai_na_pasta_de_agente(home):
+def test_docs_wins_per_file_and_the_other_falls_to_the_agent_folder(home):
     r = repo(home)
     put(r / "docs" / "index.md", "DOCS")
     put(r / ".nyra" / "index.md", "NYRA")
@@ -190,7 +190,7 @@ def test_docs_vence_por_arquivo_e_o_outro_cai_na_pasta_de_agente(home):
     assert "docs/status.md" not in files and ".nyra/index.md" not in files
 
 
-def test_build_inclui_index_e_status(home):
+def test_build_includes_index_and_status(home):
     r = repo(home)
     put(r / "docs" / "index.md", "INDEX-OK")
     put(r / ".nyra" / "status.md", "STATUS-OK")
@@ -199,7 +199,7 @@ def test_build_inclui_index_e_status(home):
     assert out.index("INDEX-OK") < out.index("STATUS-OK")
 
 
-def test_build_corta_status_acima_de_8000_com_nota_e_mantem_o_comeco(home):
+def test_build_cuts_status_above_8000_with_note_and_keeps_the_start(home):
     r = repo(home)
     put(r / "docs" / "status.md", "COMECO" + "s" * 8994)  # 9000 chars
     out = context.build(project.load(run, str(r)), set())
@@ -208,14 +208,14 @@ def test_build_corta_status_acima_de_8000_com_nota_e_mantem_o_comeco(home):
     assert "truncated at" not in out
 
 
-def test_build_corta_index_acima_de_6000_com_nota(home):
+def test_build_cuts_index_above_6000_with_note(home):
     r = repo(home)
     put(r / "docs" / "index.md", "i" * 6500)
     out = context.build(project.load(run, str(r)), set())
     assert "[docs/index.md cut at 6000 of 6500+ chars;" in out and "i" * 6001 not in out
 
 
-def test_arquivo_sem_teto_proprio_e_cortado_em_cap_e_nao_omitido(home):
+def test_file_without_own_cap_is_cut_at_cap_and_not_omitted(home):
     r = repo(home)
     put(r / "AGENTS.md", "a" * (context.CAP + 5000))
     out = context.build(project.load(run, str(r)), set())

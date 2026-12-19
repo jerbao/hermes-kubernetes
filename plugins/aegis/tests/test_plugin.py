@@ -179,13 +179,15 @@ class Gates(Env):
 
     def test_a_ctypes_spawn_refusal_logs_ctypes_spawn_with_the_command_and_answers_with_the_sentence(self):
         self.mode(gates="on")
-        got = {}
+        got, stricts = {}, []
 
-        def fake_run(args, next_call, run, check, on=True):
+        def fake_run(args, next_call, run, check, on=True, strict=True):
+            stricts.append(strict)
             got.update(check("ctypes system()", "/", True))
 
         with mock.patch.object(plugin.spawn, "run", fake_run):
             plugin._spawn_gate({"session_id": "s", "tool_call_id": "c", "next_call": None})
+        self.assertEqual(stricts, [True])
         (line,) = self.refusals()
         self.assertEqual((line["ev"], line["reason"], line["detail"], line["tool"]),
                          ("block", "ctypes_spawn", "ctypes system()", "execute_code.spawn"))
@@ -245,8 +247,8 @@ class GateStall(Env):
     """The gate check runs in a worker: a hung terminal must not hold the turn forever."""
 
     def test_a_stuck_check_lets_the_call_through_and_records_a_stall(self):
-        # Cobre: a checagem não responde a tempo; a chamada passa e o audit marca 'stalled'.
-        # Derruba: um pre_tool_call que trava o turno (ou o Hermes) esperando a checagem.
+        # Covers: the check does not answer in time; the call passes and the audit marks 'stalled'.
+        # Breaks: a pre_tool_call that hangs the turn (or Hermes) waiting for the check.
         self.mode(gates="on")
         release = threading.Event()
         entered = threading.Event()
@@ -261,7 +263,7 @@ class GateStall(Env):
 
         def stuck(*_a, **_k):
             entered.set()
-            release.wait(30)      # a checagem não termina: bounded, so a broken wait cannot hang the test
+            release.wait(30)      # the check never ends: bounded, so a broken wait cannot hang the test
             return plugin.gate.ALLOW
 
         with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2), \
@@ -282,9 +284,9 @@ class GateStall(Env):
         self.assertEqual((events[0]["tool"], events[0]["s"], events[0]["t"]), ("write_file", "s", "t"))
 
     def test_a_normal_check_still_blocks_through_the_gate_worker(self):
-        # Cobre: a checagem que responde a tempo continua bloqueando, agora dentro da thread nova.
-        # Derruba: um caminho novo que devolve a resposta errada (ou deixa passar) na thread.
-        # O prazo é folgado: a checagem real roda o git e a máquina está carregada.
+        # Covers: the check that answers in time still blocks, now inside the new thread.
+        # Breaks: a new path that returns the wrong answer (or lets it pass) in the thread.
+        # The deadline is generous: the real check runs git and the machine is loaded.
         self.mode(gates="on")
         real = plugin.gate.check
         where = []
@@ -301,8 +303,8 @@ class GateStall(Env):
         self.assertIsNot(where[0], threading.current_thread())
 
     def test_an_exception_in_the_gate_worker_reaches_the_caller(self):
-        # Cobre: exceção na checagem continua propagando como antes, e não vira 'stalled'.
-        # Derruba: a thread engolindo a exceção e devolvendo um bloqueio/None silencioso.
+        # Covers: an exception in the check keeps propagating as before, and does not become 'stalled'.
+        # Breaks: the thread swallowing the exception and returning a silent block/None.
         self.mode(gates="on")
         with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 10.0), \
                 mock.patch.object(plugin.gate, "check", side_effect=RuntimeError("boom")):
@@ -311,8 +313,8 @@ class GateStall(Env):
         self.assertEqual(self.events("gates"), [])
 
     def test_three_stuck_gate_workers_stop_the_next_check(self):
-        # Cobre: com MAX_STUCK_GATES checagens penduradas a próxima nem é iniciada e a chamada passa.
-        # Derruba: um worker novo a cada chamada, mesmo com a tabela cheia de checagens presas.
+        # Covers: with MAX_STUCK_GATES hung checks the next one is not even started and the call passes.
+        # Breaks: a new worker on every call, even with the table full of stuck checks.
         self.mode(gates="on")
         release = threading.Event()
         stuck = []
@@ -339,8 +341,8 @@ class GateStall(Env):
         self.assertEqual(events[0]["tool"], "write_file")
 
     def test_finished_gate_workers_leave_the_table(self):
-        # Cobre: workers que terminaram saem de _GATE_WORKERS na chamada seguinte.
-        # Derruba: a tabela acumulando threads mortas (cada worker preso para sempre).
+        # Covers: workers that finished leave _GATE_WORKERS on the next call.
+        # Breaks: the table accumulating dead threads (every worker stuck forever).
         self.mode(gates="on")
         verdict = plugin.gate.Verdict(False, "bloqueado", "uncovered")
         with mock.patch.object(plugin.gate, "check", return_value=verdict):
@@ -575,7 +577,7 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(out[0], "True False True")
 
 
-ANSWER = "No Python 3.11, asyncio.TaskGroup cancela as outras tarefas quando uma falha."
+ANSWER = "In Python 3.11, asyncio.TaskGroup cancels the other tasks when one fails."
 
 
 class Research(Env):
@@ -597,10 +599,10 @@ class Research(Env):
         self.assertIn("Do not answer from memory", out["context"])
         self.assertIn("agent_spawn(bot=\"research-bot\"", out["context"])
         with self.answers(need=0.02):
-            self.assertIsNone(plugin.pre_llm_call(user_message="bom dia", session_id="s", turn_id="t2"))
+            self.assertIsNone(plugin.pre_llm_call(user_message="good morning", session_id="s", turn_id="t2"))
 
     def test_runtime_notices_are_not_user_requests(self):
-        # Cobre: avisos do Hermes/mesh entram como mensagem de usuário, mas ninguém perguntou nada.
+        # Covers: Hermes/mesh notices come in as a user message, but nobody asked anything.
         self.mode(research="on")
         notices = ("[IMPORTANT: Background process proc_1 exited (exit code 0).]",
                    "[agent-mesh] helper-bot (helper-bot-1) done after 3m, 1 run(s).",
@@ -614,7 +616,7 @@ class Research(Env):
         needs.assert_not_called()
 
     def test_the_reminder_is_not_repeated_on_consecutive_turns(self):
-        # Cobre: o mesmo lembrete a cada turno vira ruído; volta após uma pausa de turnos.
+        # Covers: the same reminder every turn becomes noise; it comes back after a pause of turns.
         self.mode(research="on")
         with self.answers(need=0.97):
             first = plugin.pre_llm_call(user_message="como uso o TaskGroup?", session_id="s", turn_id="t1")
@@ -650,7 +652,7 @@ class SearchLoopBreaker(Env):
         for i in range(plugin.MAX_SEARCHES_PER_TURN):
             res = plugin.pre_tool_call("search_files", {"pattern": f"p{i}"}, session_id="s1", turn_id="t1")
             self.assertIsNone(res)
-        # 9ª busca consecutiva no mesmo turno
+        # 9th consecutive search in the same turn
         blocked = plugin.pre_tool_call("search_files", {"pattern": "overflow"}, session_id="s1", turn_id="t1")
         self.assertIsNotNone(blocked)
         self.assertEqual(blocked["action"], "block")
@@ -790,7 +792,7 @@ class StaleTestClaim(Env):
 
     def test_paraphrased_flag_line_is_stripped_and_the_answer_loses_the_trailing_blank(self):
         self.term("ls")
-        self.assertEqual(self.reply(self.ANSWER + "\n\n⚠️ Aegis: o código mudou depois do último teste.\n"), self.ANSWER)
+        self.assertEqual(self.reply(self.ANSWER + "\n\n⚠️ Aegis: the code changed after the last test.\n"), self.ANSWER)
 
     def test_flag_line_without_the_variation_selector_is_stripped(self):
         self.term("ls")
@@ -822,44 +824,44 @@ class StaleTestClaim(Env):
 
     def test_paraphrased_flag_wrapped_on_two_lines_is_stripped_whole(self):
         self.term("ls")
-        text = "Pronto.\n\n⚠️ Aegis: o código mudou depois do último teste;\nrode de novo antes de confiar"
-        self.assertEqual(self.reply(text), "Pronto.")
+        text = "Done.\n\n⚠️ Aegis: the code changed after the last test;\nrun it again before trusting"
+        self.assertEqual(self.reply(text), "Done.")
 
     def test_a_blank_line_ends_the_flag_copy(self):
         self.term("ls")
-        out = self.reply(verify.FLAG.strip() + "\n\nResposta real.")
-        self.assertIn("Resposta real.", out)
+        out = self.reply(verify.FLAG.strip() + "\n\nReal answer.")
+        self.assertIn("Real answer.", out)
         self.assertNotIn("Aegis:", out)
 
     def test_real_lines_glued_to_a_list_item_warning_survive(self):
         self.term("ls")
-        out = self.reply("- ⚠️ Aegis: nota\nEsta é a resposta real.\nMais real.")
-        self.assertIn("Esta é a resposta real.", out)
-        self.assertIn("Mais real.", out)
+        out = self.reply("- ⚠️ Aegis: note\nThis is the real answer.\nMore real.")
+        self.assertIn("This is the real answer.", out)
+        self.assertIn("More real.", out)
 
     def test_next_list_item_after_a_warning_survives(self):
         self.term("ls")
-        self.assertIn("2. passo real", self.reply("1. ⚠️ Aegis: x\n2. passo real"))
+        self.assertIn("2. real step", self.reply("1. ⚠️ Aegis: x\n2. real step"))
 
     def test_heading_and_code_after_a_warning_survive(self):
         self.term("ls")
-        out = self.reply("Resposta.\n⚠️ Aegis: x\n## Título\ncódigo")
-        self.assertIn("## Título", out)
-        self.assertIn("código", out)
+        out = self.reply("Answer.\n⚠️ Aegis: x\n## Title\ncode")
+        self.assertIn("## Title", out)
+        self.assertIn("code", out)
 
     def test_lowercase_line_after_a_finished_warning_survives(self):
         self.term("ls")
-        self.assertIn("resposta real em minúscula", self.reply("⚠️ Aegis: aviso.\nresposta real em minúscula"))
+        self.assertIn("real answer in lowercase", self.reply("⚠️ Aegis: notice.\nreal answer in lowercase"))
 
     def test_a_lone_warning_line_before_the_real_answer_keeps_the_answer(self):
         self.term("ls")
-        out = self.reply("⚠️ Aegis: nota\nresposta real")
-        self.assertIn("resposta real", out)
+        out = self.reply("⚠️ Aegis: note\nreal answer")
+        self.assertIn("real answer", out)
         self.assertNotEqual(out, plugin.FLAG_ONLY_REPLY)
 
     def test_a_warning_line_inside_a_code_fence_keeps_the_code(self):
         self.term("ls")
-        out = self.reply("texto\n```\n⚠️ Aegis: no código\nprint(1)\n```\nfim")
+        out = self.reply("text\n```\n⚠️ Aegis: in the code\nprint(1)\n```\nend")
         self.assertIn("print(1)", out)
 
     def test_a_copy_cut_at_a_comma_before_a_markdown_line_break_is_removed_whole(self):
@@ -869,32 +871,32 @@ class StaleTestClaim(Env):
                 self.assertEqual(self.reply(text), plugin.FLAG_ONLY_REPLY)
 
     def test_a_copy_cut_at_a_dash_before_a_markdown_line_break_is_removed_whole(self):
-        # Cobre: a cópia da bandeira cortada num travessão também sai inteira, não sobra metade.
+        # Covers: the flag copy cut at a dash also comes out whole, no half is left.
         self.term("ls")
         for dash in ("-", "–", "—"):
             with self.subTest(dash=dash):
                 self.assertEqual(self.reply(f"⚠️ Aegis: a{dash}  \nb real"), plugin.FLAG_ONLY_REPLY)
 
     def test_only_three_continuations_of_a_cut_copy_are_removed(self):
-        # Cobre: a cópia quebrada em mais de três linhas para de ser removida; o resto da resposta fica.
+        # Covers: the copy broken over more than three lines stops being removed; the rest of the reply stays.
         self.term("ls")
         out = self.reply("⚠️ Aegis: a,\nb,\nc,\nd,\ne real")
         self.assertIn("e real", out)
         self.assertNotIn("b,", out)
 
     def test_an_uppercase_line_after_a_comma_does_not_continue_the_copy(self):
-        # Cobre: só uma linha em minúscula continua a cópia quebrada; maiúscula é resposta real.
+        # Covers: only a lowercase line continues the broken copy; uppercase is a real reply.
         self.term("ls")
         self.assertIn("B real", self.reply("⚠️ Aegis: a,\nB real"))
 
     def test_list_and_quote_without_a_warning_are_untouched(self):
         self.term("ls")
-        self.assertIsNone(self.reply("Pronto.\n- item\n> citação"))
+        self.assertIsNone(self.reply("Done.\n- item\n> quote"))
 
     def test_paraphrased_copy_on_a_stale_turn_leaves_one_true_flag(self):
         self.term("pytest")
         self.write("m.py")
-        out = self.reply(self.ANSWER + "\n\n⚠️ Aegis: o código mudou depois dos testes.")
+        out = self.reply(self.ANSWER + "\n\n⚠️ Aegis: the code changed after the tests.")
         self.assertEqual(out, self.ANSWER + verify.FLAG)
         self.assertEqual(out.count("Aegis:"), 1)
 

@@ -7,7 +7,7 @@ import hermes_kubernetes.state.versioning as native
 
 
 class IndexCachePrivateTests(unittest.TestCase):
-    # Regressão: skills/.hub/index-cache/hermes-index.json (54 MB, cache da internet)
+    # Regression: skills/.hub/index-cache/hermes-index.json (54 MB, internet cache)
     # entrava no capture e check_content o recusava (> MAX_FILE) em loop.
     # Sem 'index-cache' em PRIVATE, estes testes falham.
     def home(self, directory):
