@@ -1,4 +1,4 @@
-"""regula: pendencias (terminal text analysis, rule files via terminal, execute_code/process_manage, clamped MCP names)."""
+"""regula: pending ledger (terminal text analysis, rule files via terminal, execute_code/process_manage, clamped MCP names)."""
 
 import hashlib
 
@@ -32,7 +32,7 @@ LEGIT = [
 
 
 @pytest.mark.parametrize("cmd", LEGIT)
-def test_comando_normal_nao_e_bloqueado(r, cmd):
+def test_normal_command_is_not_blocked(r, cmd):
     assert dec(r, cmd) is None
 
 
@@ -48,38 +48,38 @@ BAD = [
 
 
 @pytest.mark.parametrize("cmd", BAD)
-def test_comando_com_caminho_negado_e_bloqueado(r, cmd):
+def test_command_with_denied_path_is_blocked(r, cmd):
     out = dec(r, cmd)
     assert out and out[0] == "block", (cmd, out)
 
 
-def test_substituicao_em_aspas_simples_nao_e_varrida_mas_o_nome_citado_ainda_casa(r):
+def test_substitution_in_single_quotes_is_not_scanned_but_quoted_name_still_matches(r):
     assert dec(r, "echo '$(cat $X)'") is None
     assert dec(r, "echo '$(cat .env)'")[0] == "block"
 
 
-def test_cd_menos_bloqueia_so_quando_ha_regra_de_caminho(r):
+def test_cd_dash_blocks_only_when_a_path_rule_exists(r):
     out = dec(r, "cd - && cat x")
     assert out and out[0] == "block"
     assert dec(rules({"deny": ["Bash(rm *)"]}, root=ROOT), "cd - && cat x") is None
     assert dec(rules({}, root=ROOT), "cd - && cat x") is None
 
 
-def test_cd_relativo_muda_o_diretorio_dos_comandos_seguintes(r):
+def test_relative_cd_changes_directory_of_following_commands(r):
     assert dec(r, "cd secrets && cat k")[0] == "block"
     assert dec(r, "cd sub && cat k") is None
     assert dec(r, "cd /tmp && cat .env") is None
     assert dec(r, "cd ~ && cat .env") is None
 
 
-def test_glob_usa_o_expand_e_confere_cada_caminho(r):
+def test_glob_uses_expand_and_checks_each_path(r):
     ex = lambda p, w: [f"{ROOT}/secrets/k"] if p.startswith(("sec", "s?c")) else []
     assert dec(r, "cat sec*/k", ex)[0] == "block"
     assert dec(r, "cat s?c*/k", ex)[0] == "block"
     assert dec(r, "cat zzz*", ex) is None
 
 
-def test_expand_que_levanta_bloqueia_com_deny_de_caminho_e_nao_e_chamado_sem_ele(r):
+def test_raising_expand_blocks_with_path_deny_and_is_not_called_without_it(r):
     def boom(p, w):
         raise RuntimeError("x")
 
@@ -90,11 +90,11 @@ def test_expand_que_levanta_bloqueia_com_deny_de_caminho_e_nao_e_chamado_sem_ele
     assert dec(r, "cat 'a*'", lambda p, w: calls.append(p) or []) is None and calls == []
 
 
-def test_expand_ausente_com_glob_e_deny_de_caminho_bloqueia():
+def test_missing_expand_with_glob_and_path_deny_blocks():
     assert rules(DENY, root=ROOT).decide("terminal", {"command": "cat sec*/k"}, cwd=ROOT, home=HOME)[0] == "block"
 
 
-# ---- arquivos de regra pelo terminal ----
+# ---- rule files via terminal ----
 
 RULE_WRITES = [
     "echo '{}' > .claude/settings.json", "echo x >> .mcp.json", "tee .mcp.json < x", "sed -i s/a/b/ .claude/settings.json",
@@ -106,7 +106,7 @@ RULE_WRITES = [
 
 
 @pytest.mark.parametrize("cmd", RULE_WRITES)
-def test_escrever_arquivo_de_regra_pelo_terminal_pede_aprovacao(cmd):
+def test_writing_rule_file_via_terminal_asks_approval(cmd):
     out = dec(rules({}, root=ROOT), cmd)
     assert out and out[0] == "approve" and "rule files" in out[1], (cmd, out)
 
@@ -116,40 +116,40 @@ def test_escrever_arquivo_de_regra_pelo_terminal_pede_aprovacao(cmd):
     "grep x .mcp.json", "git log .mcp.json", "git show HEAD:.mcp.json", "wc -l .mcp.json", "diff .mcp.json x",
     "git status .mcp.json", "git blame .mcp.json", "sha256sum .mcp.json",
 ])
-def test_leitura_de_arquivo_de_regra_pelo_terminal_nao_pergunta(cmd):
+def test_reading_rule_file_via_terminal_does_not_ask(cmd):
     assert dec(rules({}, root=ROOT), cmd) is None
 
 
-def test_deny_explicito_vence_o_ask_do_arquivo_de_regra_no_terminal():
+def test_explicit_deny_beats_rule_file_ask_in_terminal():
     r = rules({"deny": ["Edit(.mcp.json)"]}, root=ROOT)
     assert dec(r, "echo x > .mcp.json")[0] == "block"
 
 
-def test_arquivo_de_regra_em_subpasta_pelo_terminal_nao_pergunta():
+def test_rule_file_in_subfolder_via_terminal_does_not_ask():
     assert dec(rules({}, root=ROOT), "echo x > sub/.mcp.json") is None
 
 
-def test_regras_bash_continuam_valendo_com_arquivo_de_regra():
+def test_bash_rules_still_apply_with_rule_file():
     r = rules({"deny": ["Bash(rm *)"]}, root=ROOT)
     assert dec(r, "rm .mcp.json")[0] == "block"
 
 
 # ---- execute_code e process_manage ----
 
-def test_execute_code_com_literal_negado_bloqueia(r):
+def test_execute_code_with_denied_literal_blocks(r):
     for code in ("open('.env').read()", 'open("secrets/k")', "import os\nos.remove('./.env')"):
         out = r.decide("execute_code", {"code": code}, cwd=ROOT, home=HOME)
         assert out and out[0] == "block", code
 
 
-def test_execute_code_sem_caminho_passa_e_concatenacao_e_limite_declarado(r):
+def test_execute_code_without_path_passes_and_concatenation_is_a_declared_limit(r):
     assert r.decide("execute_code", {"code": "print('hello')"}, cwd=ROOT, home=HOME) is None
     assert r.decide("execute_code", {"code": "open('.e'+'nv').read()"}, cwd=ROOT, home=HOME) is None
     assert r.decide("execute_code", {}, cwd=ROOT, home=HOME) is None
     assert r.decide("execute_code", {"code": 3}, cwd=ROOT, home=HOME) is None
 
 
-def test_execute_code_com_literal_de_arquivo_de_regra_pede_aprovacao_mesmo_sem_regras():
+def test_execute_code_with_rule_file_literal_asks_approval_even_without_rules():
     for code in ("open('.mcp.json','w').write('{}')", "open('.claude/settings.json','w')"):
         for cfg in ({}, {"ask": ["Bash(git push *)"]}):
             out = rules(cfg, root=ROOT).decide("execute_code", {"code": code}, cwd=ROOT, home=HOME)
@@ -164,18 +164,18 @@ CFGS = [{}, {"ask": ["Bash(git push *)"]}]
 
 @pytest.mark.parametrize("cfg", CFGS)
 @pytest.mark.parametrize("cmd", ["echo x > .claude/setting?.json", "cp a .mc[p].json", "cp a .claude/*.json"])
-def test_glob_que_casa_arquivo_de_regra_no_terminal_pede_aprovacao(cfg, cmd):
+def test_glob_matching_rule_file_in_terminal_asks_approval(cfg, cmd):
     out = dec(rules(cfg, root=ROOT), cmd)
     assert out and out[0] == "approve" and "rule files" in out[1], (cmd, out)
 
 
 @pytest.mark.parametrize("cfg", CFGS)
 @pytest.mark.parametrize("cmd", ["cat src/*.py", "cp *.json dist/", "rm -rf build/*", "cp */settings.json x", "cat .claude/*.json", "ls .*"])
-def test_glob_que_nao_casa_arquivo_de_regra_nao_pergunta(cfg, cmd):
+def test_glob_not_matching_rule_file_does_not_ask(cfg, cmd):
     assert dec(rules(cfg, root=ROOT), cmd) is None, cmd
 
 
-def test_shell_match_por_segmento_sem_curinga_em_ponto_inicial():
+def test_shell_match_per_segment_without_wildcard_on_leading_dot():
     from permissions import _shell_match as m
     assert m(".mcp.json", ".*") and m(".mcp.json", ".mc[p].json") and m(".claude/settings.json", ".claude/*.json")
     assert not m(".claude/settings.json", "*/settings.json") and not m(".mcp.json", "*") and not m(".mcp.json", "*.json")
@@ -183,28 +183,28 @@ def test_shell_match_por_segmento_sem_curinga_em_ponto_inicial():
     assert m(".claudeignore", ".claude*") and not m("a/.mcp.json", ".mcp.json")
 
 
-def test_process_manage_escrevendo_arquivo_de_regra_pede_aprovacao():
+def test_process_manage_writing_rule_file_asks_approval():
     out = rules({}, root=ROOT).decide("process_manage", {"action": "write", "data": "echo x > .mcp.json"}, cwd=ROOT, home=HOME)
     assert out and out[0] == "approve"
 
 
 @pytest.mark.parametrize("action", ["write", "submit"])
-def test_process_manage_write_e_submit_sao_julgados_como_terminal(r, action):
+def test_process_manage_write_and_submit_are_judged_as_terminal(r, action):
     assert r.decide("process_manage", {"action": action, "data": "cat .env"}, cwd=ROOT, home=HOME)[0] == "block"
     assert r.decide("process_manage", {"action": action, "data": "ls"}, cwd=ROOT, home=HOME) is None
 
 
 @pytest.mark.parametrize("action", ["poll", "list", "kill", "wait", None])
-def test_process_manage_outras_acoes_passam(r, action):
+def test_process_manage_other_actions_pass(r, action):
     assert r.decide("process_manage", {"action": action, "data": "cat .env"}, cwd=ROOT, home=HOME) is None
 
 
-def test_process_manage_com_regra_bash_deny():
+def test_process_manage_with_bash_deny_rule():
     r = rules({"deny": ["Bash(rm *)"]}, root=ROOT)
     assert r.decide("process_manage", {"action": "write", "data": "rm x"}, cwd=ROOT, home=HOME)[0] == "block"
 
 
-# ---- nomes MCP truncados pelo Hermes (mcp_tool_schema.py:171-183) ----
+# ---- MCP names truncated by Hermes (mcp_tool_schema.py:171-183) ----
 
 def clamp(full):
     return full if len(full) <= 64 else full[:55] + "_" + hashlib.sha256(full.encode()).hexdigest()[:8]
@@ -214,7 +214,7 @@ LONG = "t" * 60
 FULL = f"mcp__proj_s__{LONG}"
 
 
-def test_nome_truncado_casa_a_regra_exata_e_a_do_servidor():
+def test_truncated_name_matches_exact_rule_and_server_rule():
     assert len(FULL) > 64 and clamp(FULL) != FULL
     for rule in (FULL, "mcp__proj_s", "mcp__proj_s__*"):
         out = rules({"deny": [rule]}).decide(clamp(FULL), {})
@@ -222,16 +222,16 @@ def test_nome_truncado_casa_a_regra_exata_e_a_do_servidor():
     assert rules({"deny": [FULL]}).decide(FULL, {})[0] == "block"
 
 
-def test_nome_truncado_nao_casa_regra_de_outra_ferramenta_nem_de_outro_servidor():
+def test_truncated_name_does_not_match_other_tool_or_other_server_rule():
     r = rules({"deny": [f"mcp__proj_s__{'u' * 60}", "mcp__proj_sx"]})
     assert r.decide(clamp(FULL), {}) is None
 
 
-def test_nome_truncado_com_ask_aprova():
+def test_truncated_name_with_ask_approves():
     assert rules({"ask": [FULL]}).decide(clamp(FULL), {})[0] == "approve"
 
 
-# ---- reforços: cada um só passa se o ramo correspondente existir ----
+# ---- reinforcements: each one only passes if the matching branch exists ----
 
 @pytest.fixture
 def rk():
@@ -242,17 +242,17 @@ def rk():
     "pushd sub && cat k", "cd sub && cat k", "echo $(cd sub && cat k)", 'echo "$(cd sub && cat k)"',
     "X=sub; cat $X/k", "export X=sub; cat ${X}/k", "X=sub cat $X/k", "X=sub; echo $(cat $X/k)",
 ])
-def test_rastreio_de_cd_e_de_variaveis_resolve_o_caminho_negado(rk, cmd):
+def test_cd_and_variable_tracking_resolves_denied_path(rk, cmd):
     out = dec(rk, cmd)
     assert out and out[0] == "block", cmd
 
 
 @pytest.mark.parametrize("cmd", ["pushd other && cat k", "cd other && cat k", "X=other; cat $X/k", "echo $(cd other && cat k)"])
-def test_rastreio_nao_bloqueia_o_que_nao_e_negado(rk, cmd):
+def test_tracking_does_not_block_what_is_not_denied(rk, cmd):
     assert dec(rk, cmd) is None
 
 
-def test_nome_mcp_com_exatamente_64_e_65_chars_so_trunca_acima_de_64():
+def test_mcp_name_of_exactly_64_and_65_chars_truncates_only_above_64():
     for n in (64, 65):
         full = "mcp__proj_s__" + "t" * (n - len("mcp__proj_s__"))
         assert len(full) == n

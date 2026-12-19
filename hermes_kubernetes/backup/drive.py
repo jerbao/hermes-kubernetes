@@ -273,26 +273,30 @@ class Remote:
             **verification,
         }
         target = self.path(collection, snapshot + "/archive.tar.gz")
+        hashed = archive.stat()
         if progress is not None:
             progress.phase("upload")
         self.run("copyto", archive, target, "--immutable", progress=progress)
         if progress is not None:
-            progress.phase("download_verify", reset_counters=True)
+            progress.phase("remote_verify", reset_counters=True)
         with (
             tempfile.TemporaryDirectory(
                 prefix=".drive-verification-", dir=archive.parent
             ) as temporary,
             bounded_cache(temporary),
         ):
-            downloaded = Path(temporary) / "archive.tar.gz"
-            self.run("copyto", target, downloaded, progress=progress)
-            downloaded.chmod(0o600)
-            if (
-                downloaded.stat().st_size != status["size"]
-                or digest(downloaded, progress=progress) != status["sha256"]
-                or digest(archive, progress=progress) != status["sha256"]
-            ):
-                raise ValueError("Remote round-trip or local archive changed")
+            uploaded = archive.stat()
+            if (uploaded.st_size, uploaded.st_mtime_ns) != (hashed.st_size, hashed.st_mtime_ns):
+                raise ValueError("Local archive changed during upload")
+            # cryptcheck compares the encrypted remote hash without downloading the archive.
+            os.link(archive, Path(temporary) / "archive.tar.gz")
+            self.run(
+                "cryptcheck",
+                temporary,
+                self.path(collection, snapshot),
+                "--one-way",
+                progress=progress,
+            )
             status["completed_at"] = datetime.now(timezone.utc).isoformat()
             receipt = Path(temporary) / "receipt.json"
             with os.fdopen(
@@ -310,8 +314,8 @@ class Remote:
             )
         if self.receipt(collection, snapshot, wait=True) != status:
             raise ValueError("Remote completion receipt failed verification")
-        # Retention runs only after the new encrypted archive was downloaded,
-        # decrypted, checked and committed. Never sync or purge the Drive root.
+        # Retention runs only after cryptcheck matched the new encrypted archive
+        # and its receipt was committed. Never sync or purge the Drive root.
         if progress is not None:
             progress.phase("retention")
         for previous in self.list(collection)[keep:]:

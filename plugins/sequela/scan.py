@@ -1,6 +1,6 @@
 """What the code of one repository touches: env names and literal paths, per component.
 
-Ported from hermes-pessoal ``scripts/checks/couplings.py`` (2f1f3e46). Files come from ``git ls-files``,
+Ported from the private instance repo's ``scripts/checks/couplings.py`` (2f1f3e46). Files come from ``git ls-files``,
 never a disk walk. Not seen: env names or paths built at run time, ports and URLs.
 """
 from __future__ import annotations

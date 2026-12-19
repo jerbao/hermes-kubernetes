@@ -17,7 +17,7 @@ NEXT_STAGE = "FROM runtime_base AS frontend_build"
 
 def ico_frames(data):
     reserved, kind, count = struct.unpack_from("<HHH", data, 0)
-    assert (reserved, kind) == (0, 1), "não é ICO"
+    assert (reserved, kind) == (0, 1), "not an ICO"
     frames = {}
     for i in range(count):
         w, h, _, _, _, _, size, offset = struct.unpack_from("<BBBBHHII", data, 6 + 16 * i)
@@ -47,7 +47,7 @@ class FaviconLockTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    UPSTREAM.is_dir(), f"{UPSTREAM} ausente: checkout do upstream fixado não foi feito"
+    UPSTREAM.is_dir(), f"{UPSTREAM} missing: the pinned upstream checkout was not done"
 )
 class FaviconCheckoutTests(unittest.TestCase):
     def test_favicon_is_ico_with_exactly_16_32_48(self):

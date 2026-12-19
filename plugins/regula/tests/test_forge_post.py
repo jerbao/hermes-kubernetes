@@ -7,7 +7,7 @@ from test_hooks import hooks  # noqa: F401  (fixture)
 
 MSG = "Posting or editing text on a forge needs the user: "
 
-ESCREVE = [
+WRITES = [
     "gh issue create --title t --body b",
     "gh issue create --body-file b.md --title t",
     "gh issue comment 1 --body x",
@@ -53,7 +53,7 @@ ESCREVE = [
     "eval 'gh pr review 1 -a'",
 ]
 
-NAO_PEDE = [
+NO_ASK = [
     "gh issue view 1",
     "gh issue list --search 'comment'",
     "gh pr view 1 --comments",
@@ -78,7 +78,7 @@ NAO_PEDE = [
     "echo hi && gh issue view 1",
 ]
 
-MCP_PEDE = [
+MCP_ASKS = [
     "mcp__forgex__create_issue",
     "mcp__forgex__add_issue_comment",
     "mcp__forgex__create_note",
@@ -99,7 +99,7 @@ MCP_PEDE = [
     "mcp__forgex__Create_Issue",
 ]
 
-MCP_NAO_PEDE = [
+MCP_NO_ASK = [
     "mcp__forgex__get_issue",
     "mcp__forgex__list_issues",
     "mcp__forgex__search_issues",
@@ -116,41 +116,41 @@ MCP_NAO_PEDE = [
 ]
 
 
-@pytest.mark.parametrize("cmd", ESCREVE)
-def test_postar_texto_pede_ao_usuario(hooks, cmd):
+@pytest.mark.parametrize("cmd", WRITES)
+def test_posting_text_asks_the_user(hooks, cmd):
     setup(hooks)
     out = pre(hooks, "terminal", command=cmd)
     assert out["action"] == "approve" and "rule_key" not in out
     assert out["message"].startswith(MSG)
 
 
-@pytest.mark.parametrize("cmd", NAO_PEDE)
-def test_leitura_e_o_que_fica_com_outros_portoes_nao_pedem(hooks, cmd):
+@pytest.mark.parametrize("cmd", NO_ASK)
+def test_reads_and_what_stays_with_other_gates_do_not_ask(hooks, cmd):
     setup(hooks)
     assert hooks._publication("terminal", {"command": cmd}) is None
 
 
 @pytest.mark.parametrize("sep", [" && ", "; ", " | ", "\n"])
-def test_encadeado_traz_so_o_trecho_que_posta(hooks, sep):
+def test_chained_command_brings_only_the_snippet_that_posts(hooks, sep):
     out = hooks._publication("terminal", {"command": f"cd /r{sep}gh issue comment 1 -b x"})
     assert out == MSG + "gh issue comment 1 -b x"
 
 
-def test_repo_continua_com_a_mensagem_de_repo(hooks):
+def test_repo_keeps_the_repo_message(hooks):
     assert hooks._publication("terminal", {"command": "gh repo create x"}) == "Creating or publishing a repository needs the user: gh repo create x"
 
 
-@pytest.mark.parametrize("tool", MCP_PEDE)
-def test_mcp_de_escrever_texto_pede_ao_usuario(hooks, tool):
+@pytest.mark.parametrize("tool", MCP_ASKS)
+def test_mcp_that_writes_text_asks_the_user(hooks, tool):
     assert hooks._publication(tool, {}) == MSG + tool
 
 
-@pytest.mark.parametrize("tool", MCP_NAO_PEDE)
-def test_mcp_de_leitura_ou_de_revisao_nao_pede(hooks, tool):
+@pytest.mark.parametrize("tool", MCP_NO_ASK)
+def test_mcp_read_or_review_does_not_ask(hooks, tool):
     assert hooks._publication(tool, {}) is None
 
 
-def test_mcp_pede_pelo_gancho(hooks):
+def test_mcp_asks_through_the_hook(hooks):
     setup(hooks)
     out = pre(hooks, "mcp__forgex__add_issue_comment", body="x")
     assert out["action"] == "approve" and out["message"] == MSG + "mcp__forgex__add_issue_comment"

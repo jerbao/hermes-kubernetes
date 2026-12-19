@@ -125,9 +125,9 @@ def test_command_stop_and_listing(mesh, host):
     wait_status(team, "pesquisa", {"done"})
     listing = mesh.command("")
     assert "lima [lima]" in listing and "pesquisa [pesquisa] done" in listing
-    assert mesh.command("stop lima") == "Encerrados: lima"
+    assert mesh.command("stop lima") == "Closed: lima"
     assert team.read()["agents"]["lima"]["status"] == "closed"
-    assert mesh.command("bogus") == "Uso: /mesh [stop <id>|all]"
+    assert mesh.command("bogus") == "Usage: /mesh [stop <id>|all]"
 
 
 def test_bots_talk_and_parked_bot_wakes_on_reply(mesh, host):
@@ -246,7 +246,7 @@ def test_new_session_closes_team_and_next_spawn_starts_clean(mesh, host):
     team = team_of(mesh)
     first_title = team.read()["agents"]["lima"]["session_title"]
     message = mesh.on_session_finalize(session_id="s1", reason="new_session")
-    assert "1 agente(s) encerrado(s)" in message["message"]
+    assert "1 agent(s) closed with the conversation" in message["message"]
     assert mesh.on_session_finalize(session_id="s1", reason="shutdown") is None
     time.sleep(1.1)
     _spawn(mesh, "lima", "@work 1")
