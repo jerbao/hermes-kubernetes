@@ -382,7 +382,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(client.calls[0][:5], ["hermes", "send", "--json", "-t", "telegram:123"])
         self.assertTrue(client.calls[0][5].startswith("[Nyra] "))
-        self.assertIn("1 arquivo(s)", client.calls[0][5])
+        self.assertIn("1 file(s)", client.calls[0][5])
         workspace.notify(self.root, Fake(client), {JSON: ["b"]}, now=at(10))
         self.assertEqual(len(client.calls), 2)
 

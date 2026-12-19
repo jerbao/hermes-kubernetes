@@ -40,7 +40,7 @@ def pre(hooks, tool, **args):
     return hooks.pre_tool_call(tool_name=tool, args=args, task_id="t")
 
 
-def test_register_liga_sete_ganchos(hooks):
+def test_register_wires_seven_hooks(hooks):
     seen = {}
     hooks.register(type("C", (), {"register_hook": lambda self, n, f: seen.__setitem__(n, f)})())
     assert seen == {"pre_llm_call": hooks.pre_llm_call, "post_tool_call": hooks.post_tool_call,
@@ -49,7 +49,7 @@ def test_register_liga_sete_ganchos(hooks):
                     "pre_verify": hooks.pre_verify}
 
 
-def test_register_liga_o_comando_quando_o_host_tem_register_command(hooks):
+def test_register_wires_the_command_when_the_host_has_register_command(hooks):
     cmds = {}
     ctx = type("C", (), {"register_hook": lambda self, n, f: None,
                          "register_command": lambda self, name, fn, *a, **k: cmds.__setitem__(name, fn)})()
@@ -57,48 +57,48 @@ def test_register_liga_o_comando_quando_o_host_tem_register_command(hooks):
     assert cmds == {"regula": hooks.hooks.command}
 
 
-def test_read_file_negado_bloqueia(hooks):
+def test_denied_read_file_blocks(hooks):
     setup(hooks)
     out = pre(hooks, "read_file", path=".env")
     assert out["action"] == "block" and "Read(.env)" in out["message"]
     assert pre(hooks, "read_file", path="ok.txt") is None
 
 
-def test_regra_ask_pede_aprovacao_com_rule_key(hooks):
+def test_ask_rule_requests_approval_with_rule_key(hooks):
     setup(hooks)
     out = pre(hooks, "write_file", path="docs/a.md")
     assert out["action"] == "approve" and out["rule_key"] == "regula:Edit(docs/**)"
     assert "Edit(docs/**)" in out["message"] and "write_file" in out["message"]
 
 
-def test_terminal_e_search_files_tambem_passam_pelo_gate(hooks):
+def test_terminal_and_search_files_also_go_through_the_gate(hooks):
     setup(hooks)
     assert pre(hooks, "terminal", command="cat .env")["action"] == "block"
     assert pre(hooks, "search_files", path=".env")["action"] == "block"
     assert pre(hooks, "patch", path=".env")["action"] == "block"
 
 
-def test_ferramenta_fora_do_gate_passa_sem_chamar_o_runner(hooks):
+def test_tool_outside_the_gate_passes_without_calling_the_runner(hooks):
     fake = setup(hooks, Fake((1, "")), warm=False)
     for tool in ("web_search", "memory", "todo"):
         assert pre(hooks, tool, path=".env") is None
     assert fake.calls == []
 
 
-def test_cache_quente_nao_chama_o_runner(hooks):
+def test_warm_cache_does_not_call_the_runner(hooks):
     fake = setup(hooks)
     pre(hooks, "read_file", path="a")
     pre(hooks, "terminal", command="ls")
     assert fake.calls == []
 
 
-def test_args_que_nao_sao_dict_nao_levantam(hooks):
+def test_non_dict_args_do_not_raise(hooks):
     setup(hooks)
     for args in (None, [], "x", 3):
         assert hooks.pre_tool_call(tool_name="read_file", args=args, task_id="t") is None
 
 
-def test_falha_de_load_rapida_bloqueia_com_retry_now_e_nao_e_guardada(hooks):
+def test_quick_load_failure_blocks_with_retry_now_and_is_not_cached(hooks):
     fake = setup(hooks, Fake((1, "boom")), warm=False)
     first = pre(hooks, "read_file", path="x")
     assert first["action"] == "block" and first["message"].endswith("; retry now)") and len(fake.calls) == 1
@@ -107,7 +107,7 @@ def test_falha_de_load_rapida_bloqueia_com_retry_now_e_nao_e_guardada(hooks):
     assert pre(hooks, "web_search", query="q") is None and len(fake.calls) == 2
 
 
-def test_cache_negativo_expira_depois_de_30s(hooks):
+def test_negative_cache_expires_after_30s(hooks):
     fake = setup(hooks, Fake((1, "boom")), warm=False)
     key = ("t", "/repo")
     hooks._FAILED[key] = (hooks.time.monotonic() - 1, "old", float(hooks._FAIL_TTL))
@@ -117,18 +117,18 @@ def test_cache_negativo_expira_depois_de_30s(hooks):
     assert len(fake.calls) == 1
 
 
-def test_nao_e_repo_exit_3_devolve_none(hooks):
+def test_not_a_repo_exit_3_returns_none(hooks):
     fake = setup(hooks, Fake((3, "")), warm=False)
     assert pre(hooks, "read_file", path=".env") is None and len(fake.calls) == 1
 
 
-def test_erro_interno_em_decide_bloqueia(hooks, monkeypatch):
+def test_internal_error_in_decide_blocks(hooks, monkeypatch):
     setup(hooks)
     monkeypatch.setattr(hooks.permissions.Rules, "decide", lambda *a, **k: 1 / 0)
     assert pre(hooks, "terminal", command="ls")["action"] == "block"
 
 
-def test_cwd_til_e_resolvido_pelo_runner_e_as_regras_valem(hooks):
+def test_cwd_tilde_is_resolved_by_the_runner_and_the_rules_apply(hooks):
     fake = setup(hooks, Fake((0, "motd\n/repo\n/repo\n")), cwd="~", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     assert pre(hooks, "read_file", path=".env")["action"] == "block"
@@ -136,14 +136,14 @@ def test_cwd_til_e_resolvido_pelo_runner_e_as_regras_valem(hooks):
     assert pre(hooks, "read_file", path="ok") is None and len(fake.calls) == 1
 
 
-def test_cwd_til_com_subpasta_mantem_o_til_sem_aspas(hooks):
+def test_cwd_tilde_with_subfolder_keeps_the_tilde_unquoted(hooks):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="~/my dir", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     pre(hooks, "read_file", path="x")
     assert fake.calls == ["cd ~/'my dir' && pwd && cd ~ && pwd"]
 
 
-def test_falha_na_resolucao_do_cwd_bloqueia_read_mas_nao_web_search(hooks):
+def test_cwd_resolution_failure_blocks_read_but_not_web_search(hooks):
     fake = setup(hooks, Fake((1, "")), cwd="~", warm=False)
     out = pre(hooks, "read_file", path="x")
     assert out["action"] == "block" and "cannot resolve" in out["message"]
@@ -154,7 +154,7 @@ def test_falha_na_resolucao_do_cwd_bloqueia_read_mas_nao_web_search(hooks):
 
 
 @pytest.mark.parametrize("cwd", ["~/a'b", "~/a$(touch PWNED)b", "/tmp/a'b", "/tmp/x$(touch PWNED)"])
-def test_cwd_malicioso_nao_executa_nada_e_vai_quotado(hooks, tmp_path, cwd):
+def test_malicious_cwd_runs_nothing_and_is_quoted(hooks, tmp_path, cwd):
     sent = []
 
     def real(task_id, c):
@@ -178,7 +178,7 @@ def search(hooks, **data):
     return hooks.transform_tool_result(tool_name="search_files", args={}, result=json.dumps(data), task_id="t")
 
 
-def test_transform_remove_matches_negadas_e_desconta_total(hooks):
+def test_transform_removes_denied_matches_and_discounts_total(hooks):
     setup(hooks)
     out = json.loads(search(hooks, total_count=3, matches=[{"path": ".env", "line": 1, "content": "K=1"},
                                                           {"path": "a.py", "line": 2, "content": "v"},
@@ -187,7 +187,7 @@ def test_transform_remove_matches_negadas_e_desconta_total(hooks):
     assert out["_regula"] == "[regula: 2 results hidden by project permissions]"
 
 
-def test_transform_files_e_counts_com_um_resultado(hooks):
+def test_transform_files_and_counts_with_one_result(hooks):
     setup(hooks)
     out = json.loads(search(hooks, total_count=2, files=[".env", "ok.py"]))
     assert out["files"] == ["ok.py"] and out["total_count"] == 1 and "1 result hidden" in out["_regula"]
@@ -195,30 +195,30 @@ def test_transform_files_e_counts_com_um_resultado(hooks):
     assert out["counts"] == {"ok.py": 1} and "1 result hidden" in out["_regula"]
 
 
-def test_transform_matches_text_remove_arquivo_negado_com_suas_linhas(hooks):
+def test_transform_matches_text_removes_denied_file_with_its_lines(hooks):
     setup(hooks)
     out = json.loads(search(hooks, total_count=3, matches_text="a.py\n  1: x\n.env\n  4: y\n  5: z"))
     assert out["matches_text"] == "a.py\n  1: x" and "2 results hidden" in out["_regula"]
 
 
-def test_transform_sem_negados_devolve_none(hooks):
+def test_transform_without_denied_returns_none(hooks):
     setup(hooks)
     assert search(hooks, total_count=1, files=["ok.py"], matches=[{"path": "ok.py"}]) is None
 
 
-def test_transform_ignora_outras_ferramentas_e_resultado_invalido(hooks):
+def test_transform_ignores_other_tools_and_invalid_result(hooks):
     setup(hooks)
     assert hooks.transform_tool_result(tool_name="read_file", result=json.dumps({"files": [".env"]}), task_id="t") is None
     for result in ("not json", "[1]", None, 3):
         assert hooks.transform_tool_result(tool_name="search_files", result=result, task_id="t") is None
 
 
-def test_transform_nao_chama_o_runner_com_cache_frio(hooks):
+def test_transform_does_not_call_the_runner_with_cold_cache(hooks):
     fake = setup(hooks, warm=False)
     assert search(hooks, total_count=1, files=[".env"]) is None and fake.calls == []
 
 
-def test_transform_nao_esconde_resultado_de_regra_ask(hooks):
+def test_transform_does_not_hide_result_of_ask_rule(hooks):
     setup(hooks)
     hooks._CACHE["/repo"] = ("", project.Project("/repo", ".claude", {".claude/settings.json": json.dumps(
         {"permissions": {"ask": ["Read(docs/**)"]}})}, False))

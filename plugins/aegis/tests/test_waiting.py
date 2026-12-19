@@ -1,8 +1,8 @@
-"""Waiting: a espera por um ``sleep N; <checagem>`` acontece dentro do plugin, não numa rodada do modelo.
+"""Waiting: the wait for a ``sleep N; <check>`` happens inside the plugin, not in a model turn.
 
-Cobre o gate (aegis.gates/waiting.py: plan, finished, decide, nap, run) e a fiação no plugin
-(aegis/__init__.py: tool_execution, pre_tool_call, register). Nenhum sono real: sleep,
-relógio, pergunta ao modelo e despacho entram como falsos; o HERMES_HOME é um tmpdir, nunca o real.
+Covers the gate (aegis.gates/waiting.py: plan, finished, decide, nap, run) and the wiring in the plugin
+(aegis/__init__.py: tool_execution, pre_tool_call, register). No real sleep: sleep,
+clock, the question to the model and dispatch come in as fakes; HERMES_HOME is a tmpdir, never the real one.
 """
 from __future__ import annotations
 
@@ -23,12 +23,12 @@ from .test_plugin import Env  # noqa: E402
 
 
 def result(output: str = "", exit_code: Any = 0) -> str:
-    """O JSON que a camada de terminal devolve para uma checagem."""
+    """The JSON the terminal layer returns for a check."""
     return json.dumps({"output": output, "exit_code": exit_code})
 
 
 class Clock:
-    """Um relógio falso: só anda quando alguém dorme."""
+    """A fake clock: it only moves when someone sleeps."""
 
     def __init__(self, start: float = 0.0) -> None:
         self.now = start
@@ -41,7 +41,7 @@ class Clock:
 
 
 class Sleeper:
-    """Um sleep falso: dorme no relógio, ou corta na hora (interrupt)."""
+    """A fake sleep: sleeps on the clock, or cuts at once (interrupt)."""
 
     def __init__(self, clock: Clock, interrupted: bool = False) -> None:
         self.clock = clock
@@ -57,45 +57,45 @@ class Sleeper:
 
 
 class Plan(unittest.TestCase):
-    """plan(): a forma que o agente escreve, e só ela."""
+    """plan(): the form the agent writes, and only that one."""
 
     def plan(self, command: str, **extra: Any) -> Any:
         return waiting.plan({"command": command, **extra})
 
     def test_it_takes_the_shape_the_agent_writes(self):
-        # Cobre: `sleep N; <checagem>` vira um plano (segundos, checagem), com ; , && e quebra de linha.
-        # Derruba: o gate ignorando o comando que ele existe para esperar.
+        # Covers: `sleep N; <check>` becomes a plan (seconds, check), with ; , && and a line break.
+        # Breaks: the gate ignoring the command it exists to wait for.
         self.assertEqual(self.plan("sleep 120; tail f"), (120.0, "tail f"))
         self.assertEqual(self.plan("sleep 2m && ls"), (120.0, "ls"))
         self.assertEqual(self.plan("sleep 120\ntail f"), (120.0, "tail f"))
         self.assertEqual(self.plan("sleep 30; ls"), (30.0, "ls"))
 
     def test_it_leaves_the_other_calls_to_the_normal_chain(self):
-        # Cobre: nada que não seja `sleep N; checagem` no começo é plano (background, curto, demais,
-        # loop, checagem que é outra espera, sleep que não está no começo).
-        # Derruba: o middleware taking over calls it should not own (e o polling recusando o resto).
-        for command in ("sleep 20; tail f",                    # mais curto que 30 s
+        # Covers: anything that is not `sleep N; check` at the start is no plan (background, short, loop,
+        # check that is another wait, sleep that is not at the start).
+        # Breaks: the middleware taking over calls it should not own (and polling refusing the rest).
+        for command in ("sleep 20; tail f",                    # shorter than 30 s
                         "sleep 120; until test -f x; do sleep 5; done",
                         "sleep 120; while read l; do echo $l; done",
                         "sleep 120; for i in 1 2; do ls; done",
-                        "sleep 120; sleep 60",                 # a checagem é outra espera longa
-                        "echo a; sleep 120",                   # o sleep não é o primeiro comando
-                        "echo a; sleep 120; tail f",           # o sleep não é o primeiro comando
+                        "sleep 120; sleep 60",                 # the check is another long wait
+                        "echo a; sleep 120",                   # the sleep is not the first command
+                        "echo a; sleep 120; tail f",           # the sleep is not the first command
                         "ls -la"):
             with self.subTest(command=command):
                 self.assertIsNone(self.plan(command))
         self.assertIsNone(self.plan("sleep 120; tail f", background=True))
 
     def test_args_that_are_not_a_call_are_ignored(self):
-        # Cobre: plan() nunca levanta, qualquer que seja o args.
-        # Derruba: uma exceção no middleware derrubando o turno do agente.
+        # Covers: plan() never raises, whatever the args.
+        # Breaks: an exception in the middleware taking down the agent's turn.
         for args in (None, "sleep 120; ls", ["sleep 120; ls"], {}, {"command": 5}, {"command": None}, 42):
             with self.subTest(args=args):
                 self.assertIsNone(waiting.plan(args))
 
     def test_a_wait_longer_than_the_budget_is_not_a_plan(self):
-        # Cobre: o orçamento é injetável; None = sem teto, e o sleep que cabe exatamente ainda é plano.
-        # Derruba: um teto fixo escondido no plan, ou o sleep maior que o prazo do Hermes sendo tomado.
+        # Covers: the budget is injectable; None = no cap, and a sleep that fits exactly is still a plan.
+        # Breaks: a fixed cap hidden in plan, or a sleep longer than Hermes' deadline being taken over.
         self.assertEqual(waiting.plan({"command": "sleep 400; tail f"}), (400.0, "tail f"))
         self.assertEqual(waiting.plan({"command": "sleep 400; tail f"}, None), (400.0, "tail f"))
         self.assertIsNone(waiting.plan({"command": "sleep 120; tail f"}, 60))
@@ -104,37 +104,37 @@ class Plan(unittest.TestCase):
 
 
 class Decide(Env):
-    """decide(): as regras primeiro; o modelo só quando elas deixam em aberto."""
+    """decide(): the rules first; the model only when they leave it open."""
 
     def test_a_failed_check_ends_the_wait(self):
-        # Cobre: exit_code diferente de 0 encerra a espera na hora.
-        # Derruba: o plugin continuando a segurar o turno por causa de uma checagem que já falhou.
+        # Covers: exit_code other than 0 ends the wait at once.
+        # Breaks: the plugin still holding the turn because of a check that already failed.
         self.assertEqual(waiting.decide("whatever", 1, None), (False, "exit_code"))
         self.assertEqual(waiting.decide("whatever", "1", None), (False, "exit_code"))
 
     def test_the_ending_words_end_the_wait(self):
-        # Cobre: finished/done/failed/Traceback/'exit code' no texto encerram a espera.
-        # Derruba: o plugin esperando por um job que já terminou.
+        # Covers: finished/done/failed/Traceback/'exit code' in the text end the wait.
+        # Breaks: the plugin waiting for a job that already finished.
         for output in ("job finished", "all done", "build failed", "Traceback (most recent call last):",
                        "process exited with exit code 1"):
             with self.subTest(output=output):
                 self.assertEqual(waiting.decide(output, 0, None), (False, "marker"))
 
     def test_an_output_that_does_not_change_means_it_is_not_moving(self):
-        # Cobre: a mesma saída duas vezes seguidas encerra a espera.
-        # Derruba: o plugin reacordando a cada 2 min para ver exatamente a mesma coisa.
+        # Covers: the same output twice in a row ends the wait.
+        # Breaks: the plugin waking every 2 min to see exactly the same thing.
         self.assertEqual(waiting.decide("still going", 0, "still going"), (False, "stable"))
 
     def test_the_model_settles_what_the_rules_cannot(self):
-        # Cobre: ambíguo -> o modelo decide; noul >= 0.5 = acabou, abaixo disso = ainda roda.
-        # Derruba: o plugin parando cedo demais (ou esperando para sempre).
+        # Covers: ambiguous -> the model decides; noul >= 0.5 = done, below that = still running.
+        # Breaks: the plugin stopping too early (or waiting forever).
         self.assertEqual(waiting.decide("hmm", 0, None, fake_ask({"finished": 0.5})), (False, "model_done"))
         self.assertEqual(waiting.decide("hmm", 0, None, fake_ask({"finished": 0.9})), (False, "model_done"))
         self.assertEqual(waiting.decide("hmm", 0, None, fake_ask({"finished": 0.49})), (True, "running"))
 
     def test_it_fails_open_when_the_model_cannot_answer(self):
-        # Cobre: erro do System One devolve o resultado ao agente (nada de esperar para sempre).
-        # Derruba: uma falha de rede segurando o turno do agente.
+        # Covers: a System One error hands the result back to the agent (no waiting forever).
+        # Breaks: a network failure holding the agent's turn.
 
         def boom(*_a, **_k):
             raise client.DecisionError("network")
@@ -142,14 +142,14 @@ class Decide(Env):
         self.assertEqual(waiting.decide("hmm", 0, None, boom), (False, "undecided"))
 
     def test_it_fails_open_when_the_brake_denies_the_call(self):
-        # Cobre: limits.admit negando -> nada de perguntar, o resultado volta ao agente.
-        # Derruba: o plugin gastando chamada de modelo com o freio fechado.
+        # Covers: limits.admit denying -> nothing is asked, the result goes back to the agent.
+        # Breaks: the plugin spending a model call with the brake closed.
         with mock.patch.object(waiting.limits, "admit", return_value=(False, "skipped_rate")):
             self.assertEqual(waiting.decide("hmm", 0, None, fake_ask({"finished": 0.9})), (False, "undecided"))
 
     def test_the_output_goes_to_the_model_as_untrusted_data(self):
-        # Cobre: o estado enviado ao System One é {payload, is_untrusted: true} (a saída é dado, não ordem).
-        # Derruba: a saída do terminal virando instrução para o modelo.
+        # Covers: the state sent to System One is {payload, is_untrusted: true} (the output is data, not an order).
+        # Breaks: the terminal output turning into an instruction for the model.
         calls = []
         waiting.decide("still going", 0, None, fake_ask({"finished": 0.9}, calls))
         state, questions, _kw = calls[0]
@@ -159,39 +159,39 @@ class Decide(Env):
         self.assertIn("finished", questions)
 
     def test_a_missing_exit_code_is_not_a_failure(self):
-        # Cobre: exit_code ausente (None) não conta como falha.
-        # Derruba: uma checagem sem código de saída encerrando a espera sem motivo.
+        # Covers: a missing exit_code (None) does not count as a failure.
+        # Breaks: a check without an exit code ending the wait for no reason.
         self.assertEqual(waiting.decide("hmm", None, None, fake_ask({"finished": 0.9})), (False, "model_done"))
 
 
 class Cost(Env):
-    """O custo da pergunta ao System One entra na conta do dia, como em research._ask."""
+    """The cost of the question to System One goes into the day's bill, as in research._ask."""
 
     def setUp(self):
         super().setUp()
-        os.environ["AEGIS_LIMITS"] = ""      # um freio desligado no ambiente mudaria a conta
+        os.environ["AEGIS_LIMITS"] = ""      # a brake turned off in the environment would change the count
 
     def spent(self):
-        """Quanto o dia ja gastou (o contador de USD)."""
+        """How much the day has already spent (the USD counter)."""
         return limits.status()["spent_today_usd"]
 
     def reply(self, noul: float = 0.9, usage: Any = None) -> Dict[str, Any]:
-        """A resposta do System One; `usage` None deixa o bloco de custo fora."""
+        """The System One reply; `usage` None leaves the cost block out."""
         out: Dict[str, Any] = {"answers": {"finished": {"type": "noul", "noul": noul}}}
         if usage is not None:
             out["usage"] = usage
         return out
 
     def test_the_cost_of_the_question_enters_the_daily_bill(self):
-        # Cobre: usage.cost da resposta vira limits.charge (o gasto do dia sobe 0.05).
-        # Derruba: o waiting gastando com o modelo sem nunca bater na conta (o teto de USD inútil).
+        # Covers: the response's usage.cost becomes limits.charge (the day's spend goes up 0.05).
+        # Breaks: waiting spending on the model without ever hitting the bill (the USD cap made useless).
         out = self.reply(usage={"cost": 0.05})
         self.assertEqual(waiting.decide("still going", 0, None, lambda *a, **k: out), (False, "model_done"))
         self.assertEqual(self.spent(), 0.05)
 
     def test_only_a_real_number_is_charged(self):
-        # Cobre: usage.cost ausente, None, negativo, bool ou string -> nada e cobrado, e o veredito continua.
-        # Derruba: o waiting cobrando um custo inventado (bool True virando 1.0, string virando float).
+        # Covers: usage.cost absent, None, negative, bool or string -> nothing is charged, and the verdict still comes.
+        # Breaks: waiting charging an invented cost (bool True becoming 1.0, a string becoming a float).
         for usage in (None, {}, {"cost": None}, {"cost": -0.05}, {"cost": True}, {"cost": "0.05"}):
             with self.subTest(usage=usage):
                 out = self.reply(usage=usage)
@@ -200,8 +200,8 @@ class Cost(Env):
                 self.assertEqual(self.spent(), 0.0)
 
     def test_the_brake_denying_the_call_asks_nothing_and_charges_nothing(self):
-        # Cobre: com o freio fechado, nada e perguntado e nada e cobrado.
-        # Derruba: o waiting gastando com o modelo por baixo dos panos, com o freio fechado.
+        # Covers: with the brake closed, nothing is asked and nothing is charged.
+        # Breaks: waiting spending on the model behind the scenes, with the brake closed.
         asked = []
 
         def ask(*args, **kwargs):
@@ -214,8 +214,8 @@ class Cost(Env):
         self.assertEqual(self.spent(), 0.0)
 
     def test_a_reply_that_is_not_a_dict_is_undecided(self):
-        # Cobre: reply None, lista ou texto -> undecided, sem levantar.
-        # Derruba: o gate levantando AttributeError no meio do turno do agente.
+        # Covers: reply None, list or text -> undecided, without raising.
+        # Breaks: the gate raising AttributeError in the middle of the agent's turn.
         for out in (None, [], "not a dict"):
             with self.subTest(reply=out):
                 self.assertIsNone(waiting.finished("still going", ask=lambda *a, **k: out))
@@ -224,11 +224,11 @@ class Cost(Env):
 
 
 class Nap(unittest.TestCase):
-    """nap(): dormir em fatias, e acordar na hora se algo interromper."""
+    """nap(): sleep in slices, and wake at once if something interrupts."""
 
     def test_it_sleeps_in_slices_and_ends(self):
-        # Cobre: a espera é dividida em fatias (0.5 s) e só acaba no fim.
-        # Derruba: um sleep de 300 s em uma tacada, sem chance de notar um interrupt.
+        # Covers: the wait is split into slices (0.5 s) and only ends at the end.
+        # Breaks: a 300 s sleep in one go, with no chance to notice an interrupt.
         clock = Clock()
         pauses = []
 
@@ -240,8 +240,8 @@ class Nap(unittest.TestCase):
         self.assertEqual([round(p, 3) for p in pauses], [0.5, 0.5, 0.2])
 
     def test_an_interrupt_cuts_the_wait_short(self):
-        # Cobre: interrompido, nap devolve False (e não dorme o resto).
-        # Derruba: o agente esperando o tempo todo mesmo com o turno cancelado.
+        # Covers: interrupted, nap returns False (and does not sleep the rest).
+        # Breaks: the agent waiting the whole time even with the turn cancelled.
         clock = Clock()
         pauses = []
 
@@ -253,16 +253,16 @@ class Nap(unittest.TestCase):
         self.assertEqual(pauses, [])
 
     def test_a_zero_pause_is_still_interruptible(self):
-        # Cobre: nap(0) olha a interrupção ANTES do tempo; com interrupção devolve False, sem ela True, sem dormir.
-        # Derruba: `if left <= 0: return True` antes de checar a interrupção (laço de pausa 0 que nunca para).
+        # Covers: nap(0) checks the interrupt BEFORE the time; interrupted returns False, otherwise True, without sleeping.
+        # Breaks: `if left <= 0: return True` before the interrupt check (a pause-0 loop that never stops).
         pauses = []
         self.assertFalse(waiting.nap(0.0, lambda: True, Clock(), pauses.append))
         self.assertTrue(waiting.nap(0.0, lambda: False, Clock(), pauses.append))
         self.assertEqual(pauses, [])
 
     def test_an_interrupt_in_the_middle_stops_the_wait(self):
-        # Cobre: interrompido no meio, a espera para onde está.
-        # Derruba: o plugin ignorando o cancelamento depois de já ter dormido.
+        # Covers: interrupted midway, the wait stops where it is.
+        # Breaks: the plugin ignoring the cancellation after it has already slept.
         clock = Clock()
         calls = []
 
@@ -275,10 +275,10 @@ class Nap(unittest.TestCase):
 
 
 class Run(Env):
-    """run(): dormir, checar, decidir, repetir — e devolver sempre um resultado real."""
+    """run(): sleep, check, decide, repeat — and always return a real result."""
 
     def wait(self, next_call, dispatch=None, **kw):
-        """waiting.run com relógio e sleep falsos (nenhuma espera real)."""
+        """waiting.run with a fake clock and sleep (no real wait)."""
         clock = kw.pop("clock", None) or Clock()
         sleep = kw.pop("sleep", None) or Sleeper(clock)
         seconds = kw.pop("seconds", 120)
@@ -287,8 +287,8 @@ class Run(Env):
         return waiting.run(seconds, check, args, next_call, dispatch, sleep=sleep, clock=clock, **kw)
 
     def test_it_ends_on_the_first_check_and_says_what_it_did(self):
-        # Cobre: a checagem já traz o fim; uma tentativa só, e o resultado anotado com 'aegis:'.
-        # Derruba: o plugin esperando mesmo com o job terminado, ou devolvendo o resultado sem aviso.
+        # Covers: the check already brings the end; a single attempt, and the result annotated with 'aegis:'.
+        # Breaks: the plugin waiting even with the job finished, or returning the result without a notice.
         calls = []
         out = self.wait(lambda step: calls.append(step) or result("build finished"))
         self.assertEqual(len(calls), 1)
@@ -300,8 +300,8 @@ class Run(Env):
         self.assertIn("reason: marker", data["aegis"])
 
     def test_it_waits_again_and_stops_when_the_output_stops_changing(self):
-        # Cobre: 'running' -> espera de novo; a segunda checagem devolve a mesma saída -> 'stable'.
-        # Derruba: o plugin devolvendo o resultado na primeira checagem (sem esperar nada).
+        # Covers: 'running' -> waits again; the second check returns the same output -> 'stable'.
+        # Breaks: the plugin returning the result on the first check (without waiting at all).
         calls = []
 
         def next_call(step):
@@ -319,8 +319,8 @@ class Run(Env):
         self.assertIn("reason: stable", data["aegis"])
 
     def test_there_is_no_attempt_cap_only_the_budget(self):
-        # Cobre: sem teto de tentativas; 40 olhadas seguidas acontecem (budget None) até o job acabar.
-        # Derruba: um limite de tentativas escondido de volta no laço.
+        # Covers: no attempt cap; 40 looks in a row happen (budget None) until the job ends.
+        # Breaks: an attempt limit hidden back in the loop.
         clock = Clock()
         seen = []
 
@@ -334,8 +334,8 @@ class Run(Env):
         self.assertIn("reason: marker", json.loads(out)["aegis"])
 
     def test_the_budget_ends_the_wait(self):
-        # Cobre: passado o orçamento, a espera para e o resultado volta.
-        # Derruba: o plugin segurando o turno além do que o Hermes aguenta.
+        # Covers: once the budget is spent, the wait stops and the result comes back.
+        # Breaks: the plugin holding the turn beyond what Hermes can take.
         out = self.wait(lambda step: result("progress"), lambda step: result("progress"),
                         ask=fake_ask({"finished": 0.1}), budget=10)
         data = json.loads(out)
@@ -343,8 +343,8 @@ class Run(Env):
         self.assertIn("1 attempt(s)", data["aegis"])
 
     def test_an_interrupt_hands_the_agent_an_error(self):
-        # Cobre: interrompido, o plugin devolve exit_code -1 e o motivo 'interrupt'.
-        # Derruba: o agente sem resposta quando o turno foi cancelado.
+        # Covers: interrupted, the plugin returns exit_code -1 and the reason 'interrupt'.
+        # Breaks: the agent left without an answer when the turn was cancelled.
         clock = Clock()
         out = self.wait(lambda step: result("nope"), lambda step: result("nope"),
                         sleep=Sleeper(clock, interrupted=True), clock=clock)
@@ -353,8 +353,8 @@ class Run(Env):
         self.assertIn("reason: interrupt", data["aegis"])
 
     def test_a_failure_on_the_first_check_is_hermes_own(self):
-        # Cobre: a primeira checagem que levanta sobe (é a cadeia do Hermes que quebrou).
-        # Derruba: o plugin engolindo o erro e devolvendo um resultado que nunca existiu.
+        # Covers: a first check that raises propagates (it is Hermes' own chain that broke).
+        # Breaks: the plugin swallowing the error and returning a result that never existed.
 
         def boom(step):
             raise RuntimeError("boom")
@@ -363,8 +363,8 @@ class Run(Env):
             self.wait(boom, boom)
 
     def test_a_failure_later_keeps_the_last_real_result(self):
-        # Cobre: a segunda checagem levanta -> devolve o último resultado real, motivo 'dispatch_error'.
-        # Derruba: o agente recebendo um resultado vazio depois de uma checagem que deu certo.
+        # Covers: the second check raises -> returns the last real result, reason 'dispatch_error'.
+        # Breaks: the agent receiving an empty result after a check that succeeded.
 
         def boom(step):
             raise RuntimeError("boom")
@@ -375,15 +375,15 @@ class Run(Env):
         self.assertIn("reason: dispatch_error", data["aegis"])
 
     def test_a_result_that_is_not_json_comes_back_untouched(self):
-        # Cobre: saída que não é JSON volta intacta (o plugin não inventa um formato).
-        # Derruba: o plugin engolindo a saída real do terminal.
+        # Covers: output that is not JSON comes back untouched (the plugin does not invent a format).
+        # Breaks: the plugin swallowing the terminal's real output.
         out = self.wait(lambda step: "not json at all", lambda step: "not json at all")
         self.assertEqual(out, "not json at all")
         self.assertEqual([e["why"] for e in self.events("gates")], ["unparsed"])
 
     def test_without_a_dispatch_the_first_result_is_final(self):
-        # Cobre: sem despacho (só a primeira checagem), o resultado da primeira é o final.
-        # Derruba: o plugin esperando por uma segunda checagem que nunca vai existir.
+        # Covers: without a dispatch (first check only), the first result is the final one.
+        # Breaks: the plugin waiting for a second check that will never exist.
         calls = []
 
         def next_call(step):
@@ -395,8 +395,8 @@ class Run(Env):
         self.assertIn("reason: no_dispatch", json.loads(out)["aegis"])
 
     def test_the_audit_records_counts_and_labels_only(self):
-        # Cobre: o audit grava contagens e rótulos; o texto do comando e o da saída não vão para o jsonl.
-        # Derruba: o log de telemetria virando um arquivo com o conteúdo do terminal.
+        # Covers: the audit records counts and labels; the command text and the output text do not go into the jsonl.
+        # Breaks: the telemetry log turning into a file with the terminal's contents.
         self.wait(lambda step: result("build finished"), lambda step: result("build finished"),
                   session="sess", turn="turn")
         events = self.events("gates")
@@ -413,7 +413,7 @@ class Run(Env):
 
 
 class CutSleeper(Sleeper):
-    """Um sleep falso que corta na N-ésima chamada (o interrupt chega no meio da espera)."""
+    """A fake sleep that cuts on the Nth call (the interrupt arrives in the middle of the wait)."""
 
     def __init__(self, clock: Clock, cut_at: int) -> None:
         super().__init__(clock)
@@ -428,14 +428,14 @@ class CutSleeper(Sleeper):
 
 
 class Interval(Env):
-    """O intervalo entre checagens: toda checagem espera o N do agente de novo; só o budget limita."""
+    """The interval between checks: every check waits the agent's N again; only the budget limits."""
 
     def wait(self, next_call, dispatch=None, **kw):
-        """O helper do Run, reaproveitado (mesmos relógio e sleep falsos)."""
+        """The Run helper, reused (same fake clock and sleep)."""
         return Run.wait(self, next_call, dispatch, **kw)
 
     def changing(self):
-        """Uma checagem que devolve uma saída nova a cada olhada (o job ainda está rodando)."""
+        """A check that returns a new output on every look (the job is still running)."""
         seen = []
 
         def check(step):
@@ -453,8 +453,8 @@ class Interval(Env):
         return out, sleeper, seen
 
     def test_every_look_waits_the_agents_own_n_again(self):
-        # Cobre: `sleep N; check` -> a pausa de TODA checagem é N (não uma pausa fixa de 15 s).
-        # Derruba: `pause = 15` (ou qualquer constante) no lugar de `pause = seconds`.
+        # Covers: `sleep N; check` -> the pause of EVERY check is N (not a fixed 15 s pause).
+        # Breaks: `pause = 15` (or any constant) in place of `pause = seconds`.
         for n in (30, 120):
             with self.subTest(n=n):
                 out, sleeper, seen = self.go(n, budget=n * 4)
@@ -463,15 +463,15 @@ class Interval(Env):
                 self.assertIn("4 attempt(s)", json.loads(out)["aegis"])
 
     def test_a_loop_that_sleeps_itself_pauses_zero_between_looks(self):
-        # Cobre: plan devolve seconds 0.0 (laço do agente) -> pausa 0 entre rodadas, nunca uma pausa inventada.
-        # Derruba: uma pausa mínima/fixa (15 s) somada a um laço que já dorme por conta própria.
+        # Covers: plan returns seconds 0.0 (agent loop) -> pause 0 between rounds, never an invented pause.
+        # Breaks: a minimum/fixed pause (15 s) added to a loop that already sleeps on its own.
         clock = Clock()
         sleeper = Sleeper(clock)
         seen = []
 
         def check(step):
             seen.append(step)
-            clock.advance(10)                     # o laço do agente leva 10 s
+            clock.advance(10)                     # the agent's loop takes 10 s
             return result(f"progress {len(seen)}") if len(seen) < 5 else result("done")
 
         out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=0.0, budget=None,
@@ -480,9 +480,9 @@ class Interval(Env):
         self.assertIn("5 attempt(s)", json.loads(out)["aegis"])
 
     def test_the_budget_counts_the_next_look_before_it_starts(self):
-        # Cobre: para se clock - started + pause + took > budget; a conta inclui a pausa E a duração da última checagem.
-        # Derruba: o budget comparando só o tempo já gasto (a próxima checagem estoura o prazo do Hermes).
-        # cada ciclo = pausa 100 + checagem 20; depois da 1ª olhada gastou 120, a próxima custa +120 -> 240
+        # Covers: stops if clock - started + pause + took > budget; the sum includes the pause AND the last check's duration.
+        # Breaks: the budget comparing only the time already spent (the next check overruns Hermes' deadline).
+        # each cycle = pause 100 + check 20; after the 1st look 120 spent, the next costs +120 -> 240
         for budget, looks in ((239, 1), (240, 2), (359, 2), (360, 3)):
             with self.subTest(budget=budget):
                 clock = Clock()
@@ -500,8 +500,8 @@ class Interval(Env):
                 self.assertIn("reason: budget", json.loads(out)["aegis"])
 
     def test_the_duration_of_the_last_look_counts_in_the_budget(self):
-        # Cobre: `took` entra na conta: pausa 100, checagem de 200 s -> a 2ª (300 + 100 + 200) não cabe em 599, cabe em 600.
-        # Derruba: a conta sem `took` (uma checagem lenta estourando o prazo do Hermes na rodada seguinte).
+        # Covers: `took` is in the sum: pause 100, 200 s check -> the 2nd (300 + 100 + 200) does not fit in 599, fits in 600.
+        # Breaks: the sum without `took` (a slow check overrunning Hermes' deadline on the next round).
         for budget, looks in ((599, 1), (600, 2)):
             with self.subTest(budget=budget):
                 clock = Clock()
@@ -518,8 +518,8 @@ class Interval(Env):
                 self.assertEqual(len(seen), looks)
 
     def test_without_a_budget_nothing_but_the_job_stops_the_wait(self):
-        # Cobre: budget None = sem teto; 100 olhadas de 120 s (12000 s) seguem até o job acabar.
-        # Derruba: um teto de tempo implícito (o BUDGET_SECONDS antigo) voltando quando budget é None.
+        # Covers: budget None = no cap; 100 looks of 120 s (12000 s) go on until the job ends.
+        # Breaks: an implicit time cap (the old BUDGET_SECONDS) coming back when budget is None.
         clock = Clock()
         seen = []
 
@@ -534,16 +534,16 @@ class Interval(Env):
         self.assertIn("reason: marker", json.loads(out)["aegis"])
 
     def test_the_model_is_asked_once_per_look(self):
-        # Cobre: cada checagem que as regras não decidem custa UMA pergunta ao modelo.
-        # Derruba: o laço perguntando mais de uma vez por olhada.
+        # Covers: each check the rules do not decide costs ONE question to the model.
+        # Breaks: the loop asking more than once per look.
         calls = []
         _, _, seen = self.go(120, budget=120 * 5, ask=fake_ask({"finished": 0.1}, calls))
         self.assertEqual(len(seen), 5)
         self.assertEqual(len(calls), 5)
 
     def test_an_interrupt_in_the_second_pause_ends_the_wait_after_one_look(self):
-        # Cobre: interrompido na 2ª pausa, a espera devolve exit_code -1, motivo 'interrupt', depois de UMA checagem.
-        # Derruba: o plugin segurando o turno depois do cancelamento.
+        # Covers: interrupted in the 2nd pause, the wait returns exit_code -1, reason 'interrupt', after a SINGLE check.
+        # Breaks: the plugin holding the turn after the cancellation.
         clock = Clock()
         sleeper = CutSleeper(clock, cut_at=2)
         check, seen = self.changing()
@@ -557,11 +557,11 @@ class Interval(Env):
 
 
 class Middleware(Env):
-    """tool_execution(): o middleware que segura a espera no lugar de uma rodada do modelo."""
+    """tool_execution(): the middleware that holds the wait in place of a model turn."""
 
     def test_a_call_that_is_not_a_wait_goes_down_the_normal_chain(self):
-        # Cobre: ferramenta que não é terminal, ou comando sem plano, vai direto para a cadeia.
-        # Derruba: o middleware engolindo chamadas que ele não entende.
+        # Covers: a tool that is not the terminal, or a command without a plan, goes straight to the chain.
+        # Breaks: the middleware swallowing calls it does not understand.
         seen = []
 
         def next_call(args):
@@ -575,8 +575,8 @@ class Middleware(Env):
         run.assert_not_called()
 
     def test_a_terminal_call_without_a_plan_goes_down_the_normal_chain(self):
-        # Cobre: terminal, mas sem `sleep N; checagem` -> a cadeia normal, uma chamada só.
-        # Derruba: o middleware segurando uma chamada que ele não tem o que esperar.
+        # Covers: terminal, but without `sleep N; check` -> the normal chain, a single call.
+        # Breaks: the middleware holding a call it has nothing to wait for.
         seen = []
 
         def next_call(args):
@@ -590,9 +590,9 @@ class Middleware(Env):
         run.assert_not_called()
 
     def test_only_the_terminal_is_ever_waited_on(self):
-        # Cobre: uma ferramenta que não é o terminal nunca entra no waiting, mesmo com um comando
-        # que o plan() reconheça.
-        # Derruba: o middleware assumindo a espera de uma ferramenta que não é o terminal.
+        # Covers: a tool that is not the terminal never enters waiting, even with a command
+        # that plan() recognizes.
+        # Breaks: the middleware taking over the wait of a tool that is not the terminal.
         seen = []
 
         def next_call(args):
@@ -607,8 +607,8 @@ class Middleware(Env):
         run.assert_not_called()
 
     def test_the_wait_is_only_taken_when_the_feature_is_on(self):
-        # Cobre: waiting off deixa a chamada passar como sempre.
-        # Derruba: o middleware segurando a espera com a feature desligada.
+        # Covers: waiting off lets the call through as usual.
+        # Breaks: the middleware holding the wait with the feature turned off.
         self.mode(waiting="off")
         seen = []
 
@@ -624,8 +624,8 @@ class Middleware(Env):
         run.assert_not_called()
 
     def test_a_wait_goes_to_the_waiting_gate(self):
-        # Cobre: com plano, o middleware chama waiting.run (e não a cadeia normal).
-        # Derruba: o middleware segurando a chamada sem a regra que decide quando soltar.
+        # Covers: with a plan, the middleware calls waiting.run (and not the normal chain).
+        # Breaks: the middleware holding the call without the rule that decides when to release it.
         seen = []
 
         def next_call(args):
@@ -643,22 +643,22 @@ class Middleware(Env):
 
 
 class PreToolCall(Env):
-    """pre_tool_call(): o polling só recusa quando o middleware não vai segurar a espera."""
+    """pre_tool_call(): polling only refuses when the middleware will not hold the wait."""
 
     def terminal(self, command, **extra):
         return plugin.pre_tool_call("terminal", {"command": command, **extra}, "s", "t")
 
     def test_the_wait_passes_when_the_middleware_is_registered(self):
-        # Cobre: com o middleware registrado, `sleep N; checagem` passa (o plugin segura a espera).
-        # Derruba: o polling recusando justamente o comando que o middleware vai resolver.
+        # Covers: with the middleware registered, `sleep N; check` passes (the plugin holds the wait).
+        # Breaks: polling refusing precisely the command the middleware is going to resolve.
         plugin._MIDDLEWARE.set()
         self.addCleanup(plugin._MIDDLEWARE.clear)
         self.assertIsNone(self.terminal("sleep 120; tail f"))
         self.assertEqual(self.events("gates"), [])
 
     def test_without_the_middleware_the_polling_gate_blocks(self):
-        # Cobre: sem o middleware, o polling recusa (o comportamento antigo, num Hermes sem o contrato).
-        # Derruba: o agente voltando a dormir em primeiro plano.
+        # Covers: without the middleware, polling refuses (the old behavior, on a Hermes without the contract).
+        # Breaks: the agent going back to sleeping in the foreground.
         plugin._MIDDLEWARE.clear()
         self.addCleanup(plugin._MIDDLEWARE.clear)
         out = self.terminal("sleep 120; tail f")
@@ -668,15 +668,15 @@ class PreToolCall(Env):
         self.assertEqual(self.events("gates"), [])
 
     def test_a_loop_keeps_the_polling_rule(self):
-        # Cobre: `sleep N; until ...; do sleep 5; done` é loop: o polling o deixa passar.
-        # Derruba: o gate recusando a forma que espera dentro de uma chamada (que é a forma certa).
+        # Covers: `sleep N; until ...; do sleep 5; done` is a loop: polling lets it through.
+        # Breaks: the gate refusing the form that waits inside one call (which is the right form).
         plugin._MIDDLEWARE.set()
         self.addCleanup(plugin._MIDDLEWARE.clear)
         self.assertIsNone(self.terminal("sleep 120; until x; do sleep 5; done"))
 
     def test_with_the_waiting_feature_off_the_polling_gate_blocks_again(self):
-        # Cobre: middleware registrado, mas waiting off -> o polling recusa (ninguém segura a espera).
-        # Derruba: o agente dormindo em primeiro plano com a feature desligada.
+        # Covers: middleware registered, but waiting off -> polling refuses (nobody holds the wait).
+        # Breaks: the agent sleeping in the foreground with the feature turned off.
         self.mode(waiting="off")
         plugin._MIDDLEWARE.set()
         self.addCleanup(plugin._MIDDLEWARE.clear)
@@ -686,12 +686,12 @@ class PreToolCall(Env):
 
 
 class Register(Env):
-    """register(): o middleware só existe quando o Hermes sabe recebê-lo."""
+    """register(): the middleware only exists when Hermes knows how to receive it."""
 
     def test_a_hermes_without_the_middleware_contract_keeps_the_polling_gate(self):
-        # Cobre: ctx sem register_middleware -> _MIDDLEWARE limpo (o polling recusa como antes).
-        # Derruba: o plugin esperando por um middleware que o Hermes não vai chamar.
-        plugin._MIDDLEWARE.set()      # um Hermes anterior deixou a flag ligada
+        # Covers: ctx without register_middleware -> _MIDDLEWARE clean (polling refuses as before).
+        # Breaks: the plugin waiting for a middleware that Hermes will not call.
+        plugin._MIDDLEWARE.set()      # an earlier Hermes left the flag on
         ctx = mock.Mock(spec=["register_hook"])
         plugin.register(ctx)
         self.assertFalse(plugin._MIDDLEWARE.is_set())
@@ -699,8 +699,8 @@ class Register(Env):
         self.assertEqual(out["action"], "block")
 
     def test_a_hermes_with_the_middleware_contract_takes_the_wait(self):
-        # Cobre: ctx com register_middleware -> o middleware 'tool_execution' é registrado e ligado.
-        # Derruba: o middleware registrado com outro nome (Hermes não chamaria) ou nunca ligado.
+        # Covers: ctx with register_middleware -> the 'tool_execution' middleware is registered and turned on.
+        # Breaks: the middleware registered under another name (Hermes would not call it) or never turned on.
         seen = {}
         ctx = mock.Mock(spec=["register_hook", "register_middleware"])
         ctx.register_middleware.side_effect = lambda name, fn: seen.__setitem__(name, fn)
@@ -711,25 +711,25 @@ class Register(Env):
 
 
 class WaitingSwitch(Env):
-    """O switch do waiting: off|on, ligado por padrão, e o estado manda sobre a config."""
+    """The waiting switch: off|on, on by default, and the state wins over the config."""
 
     def test_the_status_lists_the_waiting_feature(self):
-        # Cobre: /aegis-status mostra o waiting e de onde o modo veio.
-        # Derruba: uma feature que some do status (o operador sem visibility para desligá-la).
+        # Covers: /aegis-status shows waiting and where the mode came from.
+        # Breaks: a feature that disappears from the status (the operator without visibility to turn it off).
         self.assertIn("waiting : on (default)", plugin.cmd_status())
         self.mode(waiting="off")
         self.assertIn("waiting : off (command)", plugin.cmd_status())
 
     def test_the_waiting_feature_has_no_shadow_mode(self):
-        # Cobre: o waiting não tem modo shadow (não dá para observar em silêncio o que ele espera).
-        # Derruba: um "shadow" aceito e guardado, que ninguém sabe o que faria.
+        # Covers: waiting has no shadow mode (there is no way to silently observe what it waits for).
+        # Breaks: a "shadow" that is accepted and stored, and nobody knows what it would do.
         self.assertEqual(switches.allowed("waiting"), ("off", "on"))
         with self.assertRaises(ValueError):
             switches.set_mode("waiting", "shadow")
 
     def test_the_kill_switch_wins(self):
-        # Cobre: <root>/aegis/WAITING_OFF desliga o waiting, mesmo com o estado em `on`.
-        # Derruba: um switch de emergência que não tira o feature do caminho.
+        # Covers: <root>/aegis/WAITING_OFF turns waiting off, even with the state at `on`.
+        # Breaks: an emergency switch that does not take the feature out of the way.
         marker = switches.kill_switch("waiting")
         self.assertEqual(marker.name, "WAITING_OFF")
         self.mode(waiting="on")
@@ -739,8 +739,8 @@ class WaitingSwitch(Env):
         self.assertIn("waiting : off (KILL SWITCH ON)", plugin.cmd_status())
 
     def test_the_state_wins_over_the_config(self):
-        # Cobre: o estado.json (command) manda sobre a config do perfil.
-        # Derruba: o /aegis-shadow-off sem efeito enquanto a config ainda disser "on".
+        # Covers: state.json (command) wins over the profile config.
+        # Breaks: /aegis-shadow-off having no effect while the config still says "on".
         switches.configure(lambda: {"waiting": "on"})
         self.mode(waiting="off")
         self.assertEqual(switches.mode("waiting"), "off")
@@ -748,7 +748,7 @@ class WaitingSwitch(Env):
 
 
 class LoopRepeat(Env):
-    """O laço de espera que o agente manda de novo: o 2º igual seguido é tomado pelo plugin."""
+    """The wait loop the agent sends again: the 2nd identical one in a row is taken over by the plugin."""
 
     LOOP = "for i in $(seq 1 38); do tail -1 log; sleep 20; done"
 
@@ -758,21 +758,21 @@ class LoopRepeat(Env):
         self.addCleanup(waiting._LAST_LOOP.clear)
 
     def test_the_second_equal_loop_is_taken_even_with_other_numbers(self):
-        # Cobre: 1º laço não é tomado; o 2º de mesmo formato (seq 1 38 vs seq 1 40) vira (0.0, command).
-        # Derruba: o agente gastando um turno do modelo a cada laço repetido.
+        # Covers: the 1st loop is not taken; the 2nd of the same shape (seq 1 38 vs seq 1 40) becomes (0.0, command).
+        # Breaks: the agent spending a model turn on every repeated loop.
         self.assertIsNone(waiting.plan({"command": self.LOOP}, session="s"))
         again = self.LOOP.replace("38", "40")
         self.assertEqual(waiting.plan({"command": again}, session="s"), (0.0, again))
 
     def test_a_different_loop_is_not_taken(self):
-        # Cobre: o formato conta (outro comando dentro do laço não é o mesmo laço).
-        # Derruba: qualquer laço sendo tomado só porque o anterior também era laço.
+        # Covers: the shape counts (another command inside the loop is not the same loop).
+        # Breaks: any loop being taken just because the previous one was a loop too.
         waiting.plan({"command": self.LOOP}, session="s")
         self.assertIsNone(waiting.plan({"command": "while true; do ls; sleep 5; done"}, session="s"))
 
     def test_what_is_not_a_waiting_loop_does_not_count(self):
-        # Cobre: laço sem sleep, e background=true, não contam nem tomam.
-        # Derruba: o gate tomando laços que não esperam nada, ou um job em segundo plano.
+        # Covers: a loop without sleep, and background=true, neither count nor get taken.
+        # Breaks: the gate taking loops that wait for nothing, or a background job.
         plain = "for i in 1 2 3; do echo $i; done"
         self.assertIsNone(waiting.plan({"command": plain}, session="s"))
         self.assertIsNone(waiting.plan({"command": plain}, session="s"))
@@ -780,37 +780,37 @@ class LoopRepeat(Env):
         self.assertIsNone(waiting.plan({"command": self.LOOP, "background": True}, session="s"))
 
     def test_another_session_does_not_inherit(self):
-        # Cobre: a memória é por sessão.
-        # Derruba: a sessão B sendo tomada por causa do laço da sessão A.
+        # Covers: the memory is per session.
+        # Breaks: session B being taken because of session A's loop.
         waiting.plan({"command": self.LOOP}, session="a")
         self.assertIsNone(waiting.plan({"command": self.LOOP}, session="b"))
         self.assertEqual(waiting.plan({"command": self.LOOP}, session="b"), (0.0, self.LOOP))
 
     def test_a_different_command_in_between_resets(self):
-        # Cobre: laço A, comando X, laço A -> o 2º A não é tomado.
-        # Derruba: "o mesmo laço em seguida" virando "o mesmo laço em algum momento".
+        # Covers: loop A, command X, loop A -> the 2nd A is not taken.
+        # Breaks: "the same loop right after" turning into "the same loop at some point".
         waiting.plan({"command": self.LOOP}, session="s")
         waiting.plan({"command": "ls -la"}, session="s")
         self.assertIsNone(waiting.plan({"command": self.LOOP}, session="s"))
 
     def test_without_a_session_the_old_plan_is_unchanged(self):
-        # Cobre: sem session, `sleep N; check` continua (N, check) e o laço nunca é tomado.
-        # Derruba: a mudança quebrando o plano antigo ou guardando memória sem sessão.
+        # Covers: without a session, `sleep N; check` stays (N, check) and the loop is never taken.
+        # Breaks: the change breaking the old plan or keeping memory without a session.
         self.assertEqual(waiting.plan({"command": "sleep 120; tail f"}), (120.0, "tail f"))
         self.assertIsNone(waiting.plan({"command": self.LOOP}))
         self.assertIsNone(waiting.plan({"command": self.LOOP}))
         self.assertEqual(waiting._LAST_LOOP, {})
 
     def twice(self, command: str) -> Any:
-        """O plano do mesmo comando mandado 2x na mesma sessão (zera a memória antes)."""
+        """The plan of the same command sent twice in the same session (resets the memory first)."""
         waiting._LAST_LOOP.clear()
         waiting.plan({"command": command}, session="s")
         return waiting.plan({"command": command}, session="s")
 
     def test_a_loop_that_may_write_is_never_taken(self):
-        # Cobre: laço que pode gravar (POST, redirecionamento, merge, delete, build, restart, kill)
-        # mandado 2x NÃO é tomado.
-        # Derruba: o plugin reexecutando sozinho um laço com efeito colateral, sem o modelo olhar.
+        # Covers: a loop that may write (POST, redirect, merge, delete, build, restart, kill)
+        # sent twice is NOT taken.
+        # Breaks: the plugin re-running on its own a loop with a side effect, without the model looking.
         for body in ("curl -s -X POST http://x/y",
                      "curl -s -d a=1 http://x/y",
                      "date > /tmp/x",
@@ -823,9 +823,9 @@ class LoopRepeat(Env):
                 self.assertIsNone(self.twice(f"for i in $(seq 1 5); do {body}; sleep 20; done"))
 
     def test_a_loop_that_only_looks_is_taken(self):
-        # Cobre: laços só de leitura (gh run view com seq/sleep trocados, pgrep com 'cargo' entre aspas,
-        # kill -0, 2>&1 | grep, export PATH com .cargo/bin) mandados 2x são tomados.
-        # Derruba: a trava de escrita casando palavra solta e deixando o gate sem efeito.
+        # Covers: read-only loops (gh run view with seq/sleep swapped, pgrep with 'cargo' in quotes,
+        # kill -0, 2>&1 | grep, export PATH with .cargo/bin) sent twice are taken.
+        # Breaks: the write lock matching a loose word and leaving the gate without effect.
         for body in ("gh run view 99 --json status",
                      "pgrep -f 'cargo-clippy --all' > /dev/null || break",
                      "kubectl get pods 2>&1 | grep Running",
@@ -837,8 +837,8 @@ class LoopRepeat(Env):
         self.assertEqual(self.twice(command), (0.0, command))
 
     def test_only_the_wait_numbers_may_change_between_loops(self):
-        # Cobre: seq/sleep trocados ainda é o mesmo laço; outro número (PR 12 -> 13) é outro alvo.
-        # Derruba: _shape trocando todo número por N e tomando um laço que olha outra coisa.
+        # Covers: seq/sleep swapped is still the same loop; another number (PR 12 -> 13) is another target.
+        # Breaks: _shape replacing every number with N and taking a loop that looks at something else.
         base = "for i in $(seq 1 %d); do gh pr view %d; sleep %d; done"
         waiting._LAST_LOOP.clear()
         waiting.plan({"command": base % (38, 12, 20)}, session="s")
@@ -849,19 +849,19 @@ class LoopRepeat(Env):
         self.assertEqual(waiting.plan({"command": again}, session="s"), (0.0, again))
 
     def test_it_remembers_at_most_256_sessions(self):
-        # Cobre: a 257ª sessão expulsa a mais antiga.
-        # Derruba: a memória crescendo sem limite num processo longo.
+        # Covers: the 257th session evicts the oldest.
+        # Breaks: the memory growing without bound in a long-lived process.
         for n in range(257):
             waiting.repeated_loop(f"s{n}", self.LOOP)
         self.assertEqual(len(waiting._LAST_LOOP), 256)
         self.assertNotIn("s0", waiting._LAST_LOOP)
         self.assertIn("s256", waiting._LAST_LOOP)
-        self.assertFalse(waiting.repeated_loop("s0", self.LOOP))     # esqueceu: é como a 1ª vez
+        self.assertFalse(waiting.repeated_loop("s0", self.LOOP))     # forgot: it is like the 1st time
         self.assertTrue(waiting.repeated_loop("s256", self.LOOP))
 
     def test_a_slow_check_counts_against_the_budget(self):
-        # Cobre: cada execução leva 200 s; com orçamento 300, para após 1 execução (motivo budget).
-        # Derruba: run ignorando `took` e rodando uma 2ª checagem que estoura o orçamento.
+        # Covers: each run takes 200 s; with budget 300, it stops after 1 run (reason budget).
+        # Breaks: run ignoring `took` and running a 2nd check that blows the budget.
         clock = Clock()
         dispatched = []
 
@@ -876,9 +876,9 @@ class LoopRepeat(Env):
         self.assertIn("reason: budget", json.loads(out)["aegis"])
 
     def test_the_middleware_reruns_the_same_loop_in_the_plugin(self):
-        # Cobre: tool_execution com o mesmo laço 2x na mesma sessão: na 2ª, next_call recebe o
-        # comando (espera 0 s) e a espera roda; na 1ª, vai direto pela cadeia.
-        # Derruba: session_id não chegando ao plan (o laço repetido seguiria gastando turnos).
+        # Covers: tool_execution with the same loop twice in the same session: on the 2nd, next_call gets the
+        # command (0 s wait) and the wait runs; on the 1st, it goes straight down the chain.
+        # Breaks: session_id not reaching plan (the repeated loop would keep spending turns).
         seen = []
 
         def next_call(args):
@@ -887,7 +887,7 @@ class LoopRepeat(Env):
 
         first = plugin.tool_execution(tool_name="terminal", args={"command": self.LOOP},
                                       next_call=next_call, session_id="s", turn_id="t")
-        self.assertEqual(first, result("build finished"))          # sem anotação: passou direto
+        self.assertEqual(first, result("build finished"))          # no annotation: passed straight through
         out = plugin.tool_execution(tool_name="terminal", args={"command": self.LOOP},
                                     next_call=next_call, session_id="s", turn_id="t")
         self.assertEqual([a["command"] for a in seen], [self.LOOP, self.LOOP])
@@ -899,7 +899,7 @@ if __name__ == "__main__":
 
 
 class HermesDeadline(unittest.TestCase):
-    """hermes_deadline(): o prazo do Hermes espelhado das funções dele; None fora do Hermes."""
+    """hermes_deadline(): Hermes' deadline mirrored from its own functions; None outside Hermes."""
 
     MODS = ("agent.tool_dispatch_helpers", "agent.tool_executor", "agent.tool_executor_deadline")
 
@@ -920,54 +920,54 @@ class HermesDeadline(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def test_outside_hermes_there_is_no_deadline(self):
-        # Cobre: ImportError -> None (sem prazo conhecido, sem teto).
-        # Derruba: uma exceção (ou um teto inventado) quando o plugin roda fora do Hermes.
+        # Covers: ImportError -> None (no known deadline, no cap).
+        # Breaks: an exception (or an invented cap) when the plugin runs outside Hermes.
         with mock.patch.dict(sys.modules, {m: None for m in self.MODS}):
             self.assertIsNone(waiting.hermes_deadline("terminal", {"command": "ls"}))
 
     def test_it_is_the_smaller_of_the_sequential_and_the_concurrent_deadline(self):
-        # Cobre: min(sequencial, concorrente).
-        # Derruba: devolver só um dos dois (o plugin segurando a chamada além do menor prazo).
+        # Covers: min(sequential, concurrent).
+        # Breaks: returning only one of the two (the plugin holding the call past the smaller deadline).
         self.fake_hermes(sequential=420.0, concurrent=200.0)
         self.assertEqual(waiting.hermes_deadline("terminal", {}), 200.0)
         self.fake_hermes(sequential=100.0, concurrent=300.0)
         self.assertEqual(waiting.hermes_deadline("terminal", {}), 100.0)
 
     def test_a_disabled_deadline_does_not_count(self):
-        # Cobre: None de um lado -> vale o outro; None dos dois -> None.
-        # Derruba: min() com None levantando TypeError, ou None virando 0.
+        # Covers: None on one side -> the other counts; None on both -> None.
+        # Breaks: min() with None raising TypeError, or None becoming 0.
         self.fake_hermes(sequential=None, concurrent=200.0)
         self.assertEqual(waiting.hermes_deadline("terminal", {}), 200.0)
         self.fake_hermes(sequential=None, concurrent=None)
         self.assertIsNone(waiting.hermes_deadline("terminal", {}))
 
     def test_the_declared_floor_raises_each_deadline(self):
-        # Cobre: cada prazo é elevado pelo piso declarado (terminal timeout=500 -> 505 mesmo com env 200).
-        # Derruba: ignorar o piso (o plugin cortando a espera de uma chamada que o Hermes deixa viver).
+        # Covers: each deadline is raised by the declared floor (terminal timeout=500 -> 505 even with env 200).
+        # Breaks: ignoring the floor (the plugin cutting the wait of a call Hermes lets live).
         self.fake_hermes(sequential=420.0, concurrent=200.0, floor=505.0)
         self.assertEqual(waiting.hermes_deadline("terminal", {"timeout": 500}), 505.0)
 
     def test_the_registered_transport_budget_extends_only_the_sequential_deadline(self):
-        # Cobre: _extend_tool_timeout é aplicado ao sequencial, não ao concorrente.
-        # Derruba: estender o concorrente também (o min perderia o menor prazo real).
+        # Covers: _extend_tool_timeout is applied to the sequential deadline, not the concurrent one.
+        # Breaks: extending the concurrent one too (the min would lose the real smaller deadline).
         self.fake_hermes(sequential=100.0, concurrent=150.0, extend=lambda n, d: max(d, 300.0))
         self.assertEqual(waiting.hermes_deadline("terminal", {}), 150.0)
 
     def test_an_exempt_tool_has_only_the_concurrent_deadline(self):
-        # Cobre: ferramenta isenta do prazo sequencial usa só o concorrente.
-        # Derruba: aplicar o prazo sequencial a quem o Hermes isenta.
+        # Covers: a tool exempt from the sequential deadline uses only the concurrent one.
+        # Breaks: applying the sequential deadline to a tool Hermes exempts.
         self.fake_hermes(sequential=10.0, concurrent=200.0, exempt=("delegate_task",))
         self.assertEqual(waiting.hermes_deadline("delegate_task", {}), 200.0)
 
     def test_args_that_are_not_a_dict_do_not_raise(self):
-        # Cobre: args não-dict chega ao piso como {}.
-        # Derruba: AttributeError no meio do turno do agente.
+        # Covers: non-dict args reach the floor as {}.
+        # Breaks: AttributeError in the middle of the agent's turn.
         self.fake_hermes(sequential=420.0, concurrent=420.0)
         self.assertEqual(waiting.hermes_deadline("terminal", None), 420.0)
 
     def test_the_real_hermes_env_var_sets_the_deadline_when_importable(self):
-        # Cobre: com o Hermes real no path, o prazo vem das funções dele (env 200 -> 200), sem constante no plugin.
-        # Derruba: um 420 fixado no plugin enquanto o Hermes muda o dele.
+        # Covers: with the real Hermes on the path, the deadline comes from its functions (env 200 -> 200), no constant in the plugin.
+        # Breaks: a 420 pinned in the plugin while Hermes changes its own.
         try:
             import agent.tool_executor  # noqa: F401
         except ImportError:

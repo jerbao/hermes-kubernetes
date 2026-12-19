@@ -654,7 +654,7 @@ class RemoteTerminal(Tmp):
 
 class LookupCalls(unittest.TestCase):
     def test_questions_use_the_research_model_and_the_caller_can_override(self):
-        # Cobre: setdefault de model/backup_model em _ask. Derruba: removê-lo, ou sobrescrever o do chamador.
+        # Covers: setdefault of model/backup_model in _ask. Breaks: removing it, or overriding the caller's.
         seen = []
 
         def ask(state, questions, **kw):

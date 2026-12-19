@@ -73,7 +73,7 @@ index 4f204c7c..65e3309c 100644
          lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
          lines.append("")
 diff --git a/tests/tools/test_kanban_tools.py b/tests/tools/test_kanban_tools.py
-index 7b01f4ef..a323c2a1 100644
+index 7b01f4ef..85f30de8 100644
 --- a/tests/tools/test_kanban_tools.py
 +++ b/tests/tools/test_kanban_tools.py
 @@ -1571,3 +1571,94 @@ class TestDefaultTaskId:
@@ -88,12 +88,12 @@ index 7b01f4ef..a323c2a1 100644
 +
 +_DUP_SECTIONS = ("## Body", "## Prior attempts on this task", "## Comment thread")
 +_KEPT_SECTIONS = ("# Kanban task ", "## Parent task results", "## Recent work by @test-worker")
-+_LONG_BODY = "Corpo com ação e coração. " + "x" * 9000 + " FIM-DO-CORPO"
++_LONG_BODY = "Body with naïve and coöperative text. " + "x" * 9000 + " END-OF-BODY"
 +
 +
 +@pytest.fixture
 +def rich_card(worker_env):
-+    """worker_env's card, now with a long accented body, a done parent, a done
++    """worker_env's card, now with a long non-ASCII body, a done parent, a done
 +    task by the same assignee, 2 closed attempts and 2 comments; running again."""
 +    from hermes_cli import kanban_db as kb
 +    from hermes_cli import kanban_db_connect as kbc
@@ -103,18 +103,18 @@ index 7b01f4ef..a323c2a1 100644
 +        conn.execute("UPDATE tasks SET body = ? WHERE id = ?", (_LONG_BODY, tid))
 +        conn.commit()
 +        ids = []
-+        for title in ("pai concluído", "trabalho recente"):
++        for title in ("done parent", "recent work"):
 +            pid = kb.create_task(conn, title=title, assignee="test-worker")
 +            kb.claim_task(conn, pid)
 +            assert kb.complete_task(
-+                conn, pid, summary=f"resumo de {title}", expected_run_id=kb._current_run_id(conn, pid))
++                conn, pid, summary=f"summary of {title}", expected_run_id=kb._current_run_id(conn, pid))
 +            ids.append(pid)
 +        conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES (?, ?)", (ids[0], tid))
 +        for _ in range(2):
 +            assert kb.reclaim_task(conn, tid, reason="retry", signal_fn=lambda *_a: None)
 +            assert kb.claim_task(conn, tid) is not None
-+        kb.add_comment(conn, tid, "alguém", "comentário com acentuação")
-+        kb.add_comment(conn, tid, "outro", "segundo comentário")
++        kb.add_comment(conn, tid, "alice", "naïve comment")
++        kb.add_comment(conn, tid, "bob", "second comment")
 +        conn.commit()
 +    finally:
 +        conn.close()
@@ -154,14 +154,14 @@ index 7b01f4ef..a323c2a1 100644
 +    assert ctx == _context(rich_card, include_duplicated=False)
 +    assert all(s not in ctx for s in _DUP_SECTIONS)
 +    # the context cap truncates the body; the raw field must not
-+    assert "FIM-DO-CORPO" not in full
++    assert "END-OF-BODY" not in full
 +    assert d["task"]["body"] == _LONG_BODY
 +    closed = [r for r in d["runs"] if r["ended_at"] is not None]
 +    assert len(closed) >= 2
 +    assert all(r["outcome"] == "reclaimed" for r in closed)
 +    assert full.count("### Attempt ") == len(closed)
 +    assert [(c["author"], c["body"]) for c in d["comments"]] == [
-+        ("alguém", "comentário com acentuação"), ("outro", "segundo comentário")]
++        ("alice", "naïve comment"), ("bob", "second comment")]
 +    for c in d["comments"]:
 +        assert c["body"] in full
 +
@@ -170,7 +170,7 @@ index 7b01f4ef..a323c2a1 100644
 +    from tools import kanban_tools as kt
 +    out = kt._handle_show({})
 +    assert "\\u" not in out
-+    assert "ação" in out and "comentário com acentuação" in out and "pai concluído" in out
++    assert "naïve comment" in out and "coöperative" in out and "done parent" in out
 diff --git a/tools/kanban_tools.py b/tools/kanban_tools.py
 index f82b0daf..a53a59fb 100644
 --- a/tools/kanban_tools.py

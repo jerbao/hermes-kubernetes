@@ -1,6 +1,6 @@
 # Refusal Audit Log Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Tests are written by the `testador` profile (child card), never by the implementer. This plan carries no code on purpose (card t_10b55f9b: the user approves the design before any code); each task gives exact names, signatures and test cases.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Tests are written by the `testador` profile (child card), never by the implementer. This plan carries no code on purpose (card : the user approves the design before any code); each task gives exact names, signatures and test cases.
 
 **Goal:** every refusal by a plugin of this repo (block, shadow "would block", slow hook, tool error, approval the user denied) leaves one JSON line in one shared file per day, in any mode, readable by period with one command.
 
@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3 stdlib (`json`, `os`, `time`, `datetime`, `argparse`, `re`), Hermes plugin hooks `pre_tool_call` / `post_tool_call`, `fundamentum` copy mechanism (`python3 -m hermes_kubernetes.checks.plugins --sync`).
 
-**Spec:** card t_10b55f9b (board hermes-kubernetes) and its comment of 2026-12-09 (decision of the user: every refusal, every plugin, any mode; the report tool waits for one week of data).
+**Spec:** the card and its comment of 2026-12-09 (decision of the user: every refusal, every plugin, any mode; the report tool waits for one week of data).
 
 ## Global Constraints
 
@@ -34,11 +34,11 @@
 | aedilis, sequela | no refusal path (aedilis sweeps, sequela only appends a line) | none |
 | Hermes core | a `pre_tool_call` block reaches `post_tool_call` with `status="blocked"`, `error_type="plugin_block"` (`agent/tool_executor.py:667-678`, `agent/agent_runtime_helpers.py:2021-2029`); a callback over `plugins.hook_callback_timeout` (30 s) becomes the block `pre_tool_call plugin callback timed out or is still running` (`hermes_cli/plugins_dispatch.py:67,312`) | the core does not say which plugin blocked |
 
-Volume, measured in the pod: the old aegis (`sysone`) wrote at most 334 lines / 87 KB per day to `gates-*.jsonl` (2026-12-08). Thirty days of refusals is a few MB; the PVC has 3.8 GB free.
+Volume, measured on a live install: the old aegis plugin wrote at most 334 lines / 87 KB per day to `gates-*.jsonl`. Thirty days of refusals is a few MB, small next to the state volume.
 
 `state.db` already holds every refusal text (tool messages, `tool_call_id`): in the root profile, 42 messages with `could not evaluate the gate` and 178 with `pre_tool_call plugin callback timed out` since the oldest session. So the log only needs ids to point there.
 
-Deploy note: the pod still runs `sysone`, `nyra-project` and `agent-mesh` (old names; `/opt/data/config.yaml`, `plugins.enabled`). The log starts when the monorepo plugins are live (cards t_92c2d199, t_745a74d3). The old plugins get nothing: they are being replaced.
+Deploy note: an install may still enable the plugins under their old names (`plugins.enabled` in its config). The log starts when the monorepo plugins are live. The old plugins get nothing: they are being replaced.
 
 ## Decisions
 
@@ -58,7 +58,7 @@ Deploy note: the pod still runs `sysone`, `nyra-project` and `agent-mesh` (old n
 | `detail` | optional; only what passes the `detail` pattern | `ProjectError: exit code 255` |
 | `s` | session id | `local-4af2…` |
 | `call` | tool call id: the key into `state.db` `messages.tool_call_id` | `toolu_01…` |
-| `card` | `HERMES_KANBAN_TASK` of the process, or empty | `t_10b55f9b` |
+| `card` | `HERMES_KANBAN_TASK` of the process, or empty | the card |
 
    Long values (`s`, `call`) are cut at 128 characters. An identifier-like value (`plugin`, `tool`, `reason`) that fails `^[A-Za-z0-9_.:-]{1,80}$` is written as `invalid`.
 4. **Retention:** 30 days. Long enough for the one-week review and a month of trend; aegis keeps its own 7-day telemetry for everything that is not a refusal.
@@ -69,7 +69,7 @@ python3 ~/.hermes/hermes.py runtime exec -- sh -c 'cd /opt/hermes/plugins/regula
 ```
 
    To read a refusal's full text, take its `call` and look it up in that profile's `state.db` (`select content from messages where tool_call_id = ?`).
-6. **regula `shadow.jsonl` goes away:** its lines become `ev: would_block, mode: shadow` in the shared file. The pointer in hermes-pessoal `.nyra/homologacao.md:15` (`/opt/data/regula/shadow.jsonl`) changes in the same delivery.
+6. **regula `shadow.jsonl` goes away:** its lines become `ev: would_block, mode: shadow` in the shared file. The pointer in the private instance repo `.nyra/homologacao.md:15` (`/opt/data/regula/shadow.jsonl`) changes in the same delivery.
 7. **aegis block lines move:** the 3 `audit.write("gates", {"ev": "block"/"would_block"...})` calls become shared refusals; `stalled` and `wait` stay in `gates-*.jsonl` (they are not refusals). `gates/audit.py` stays for the rest of aegis' telemetry.
 8. **Slow hook:** a wrapper that times its own `pre_tool_call` writes `ev: slow, reason: over_hook_limit` when it took at least `HOOK_LIMIT = 30.0` s (Hermes default, `hermes_cli/plugins_dispatch.py:183`). Hermes has already returned its own block by then; the line says whose callback it was.
 
@@ -113,7 +113,7 @@ Left out, on purpose: refusals that come from Hermes itself without a plugin of 
 
 **Files:**
 - Modify: `plugins/regula/__init__.py:762-809` (`mode`, `_shadow_record`, `_switched`), `plugins/regula/__init__.py:387-433` (`post_tool_call`), `plugins/regula/__init__.py:635-693` (`pre_tool_call`, for the approval ids)
-- Modify (hermes-pessoal, same delivery, separate branch): `.nyra/homologacao.md:15`, `/opt/data/regula/shadow.jsonl` → the `python3 -m fundamentum.audit --plugin regula` command
+- Modify (the private instance repo, same delivery, separate branch): `.nyra/homologacao.md:15`, `/opt/data/regula/shadow.jsonl` → the `python3 -m fundamentum.audit --plugin regula` command
 - Test (testador card): `plugins/regula/tests/test_mode_switch.py` (replace the `shadow.jsonl` cases at lines 36 and 178), new `plugins/regula/tests/test_audit.py`
 
 **Interfaces:**
@@ -146,7 +146,7 @@ Left out, on purpose: refusals that come from Hermes itself without a plugin of 
 - [ ] **Step 2:** run, expect FAIL.
 - [ ] **Step 3:** implement as above; delete `_shadow_record`.
 - [ ] **Step 4:** `make test` (regula suite against the pinned Hermes); expect PASS.
-- [ ] **Step 5:** hermes-pessoal: patch `.nyra/homologacao.md:15` on its own branch.
+- [ ] **Step 5:** the private instance repo: patch `.nyra/homologacao.md:15` on its own branch.
 - [ ] **Step 6:** commit `feat(regula): record every refusal in the shared audit log`.
 
 ### Task 3: aegis records its refusals in the shared log
@@ -191,8 +191,8 @@ The change sits on `pre_tool_call` and `post_tool_call`, which run on every tool
 
 - [ ] **Step 1:** `kanban_request_review(reviewer="revisor")` on each code card. FOCUS: no message or command text reaches a line (`detail` pattern, regula `_reason`), concurrent appends, hook return values unchanged.
 - [ ] **Step 2:** `homologador` card, parents = the code cards. TARGET: `main..<branch>`. ENVIRONMENT: sandbox instance with the 4 plugins on. MUST: one block of each plugin gives exactly one line in `/opt/data/audit/refusals-<today>.jsonl`; `python3 -m fundamentum.audit --since <today>` counts them. MUST NOT CHANGE: what each hook returns to Hermes (same block/approve messages), tool results, hook time per call within 5 % of base.
-- [ ] **Step 3:** PR, merge and release are the user's (a manual-action card with `assignee="jerb"`, Proof: `git merge-base --is-ancestor <sha> origin/main`).
-- [ ] **Step 4:** in the pod, after the monorepo plugins are live (t_92c2d199): first real line.
+- [ ] **Step 3:** PR, merge and release are the user's (a manual-action card with `assignee="owner"`, Proof: `git merge-base --is-ancestor <sha> origin/main`).
+- [ ] **Step 4:** in the pod, after the monorepo plugins are live: first real line.
 
 ```bash
 python3 ~/.hermes/hermes.py runtime exec -- sh -c 'ls -la /opt/data/audit && cd /opt/hermes/plugins/regula && python3 -m fundamentum.audit --lines | tail -3'
@@ -200,7 +200,7 @@ python3 ~/.hermes/hermes.py runtime exec -- sh -c 'ls -la /opt/data/audit && cd 
 
 ### Task 6: one week later, the review that decides the report tool
 
-Card `scheduled` for 7 days after Task 5 Step 4. Output: a comment on t_10b55f9b (or its successor) and a decision card for the user.
+Card `scheduled` for 7 days after Task 5 Step 4. Output: a comment on the card (or its successor) and a decision card for the user.
 
 - [ ] **Step 1:** counts of the week: `python3 -m fundamentum.audit --since <d0> --until <d7>`; list `gate_infra` by `detail` (how often `ProjectError: exit code 255` happens, and how often the retry passed: the next tool call of the same session `s`, same `tool`, with no refusal line, looked up in `state.db`).
 - [ ] **Step 2:** problems with no reporting path: tool results of the week in each profile's `state.db` with `{"error"` (1271 in the root profile over the last 7 days, measured 2026-12-09) whose `tool_call_id` is not in the audit log, grouped by `tool_name`; plus `agent.log` lines `Hook 'pre_tool_call' callback … timed out` with no `slow` line; plus sessions with a kanban `card` that ended without `kanban_block`, `kanban_comment` or a refusal line after an error.

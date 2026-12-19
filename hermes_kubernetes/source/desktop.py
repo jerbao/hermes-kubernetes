@@ -23,6 +23,7 @@ TESTS = [
     "src/components/assistant-ui/thread/turn-work-fold.test.ts",
     "src/components/assistant-ui/thread/response-group-background-fold.test.ts",
 ]
+ELECTRON_TESTS = ["electron/product-identity.test.ts"]
 # The MSIX logos (assets/appx) keep upstream art: this build packs no MSIX.
 ICONS = Path(__file__).with_name("desktop-icons")
 
@@ -120,7 +121,10 @@ def install_app(source, destination):
         previous = Path(folder) / "previous.app"
         subprocess.run(["ditto", str(candidates[0]), str(staged)], check=True)
         sign_app(source, staged)
-        subprocess.run(["osascript", "-e", 'tell application "Nyra" to quit'], check=True)
+        # The app being replaced may be the legacy Hermes; quitting must not fail when none runs.
+        for name in ("Nyra", "Hermes"):
+            script = f'if application "{name}" is running then tell application "{name}" to quit'
+            subprocess.run(["osascript", "-e", script], check=False)
         if destination.exists():
             destination.rename(previous)
         try:
@@ -165,6 +169,11 @@ def main():
         )
     if args.test:
         subprocess.run([PNPM, "run", "test:ui", *TESTS], cwd=app, check=True)
+        subprocess.run(
+            [PNPM, "exec", "vitest", "run", "--project", "electron", *ELECTRON_TESTS],
+            cwd=app,
+            check=True,
+        )
     if args.build or args.pack:
         try:
             build(root, source, args.target)
