@@ -78,8 +78,8 @@ def serve(channel: str, run: Runner, check: Check, stop: threading.Event) -> Non
             f"printf '%s ' \"$f\"; base64 < \"$f\" | tr -d '\\n'; echo; rm -f \"$f\"; done)")
     delay = 0.1
     while not stop.wait(delay):
-        # idle cells back off to 1 s: each poll is a round trip on a remote terminal
-        delay = min(delay * 2, 1.0)
+        # each poll is a round trip on a remote terminal, but a longer wait delays the next subprocess
+        delay = min(delay * 2, 0.3)
         try:
             _, out = run(poll, TIMEOUT)
             verdicts = answer(out, check)

@@ -183,17 +183,23 @@ class Runner:
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                           encoding="utf-8", errors="replace", env=env)
             self._set(child_pid=self.child.pid)
-            left = seconds_left(record)
-            try:
-                # a resumed session keeps its whole --run-budget, so the deadline is enforced here
-                out, err = self.child.communicate(timeout=None if left is None else max(left, 1))
-            except subprocess.TimeoutExpired:
-                self.child.terminate()
+            while True:
+                left = seconds_left(self._record())
                 try:
-                    out, err = self.child.communicate(timeout=10)
+                    # a resumed session keeps its whole --run-budget, so the deadline is enforced here
+                    out, err = self.child.communicate(timeout=None if left is None else max(left, 1))
+                    break
                 except subprocess.TimeoutExpired:
-                    self.child.kill()
-                    out, err = self.child.communicate()
+                    left = seconds_left(self._record())
+                    if left is None or left > 0:  # the budget was raised mid-turn
+                        continue
+                    self.child.terminate()
+                    try:
+                        out, err = self.child.communicate(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        self.child.kill()
+                        out, err = self.child.communicate()
+                    break
             return self.child.returncode, out or "", err or ""
         except OSError as exc:
             return 127, "", str(exc)

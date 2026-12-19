@@ -41,6 +41,9 @@ if a[:2] == ["api", "graphql"]:
             repo["c%d" % i] = {{"status": {{"contexts": ctxs}} if ctxs else None}}
     print(json.dumps({{"data": {{"repository": repo}}}}))
     sys.exit(0)
+if a[:1] == ["api"] and a[2:] == ["--jq", ".owner.login"]:
+    print(a[1].split("/")[1])
+    sys.exit(0)
 if a[:2] == ["api", "--paginate"] and a[2].endswith("/forks"):
     who = re.search(r'owner.login == "([^"]*)"', a[a.index("--jq") + 1]).group(1)
     print(who + "/" + a[2].split("/")[2])
@@ -424,6 +427,15 @@ def test_pr_create_with_fork_head_queries_status_in_the_fork_repo(tmp_path):
         statuses(root, sha, reviewer="success", acceptor="success")
         assert pr(root, cmd) is None
         assert _queried_repos(d) == {("jerbao", "repo")}
+
+
+def test_pr_create_with_head_owned_by_the_base_owner_reads_the_base_repo_and_skips_forks(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, reviewer="success", acceptor="success")
+    assert pr(root, "gh pr create -R Up/repo --head UP:x --fill") is None
+    assert _queried_repos(tmp_path) == {("Up", "repo")}
+    calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text().splitlines()]
+    assert not any("--paginate" in c for c in calls)
 
 
 def test_pr_create_with_head_without_owner_stays_in_upstream_repos(tmp_path):

@@ -102,6 +102,12 @@ class InheritedAddedTests(unittest.TestCase):
         self.assertIn("--paginate repos/{owner}/{repo}/forks", log)
         self.assertIn("o=alice n=renamed-fork", log)
 
+    def test_head_owned_by_the_base_owner_reads_the_base_repo_and_skips_forks(self):
+        data, log = self.cross_fork("ACME:feat")
+        self.assertNotIn("error", data)
+        self.assertNotIn("forks", log)
+        self.assertIn("graphql o={owner} n={repo}", log)
+
     def test_head_owner_without_a_fork_of_this_repo_is_an_error(self):
         data, log = self.cross_fork("bob:feat")
         self.assertEqual(data["error"], "no fork of this repo owned by bob")
@@ -112,7 +118,10 @@ FORK_GH = f"""#!{sys.executable}
 import json, re, sys
 argv = sys.argv[1:]
 log = open("LOG_PATH", "a")
-if "--paginate" in argv:
+if "--jq" in argv and argv[argv.index("--jq") + 1] == ".owner.login":
+    log.write("owner\\n")
+    print("acme")
+elif "--paginate" in argv:
     log.write(" ".join(argv[:3]) + "\\n")
     who = re.search(r'owner.login == "([^"]*)"', argv[argv.index("--jq") + 1]).group(1)
     print({{"alice": "alice/renamed-fork"}}.get(who, ""))
