@@ -211,7 +211,7 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "45ffc00f67df25fa781b58db2e9433c155928df6a1e0d99300ec1cdfab8c0d51",
+      "sha256": "87414f52af61eeee02caab5d46e4c9d8245ab7b41cba2f73c86bde69f006ffa7",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
       "native_tests": [
         "tests/tools/test_checkpoint_inheritance.py",
@@ -276,7 +276,7 @@
     },
     {
       "path": "patches/0037-session-limits-mutation.patch",
-      "sha256": "2352b24111df79bf0dc2fb7662a30de7e678b95955daecd25e5cb569150899cb",
+      "sha256": "9b845fbedade877e132725606c9cfe887f60a3c4e00fa9b8d6134578a950639a",
       "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
       "native_tests": [
         "tests/contracts/authority/test_mutation_commands_contract.py",
@@ -287,7 +287,7 @@
     },
     {
       "path": "patches/0038-desktop-nyra-name.patch",
-      "sha256": "41dc81122474f84929b8ca5321e64a6f85418bb1d533b76ccf19d06d7505848d",
+      "sha256": "a46159b34737d8a9c470623ea6cd6959844e90c859644ba1e6782f4ee30c5ea7",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
     },
@@ -321,7 +321,7 @@
     },
     {
       "path": "patches/0044-kanban-show-dedup.patch",
-      "sha256": "f9ba0410ba0863f2f926f6eb23e532029e5a585cff7eafa643d42d2e14983c6e",
+      "sha256": "5f877473853b1714cd0eebf651f8a002c772d0fcdbac2c73453720a38babe9b3",
       "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
       "native_tests": [
         "tests/tools/test_kanban_tools.py",
@@ -334,6 +334,16 @@
       "sha256": "6907871a56ec945e47d7654dd6384effe54c003236ccb387450f14b08671d741",
       "description": "Backport of upstream 61d58e3a5b, 8f5c2508ea and b8d667eff5: the answer written before a background delivery or late work stays visible under \"Worked for\"",
       "native_tests": []
+    },
+    {
+      "path": "patches/0046-delegation-route-toolsets.patch",
+      "sha256": "01dfd8114872fe91148bbcc9ae88e9174e3b81f6d5b1ed2fe9d2335937546f47",
+      "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider; an empty intersection refuses the task instead of storing [] that a continue would widen). The spawn wiring (spawn.py, toolsets=route.toolsets) lives in 0029, which owns spawn.py",
+      "native_tests": [
+        "tests/agent/subagents/test_delegation_route_fields.py",
+        "tests/hermes_cli/test_web_delegation_routing.py",
+        "tests/agent/test_subagent_lifecycle.py"
+      ]
     }
   ],
   "native_tests": [
@@ -396,6 +406,9 @@
     "tests/tui_gateway/test_plugins_manage_remove.py",
     "tests/tools/test_kanban_tools.py",
     "tests/hermes_cli/test_kanban_cli.py",
-    "tests/agent/test_system_prompt.py"
+    "tests/agent/test_system_prompt.py",
+    "tests/agent/subagents/test_delegation_route_fields.py",
+    "tests/hermes_cli/test_web_delegation_routing.py",
+    "tests/agent/test_subagent_lifecycle.py"
   ]
 }

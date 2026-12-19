@@ -36,21 +36,21 @@ def repo(home, files):
     return root
 
 
-def test_refs_ignora_anotacao_java_e_codigo_inline_e_pontuacao_final():
+def test_refs_ignores_java_annotations_inline_code_and_trailing_punctuation():
     assert project.refs("@Override @Test see @README.md. and @docs/x, `@code/y.md` @a/b.") == ["README.md", "docs/x", "a/b"]
 
 
-def test_refs_sem_duplicata():
+def test_refs_has_no_duplicates():
     assert project.refs("@a.md @a.md") == ["a.md"]
 
 
-def test_load_carrega_import_existente_que_nao_era_arquivo_de_contexto(home):
+def test_load_reads_existing_import_that_is_not_a_context_file(home):
     root = repo(home, {"AGENTS.md": "see @README.md", "README.md": "RM"})
     found = project.load(run, str(root))
     assert found.imports == {"README.md": "RM"} and "README.md" not in found.files
 
 
-def test_load_import_fora_da_raiz_nao_e_lido(home):
+def test_load_does_not_read_import_outside_root(home):
     (home / "repos").mkdir()
     (home / "repos" / "secret.md").write_text("SECRET")
     root = repo(home, {"AGENTS.md": "@../secret.md @/etc/hostname @~/x.md"})
@@ -58,14 +58,14 @@ def test_load_import_fora_da_raiz_nao_e_lido(home):
     assert found.imports == {}
 
 
-def test_load_import_symlink_para_fora_da_raiz_nao_e_lido(home):
+def test_load_does_not_read_import_symlinked_outside_root(home):
     (home / "outside.md").write_text("SECRET")
     root = repo(home, {"AGENTS.md": "@link.md"})
     os.symlink(home / "outside.md", root / "link.md")
     assert project.load(run, str(root)).imports == {}
 
 
-def test_load_segue_imports_ate_5_saltos(home):
+def test_load_follows_imports_up_to_5_hops(home):
     names = "abcdefg"
     files = {"AGENTS.md": "@a.md"}
     for c, n in zip(names, names[1:]):
@@ -75,14 +75,14 @@ def test_load_segue_imports_ate_5_saltos(home):
     assert sorted(found.imports) == ["a.md", "b.md", "c.md", "d.md", "e.md"]
 
 
-def test_load_import_por_symlink_nao_e_seguido_nem_dentro_do_repo(home):
+def test_load_does_not_follow_symlinked_import_even_inside_repo(home):
     root = repo(home, {"AGENTS.md": "@notes.md @linkdir/x.md @ok.md", ".env.md": "SECRET", "real/x.md": "RX", "ok.md": "OK"})
     os.symlink(root / ".env.md", root / "notes.md")
     os.symlink(root / "real", root / "linkdir")
     assert project.load(run, str(root)).imports == {"ok.md": "OK"}
 
 
-def test_build_mostra_import_por_symlink_como_nao_encontrado(home):
+def test_build_reports_symlinked_import_as_not_found(home):
     import context
     root = repo(home, {"AGENTS.md": "@notes.md", ".env.md": "SECRET"})
     os.symlink(root / ".env.md", root / "notes.md")
@@ -90,7 +90,7 @@ def test_build_mostra_import_por_symlink_como_nao_encontrado(home):
     assert "[import not found: notes.md]" in out and "SECRET" not in out.split("AGENTS.md", 1)[1].split("@notes.md", 1)[1]
 
 
-def test_load_import_dentro_de_dot_git_nao_e_lido_mesmo_com_extensao_de_texto(home):
+def test_load_does_not_read_import_inside_dot_git_even_with_text_extension(home):
     root = repo(home, {"AGENTS.md": "@.git/notes.txt @ok.md", "ok.md": "OK"})
     (root / ".git" / "notes.txt").write_text("GITSECRET")
     assert project.load(run, str(root)).imports == {"ok.md": "OK"}

@@ -49,8 +49,8 @@ def test_edits_after_an_apply_and_a_wake_survive_close(mesh, host, settings, tmp
 def test_mesh_command_never_reaches_other_conversations(mesh, host):
     _spawn(mesh, "lima", "@work 300")
     host.key = "agent:main:whatsapp:group:other"
-    assert mesh.command("") == "Nenhum agente nesta conversa."
-    assert mesh.command("stop all") == "Nenhum agente encontrado para encerrar."
+    assert mesh.command("") == "No agent in this conversation."
+    assert mesh.command("stop all") == "No agent found to close."
     host.key = "agent:main:whatsapp:dm:test"
     assert team_of(mesh).read()["agents"]["lima"]["status"] in ("starting", "running")
 

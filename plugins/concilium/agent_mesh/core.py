@@ -580,9 +580,9 @@ class Mesh:
         if not closed:
             return None
         kept = [c["agent_id"] for c in closed if "branch" in str(c.get("worktree", ""))]
-        message = f"agent-mesh: {len(closed)} agente(s) encerrado(s) com a conversa."
+        message = f"agent-mesh: {len(closed)} agent(s) closed with the conversation."
         if kept:
-            message += f" Mudanças não integradas ficaram em branches mesh/ ({', '.join(kept)})."
+            message += f" Unintegrated changes stayed on mesh/ branches ({', '.join(kept)})."
         return {"message": message}
 
     def on_session_reset(self, old_session_id: str | None = None, reason: str = "", **_: Any) -> None:
@@ -656,9 +656,9 @@ class Mesh:
                 for agent_id in self._resolve(state, parts[1]):
                     if state["agents"][agent_id]["status"] != "closed":
                         stopped.append(self._close_one(t, agent_id, reason="/mesh stop", task_id=None)["agent_id"])
-            return f"Encerrados: {', '.join(stopped)}" if stopped else "Nenhum agente encontrado para encerrar."
+            return f"Closed: {', '.join(stopped)}" if stopped else "No agent found to close."
         if parts and parts[0] not in ("list", "ls"):
-            return "Uso: /mesh [stop <id>|all]"
+            return "Usage: /mesh [stop <id>|all]"
         lines = []
         for t in teams:
             self.reconcile(t)
@@ -667,19 +667,19 @@ class Mesh:
             if not agents:
                 continue
             total = sum(a.get("cost_usd") or 0 for a in agents)
-            lines.append(f"Time {t.id[:8]} · US${total:.2f}")
+            lines.append(f"Team {t.id[:8]} · US${total:.2f}")
             for record in agents:
                 row = self._row(record)
-                extra = row.get("waiting_for") and f" aguardando {row['waiting_for']}" or ""
+                extra = row.get("waiting_for") and f" waiting for {row['waiting_for']}" or ""
                 extra += f" ({row['pause_reason']})" if row.get("pause_reason") and record["status"] == "paused" else ""
                 lines.append(f"- {row['agent_id']} [{row['bot']}] {row['status']}{extra} · {row['elapsed']} · "
                              f"{row['runs']} run(s) · {row['messages_sent']} msg · US${row['cost_usd']:.2f} — "
                              f"{row['task']}")
             recent = t.messages(after=max(0, state["next_seq"] - 6))
             if recent:
-                lines.append("  Últimas mensagens:")
+                lines.append("  Latest messages:")
                 lines += [f"  · {m['from']} → {m['to']}: {m['body'][:100]!r}" for m in recent]
-        return "\n".join(lines) if lines else "Nenhum agente nesta conversa."
+        return "\n".join(lines) if lines else "No agent in this conversation."
 
     # ------------------------------------------------------------------ bot side
 

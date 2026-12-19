@@ -1,6 +1,6 @@
-"""Gates fora de repo, raiz do índice CodeGraph, read_file e a recusa "isn't indexed".
+"""Gates outside a repo, the CodeGraph index root, read_file and the "isn't indexed" refusal.
 
-Cada teste diz o que cobre e o que o derruba.
+Each test says what it covers and what breaks it.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def git_init(path):
 
 
 def outside_any_repo(case):
-    """Um tempdir sem repo git ancestral e fora de /tmp (que é scratch e passaria por outro motivo)."""
+    """A tempdir with no ancestor git repo and outside /tmp (which is scratch and would pass for another reason)."""
     for base in (os.path.expanduser("~"), "/dev/shm"):
         if not os.path.isdir(base) or gate._scratch(base):
             continue
@@ -36,7 +36,7 @@ def outside_any_repo(case):
         if subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"],
                           capture_output=True).returncode != 0:
             return Path(d)
-    case.skipTest("nenhum diretório fora de repo git e fora de scratch nesta máquina")
+    case.skipTest("no directory outside a git repo and outside scratch on this machine")
 
 
 class CodegraphRoot(Env):
@@ -44,8 +44,8 @@ class CodegraphRoot(Env):
         return probe.inspect({"roots": [str(path)]})["roots"][str(path)]
 
     def test_a_subdirectory_of_an_indexed_repo_resolves_to_the_repo_root(self):
-        # Cobre: projectPath num subdiretório; o CodeGraph sobe até .codegraph/ na raiz do repo.
-        # Derruba: exigir .codegraph/ no próprio projectPath (codegraph=None, evidência perdida).
+        # Covers: projectPath in a subdirectory; CodeGraph walks up to .codegraph/ at the repo root.
+        # Breaks: requiring .codegraph/ in projectPath itself (codegraph=None, evidence lost).
         git_init(self.repo)
         (self.repo / ".codegraph").mkdir()
         sub = self.repo / "pkg" / "inner"
@@ -53,8 +53,8 @@ class CodegraphRoot(Env):
         self.assertEqual(self.roots(sub)["codegraph"], str(self.repo))
 
     def test_a_nested_unindexed_repo_does_not_borrow_the_outer_index(self):
-        # Cobre: repo git aninhado sem índice dentro de pasta com .codegraph/ -> codegraph=None.
-        # Derruba: subir sem parar no .git (o índice de fora não contém o código do repo de dentro).
+        # Covers: nested git repo without an index inside a folder with .codegraph/ -> codegraph=None.
+        # Breaks: walking up without stopping at .git (the outer index does not contain the inner repo's code).
         (self.repo / ".codegraph").mkdir()
         inner = self.repo / "vendor" / "lib"
         inner.mkdir(parents=True)
@@ -73,8 +73,8 @@ class OutsideRepo(Env):
         return d, d / "tool.py"
 
     def test_edits_of_a_py_file_outside_any_repo_pass(self):
-        # Cobre: write_file e patch num .py sem repo git passam (nem CodeGraph nem busca cobrem isso).
-        # Derruba: bloquear todo .py existente sem evidência, mesmo fora de repo.
+        # Covers: write_file and patch on a .py without a git repo pass (neither CodeGraph nor search covers that).
+        # Breaks: blocking every existing .py without evidence, even outside a repo.
         _, f = self.outside_file()
         for tool, args in (("write_file", {"path": str(f), "content": "y"}),
                            ("patch", {"path": str(f), "old_string": "x", "new_string": "y"})):
@@ -82,15 +82,15 @@ class OutsideRepo(Env):
                 self.assertIsNone(plugin.pre_tool_call(tool, args, "s", "t"))
 
     def test_rm_of_a_py_file_outside_any_repo_passes(self):
-        # Cobre: `rm -f arquivo.py` via terminal fora de repo passa.
-        # Derruba: o gate de shell sem a checagem de repo em _uncovered.
+        # Covers: `rm -f file.py` via the terminal outside a repo passes.
+        # Breaks: the shell gate without the repo check in _uncovered.
         d, f = self.outside_file()
         v = self.check("terminal", {"command": f"rm -f {f}", "workdir": str(d)})
         self.assertTrue(v.allow, v)
 
     def test_rm_rf_of_a_dir_outside_any_repo_holding_a_repo_is_blocked(self):
-        # Cobre: árvore fora de repo NÃO tem isenção: ela pode conter repos com código rastreado.
-        # Derruba: devolver a isenção "fora de repo" às árvores (rm -rf apagaria código sem leitura).
+        # Covers: a tree outside a repo has NO exemption: it may hold repos with tracked code.
+        # Breaks: giving the "outside a repo" exemption back to trees (rm -rf would delete code unread).
         d = outside_any_repo(self)
         inner = d / "box" / "proj"
         inner.mkdir(parents=True)
@@ -102,8 +102,8 @@ class OutsideRepo(Env):
         self.assertEqual(v.reason, "uncovered")
 
     def test_the_same_file_inside_a_git_repo_stays_blocked(self):
-        # Cobre: com repo git e sem evidência, edição e rm seguem bloqueados (reason uncovered).
-        # Derruba: a isenção virar "libera tudo" (ex.: ignorar o resultado de repos).
+        # Covers: with a git repo and no evidence, edit and rm stay blocked (reason uncovered).
+        # Breaks: the exemption turning into "allow everything" (e.g. ignoring the repos result).
         git_init(self.repo)
         f = self.repo / "m.py"
         for tool, args in (("write_file", {"path": str(f), "content": "y"}),
@@ -182,8 +182,8 @@ class RmTreeMessage(Env):
         return d
 
     def test_rm_rf_outside_repo_says_so_and_does_not_point_to_codegraph(self):
-        # Cobre: árvore fora de repo: bloqueio com a mensagem "outside any git repository", sem a RECIPE.
-        # Derruba: _tree_message devolver sempre RECIPE (o agente entra em loop num caminho que não libera).
+        # Covers: tree outside a repo: blocked with the message "outside any git repository", without the RECIPE.
+        # Breaks: _tree_message always returning RECIPE (the agent loops on a path that does not release).
         v = self.rm_rf(self.outside_tree())
         self.assertFalse(v.allow)
         self.assertEqual(v.reason, "uncovered")
@@ -192,8 +192,8 @@ class RmTreeMessage(Env):
         self.assertIn("none (AEGIS_SCRATCH_DIRS is empty)", v.message)
 
     def test_rm_rf_outside_repo_names_the_scratch_dir(self):
-        # Cobre: a mensagem lista a pasta de AEGIS_SCRATCH_DIRS.
-        # Derruba: a lista de rascunho sumir da mensagem (o agente não sabe onde criar descartáveis).
+        # Covers: the message lists the AEGIS_SCRATCH_DIRS folder.
+        # Breaks: the scratch list disappearing from the message (the agent does not know where to create disposables).
         d = self.outside_tree()
         scratch = d.parent / "rascunho"
         scratch.mkdir()
@@ -204,8 +204,8 @@ class RmTreeMessage(Env):
         self.assertNotIn("none (", v.message)
 
     def test_rm_rf_inside_a_git_repo_keeps_the_recipe(self):
-        # Cobre: árvore dentro de repo sem evidência segue com a RECIPE (CodeGraph/search libera).
-        # Derruba: a mensagem de fora de repo valer para qualquer árvore.
+        # Covers: tree inside a repo without evidence stays with the RECIPE (CodeGraph/search releases).
+        # Breaks: the outside-a-repo message applying to any tree.
         repo = outside_any_repo(self) / "repo"
         repo.mkdir()
         git_init(repo)
@@ -220,8 +220,8 @@ class RmTreeMessage(Env):
         self.assertNotIn("outside any git repository", v.message)
 
     def test_rm_rf_inside_the_scratch_dir_is_allowed(self):
-        # Cobre: regressão, a pasta de rascunho continua liberada.
-        # Derruba: a mudança de mensagem bloquear árvores de scratch.
+        # Covers: regression, the scratch folder stays allowed.
+        # Breaks: the message change blocking scratch trees.
         d = self.outside_tree()
         os.environ["AEGIS_SCRATCH_DIRS"] = str(d.parent)
         self.assertTrue(self.rm_rf(d).allow)
@@ -231,7 +231,7 @@ class ReadFileCoversOnlyThatFile(Env):
     def setUp(self):
         super().setUp()
         self.mode(gates="on", verify="on")
-        # fora do this repo (sem .codegraph/): senão "search" sobe até ele e cobre a raiz de fora
+        # outside this repo (without .codegraph/): otherwise "search" walks up to it and covers the outer root
         self.repo = outside_any_repo(self) / "repo"
         self.repo.mkdir()
         git_init(self.repo)
@@ -244,8 +244,8 @@ class ReadFileCoversOnlyThatFile(Env):
                                               "new_string": "2"}, "s", "t")
 
     def test_read_file_in_an_indexed_repo_covers_only_the_file_read(self):
-        # Cobre: read_file de m.py num repo com .codegraph/ libera o patch de m.py e só dele.
-        # Derruba: sem o ramo "read" (patch em m.py bloqueado) ou cobrindo a raiz (other.py passaria).
+        # Covers: read_file of m.py in a repo with .codegraph/ releases the patch of m.py and only of it.
+        # Breaks: without the "read" branch (patch on m.py blocked) or covering the root (other.py would pass).
         plugin.post_tool_call("read_file", {"path": str(self.repo / "m.py")}, "s", "t", "ok", result="x = 1\n")
         self.assertIsNone(self.patch_of("m.py"))
         blocked = self.patch_of("other.py")
@@ -267,8 +267,8 @@ class UnindexedRefusal(Env):
                               {"projectPath": str(self.repo), "query": "m"}, "s", "t", "ok", result=result)
 
     def test_the_refusal_in_any_wrapper_is_not_evidence(self):
-        # Cobre: a recusa como string, {"result"}, blocos MCP {"content":[{"type":"text"}]} e lista JSON.
-        # Derruba: o matcher perder um embrulho (a recusa viraria evidência e liberaria a edição).
+        # Covers: the refusal as a string, {"result"}, MCP blocks {"content":[{"type":"text"}]} and a JSON list.
+        # Breaks: the matcher missing a wrapper (the refusal would become evidence and release the edit).
         refusal = UNINDEXED.format(path=self.repo)
         block = {"type": "text", "text": refusal}
         for result in (refusal, json.dumps({"result": refusal}), json.dumps({"content": [block]}),
@@ -280,8 +280,8 @@ class UnindexedRefusal(Env):
                 self.assertFalse(self.covered())
 
     def test_code_that_only_quotes_the_refusal_is_evidence(self):
-        # Cobre: resultado com código que CITA a frase depois do cabeçalho "**Exploration" (o fonte deste plugin).
-        # Derruba: voltar ao `"isn't indexed" in texto` ou aceitar a citação em qualquer posição.
+        # Covers: a result with code that QUOTES the phrase after the "**Exploration" header (this plugin's source).
+        # Breaks: going back to `"isn't indexed" in text` or accepting the quote at any position.
         quoting = EXPLORED + "    pass\n" * 30 + "# The project at /x isn't indexed with codegraph (sample)\n"
         block = {"type": "text", "text": quoting}
         for result in (quoting, json.dumps({"result": quoting}), json.dumps({"content": [block]}),
