@@ -685,7 +685,7 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
                 "link-dest log-file log-file-format max-alloc max-delete max-size min-size modify-window "
                 "only-write-batch outbuf out-format partial-dir password-file port protocol read-batch "
                 "remote-option rsh rsync-path skip-compress sockopts stderr stop-after stop-at temp-dir timeout "
-                "usermap write-batch").split()}
+                "usermap write-batch cc zc zl zt log-format").split()}
     plain, opts = _options(_ungroup(args, valued), valued)
     if cmd == "rsync":
         plain = [a for a in plain if not re.match(r"^[^/]*:", a)]   # host:path is not here
@@ -700,8 +700,10 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     if cmd == "mv":                                    # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
     if cmd == "rsync" and any(o in ("--del", "--delete") or o.startswith("--delete-") for o in opts):   # the dest loses what the source lacks
-        plan.blind = plan.blind or _blind(dest, cwd)
-        plan.delete_root(dest, cwd)
+        # an option value the list misses lands in plain: any word after the first may be the dest
+        for d in plain[1:]:
+            plan.blind = plan.blind or _blind(d, cwd)
+            plan.delete_root(d, cwd)
     if cmd == "rsync" and "--remove-source-files" in opts:          # a move: the sources go away
         if any(_blind(s, cwd) for s in sources):
             plan.unresolved = plan.blind = True
