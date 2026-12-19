@@ -816,9 +816,17 @@ def _hits(target: str, roots: set[str]) -> bool:
     return False
 
 
+def _contains_state(target: str, roots: set[str]) -> bool:
+    t = posixpath.normpath(os.path.expanduser(target))
+    return any(f"{root}/regula".startswith(t.rstrip("/") + "/") for root in roots)
+
+
 def _plan_hit(plan: Any, text: str, roots: set[str]) -> str | None:
     targets = plan.files + [p for a in plan.args for p in a.paths] + [d for d, _ in plan.copies]
     hit = next((t for t in targets if _hits(t, roots)), None)
+    # a tree written into a folder that holds the state folder can create the switch or trust files
+    trees = plan.trees + [p for a in plan.args if a.recursive for p in a.paths]
+    hit = hit or next((t for t in trees if _contains_state(t, roots)), None)
     # a write whose target only the shell knows is refused only when the text names the folder
     return hit or (text if plan.unresolved and "regula" in text else None)
 

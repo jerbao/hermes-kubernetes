@@ -201,11 +201,17 @@ class Plan:
     files: List[str] = field(default_factory=list)                 # written, existing or not
     args: List[Args] = field(default_factory=list)
     copies: List[Tuple[str, List[str]]] = field(default_factory=list)   # (destination, sources)
+    trees: List[str] = field(default_factory=list)                 # destinations that receive a whole tree
     unresolved: bool = False
     pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
 
     def empty(self) -> bool:
-        return not (self.files or self.args or self.copies or self.unresolved)
+        return not (self.files or self.args or self.copies or self.trees or self.unresolved)
+
+    def tree(self, raw: str, cwd: Optional[str]) -> None:
+        path = _path(raw, cwd)
+        if path is not None and path not in self.trees:
+            self.trees.append(path)
 
     def file(self, raw: str, cwd: Optional[str]) -> None:
         path = _path(raw, cwd)
@@ -240,6 +246,7 @@ class Plan:
                 self.files.append(path)
         self.args += other.args
         self.copies += other.copies
+        self.trees += [t for t in other.trees if t not in self.trees]
         self.unresolved = self.unresolved or other.unresolved
         self.pending += [p for p in other.pending if p not in self.pending]
 
@@ -469,6 +476,14 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
     if cmd in ("cp", "mv", "install", "ln", "rsync"):
         _copy(cmd, args, cwd, plan)
         return True
+    if cmd == "tar":
+        _tar(args, cwd, plan)
+        return True
+    if cmd == "unzip":
+        _, opts = _options(args, {"-d", "-x", "-P"})
+        for d in opts.get("-d", []):
+            plan.tree(d, cwd)
+        return True
     if cmd in ("rm", "unlink", "shred"):
         plain, opts = _options(args, {"-n", "--iterations", "-s", "--size"})
         recursive = any(o in ("-r", "-R", "--recursive") or (o[:2] != "--" and ("r" in o or "R" in o))
@@ -619,8 +634,22 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     else:
         return
     plan.copy(dest, sources, cwd)
+    flags = [o for o in opts if o[:2] != "--"]
+    if cmd in ("mv", "rsync") or any(o in ("--recursive", "--archive") for o in opts) \
+            or any(set(o[1:]) & set("rRa") for o in flags):
+        plan.tree(dest, cwd)                           # a file or a folder: cannot tell
     if cmd == "mv":                                    # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
+
+
+def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:
+    plain, opts = _options(args, {"-C", "--directory", "-f", "--file"})
+    old = plain[0] if plain and re.fullmatch(r"[a-zA-Z]+", plain[0]) else ""
+    if not ("x" in old or "--extract" in opts or "--get" in opts
+            or any(o[:2] != "--" and "x" in o for o in opts)):
+        return
+    for d in opts.get("-C", []) + opts.get("--directory", []):
+        plan.tree(d, cwd)
 
 
 def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
