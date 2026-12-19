@@ -34,11 +34,11 @@
 | aedilis, sequela | no refusal path (aedilis sweeps, sequela only appends a line) | none |
 | Hermes core | a `pre_tool_call` block reaches `post_tool_call` with `status="blocked"`, `error_type="plugin_block"` (`agent/tool_executor.py:667-678`, `agent/agent_runtime_helpers.py:2021-2029`); a callback over `plugins.hook_callback_timeout` (30 s) becomes the block `pre_tool_call plugin callback timed out or is still running` (`hermes_cli/plugins_dispatch.py:67,312`) | the core does not say which plugin blocked |
 
-Volume, measured in the pod: the old aegis (`sysone`) wrote at most 334 lines / 87 KB per day to `gates-*.jsonl` (2026-12-08). Thirty days of refusals is a few MB; the PVC has 3.8 GB free.
+Volume, measured on a live install: the old aegis plugin wrote at most 334 lines / 87 KB per day to `gates-*.jsonl`. Thirty days of refusals is a few MB, small next to the state volume.
 
 `state.db` already holds every refusal text (tool messages, `tool_call_id`): in the root profile, 42 messages with `could not evaluate the gate` and 178 with `pre_tool_call plugin callback timed out` since the oldest session. So the log only needs ids to point there.
 
-Deploy note: the pod still runs `sysone`, `nyra-project` and `agent-mesh` (old names; `/opt/data/config.yaml`, `plugins.enabled`). The log starts when the monorepo plugins are live. The old plugins get nothing: they are being replaced.
+Deploy note: an install may still enable the plugins under their old names (`plugins.enabled` in its config). The log starts when the monorepo plugins are live. The old plugins get nothing: they are being replaced.
 
 ## Decisions
 
