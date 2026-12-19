@@ -902,10 +902,71 @@ class StaleTestClaim(Env):
 
     def test_is_check_takes_runners_of_several_languages_and_refuses_a_grep(self):
         for yes in ("pytest -q", "python -m pytest", "go test ./...", "cargo test", "cargo clippy",
-                    "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check ."):
+                    "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check .",
+                    "cd hk-kody2 && for i in 1 2 3; do env -u PYTHONPATH python3 -m unittest tests.aegis.test_spawn_gate 2>&1 | tail -1; done",
+                    "uvx ruff@0.14.0 check hermes_kubernetes tests"):
             self.assertTrue(verify.is_check(yes), yes)
-        for no in ("grep pytest README", "echo pytest", "git commit -m test", "ls", "cat go.mod"):
+        for no in ("bash run.sh", "grep pytest README", "echo pytest", "git commit -m test", "ls", "cat go.mod"):
             self.assertFalse(verify.is_check(no), no)
+
+    def test_check_run_from_a_non_repo_dir_with_cd_clears_the_repo_it_cd_into(self):
+        outside = self.dir / "outside"
+        outside.mkdir()
+        self.term("pytest")
+        self.write("m.py")
+        self.term(f"cd {self.repo} && env -u X python3 -m pytest", repo=outside)
+        self.assertIsNone(self.answer())
+
+    def test_check_run_in_another_repo_after_the_edit_still_flags(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.term("pytest", repo=self.other)
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_check_behind_a_cd_it_cannot_follow_does_not_clear_the_mark(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.term('cd "$D" && pytest')
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_check_without_a_pre_call_snapshot_still_clears_the_mark(self):
+        self.term("pytest")
+        self.write("m.py")
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.repo)
+        plugin.post_tool_call("terminal", {"command": "pytest"}, "s", "t", "ok")
+        self.assertIsNone(self.answer())
+
+    def post_without_snapshot(self, command, cwd):
+        self.term("pytest")
+        self.write("m.py")
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(cwd)
+        plugin.post_tool_call("terminal", {"command": command}, "s", "t", "ok")
+
+    def test_cd_into_the_repo_with_no_snapshot_clears_it_from_a_non_repo_dir(self):
+        outside = self.dir / "outside"
+        outside.mkdir()
+        self.post_without_snapshot(f"cd {self.repo} && pytest", outside)
+        self.assertIsNone(self.answer())
+
+    def test_cd_into_another_repo_with_no_snapshot_leaves_this_one_flagged(self):
+        self.post_without_snapshot(f"cd {self.other} && pytest", self.repo)
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_is_check_refuses_help_plans_and_a_format_that_rewrites(self):
+        for yes in ("pytest -n 4", "uvx ruff@0.14.0 format --check x", "ruff check .", "timeout 5 pytest",
+                    "nohup pytest", "xargs pytest", "bash <<EOF\npytest\nEOF"):
+            self.assertTrue(verify.is_check(yes), yes)
+        for no in ("pytest --help", "pytest -h", "pytest --version", "cargo test -V", "pytest --collect-only",
+                   "pytest --co", "go test --dry-run", "make -n test", "make --just-print test", "make --recon test",
+                   "ruff format .", "uvx ruff@0.14.0 format x", "pytest -V", "mvn --version"):
+            self.assertFalse(verify.is_check(no), no)
+
+    def test_maven_show_version_still_builds(self):
+        for yes in ("mvn -V test", "./mvnw -V test"):
+            self.assertTrue(verify.is_check(yes), yes)
 
 
 class ResearchBot(Env):
