@@ -138,22 +138,22 @@ def test_background_live_session_subscribes_without_creating(bn):
     assert subs(bn)[0][1]["session_id"] == "sess-1"
 
 
-@pytest.mark.parametrize("quebra", ["subscribe", "spawn_detached", "read_description"])
-def test_failure_goes_only_to_the_log_and_does_not_raise(bn, monkeypatch, caplog, quebra):
+@pytest.mark.parametrize("broken_seam", ["subscribe", "spawn_detached", "read_description"])
+def test_failure_goes_only_to_the_log_and_does_not_raise(bn, monkeypatch, caplog, broken_seam):
     def boom(*a, **k):
         raise RuntimeError("kaboom")
 
-    if quebra == "spawn_detached":
+    if broken_seam == "spawn_detached":
         bn.desc = ""
-    monkeypatch.setattr(bn, quebra, boom)
+    monkeypatch.setattr(bn, broken_seam, boom)
     caplog.set_level(logging.DEBUG)
     create(bn)  # must not raise
     assert any("kaboom" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("valor", ["", "   "])
-def test_empty_variable_turns_the_hook_off(bn, monkeypatch, valor):
-    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", valor)
+@pytest.mark.parametrize("raw_value", ["", "   "])
+def test_empty_variable_turns_the_hook_off(bn, monkeypatch, raw_value):
+    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", raw_value)
     bn.desc = ""
     create(bn)
     assert bn.calls == []

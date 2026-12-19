@@ -58,11 +58,11 @@ class ScenarioCheckTest(unittest.TestCase):
     def test_empty_expectation(self):
         self.assertEqual(scenario.check("anything", {}), [])
 
-    def test_contem(self):
+    def test_contains(self):
         self.assertEqual(scenario.check("hello", {"contem": "ell"}), [])
         self.assertEqual(scenario.check("hello", {"contem": "xyz"}), ["missing 'xyz'"])
 
-    def test_nao_contem(self):
+    def test_not_contains(self):
         self.assertEqual(scenario.check("hello", {"nao_contem": "xyz"}), [])
         self.assertEqual(scenario.check("hello", {"nao_contem": "ell"}), ["contains 'ell'"])
 

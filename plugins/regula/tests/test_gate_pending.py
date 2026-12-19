@@ -251,7 +251,7 @@ def test_ledger_counts_only_new_open_line(tmp_path):
     assert msg and "Known limit" in msg
 
 
-LIVRO_OK = {**CODE, ".nyra/PENDENCIAS.md": "- [ ] 2026-12-07 x.go:1: y\n"}
+LEDGER_OK = {**CODE, ".nyra/PENDENCIAS.md": "- [ ] 2026-12-07 x.go:1: y\n"}
 MULTI = [
     'gh pr create -b "intro\nLimitations\n- a"',
     'gh pr create --body "## Summary\nx\n## Limitations\n- y"',
@@ -269,7 +269,7 @@ def test_multiline_body_with_limitations_past_first_line_blocks(tmp_path, cmd):
 
 @pytest.mark.parametrize("cmd", MULTI)
 def test_multiline_body_with_ledger_line_allows(tmp_path, cmd):
-    root, sha = feature(tmp_path, LIVRO_OK)
+    root, sha = feature(tmp_path, LEDGER_OK)
     statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, cmd) is None
 
