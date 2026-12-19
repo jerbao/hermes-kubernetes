@@ -598,11 +598,15 @@ def tool_execution(**kw: Any) -> Any:
         taken = waiting.plan(args, deadline, session)
         if taken is not None:
             return waiting.run(taken[0], taken[1], args, next_call, held.hooked(name, ids), session, turn, deadline)
+    began = time.monotonic()
     result = next_call(args)
     message = held.blocked(result) if name in held.TOOLS and _mode("held") == "on" else None
     if message is None:
         return result
-    return held.run(result, message, args, held.hooked(name, ids), session, turn, waiting.hermes_deadline(name, args))
+    budget = waiting.hermes_deadline(name, args)
+    if budget is not None:   # Hermes' clock started before the first call, which can take ~10 s on a cold regula load
+        budget -= time.monotonic() - began
+    return held.run(result, message, args, held.hooked(name, ids), session, turn, budget)
 
 
 def _timed(**kw: Any) -> Optional[Dict[str, str]]:
