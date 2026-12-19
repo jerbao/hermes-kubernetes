@@ -600,5 +600,74 @@ class BlindMoveOutsideRepo(Env):
                 self.assertTrue(self.run_in_q(cmd).allow)
 
 
+class FindRsyncRoots(Env):
+    """find/rsync --delete judged by their literal roots; find -exec cp and xargs -0I cp are copies."""
+
+    def setUp(self):
+        super().setUp()
+        self.mode(gates="on", verify="on")
+        base = outside_any_repo(self)
+        self.o, self.sc = base / "o", base / "sc"
+        self.o.mkdir()
+        self.sc.mkdir()
+        (self.o / "a.py").write_text("x = 1\n")
+        git_init(self.repo)
+        (self.repo / "plugins").mkdir()
+        (self.repo / "plugins" / "b.py").write_text("x = 1\n")
+        subprocess.run(["git", "-C", str(self.repo), "add", "."], check=True)
+        p = mock.patch.object(gate, "SCRATCH_DIRS", (str(self.sc),))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def verdict(self, command):
+        return gate.check("terminal", {"command": command, "workdir": str(self.o)}, "s", "t")
+
+    def test_xargs_0I_and_find_exec_cp_into_scratch_are_allowed(self):
+        # Cobre: `xargs -0I {}` / `-0 -I{}` desagrupados e `find -exec cp` (cópia, não delete) com destino em scratch.
+        # Derruba: -0I tratado como flag opaca (destino cego) ou find -exec cp contado como delete de O.
+        sc, o = self.sc, self.o
+        for cmd in (f"find {sc} -print0 | xargs -0I {{}} cp {{}} {sc}/",
+                    f"find {sc} -print0 | xargs -0 -I{{}} cp {{}} {sc}/",
+                    f"find {o} -name '*.x' -exec cp {{}} {sc}/ \\;"):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertTrue(v.allow, v)
+
+    def test_find_and_rsync_delete_of_a_folder_outside_a_repo_are_allowed(self):
+        # Cobre: raiz literal fora de repo (com .py dentro) libera find -delete, find -name -delete e rsync --delete.
+        # Derruba: delete_root vazio/ignorado (raiz com .py bloqueada como não coberta).
+        sc, o = self.sc, self.o
+        for cmd in (f"find {o} -delete", f"rsync -a --delete {sc}/ {o}/", f"find {o} -name '*.pyc' -delete"):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertTrue(v.allow, v)
+
+    def test_find_and_rsync_delete_inside_a_repo_block_without_codegraph_evidence(self):
+        # Cobre: raiz literal dentro de repo sem evidência -> uncovered; com codegraph explorado do repo -> allow.
+        # Derruba: gate ignorando Plan.roots (allow sem evidência) ou ignorando a evidência (block sempre).
+        sc, plugins = self.sc, self.repo / "plugins"
+        cmds = (f"find {plugins} -delete", f"rsync -a --delete {sc}/ {plugins}/")
+        for cmd in cmds:
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertEqual((v.allow, v.reason), (False, "uncovered"))
+        (self.repo / ".codegraph").mkdir()
+        plugin.post_tool_call("mcp__codegraph__codegraph_explore",
+                              {"projectPath": str(self.repo), "query": "b"}, "s", "t", "ok", result=EXPLORED)
+        for cmd in cmds:
+            with self.subTest(cmd=cmd, evidence=True):
+                v = self.verdict(cmd)
+                self.assertTrue(v.allow, v)
+
+    def test_find_exec_mv_and_rm_r_through_a_variable_still_block(self):
+        # Cobre: -exec mv sobre raiz dentro de repo sem evidência (uncovered) e rm -r $X (unresolved) seguem bloqueando.
+        # Derruba: afrouxar o exec para liberar tudo que não é rm.
+        for cmd, reason in ((f"find {self.repo / 'plugins'} -exec mv {{}} {self.sc}/ \\;", "uncovered"),
+                            ("rm -r $X", "unresolved")):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertEqual((v.allow, v.reason), (False, reason))
+
+
 if __name__ == "__main__":
     unittest.main()
