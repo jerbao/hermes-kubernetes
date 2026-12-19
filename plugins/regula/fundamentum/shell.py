@@ -480,7 +480,7 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
         _tar(args, cwd, plan)
         return True
     if cmd == "unzip":
-        dest, i = ".", 0
+        dest, i, reads = ".", 0, False
         while i < len(args):
             m = re.fullmatch(r"-[a-zA-Z]*?d(.*)", args[i])
             if args[i] in ("-x", "-P"):
@@ -488,8 +488,11 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
             elif m:
                 dest = m[1] or (args[i + 1] if i + 1 < len(args) else ".")
                 i += 0 if m[1] else 1
+            elif re.fullmatch(r"-[a-zA-Z]+", args[i]) and set(args[i]) & set("ltvzZpc"):
+                reads = True
             i += 1
-        plan.tree(dest, cwd)
+        if not reads:                     # list/test/pipe modes write nothing
+            plan.tree(dest, cwd)
         return True
     if cmd in ("rm", "unlink", "shred"):
         plain, opts = _options(args, {"-n", "--iterations", "-s", "--size"})
