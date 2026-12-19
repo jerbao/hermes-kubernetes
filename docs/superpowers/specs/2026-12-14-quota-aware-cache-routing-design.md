@@ -3,16 +3,15 @@
 Status: approved by the owner on 2026-12-15: approach A, drain at 90%, `min_switch_reset_seconds` 600 s.
 
 Implementation:
-- nyra-gateway `feat/auto-drain-quota` (b268e86, plugin 0.5.0 in 6895c8f): `gptload/plugin/autodrain.go`.
+- the private gateway repo: `gptload/plugin/autodrain.go` (GPT-Load plugin 0.5.0).
 - hermes-kubernetes `fix/quota-routing-0039` (a5fcd95): patch 0039 clears the flag in `restore_primary_runtime`.
-- hermes-pessoal `feat/fallback-min-switch-reset` (49637515): the seven Claude-primary profiles.
+- the private instance repo: `fallback.min_switch_reset_seconds` on the seven Claude-primary profiles.
 
 Replaces the open questions of `2026-12-10-quota-aware-cache-routing-notes.md`.
-Cards: t_12f0479b (this decision), t_57c2f5a8 (patch 0039 flag).
 
 ## What was measured (2026-12-14, production GPT-Load, subscription accounts, no paid API)
 
-Bench: `/home/nyra/mesh-worktrees/bancada/t_12f0479b/` (`probe.py`, `*.log`). Quota read from
+Bench: a scratch folder with `probe.py` and the `*.log` files named below. Quota read from
 GPT-Load's account-scope `five_hour` utilization, resolution 1 percentage point (pp).
 
 | Question | Result | Evidence |
@@ -67,16 +66,16 @@ workspace only (docs.anthropic.com prompt caching), nothing for OAuth subscripti
 - Hermes: keep patch 0039 (compact when leaving the subscription for another provider); set
   `fallback.min_switch_reset_seconds` (proposed 600 s) so a reset that close is waited out, not
   switched; rely on the existing reset gate to return.
-- t_57c2f5a8: keep the flag and clear it when `restore_primary_runtime` succeeds.
+- Patch 0039 flag: keep the flag and clear it when `restore_primary_runtime` succeeds.
 - Cost: one small feature in the plugin (threshold check in the existing sweep), one config key,
-  the t_57c2f5a8 fix. No new Hermes subsystem.
+  the 0039 flag fix. No new Hermes subsystem.
 
 **B: Hermes decides everything (the 2026-12-10 notes).** A global quota view, a reservation and
 keep-alives driven by Hermes, plus a durable shared cooldown. It cannot keep a cache across Claude
 accounts (not shared) and cannot see GPT-Load's account rotation, so it would still need the
 plugin; most of its value (reserve for keep-alives) the plugin gives for free. Large and duplicated.
 
-**C: nothing beyond 0039 and t_57c2f5a8.** Cheapest; every exhausted Claude account keeps costing
+**C: nothing beyond 0039 and its flag fix.** Cheapest; every exhausted Claude account keeps costing
 one full rewrite per active conversation when GPT-Load moves it.
 
 ## Dropped ideas, with the reason
@@ -100,11 +99,11 @@ one full rewrite per active conversation when GPT-Load moves it.
 
 - Plugin: Go unit tests for the threshold drain and the undrain at reset, beside the existing
   draining tests; homologation with a real account crossing the threshold.
-- Hermes: t_57c2f5a8's test; one check that a GPT-Load 429 with `Retry-After` arms
+- Hermes: the 0039 flag fix's test; one check that a GPT-Load 429 with `Retry-After` arms
   `_rate_limited_until` and the next turn stays on the fallback.
 
 ## Not covered
 
 - Sonnet/Haiku quota weights and Codex across several accounts (one Codex account exists).
 - The fallback chain lists `cli-proxy-anthropic/claude-opus-5-5`, the primary itself, as its second
-  entry (hermes-pessoal `customizations/default/config.json`); out of scope here.
+  entry (the private instance repo's default profile config); out of scope here.
