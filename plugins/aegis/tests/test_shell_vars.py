@@ -322,6 +322,30 @@ class RunsCwdTest(unittest.TestCase):
     def test_time_before_a_call_with_a_cd_body_moves_the_caller(self):
         self.assertEqual(self.plan_view("f() { cd /r; }; time f; rm -rf tree"), ([["/r/tree"]], [], False))
 
+    def growth_chain(self, n, calls):
+        defs = ["f0() { cd d; }"] + [
+            f"f{k}() {{ cd d; {'; '.join(f'f{j}' for j in range(max(0, k - calls), k))}; }}" for k in range(1, n)]
+        return "; ".join(defs) + f"; cd /q; f{n - 1}; rm -rf x"
+
+    def test_replayed_cd_paths_do_not_grow_without_bound(self):
+        for n, calls in ((60, 2), (300, 30)):
+            with self.subTest(n=n, calls=calls):
+                start = time.monotonic()
+                args, _, _ = self.plan_view(self.growth_chain(n, calls))
+                self.assertLess(time.monotonic() - start, 2.0)
+                self.assertTrue(all(len(p) <= 4096 for a in args for p in a))
+
+    def test_a_body_that_moves_and_calls_a_later_defined_moving_body_is_unknown(self):
+        self.assertEqual(self.plan_view("f() { cd /s/a; g; }; g() { cd sub; }; f; rm -rf x"), ([], [], True))
+
+    def test_exact_paths_are_kept_through_nested_calls_of_moving_bodies(self):
+        for cmd, want in (("f0() { cd d; }; f1() { cd d; f0; }; f2() { cd d; f0; f1; }; cd /q; f2; rm x",
+                           [["/q/d/d/d/d/x"]]),
+                          ("g() { f; }; f() { cd /r; }; cd /q; g; rm x", [["/r/x"]]),
+                          ("g() { f; }; f() { cd r; }; cd /q; g; rm x", [["/q/r/x"]])):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.plan_view(cmd), (want, [], False))
+
     def test_a_bare_cd_in_a_body_lands_in_home_and_a_backtick_cd_is_unknown(self):
         self.assertEqual(self.plan_view("f() { cd; }; cd /q; f; rm x"), ([["~/x"]], [], False))
         self.assertEqual(self.plan_view("f() { cd `pwd`/r; }; cd /q; f; rm x"), ([], [], True))

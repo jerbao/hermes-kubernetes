@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 MAX_DEPTH = 3
 _BODY_BUDGET = 20_000   # body Runs a parse copies into callers before it stops following calls
+_PATH_MAX = 4096   # Linux PATH_MAX: a longer cwd cannot exist
 
 
 # -- tokens ---------------------------------------------------------------------------------
@@ -979,11 +980,15 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     if id(lst) in moves or late:   # the function's `cd` moves the caller to where the body ended
                         mover = late[-1] if late else lst
                         end, home = ends[id(mover)], defined.get(id(mover))
-                        if where != home:   # replay the body's `cd` from the caller's cwd
+                        if late and (len(late) > 1 or id(lst) in moves):
+                            end = None   # several moves in an order this pass cannot see
+                        elif where != home:   # replay the body's `cd` from the caller's cwd
                             if id(mover) in unknown or not where or not home:
                                 end = None
                             elif id(mover) not in absolute and end:
                                 end = posixpath.normpath(posixpath.join(where, posixpath.relpath(end, home)))
+                        if end and len(end) > _PATH_MAX:
+                            end = None   # replays of replays can double a path each call; no real cwd is this long
                         current = end
                         # writes keep the replayed cwd (the gate must see the path); checks drop it (only a false flag)
                         guessed[0] = True
@@ -995,7 +1000,8 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                 if owners:   # a body calling a function takes each callee's Runs once: chains grow linearly
                     own = owners[-1][0]
                     body = bodies[own]
-                    later.setdefault(id(body), set()).update(r.tool for r in part.runs if r.line[:1] == [r.tool])
+                    later.setdefault(id(body), set()).update(   # only callees not defined yet: the others are in `ends`
+                        r.tool for r in part.runs if r.line[:1] == [r.tool] and r.tool not in bodies)
                     seen = members[id(body)]
                     for lst in [part.runs] + [lst for _, lst in calls if id(lst) not in taken[own] and lst is not body]:
                         taken[own].add(id(lst))
