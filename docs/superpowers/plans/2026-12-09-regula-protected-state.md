@@ -112,7 +112,7 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 - `plugins/regula/plugin.yaml`: `REGULA_CONFIRM`.
 - `plugins/README.md`: regula section, install table and warning.
 - Tests (testador cards): `plugins/regula/tests/test_protected_state.py`, `test_store_guard.py`, `test_mode_pin.py`, `test_command_confirm.py`; `tests/fundamentum/test_shell_touch_mkdir.py`.
-- `.nyra/PENDENCIAS.md`: one line for "What this plan does not cover" item 1.
+- `.nyra/pending.md`: one line for "What this plan does not cover" item 1.
 
 ---
 
@@ -131,20 +131,20 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 
   ```text
   Repo: /home/nyra/code-repos/hermes/hermes-kubernetes (worktree of the task branch)
-  arquivo: hermes-agent/tests/agent/test_file_safety_plugin_subpaths.py
-  tipo: unit
-  Casos (HERMES_HOME e get_default_hermes_root em tmp_path, como tests/agent/test_file_safety_cross_profile.py; S = home / "regula"):
-  - sem registro: is_write_denied(S / "OFF") is False
-  - register_protected_subpath("regula"): True para S/"OFF", S/"SHADOW", S/"trust.json", S/"x"/"y",
-    S (a pasta), caminho com "//" e "/./", e um symlink fora da home que aponta para S/"trust.json"
-  - tambem sob profiles/<nome>/ + S/"OFF" de um profile nao ativo
-  - vizinhos: home/"regula-old"/x e home/"regulax" continuam False
-  - get_write_denied_error(...) contem "protected system/credential file"
-  - ValueError para "", "/abs", "../x", "a/../b", "a//b"
-  - idempotente: duas chamadas, uma entrada
-  - isolamento: fixture que restaura a lista do modulo depois de cada teste
-  Rodar: bash scripts/run-in-hermes-env python3 -m pytest tests/agent/test_file_safety_plugin_subpaths.py -q (cwd hermes-agent)
-  Esperado antes do Step 3: ImportError de register_protected_subpath.
+  file: hermes-agent/tests/agent/test_file_safety_plugin_subpaths.py
+  type: unit
+  Cases (HERMES_HOME and get_default_hermes_root in tmp_path, like tests/agent/test_file_safety_cross_profile.py; S = home / "regula"):
+  - no registration: is_write_denied(S / "OFF") is False
+  - register_protected_subpath("regula"): True for S/"OFF", S/"SHADOW", S/"trust.json", S/"x"/"y",
+    S (the folder), a path with "//" and "/./", and a symlink outside home pointing to S/"trust.json"
+  - also under profiles/<name>/ + S/"OFF" of a non-active profile
+  - neighbors: home/"regula-old"/x and home/"regulax" stay False
+  - get_write_denied_error(...) contains "protected system/credential file"
+  - ValueError for "", "/abs", "../x", "a/../b", "a//b"
+  - idempotent: two calls, one entry
+  - isolation: fixture that restores the module list after each test
+  Run: bash scripts/run-in-hermes-env python3 -m pytest tests/agent/test_file_safety_plugin_subpaths.py -q (cwd hermes-agent)
+  Expected before Step 3: ImportError of register_protected_subpath.
   ```
 
 - [ ] **Step 3: Implement.** After the module's constants:
@@ -249,10 +249,10 @@ Parent cards: this plan's Task 3, and refusal-audit-log Task 1 (`fundamentum/aud
 - [ ] **Step 1: testador card (RED).** Cases with a fake `ctx` whose `session_surface()` and `ask_choice()` are set by the test: messaging + `apply` → applied; messaging + `cancel` → nothing; local + `REGULA_CONFIRM` unset → nothing applied, a code in the reply, `/regula confirm <code>` from messaging → applied, the same code twice → second refused, from local → refused, after 10 min (`time.monotonic` patched) → refused + `confirm_failed` line; `REGULA_CONFIRM=local` + `apply` → applied; warning present with `_local()` true, absent with backend `docker` and no `KUBERNETES_SERVICE_HOST`. Then one end-to-end case on the real gateway, built on the probe above (temporary `HERMES_HOME`, fake model server, regula from the branch): `slash.exec /regula off` from a socket client returns the confirm line and `OFF` is not created; `slash.exec /regula confirm <code>` from the same client is refused. Stop the test gateway by its pid in teardown (`plugins/concilium/tests/test_e2e_real_hermes.py` `stop_gateway` is the pattern).
 - [ ] **Step 2: Implement.** `plugin.yaml` `optional_env` entry `REGULA_CONFIRM`, description "Where /regula trust|revoke|off|shadow|on are approved: messaging (a confirm code sent from a messaging chat) or local (the session's own prompt; any process of the same OS user can answer it)", default `messaging`. Read it with `fundamentum.config.setting`.
 - [ ] **Step 3: Docs.** `plugins/README.md`, regula section: the per-install table of this plan (short form), the confirm flow, and the warning text. Cite Hermes' security guide "Container Isolation" for production.
-- [ ] **Step 4: Ledger.** Append to `.nyra/PENDENCIAS.md`:
+- [ ] **Step 4: Ledger.** Append to `.nyra/pending.md`:
 
   ```text
-  - [ ] 2026-12-09 plugins/regula/__init__.py:<line of _store_targets>: estado da regula (OFF, SHADOW, trust.json) alcancavel pelo mesmo usuario do SO: parar o gateway, editar e subir de novo; no pod, por script que chama o runtime client. limit: aceito pelo usuario (decisao t_f354e585 item 5); camadas 3 e 4 so valem enquanto o processo vive. trigger: backend isolado no pod, ou estado da regula fora do alcance do uid do runtime exec. origin: plano 2026-12-09-regula-protected-state. card: t_f354e585
+  - [ ] 2026-12-09 plugins/regula/__init__.py:<line of _store_targets>: regula state (OFF, SHADOW, trust.json) reachable by the same OS user: stop the gateway, edit, start again; in the pod, by a script that calls the runtime client. limit: accepted by the user (decision t_f354e585 item 5); layers 3 and 4 only hold while the process lives. trigger: isolated backend in the pod, or regula state out of reach of the runtime exec uid. origin: plan 2026-12-09-regula-protected-state. card: t_f354e585
   ```
 - [ ] **Step 5: GREEN.** `make test`; `make validate`.
 - [ ] **Step 6: Commit.** `feat(regula): approve state changes from a messaging chat`.

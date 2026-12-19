@@ -8,7 +8,7 @@ import pytest
 
 from test_gate import Fake, found, pre, setup
 from test_hooks import hooks, make_repo  # noqa: F401  (fixture)
-from test_fire_cache_vazio import CALLS
+from test_fire_cache_empty import CALLS
 
 
 def backend(monkeypatch, env_type, active, lifecycle=True):

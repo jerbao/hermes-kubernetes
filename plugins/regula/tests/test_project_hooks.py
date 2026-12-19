@@ -201,7 +201,7 @@ def test_falha_do_runner_bloqueia_pre_tool_use_e_nao_bloqueia_stop(H, tmp_path):
     assert H.run("Stop", {}, s, lambda: boom) is None
 
 
-# ---- ordem entre permissões e ganchos ----
+# ---- order between permissions and hooks ----
 
 def wired(tmp_path, hooks, cfg):
     H = hooks.hooks
@@ -267,7 +267,7 @@ def test_gancho_com_matcher_so_roda_na_ferramenta_certa(H, tmp_path):
     assert (root / "ran").exists()
 
 
-# ---- não suportados ----
+# ---- unsupported ----
 
 UNSUPPORTED = [
     ({"if": "Bash(git *)"}, "Bash"), ({"args": ["a"]}, "Bash"), ({"async": True}, "Bash"),
@@ -290,7 +290,7 @@ def test_nao_suportado_aparece_nunca_roda_e_trust_recusa(H, tmp_path, extra, mat
     assert go(H, f) is None and not (root / "odd").exists()
 
 
-# ---- injeção e payload ----
+# ---- injection and payload ----
 
 EVIL = "'; touch pwned; $(touch pwned2) `touch pwned3` \nEOF\n\"; touch pwned4 #"
 

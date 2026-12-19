@@ -164,7 +164,7 @@ def test_gate_aprova_edicao_do_arquivo_de_regra(hooks):
     assert out["action"] == "approve" and "rule files" in out["rule_key"]
 
 
-# ---- sessões e tasks ----
+# ---- sessions and tasks ----
 
 def test_falha_de_carga_na_task_a_nao_bloqueia_a_task_b_no_mesmo_cwd(hooks):
     calls = []

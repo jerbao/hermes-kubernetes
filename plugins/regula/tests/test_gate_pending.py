@@ -51,13 +51,13 @@ def test_new_ledger_line_in_same_diff_allows(tmp_path):
         tmp_path,
         {**CODE, ".nyra/PENDENCIAS.md": "# Pendencias\n- [ ] 2026-12-07 x.go:1: no GPU\n"},
     )
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr create --body 'Known limit: no GPU'") is None
 
 
 def test_body_without_pending_word_allows_without_ledger_line(tmp_path):
     root, sha = feature(tmp_path, CODE)
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr create --body 'Adds sandbox up/run/down'") is None
 
 
@@ -69,7 +69,7 @@ def test_pr_merge_without_body_still_requires_only_statuses(tmp_path):
     f.write_text(json.dumps(d))
     msg = pr(root, "gh pr merge 5 --squash")
     assert msg and "regula/review" in msg and "pending item" not in msg
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr merge 5 --squash") is None
 
 
@@ -108,13 +108,13 @@ def test_merge_with_pending_body_requires_only_statuses(tmp_path, flag):
     f.write_text(json.dumps(d))
     msg = pr(root, f"gh pr merge 5 --squash {flag}")
     assert msg and "regula/review" in msg and "pending item" not in msg
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, f"gh pr merge 5 --squash {flag}") is None
 
 
 def test_body_file_stdin_and_missing_body_not_infra(tmp_path):
     root, sha = feature(tmp_path, CODE)
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr create -F -") is None
     assert pr(root, "gh pr create --body-file -") is None
 
@@ -155,14 +155,14 @@ def test_fill_reads_commit_bodies_and_blocks(tmp_path, flag):
 
 def test_fill_with_clean_commit_allows(tmp_path):
     root, sha = _feature_with_commit(tmp_path, "feat: x\n\nAdds sandbox")
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr create --fill") is None
 
 
 def test_fill_with_ledger_line_allows(tmp_path):
     files = {**CODE, ".nyra/PENDENCIAS.md": "- [ ] 2026-12-07 x.go:1: no GPU\n"}
     root, sha = _feature_with_commit(tmp_path, "feat: x\n\nKnown limit: no GPU", files)
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr create --fill") is None
 
 
@@ -189,23 +189,23 @@ def test_template_by_frontmatter_name_blocks(tmp_path, flag):
 def test_template_outside_dir_or_missing_is_absent_body(tmp_path, flag):
     root, sha = feature(tmp_path, CODE)
     write(root, {"tpl.md": "## Follow-up\n", f"{TPLDIR}/other.md": "## Follow-up\n"})
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, f"gh pr create {flag} --title t") is None
 
 
 def test_template_without_templates_dir_is_absent_body(tmp_path):
     root, sha = feature(tmp_path, CODE)
     write(root, {"tpl.md": "## Follow-up\n"})
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr create -T tpl.md --title t") is None
 
 
 @pytest.mark.parametrize("tpl", ["other.md", "matches.md"])
-def test_template_does_not_override_homologacao_and_does_not_require_homologador(tmp_path, tpl):
+def test_template_does_not_override_acceptance_and_does_not_require_acceptor(tmp_path, tpl):
     root, _ = feature(tmp_path, {**CODE, ".nyra/homologacao.md": "gate: cmd/** deploy/**\n"})
     sha = git(root, "rev-parse", "HEAD")
     write(root, {f"{TPLDIR}/other.md": "## Summary\n", f"{TPLDIR}/matches.md": "---\nname: Casa\n---\nok\n"})
-    statuses(root, sha, revisor="success")
+    statuses(root, sha, reviewer="success")
     assert pr(root, f"gh pr create -T {tpl} --title t") is None
 
 
@@ -219,34 +219,34 @@ def test_template_dir_subdirectory_is_skipped_and_still_blocks(tmp_path):
 def test_template_with_only_subdirectory_allows_not_infra(tmp_path):
     root, sha = feature(tmp_path, CODE)
     write(root, {f"{TPLDIR}/sub/x.md": "Known limit\n"})
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, "gh pr create -T x --title t") is None
 
 
 def test_template_name_in_body_without_frontmatter_does_not_count(tmp_path):
     root, sha = feature(tmp_path, CODE)
     write(root, {f"{TPLDIR}/a.md": "name: Bug report\nKnown limit\n"})
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, 'gh pr create -T "Bug report" --title t') is None
 
 
 def test_template_name_after_frontmatter_does_not_count(tmp_path):
     root, sha = feature(tmp_path, CODE)
     write(root, {f"{TPLDIR}/a.md": "---\ntitle: x\n---\nname: Bug report\nKnown limit\n"})
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, 'gh pr create -T "Bug report" --title t') is None
 
 
 def test_template_only_in_cwd_is_not_read(tmp_path):
     root, sha = feature(tmp_path, CODE)
     write(root, {"sub/tpl.md": "## Follow-up\n"})
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert gate.check("pr", "gh pr create -T tpl.md", Run(root), found(root), cwd=str(root / "sub")) is None
 
 
 def test_ledger_counts_only_new_open_line(tmp_path):
     root, sha = feature(tmp_path, {**CODE, ".nyra/PENDENCIAS.md": "- [x] 2026-12-07 x.go:1: resolved\n"})
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     msg = pr(root, "gh pr create --body 'Known limit: x'")
     assert msg and "Known limit" in msg
 
@@ -270,7 +270,7 @@ def test_multiline_body_with_limitations_past_first_line_blocks(tmp_path, cmd):
 @pytest.mark.parametrize("cmd", MULTI)
 def test_multiline_body_with_ledger_line_allows(tmp_path, cmd):
     root, sha = feature(tmp_path, LIVRO_OK)
-    statuses(root, sha, revisor="success", homologador="success")
+    statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root, cmd) is None
 
 

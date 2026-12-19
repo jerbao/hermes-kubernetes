@@ -20,6 +20,8 @@ in independent private instance repositories.
 Shared Python belongs in `hermes_kubernetes/<domain>/` with qualified imports.
 Keep orchestration entry points thin and put reusable behavior in domain modules.
 Containers, dependency locks, deployment templates and systemd units have their
-own top-level directories; tests mirror code domains. Document additions in English.
+own top-level directories; tests mirror code domains. Write everything in English:
+code, comments, docstrings, tests, docs, the pending ledger (`.nyra/pending.md`),
+commit messages, PR descriptions and review replies.
 Run `ruff check` and `ruff format --check` with the pinned development version.
 `make validate` checks imports and isolated build contexts for both image families.

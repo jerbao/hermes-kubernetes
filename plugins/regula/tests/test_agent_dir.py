@@ -1,4 +1,4 @@
-"""regula: REGULA_AGENT_DIR troca a pasta de agente própria (padrão .nyra) em project, context e gate."""
+"""regula: REGULA_AGENT_DIR swaps the own agent folder (default .nyra) in project, context and gate."""
 
 import sys
 from pathlib import Path
@@ -12,7 +12,7 @@ import gate  # noqa: E402
 import project  # noqa: E402
 from test_gate_ledger import check, stage  # noqa: E402
 from test_gate_pr import mkrepo  # noqa: E402
-from test_project import home, put, repo, run  # noqa: E402,F401  (home é fixture autouse)
+from test_project import home, put, repo, run  # noqa: E402,F401  (home is an autouse fixture)
 
 ENV = "REGULA_AGENT_DIR"
 

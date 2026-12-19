@@ -67,9 +67,9 @@ def srv(**kw):
     return {"s": {"command": "node", "args": ["a.js"], "env": {"KEY": "envvalue"}, **kw}}
 
 
-# ---- consentimento ----
+# ---- consent ----
 
-def test_nao_autorizado_nunca_e_registrado_e_aparece_na_listagem(env):
+def test_unauthorized_is_never_registered_and_appears_in_the_listing(env):
     f = found({"s": {"command": "node", "args": ["a.js", "b"], "env": {"KEY": "v", "A": "w"}}})
     assert M.sync(f) == [] and [t.join(5) for t in M._THREADS] == [] and env.calls == []
     (line,) = M.listing(f)
@@ -79,7 +79,7 @@ def test_nao_autorizado_nunca_e_registrado_e_aparece_na_listagem(env):
     assert "env_keys=['A', 'KEY']" in line and f"/regula trust {it['id']}" in line and "root=/repo" in line
 
 
-def test_trust_registra_com_cwd_na_raiz_e_nome_proj(env):
+def test_trust_registers_with_cwd_at_the_root_and_proj_name(env):
     f = found(srv(), root="/some/repo")
     it = one(f)
     assert H.command(f"trust {it['id']}").startswith(f"trusted {it['id']}")
@@ -92,7 +92,7 @@ def test_trust_registra_com_cwd_na_raiz_e_nome_proj(env):
 @pytest.mark.parametrize("edit", [
     {"args": ["b.js"]}, {"env": {"KEY": "outro"}}, {"command": "deno"},
 ])
-def test_mudar_args_env_valor_ou_command_invalida(env, edit):
+def test_changing_args_env_value_or_command_invalidates(env, edit):
     f = found(srv())
     H.trust(one(f)["id"])
     g = found(srv(**edit))
@@ -101,7 +101,7 @@ def test_mudar_args_env_valor_ou_command_invalida(env, edit):
 
 
 @pytest.mark.parametrize("edit", [{"url": "https://x.test/other"}, {"headers": {"A": "2"}}])
-def test_mudar_url_ou_headers_invalida(env, edit):
+def test_changing_url_or_headers_invalidates(env, edit):
     base = {"r": {"type": "http", "url": "https://x.test/s", "headers": {"A": "1"}}}
     f = found(base)
     H.trust(one(f)["id"])
@@ -110,14 +110,14 @@ def test_mudar_url_ou_headers_invalida(env, edit):
     assert M.sync(g) == [] and env.calls == []
 
 
-def test_http_registra_url_e_headers_expandidos_sem_cwd(env):
+def test_http_registers_expanded_url_and_headers_without_cwd(env):
     f = found({"r": {"type": "sse", "url": "https://x.test/s", "headers": {"A": "${CLAUDE_PROJECT_DIR}"}}})
     H.trust(one(f)["id"])
     go(f)
     assert env.calls == [{"proj_r": {"url": "https://x.test/s", "headers": {"A": "/repo"}, "transport": "sse"}}]
 
 
-# ---- segredos ----
+# ---- secrets ----
 
 def leak_cases():
     return {
@@ -130,7 +130,7 @@ def leak_cases():
     }
 
 
-def test_valor_de_env_nunca_aparece_na_listagem_contexto_resposta_nem_log(env, caplog):
+def test_env_value_never_appears_in_listing_context_response_or_log(env, caplog):
     caplog.set_level(logging.DEBUG)
     f = found(leak_cases())
     text = "\n".join(M.listing(f) + [i["text"] for i in M.items(f)] + [H.command("list")])
@@ -141,14 +141,14 @@ def test_valor_de_env_nunca_aparece_na_listagem_contexto_resposta_nem_log(env, c
     assert SECRET not in caplog.text and "PODSECRET123" not in caplog.text
 
 
-def test_valor_de_env_so_vai_para_o_register_nunca_para_texto_visivel(env, caplog):
+def test_env_value_only_goes_to_register_never_to_visible_text(env, caplog):
     f = found({"a": {"command": "x", "args": ["${KEY}"], "env": {"KEY": SECRET}}})
     H.trust(one(f)["id"])
     notes = go(f)
     assert env.calls[0]["proj_a"]["args"] == [SECRET] and SECRET not in "\n".join(notes) + caplog.text
 
 
-def test_variavel_do_pod_nunca_e_expandida(env):
+def test_pod_variable_is_never_expanded(env):
     f = found({"a": {"command": "x", "args": ["${POD_SECRET}", "${CLAUDE_PROJECT_DIR}", "${NOPE:-d}"]}})
     it = one(f)
     assert not it["supported"] and "unexpandable ${POD_SECRET}" in " ".join(it["odd"])
@@ -156,7 +156,7 @@ def test_variavel_do_pod_nunca_e_expandida(env):
     assert "PODSECRET123" not in json.dumps(env.calls)
 
 
-def test_default_vazio_e_variaveis_do_proprio_env_expandem(env):
+def test_empty_default_and_variables_from_own_env_expand(env):
     f = found({"b": {"command": "x", "args": ["${CLAUDE_PROJECT_DIR}/s", "${NOPE:-d}", "${E}"], "env": {"P": "${CLAUDE_PROJECT_DIR}", "E": "e"}}})
     H.trust(one(f)["id"])
     go(f)
@@ -165,18 +165,18 @@ def test_default_vazio_e_variaveis_do_proprio_env_expandem(env):
 
 
 @pytest.mark.parametrize("arg,why", [("${q:b ${KEY}", "malformed"), ("${A}", "expands to")])
-def test_referencia_malformada_ou_que_expande_para_referencia_nao_e_suportada(env, arg, why):
+def test_malformed_reference_or_one_expanding_to_a_reference_is_unsupported(env, arg, why):
     d = {"a": {"command": "x", "args": [arg], "env": {"A": "${${B}", "B": "v", "KEY": "k"}}}
     it = one(found(d))
     assert not it["supported"] and why in " ".join(it["odd"])
 
 
-def test_token_literal_nos_args_e_exibido_comportamento_aceito(env):
+def test_literal_token_in_args_is_shown_accepted_behavior(env):
     f = found({"a": {"command": "x", "args": ["--token=LITERALTOKEN"]}})
     assert "--token=LITERALTOKEN" in M.listing(f)[0]
 
 
-def test_url_na_listagem_mostra_scheme_host_path_sem_usuario_query_nem_fragmento(env):
+def test_url_in_listing_shows_scheme_host_path_without_user_query_or_fragment(env):
     f = found({"r": {"type": "http", "url": "https://user:pw@h.test:8/p/q?token=TOK#frag"}})
     line = M.listing(f)[0]
     assert "url='https://h.test:8/p/q?…'" in line
@@ -184,27 +184,27 @@ def test_url_na_listagem_mostra_scheme_host_path_sem_usuario_query_nem_fragmento
     assert "url='https://h.test/p'" in M.listing(found({"r": {"type": "http", "url": "https://h.test/p"}}))[0]
 
 
-def test_url_ilegivel_nao_derruba_a_listagem(env):
+def test_unreadable_url_does_not_break_the_listing(env):
     f = found({"r": {"type": "http", "url": "http://[bad/"}, "n": {"type": "http", "url": 3}})
     assert len(M.listing(f)) == 2 and [i["supported"] for i in M.items(f)] == [True, False]
     assert "<unparseable url>" in M._url("http://[bad/") and M._url(3) == "<unparseable url>"
 
 
-def test_args_sao_cortados_em_200(env):
+def test_args_are_cut_at_200(env):
     f = found({"l": {"command": "x", "args": ["y" * 300, "z" * 200]}})
     line = M.listing(f)[0]
     assert "y" * 200 + "…" in line and "y" * 201 not in line and "z" * 200 in line and "…'" not in "z" * 200
 
 
-def test_header_keys_sao_listadas_sem_valores(env):
+def test_header_keys_are_listed_without_values(env):
     f = found({"r": {"type": "http", "url": "https://h.test", "headers": {"B": SECRET, "A": SECRET}}})
     line = M.listing(f)[0]
     assert "header_keys=['A', 'B']" in line and SECRET not in line
 
 
-# ---- escopo por repo e dono ----
+# ---- scope per repo and owner ----
 
-def test_mesma_definicao_em_duas_raizes_tem_ids_diferentes_e_trust_vale_so_para_a_raiz(env):
+def test_same_definition_in_two_roots_has_different_ids_and_trust_applies_only_to_the_root(env):
     d = {"s": {"command": "node", "args": ["a.js"]}}
     a, b = found(d, "/rootA"), found(d, "/rootB")
     ia, ib = one(a), one(b)
@@ -218,7 +218,7 @@ def test_mesma_definicao_em_duas_raizes_tem_ids_diferentes_e_trust_vale_so_para_
     assert env.calls == [{"proj_s": {"command": "node", "args": ["a.js"], "env": {}, "cwd": "/rootA"}}]
 
 
-def test_trust_em_a_nao_registra_b(env):
+def test_trust_in_a_does_not_register_b(env):
     d = {"s": {"command": "node"}}
     a, b = found(d, "/rootA"), found(d, "/rootB")
     H.trust(one(a)["id"])
@@ -226,7 +226,7 @@ def test_trust_em_a_nao_registra_b(env):
     assert env.calls == [] and ("/rootB", one(b)["digest"]) not in M._DONE
 
 
-def test_nome_ocupado_recusa_b_revoke_de_b_nao_derruba_e_revoke_de_a_derruba(env):
+def test_taken_name_refuses_b_revoke_of_b_does_not_bring_down_and_revoke_of_a_does(env):
     d = {"s": {"command": "node"}}
     a, b = found(d, "/rootA"), found(d, "/rootB")
     ia, ib = one(a), one(b)
@@ -240,15 +240,15 @@ def test_nome_ocupado_recusa_b_revoke_de_b_nao_derruba_e_revoke_de_a_derruba(env
     assert "not registered in this process" in H.command(f"revoke {ia['id']}") and env.down == ["proj_s"]
 
 
-def test_nomes_repetidos_no_mesmo_arquivo_sao_recusados(env):
+def test_repeated_names_in_the_same_file_are_refused(env):
     items = M.items(found({"a_b": {"command": "x"}, "a.b": {"command": "x"}}))
     assert [i["supported"] for i in items] == [True, False]
     assert "collides" in " ".join(items[1]["odd"]) or "letters" in " ".join(items[1]["odd"])
 
 
-# ---- falhas ----
+# ---- failures ----
 
-def test_falha_de_registro_nao_marca_feito_gera_nota_e_tenta_de_novo_apos_backoff(env, monkeypatch):
+def test_registration_failure_is_not_marked_done_produces_note_and_retries_after_backoff(env, monkeypatch):
     f = found({"s": {"command": "x"}})
     H.trust(one(f)["id"])
     env.tools = 0
@@ -263,7 +263,7 @@ def test_falha_de_registro_nao_marca_feito_gera_nota_e_tenta_de_novo_apos_backof
     assert "registered (1 tools" in note and len(env.calls) == 2 and M._DONE[key] == "proj_s"
 
 
-def test_filtro_de_seguranca_que_recusa_gera_nota_visivel(env):
+def test_refusing_safety_filter_produces_visible_note(env):
     f = found({"c": {"command": "sh"}})
     H.trust(one(f)["id"])
     env.reject = True
@@ -271,7 +271,7 @@ def test_filtro_de_seguranca_que_recusa_gera_nota_visivel(env):
     assert "security filter" in note and env.calls == []
 
 
-def test_excecao_do_register_mostra_so_o_tipo_nunca_a_mensagem(env, caplog):
+def test_register_exception_shows_only_the_type_never_the_message(env, caplog):
     caplog.set_level(logging.WARNING)
     M.API["register"] = lambda d: (_ for _ in ()).throw(ValueError(f"detail {SECRET}"))
     f = found({"s": {"command": "x"}})
@@ -281,7 +281,7 @@ def test_excecao_do_register_mostra_so_o_tipo_nunca_a_mensagem(env, caplog):
     assert ("/repo", one(f)["digest"]) not in M._DONE and go(f) == []
 
 
-def test_excecao_do_shutdown_no_revoke_mostra_so_o_tipo(env):
+def test_shutdown_exception_on_revoke_shows_only_the_type(env):
     f = found({"s": {"command": "x"}})
     H.trust(one(f)["id"])
     go(f)
@@ -290,7 +290,7 @@ def test_excecao_do_shutdown_no_revoke_mostra_so_o_tipo(env):
     assert "could not unregister 'proj_s' (RuntimeError)" in said and SECRET not in said
 
 
-def test_revoke_durante_a_conexao_derruba_o_servidor(env):
+def test_revoke_during_the_connection_brings_down_the_server(env):
     gate, block = threading.Event(), threading.Event()
     real = M.API["register"]
     M.API["register"] = lambda d: (gate.set(), block.wait(5), real(d))[2]
@@ -305,7 +305,7 @@ def test_revoke_durante_a_conexao_derruba_o_servidor(env):
 
 
 @pytest.mark.parametrize("name,ok", [("x__y", False), ("x_", False), ("a.b", False), ("a-b", False), ("_x", True), ("x_y", True), ("x1", True)])
-def test_nomes_suportados(env, name, ok):
+def test_supported_names(env, name, ok):
     assert one(found({name: {"command": "x"}}))["supported"] is ok
 
 
@@ -313,61 +313,61 @@ def test_nomes_suportados(env, name, ok):
     {"type": "ws", "url": "u"}, {"command": "x", "cwd": "/"}, {"command": 3}, {"command": "x", "args": "a"},
     {"command": "x", "env": {"A": 1}}, {"type": "http", "url": 3}, {"type": "http", "url": "u", "headers": []}, 7,
 ])
-def test_definicoes_malformadas_ou_com_chaves_extras_nao_sao_suportadas(env, d):
+def test_malformed_definitions_or_with_extra_keys_are_unsupported(env, d):
     f = found({"s": d})
     it = one(f)
     assert not it["supported"] and go(f) == [] and env.calls == []
 
 
-def test_mcp_json_quebrado_vira_uma_entrada_nao_suportada(env):
+def test_broken_mcp_json_becomes_an_unsupported_entry(env):
     f = types.SimpleNamespace(root="/r", agent_dir=None, files={".mcp.json": '{"mcpServers": {"a"'})
     assert [i["supported"] for i in M.items(f)] == [False]
 
 
-# ---- regras mcp__ em permissions ----
+# ---- mcp__ rules in permissions ----
 
 @pytest.mark.parametrize("rule", ["mcp__proj_s", "mcp__proj_s__*"])
-def test_deny_do_servidor_bloqueia_todas_as_ferramentas(rule):
+def test_server_deny_blocks_all_tools(rule):
     r = rules({"deny": [rule]})
     for tool in ("mcp__proj_s__t", "mcp__proj_s__other"):
         assert r.decide(tool, {})[0] == "block", tool
     assert r.decide("mcp__proj_sx__t", {}) is None and r.decide("mcp__other__t", {}) is None
 
 
-def test_deny_de_uma_ferramenta_so_bloqueia_essa():
+def test_deny_of_one_tool_blocks_only_that_one():
     r = rules({"deny": ["mcp__proj_s__t"]})
     assert r.decide("mcp__proj_s__t", {})[0] == "block" and r.decide("mcp__proj_s__u", {}) is None
 
 
-def test_regra_sem_asterisco_nao_casa_servidor_de_prefixo_parecido():
+def test_rule_without_asterisk_does_not_match_server_with_similar_prefix():
     assert rules({"deny": ["mcp__proj_s"]}).decide("mcp__proj_sx__t", {}) is None
     assert rules({"deny": ["mcp__proj_s__*"]}).decide("mcp__proj_sx__t", {}) is None
 
 
-def test_glob_no_meio_do_nome_da_ferramenta():
+def test_glob_in_the_middle_of_the_tool_name():
     r = rules({"ask": ["mcp__proj_s__get_*"]})
     assert r.decide("mcp__proj_s__get_x", {})[0] == "approve" and r.decide("mcp__proj_s__put_x", {}) is None
 
 
-def test_deny_vence_ask_em_mcp():
+def test_deny_wins_over_ask_in_mcp():
     r = rules({"deny": ["mcp__proj_s"], "ask": ["mcp__proj_s__t"]})
     out = r.decide("mcp__proj_s__t", {})
     assert out[0] == "block" and "mcp__proj_s" in out[1]
 
 
-def test_ask_em_mcp_devolve_a_regra_como_chave():
+def test_ask_in_mcp_returns_the_rule_as_key():
     assert rules({"ask": ["mcp__proj_s"]}).decide("mcp__proj_s__t", {}) == ("approve", "regula:mcp__proj_s")
 
 
-def test_mcp_nao_e_julgado_por_regras_de_caminho():
+def test_mcp_is_not_judged_by_path_rules():
     assert rules({"deny": ["Read(.env)", "Bash(rm *)"]}).decide("mcp__proj_s__t", {"path": ".env"}) is None
 
 
-def test_regra_mcp_com_parenteses_nao_vira_regra_mcp():
+def test_mcp_rule_with_parentheses_does_not_become_an_mcp_rule():
     assert rules({"deny": ["mcp__proj_s(x)"]}).decide("mcp__proj_s__t", {}) is None
 
 
-def test_pre_tool_call_deny_bloqueia_ask_aprova_e_outro_servidor_passa(tmp_path, pkg):
+def test_pre_tool_call_deny_blocks_ask_approves_and_another_server_passes(tmp_path, pkg):
     wired(tmp_path, pkg, {"permissions": {"deny": ["mcp__proj_x__*"], "ask": ["mcp__proj_y"]}})
     assert pkg.pre_tool_call(tool_name="mcp__proj_x__t", args={"a": 1}, task_id="t")["action"] == "block"
     out = pkg.pre_tool_call(tool_name="mcp__proj_y__t", args={}, task_id="t")
@@ -375,26 +375,26 @@ def test_pre_tool_call_deny_bloqueia_ask_aprova_e_outro_servidor_passa(tmp_path,
     assert pkg.pre_tool_call(tool_name="mcp__proj_z__t", args={}, task_id="t") is None
 
 
-def test_falha_ao_carregar_as_regras_nao_bloqueia_ferramenta_mcp(pkg):
+def test_failure_loading_the_rules_does_not_block_an_mcp_tool(pkg):
     fake = setup(pkg, Fake((1, "boom")), warm=False)
     assert pre(pkg, "mcp__proj_s__t", a=1) is None and len(fake.calls) == 1
     assert pre(pkg, "read_file", path="x")["action"] == "block"
 
 
-def test_gancho_do_projeto_ainda_roda_em_ferramenta_mcp(tmp_path, pkg):
+def test_project_hook_still_runs_on_an_mcp_tool(tmp_path, pkg):
     cfg = {"hooks": {"PreToolUse": [{"matcher": "mcp__srv__.*", "hooks": [{"type": "command", "command": "exit 2"}]}]}}
     wired(tmp_path, pkg, cfg)
     assert pkg.pre_tool_call(tool_name="mcp__srv__tool", args={}, task_id="t")["action"] == "block"
     assert pkg.pre_tool_call(tool_name="mcp__other__tool", args={}, task_id="t") is None
 
 
-# ---- formato do id ----
+# ---- id format ----
 
 def canon_mcp(name, d):
     return json.dumps({"kind": "mcp", "name": name, "def": d}, sort_keys=True, separators=(",", ":"))
 
 
-def test_id_mcp_tem_12_hex_depende_da_raiz_e_a_chave_de_trust_e_raiz_mais_digest(env):
+def test_mcp_id_has_12_hex_depends_on_the_root_and_the_trust_key_is_root_plus_digest(env):
     d = {"command": "node", "args": ["a.js"]}
     a, b = one(found({"s": d}, "/rootA")), one(found({"s": d}, "/rootB"))
     canon = canon_mcp("s", d)
@@ -410,7 +410,7 @@ def spec_hook(root):
     return types.SimpleNamespace(root=root, agent_dir=".claude", files={".claude/settings.json": json.dumps(cfg)})
 
 
-def test_id_de_hook_tem_12_hex_depende_da_raiz_e_o_trust_antigo_continua_valido(env):
+def test_hook_id_has_12_hex_depends_on_the_root_and_the_old_trust_stays_valid(env):
     a, b = H.items(spec_hook("/rootA"))[0], H.items(spec_hook("/rootB"))[0]
     spec = {"event": "PreToolUse", "matcher": "Bash", "type": "command", "command": "true", "timeout": None}
     canon = json.dumps(spec, sort_keys=True, separators=(",", ":"))
@@ -421,25 +421,25 @@ def test_id_de_hook_tem_12_hex_depende_da_raiz_e_o_trust_antigo_continua_valido(
     assert H.pending(spec_hook("/rootA")) == [] and len(H.pending(spec_hook("/rootB"))) == 1
 
 
-def test_hooks_e_mcp_no_mesmo_store_nao_se_confundem(env):
+def test_hooks_and_mcp_in_the_same_store_are_not_confused(env):
     f = found({"s": {"command": "true"}}, "/rootA")
     H.trust(one(f)["id"])
     assert len(H.pending(spec_hook("/rootA"))) == 1
 
 
-def test_nome_renomeado_ocupa_o_nome_do_servidor_e_o_seguinte_colide(env):
+def test_renamed_name_takes_the_server_name_and_the_next_collides(env):
     items = M.items(found({"a.b": {"command": "x"}, "a_b": {"command": "x"}}))
     assert [i["supported"] for i in items] == [False, False] and "collides" in " ".join(items[1]["odd"])
 
 
-def test_regra_de_ferramenta_exata_nao_casa_sufixo_com_dois_sublinhados():
+def test_exact_tool_rule_does_not_match_suffix_with_two_underscores():
     r = rules({"deny": ["mcp__proj_s__t"]})
     assert r.decide("mcp__proj_s__t__x", {}) is None and r.decide("mcp__proj_s__t", {})[0] == "block"
 
 
-def test_pre_llm_call_lista_servidor_nao_autorizado_so_na_primeira_vez_e_depois_registra(tmp_path, pkg):
-    PH, PM = pkg.hooks, pkg.mcp_servers  # o fixture carrega o plugin como pacote: módulos próprios, não os do topo
-    calls, gate = [], threading.Event()  # a nota "registered" sai uma vez só: segura o register até a chamada que dispara a thread voltar
+def test_pre_llm_call_lists_unauthorized_server_only_the_first_time_and_then_registers(tmp_path, pkg):
+    PH, PM = pkg.hooks, pkg.mcp_servers  # the fixture loads the plugin as a package: its own modules, not the top-level ones
+    calls, gate = [], threading.Event()  # the "registered" note goes out only once: hold register until the call that fires the thread returns
     PM.API.update(register=lambda d: (gate.wait(30), calls.append(d), [f"mcp__{k}__t" for k in d])[2], filter=lambda d: d,
                   taken=lambda s: False, count=lambda s: 1, shutdown=lambda s: None)
     root = make_repo(tmp_path, {".mcp.json": json.dumps({"mcpServers": {"s": {"command": "node", "env": {"K": SECRET}}}})})

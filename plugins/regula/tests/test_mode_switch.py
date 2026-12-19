@@ -1,4 +1,4 @@
-"""regula: chave OFF/SHADOW (mode, _shadow_record, _switched e o laço que embrulha os 6 hooks)."""
+"""regula: OFF/SHADOW switch (mode, _shadow_record, _switched and the loop that wraps the 6 hooks)."""
 
 import json
 
@@ -33,7 +33,7 @@ def spy(ret):
 
 
 def linhas(pasta):
-    # o log comum fica na raiz (HERMES_HOME = pasta.parent); shadow.jsonl não existe mais
+    # the regular log stays at the root (HERMES_HOME = folder.parent); shadow.jsonl no longer exists
     assert not (pasta / "shadow.jsonl").exists()
     return [json.loads(x) for f in sorted((pasta.parent / "audit").glob("refusals-*.jsonl"))
             for x in f.read_text().splitlines()]
@@ -180,7 +180,7 @@ def test_shadow_pre_tool_call_devolvendo_str_nao_quebra(hooks, pasta):
 
 
 def test_shadow_sem_pasta_gravavel_continua_devolvendo_none(hooks, tmp_path, monkeypatch):
-    home = tmp_path / "arquivo"
+    home = tmp_path / "file"
     home.write_text("")
     monkeypatch.setenv("HERMES_HOME", str(home))
     (tmp_path / "SHADOW").write_text("")

@@ -231,7 +231,7 @@ def test_nome_truncado_com_ask_aprova():
     assert rules({"ask": [FULL]}).decide(clamp(FULL), {})[0] == "approve"
 
 
-# ---- reforços: cada um só passa se o ramo correspondente existir ----
+# ---- reinforcements: each one only passes if the matching branch exists ----
 
 @pytest.fixture
 def rk():
