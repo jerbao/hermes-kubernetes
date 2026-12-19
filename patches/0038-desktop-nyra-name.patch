@@ -1,3 +1,22 @@
+diff --git a/apps/desktop/electron/entry.ts b/apps/desktop/electron/entry.ts
+index 4ff43183..19f77ddf 100644
+--- a/apps/desktop/electron/entry.ts
++++ b/apps/desktop/electron/entry.ts
+@@ -6,6 +6,7 @@ import { app } from 'electron'
+ 
+ import { resolveDesktopHermesHome } from './data-paths'
+ import { releasePackagedWorkingDirectory } from './packaged-working-directory'
++import { migrateLegacyUserData } from './product-identity'
+ import { readDesktopLaunchConfig } from './renderer-heap-flags'
+ import { restoreUserProxyEnv } from './updater/system-proxy-env'
+ import { hasNvidiaProprietaryDriver, wslgLaunchArgs } from './wslg-launch'
+@@ -81,5 +82,6 @@ if (args) {
+     process.once(signal, () => child.kill(signal))
+   }
+ } else {
++  migrateLegacyUserData(app)
+   await import('./main')
+ }
 diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
 index e5681115..14a368b7 100644
 --- a/apps/desktop/electron/product-identity.test.ts
@@ -97,7 +116,7 @@ index e5681115..14a368b7 100644
 +  }
 +})
 diff --git a/apps/desktop/electron/product-identity.ts b/apps/desktop/electron/product-identity.ts
-index 8ca5f6cf..c3ecbabc 100644
+index 8ca5f6cf..a56e7378 100644
 --- a/apps/desktop/electron/product-identity.ts
 +++ b/apps/desktop/electron/product-identity.ts
 @@ -5,7 +5,7 @@
@@ -105,18 +124,18 @@ index 8ca5f6cf..c3ecbabc 100644
  // one place.
  
 -import { mkdirSync } from 'node:fs'
-+import { cpSync, existsSync, mkdirSync } from 'node:fs'
++import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
  // without this rename it breaks due to some bundler injection of the same name
  import { createRequire as nodeCreateRequire } from 'node:module'
  import path from 'node:path'
-@@ -23,6 +23,35 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
+@@ -23,6 +23,41 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
      ? Object.freeze(nodeCreateRequire(import.meta.url)('../product-identity.cjs') as ProductIdentity)
      : Object.freeze(__HERMES_PRODUCT_IDENTITY__)
  
 +/** One-time carry-over of the pre-rename state: productName Hermes became Nyra, so Electron's
 + * default userData moved to an empty <appData>/Nyra. Copies only when the new folder is missing
-+ * and never deletes or overwrites; a failed copy is logged and the app starts with a fresh folder.
-+ * Call before anything reads userData.
++ * and never touches the legacy folder; a failed copy is logged and the app starts with a fresh folder.
++ * entry.ts calls it before importing main: any getPath('userData') creates the folder.
 + */
 +export function migrateLegacyUserData(
 +  app: { getPath(name: 'appData'): string },
@@ -135,9 +154,15 @@ index 8ca5f6cf..c3ecbabc 100644
 +    return
 +  }
 +
++  // Copy aside and rename, so an interrupted copy never leaves a half folder that blocks the next try.
++  const partial: string = `${current}.partial`
++
 +  try {
-+    cpSync(legacy, current, { recursive: true, errorOnExist: false })
++    rmSync(partial, { recursive: true, force: true })
++    cpSync(legacy, partial, { recursive: true, errorOnExist: false })
++    renameSync(partial, current)
 +  } catch (error) {
++    rmSync(partial, { recursive: true, force: true })
 +    console.error(`[hermes] could not migrate ${legacy} to ${current}; starting with an empty folder`, error)
 +  }
 +}
@@ -145,15 +170,6 @@ index 8ca5f6cf..c3ecbabc 100644
  /** Pin before the first userData lookup and single-instance lock. Electron's
   * later display-name changes must not redirect an installed build's state.
   * Stable keeps its historical userData and runtime naming behavior.
-@@ -35,6 +64,8 @@ export function applyDesktopIdentity(
-   },
-   identity: Readonly<ProductIdentity> = PRODUCT_IDENTITY
- ): string | null {
-+  migrateLegacyUserData(app, identity)
-+
-   if (!identity.token && identity.appNamePascal === identity.artifactNamePascal) {
-     return null
-   }
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
 index 7bf60de0..c816c89d 100644
 --- a/apps/desktop/package.json

@@ -36,7 +36,7 @@ COPY skills/ /opt/hermes-personal/skills/
 COPY plugins/ /opt/hermes/plugins/
 # Bundled plugins load from the image venv; PM installs python_dependencies only for plugins it builds itself.
 # The hashed lock (dependencies/plugins, from the plugins' python_dependencies) replaces a per-manifest install;
-# regex and requests, tiktoken's own dependencies, come from the core lock.
+# requests, tiktoken's other dependency, comes from the core lock.
 COPY dependencies/plugins/requirements.txt /opt/hermes-personal/dependencies/plugins/requirements.txt
 # tiktoken downloads its encodings on first use; bake cl100k_base (plugins/sequela) so the pod needs no egress.
 ENV TIKTOKEN_CACHE_DIR=/opt/hermes/tiktoken-cache
