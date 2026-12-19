@@ -231,7 +231,13 @@ if a["mode"] == "pr":
     seen = {}
     status_repo = a["repo"] or "{owner}/{repo}"
     if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
-        status_repo = a["head"].split(":", 1)[0] + "/" + status_repo.rsplit("/", 1)[-1]
+        # the fork may be renamed and --head is the agent's word: take only a fork of this very repo
+        who = a["head"].split(":", 1)[0]
+        status_repo = next((r for r in sh("gh", "api", "--paginate", "repos/" + (a["repo"] or "{owner}/{repo}") + "/forks",
+                                           "--jq", ".[] | select(.owner.login == \"" + who.replace("\"", "") + "\") | .full_name")
+                            .splitlines() if r), "")
+        if not status_repo:
+            raise SystemExit(out(error="no fork of this repo owned by " + who))
     revs = [sha] + sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
     owner, name = status_repo.split("/", 1)
     # one GraphQL call for the head and its ancestors; -F only expands {owner}/{repo}, -f keeps a name like "123" a string

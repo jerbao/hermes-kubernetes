@@ -183,7 +183,17 @@ class Runner:
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                           encoding="utf-8", errors="replace", env=env)
             self._set(child_pid=self.child.pid)
-            out, err = self.child.communicate()
+            left = seconds_left(record)
+            try:
+                # a resumed session keeps its whole --run-budget, so the deadline is enforced here
+                out, err = self.child.communicate(timeout=None if left is None else max(left, 1))
+            except subprocess.TimeoutExpired:
+                self.child.terminate()
+                try:
+                    out, err = self.child.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.child.kill()
+                    out, err = self.child.communicate()
             return self.child.returncode, out or "", err or ""
         except OSError as exc:
             return 127, "", str(exc)
@@ -261,6 +271,12 @@ class Runner:
             # stdout also carries the inline diffs of every file edit, so the answer would sit past the
             # notification cut; the session's last assistant message is the answer itself.
             reply = (self._final_reply(session_id, before) or out).strip()
+            left = seconds_left(self._record())
+            if code != 0 and not self.stopping and left is not None and left <= 0:
+                outcome, detail = "paused", f"reached max_minutes={record['budget']['max_minutes']}"
+                if reply:
+                    self._keep_result(reply)
+                break
             if code != 0 and not self.stopping:
                 outcome, detail = "failed", failure_detail(code, out, err)
                 if reply:
