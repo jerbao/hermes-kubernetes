@@ -921,6 +921,21 @@ class StaleTestClaim(Env):
         self.term("pytest", repo=self.other)
         self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
 
+    def test_check_behind_a_cd_it_cannot_follow_does_not_clear_the_mark(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.term('cd "$D" && pytest')
+        self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
+    def test_check_without_a_pre_call_snapshot_still_clears_the_mark(self):
+        self.term("pytest")
+        self.write("m.py")
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.repo)
+        plugin.post_tool_call("terminal", {"command": "pytest"}, "s", "t", "ok")
+        self.assertIsNone(self.answer())
+
 
 class ResearchBot(Env):
     def test_bot_for_reads_only_the_research_entry_of_aegis_bots(self):

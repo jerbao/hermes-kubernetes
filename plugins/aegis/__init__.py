@@ -273,7 +273,7 @@ def _note_checks(tool_name: str, args: Any, session: str, task_id: str, before: 
     try:
         host = before["host"] if before else _space(task_id).get()
         cwd = before["cwd"] if before else host.cwd
-        ran = [d if d.startswith(("/", "~")) else posixpath.join(cwd, d) if d else cwd
+        ran = [posixpath.join(cwd, d) if d and not d.startswith("~") else d or cwd
                for d in ran if d or not before]
         dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ran
         repos = host.inspect({"cwd": cwd, "repos": dirs}).get("repos") or {}
