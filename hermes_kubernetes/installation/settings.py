@@ -150,6 +150,10 @@ class Settings(dict):
             raise ValueError("INSTANCE_REPOSITORY must be a GitHub SSH URL ending in .git")
         from hermes_kubernetes.runtime.write_roots import roots
 
+        if self["NOTIFY_TARGET"] and not re.fullmatch(
+            r"[a-z][a-z0-9_-]*(:[A-Za-z0-9_#@.+-]+){0,2}", self["NOTIFY_TARGET"]
+        ):
+            raise ValueError("NOTIFY_TARGET must be platform[:chat[:thread]]")
         roots({"write_roots": self.write_roots()})
         for item in self["BACKUP_EXTRA_PATHS"].split(","):
             if item and (

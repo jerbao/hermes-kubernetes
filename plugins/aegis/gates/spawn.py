@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import base64
 import json
+import re
 import shlex
 import threading
 from pathlib import Path
@@ -44,7 +45,8 @@ def inject(code: str, channel: str) -> str:
         last = node
     if last is None:
         return prelude(channel) + code
-    lines = code.splitlines(keepends=True)
+    # the breaks ast counts in end_lineno; str.splitlines also splits on \f, \x1c-\x1e, \x85, \u2028...
+    lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", code)
     cut = sum(len(line) for line in lines[:last.end_lineno - 1])
     cut += len(lines[last.end_lineno - 1].encode()[:last.end_col_offset].decode())
     # `from __future__ import x; import os` keeps its tail after the prelude, so it runs hooked
@@ -57,7 +59,8 @@ def answer(lines: str, check: Check) -> Dict[str, Dict[str, Any]]:
     out = {}
     for line in lines.splitlines():
         name, _, body = line.partition(" ")
-        if not name.startswith("req_") or name.endswith(".tmp"):
+        # the script names the file, and the name goes into a shell command: only the hook's own shape
+        if not re.fullmatch(r"req_\d+_\d+_\d+", name):
             continue
         try:
             req = json.loads(base64.b64decode(body))
@@ -70,19 +73,27 @@ def answer(lines: str, check: Check) -> Dict[str, Dict[str, Any]]:
 
 def serve(channel: str, run: Runner, check: Check, stop: threading.Event) -> None:
     q = shlex.quote(channel)
-    poll = (f"cd {q} && for f in req_*; do case $f in *.tmp) continue;; esac; [ -f \"$f\" ] || continue; "
-            f"printf '%s ' \"$f\"; base64 -w0 \"$f\"; echo; rm -f \"$f\"; done")
-    while not stop.wait(0.1):
+    # subshell: the terminal adopts the cwd a command ends in, and the channel is deleted after the cell
+    poll = (f"(cd {q} && for f in req_*; do case $f in *.tmp) continue;; esac; [ -f \"$f\" ] || continue; "
+            f"printf '%s ' \"$f\"; base64 < \"$f\" | tr -d '\\n'; echo; rm -f \"$f\"; done)")
+    delay = 0.1
+    while not stop.wait(delay):
+        # each poll is a round trip on a remote terminal, but a longer wait delays the next subprocess
+        delay = min(delay * 2, 0.3)
         try:
             _, out = run(poll, TIMEOUT)
-            for res, verdict in answer(out, check).items():
+            verdicts = answer(out, check)
+            if verdicts:
+                delay = 0.1
+            for res, verdict in verdicts.items():
                 data = base64.b64encode(json.dumps(verdict).encode()).decode()
-                run(f"cd {q} && printf %s {data} | base64 -d > {res}.tmp && mv -f {res}.tmp {res}", TIMEOUT)
+                run(f"(cd {q} && printf %s {data} | base64 -d > {res}.tmp && mv -f {res}.tmp {res})", TIMEOUT)
         except Exception:
             continue    # the script side times out and refuses: fail-closed
 
 
-def run(args: Any, next_call: Callable[[Any], Any], run: Runner, check: Check, on: bool = True) -> Any:
+def run(args: Any, next_call: Callable[[Any], Any], run: Runner, check: Check, on: bool = True,
+        strict: bool = True) -> Any:
     code = args.get("code") if isinstance(args, dict) else None
     if not isinstance(code, str) or not code.strip():
         return next_call(args)
@@ -94,6 +105,8 @@ def run(args: Any, next_call: Callable[[Any], Any], run: Runner, check: Check, o
     except Exception:
         rc, channel = 1, ""
     if rc or not channel.startswith(PREFIX):
+        if not strict:    # shadow only audits: a missing channel must not cost the cell
+            return next_call({**args, "code": inject(code, None)})
         return json.dumps({"error": "Aegis: could not open the subprocess gate on the terminal host; "
                                     "execute_code blocked."})
     stop = threading.Event()

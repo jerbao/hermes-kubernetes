@@ -15,7 +15,7 @@ agent_spawn(bot="<reviewer bot>", workdir="<repo>", worktree=false, task="""
 ALVO: <MR iid + project | PR url | local repo + base..head>
 FOCO: <optional: security, performance, correctness, everything>
 PROFUNDIDADE: <quick | standard | deep>
-POSTAR: não
+POSTAR: no
 """)
 ```
 

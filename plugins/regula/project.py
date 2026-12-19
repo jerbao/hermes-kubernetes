@@ -244,7 +244,9 @@ def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
             return None
         if code != 0:
             raise ProjectError(f"exit code {code}: {(out or '').strip()[:300]}")
-        line = next(l for l in (out or "").splitlines() if l.startswith(MARKER))
+        line = next((l for l in (out or "").splitlines() if l.startswith(MARKER)), None)
+        if line is None:
+            raise ProjectError(f"exit code 0 without {MARKER.strip()} line: {(out or '').strip()[:300]!r}")
         data = json.loads(line[len(MARKER):])
         return Project(data["root"], data["agent_dir"], data["files"], bool(data["ignored"]), bool(data.get("truncated", False)), data.get("imports", {}), data.get("scripts", {}))
     except ProjectError:

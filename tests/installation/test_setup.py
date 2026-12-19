@@ -93,6 +93,9 @@ class InstallationTest(unittest.TestCase):
             {"TERMINAL_WRITE_ROOTS": "/home/x/.ssh"},
             {"TERMINAL_WRITE_ROOTS": "/home/x"},
             {"TERMINAL_WRITE_ROOTS": "/home/x/work:/home/x"},
+            {"NOTIFY_TARGET": "whats app"},
+            {"NOTIFY_TARGET": "-x"},
+            {"NOTIFY_TARGET": "a;b"},
             {"UNRECOGNIZED_SETTING": "x"},
         ]:
             with self.subTest(value=value), self.assertRaises(ValueError):
@@ -101,6 +104,15 @@ class InstallationTest(unittest.TestCase):
         path.write_text("MODEL=x\nMODEL=y\n")
         with self.assertRaisesRegex(ValueError, "Duplicate"):
             dotenv(path)
+
+    def test_notify_target_is_accepted_and_rendered_only_when_set(self):
+        lock = json.loads((self.root / "platform.lock.json").read_text())
+        for value in ["whatsapp", "discord:#ops", "telegram:-100123:7"]:
+            with self.subTest(value=value):
+                rendered = documents(self.settings(NOTIFY_TARGET=value), lock)
+                self.assertEqual(json.loads(rendered["instance.json"])["notify_target"], value)
+        rendered = documents(self.settings(), lock)
+        self.assertNotIn("notify_target", json.loads(rendered["instance.json"]))
 
     def test_plan_redacts_secrets_and_performs_no_mutation(self):
         s = self.settings()

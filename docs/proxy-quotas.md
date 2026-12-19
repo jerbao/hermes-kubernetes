@@ -56,9 +56,10 @@ read and remains nonblocking; reopen after its first refresh. The adapter querie
 the upstream endpoints every two minutes, including while Hermes is idle. No
 model requests are made. Readings older than five minutes become unknown; failed
 or empty responses never become a misleading zero. Reset times and window labels
-come from provider data. Telemetry never changes model routing or benches accounts. The quota plugin may only
-ask for one context compaction, and only after Hermes itself has switched provider
-because of a quota or billing error.
+come from provider data. Telemetry never changes model routing or benches accounts. Hermes calls
+`on_fallback_activated` on every provider fallback, and any plugin that answers `{"compact": true}`
+gets one context compaction. The quota plugin answers only for a `rate_limit` or `billing` fallback
+from a proxy route whose quota is exhausted (error text or a cached account at 100%).
 Gemini's reported buckets may omit other enforced limits; a displayed remaining
 quota does not guarantee that a generation request will be accepted.
 

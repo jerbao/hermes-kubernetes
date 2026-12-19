@@ -78,6 +78,9 @@ class LeavesGap(unittest.TestCase):
         self.assertIn("decision or authorization", text)
         self.assertIn("cannot be tested", text)
 
+    def test_the_message_ends_asking_for_the_whole_reply_again(self):
+        self.assertTrue(gaps.message().endswith(gaps.REWRITE_WHOLE_REPLY))
+
 
 class PreVerify(Env):
     def setUp(self):
