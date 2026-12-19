@@ -261,6 +261,20 @@ class RunsCwdTest(unittest.TestCase):
         for cmd in ("pytest() { echo hi; }; pytest", "pytest() { command true; }; true"):
             self.assertEqual(self.checks_cwds(cmd), [], cmd)
 
+    def test_a_wrapper_named_like_its_runner_still_runs_the_binary(self):
+        for cmd in ("make() { command make test; }; make", "pytest() { command pytest -q; }; pytest",
+                    'ruff() { uvx ruff@0.14.0 "$@"; }; ruff check .'):
+            self.assertEqual(self.checks_cwds(cmd), ["/s"], cmd)
+        self.assertEqual(self.checks_cwds("pytest() { echo hi; }; pytest"), [])
+
+    def test_consecutive_closing_braces_close_one_body_each(self):
+        for cmd, want in (("f() { g() { :; } }; pytest", ["/s"]),
+                          ("f() { g() { pytest; } }; f; g", ["/s"]),
+                          ("f() { g() { pytest; } }; true", []),
+                          ("echo } }; pytest", ["/s"]),
+                          ("{ { pytest; } }; pytest", ["/s", "/s"])):
+            self.assertEqual(self.checks_cwds(cmd), want, cmd)
+
     def test_function_keyword_body_is_seen_by_the_delete_and_copy_gates_like_the_paren_form(self):
         for cmd in ("function g { rm -rf /x; }; g", "function g { rm -rf /x; }"):
             self.assertEqual([a.paths for a in parse(cmd, "/start").args], [["/x"]], cmd)

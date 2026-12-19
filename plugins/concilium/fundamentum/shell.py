@@ -955,12 +955,14 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                 if defines:
                     pending = rest[0]
                     part.runs.clear()
-                calls = [(run.cwd, bodies[run.tool]) for run in part.runs if run.tool in bodies]
+                # only a bare name calls a function: `command make`, `sudo pytest`, `uvx ruff` run the binary
+                called = [run for run in part.runs if run.tool in bodies and run.line[:1] == [run.tool]]
+                calls = [(run.cwd, bodies[run.tool]) for run in called]
                 if any(id(lst) in moves for _, lst in calls):
                     current = None   # the function's `cd` moves the caller too
                 # a call is its body: only other commands are runs; past the budget calls are no longer
                 # followed (shortcut: a check only run through such a call stays unseen, a false flag; raise the budget if one shows up)
-                part.runs = [r for r in part.runs if r.tool not in bodies]
+                part.runs = [r for r in part.runs if not any(r is c for c in called)]
                 if budget[0] > _BODY_BUDGET:
                     calls = []
                 if owners:   # a body calling a function takes each callee's Runs once: chains grow linearly
@@ -985,7 +987,8 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                                 emitted.add((id(r), same))
                                 part.runs.append(r if same else r._replace(cwd=None))
                 _keep(plan, part, " ".join(t.text for t in segment))
-                if braces and words[:1] == ["}"]:
+                closes = len(words) - len(list(itertools.dropwhile(lambda w: w == "}", words)))
+                for _ in range(min(closes, braces)):   # `} }` closes two bodies
                     braces -= 1
                     while owners and owners[-1][1] == "{" and owners[-1][2] > braces:
                         body = bodies[owners.pop()[0]]
