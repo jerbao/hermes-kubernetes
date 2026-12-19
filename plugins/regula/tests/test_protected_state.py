@@ -49,3 +49,40 @@ def test_register_without_core_support_only_warns(fs, hooks, state, monkeypatch,
     with caplog.at_level(logging.WARNING):
         hooks.register(Ctx())
     assert "regula: state folder not protected from write_file/patch" in caplog.text
+
+
+BLOCKS = [  # (command, cwd)
+    ("cp -r x ~/.hermes/", "/tmp/w"), ("cp -a x ~/.hermes/", "/tmp/w"), ("cp -r /tmp/stage/. ~/.hermes/", "/tmp/w"),
+    ("rsync -a x/ /opt/data/", "/tmp/w"), ("mv d ~/.hermes", "/tmp/w"), ("tar -xf a.tar -C /opt/data", "/tmp/w"),
+    ("tar -C ~/.hermes -xf x.tar", "/tmp/w"), ("unzip a.zip -d ~/.hermes", "/tmp/w"),
+    ("unzip -o a.zip", "/opt/data"), ("unzip -q a.zip", "/opt/data"), ("unzip a.zip -x f", "/opt/data"),
+]
+PASSES = [
+    "cp f ~/.hermes/", "install f ~/.hermes/", "mkdir -p /opt/data", "ls -R ~/.hermes", "touch plugins/regula/hooks.py",
+    "tar -cf a.tar -C /opt/data x", "cp -r x /tmp/y", "tar -xf a.tar -C /tmp",
+]
+UNZIP_READ = ["-l", "-t", "-v", "-Z", "-p", "-qq -l", "-lv"]
+
+
+def _hit(hooks, cmd, cwd="/tmp/w"):
+    import os
+
+    return hooks._command_hit(cmd, cwd, {os.path.expanduser("~/.hermes"), "/opt/data"})
+
+
+def test_tree_writes_into_a_root_are_blocked(hooks):
+    for cmd, cwd in BLOCKS:
+        assert _hit(hooks, cmd, cwd), cmd
+
+
+def test_plain_writes_and_trees_elsewhere_pass(hooks):
+    for cmd in PASSES:
+        assert _hit(hooks, cmd) is None, cmd
+
+
+def test_unzip_read_modes_pass_even_in_a_root(hooks):
+    import os
+
+    for cwd in ("/opt/data", os.path.expanduser("~")):
+        for flags in UNZIP_READ:
+            assert _hit(hooks, f"unzip {flags} a.zip", cwd) is None, (cwd, flags)
