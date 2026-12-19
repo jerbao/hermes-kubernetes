@@ -959,8 +959,12 @@ class StaleTestClaim(Env):
             self.assertTrue(verify.is_check(yes), yes)
         for no in ("pytest --help", "pytest -h", "pytest --version", "cargo test -V", "pytest --collect-only",
                    "pytest --co", "go test --dry-run", "make -n test", "make --just-print test", "make --recon test",
-                   "ruff format .", "uvx ruff@0.14.0 format x"):
+                   "ruff format .", "uvx ruff@0.14.0 format x", "pytest -V", "mvn --version"):
             self.assertFalse(verify.is_check(no), no)
+
+    def test_maven_show_version_still_builds(self):
+        for yes in ("mvn -V test", "./mvnw -V test"):
+            self.assertTrue(verify.is_check(yes), yes)
 
 
 class ResearchBot(Env):

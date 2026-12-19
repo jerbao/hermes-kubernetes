@@ -64,7 +64,8 @@ _MAKE_NO_RUN = {"-n", "--just-print", "--recon"}   # `pytest -n 4` (xdist) does 
 
 
 def _runs_checks(words: List[str]) -> bool:
-    if not _CHECK.match(" ".join(words)) or _NO_RUN.intersection(words):
+    stops = _NO_RUN - {"-V"} if re.search(r"(?:^|/)mvnw?$", words[0]) else _NO_RUN   # mvn -V: version, then builds
+    if not _CHECK.match(" ".join(words)) or stops.intersection(words):
         return False
     if re.search(r"(?:^|/)make$", words[0]) and _MAKE_NO_RUN.intersection(words):
         return False

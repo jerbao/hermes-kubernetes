@@ -3,6 +3,7 @@
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -191,6 +192,42 @@ class RunsCwdTest(unittest.TestCase):
 
     def test_file_written_in_an_uncalled_function_body_is_still_a_planned_write(self):
         self.assertIn("/a/f.py", parse("f() { echo x > /a/f.py; }; true", "/start").files)
+
+    def chain(self, n):
+        defs = ["a() { pytest; }", "f1() { a; a; }"] + [f"f{i}() {{ f{i - 1}; f{i - 1}; }}" for i in range(2, n + 1)]
+        return "; ".join(defs) + f"; f{n}"
+
+    def test_doubling_chain_of_functions_stays_small_and_fast(self):
+        from aegis.gates import verify
+        for n, bound in ((24, 2.0), (200, 5.0)):
+            start = time.monotonic()
+            plan = parse(self.chain(n), "/start")
+            self.assertLess(time.monotonic() - start, bound, n)
+            self.assertLess(len(plan.runs), 1000, n)
+            self.assertTrue(verify.is_check(self.chain(n)), n)
+
+    def checks_cwds(self, cmd):
+        from aegis.gates import verify
+        return [r.cwd for r in verify.checks(parse(cmd, "/s"))]
+
+    def test_body_run_keeps_its_cwd_only_when_called_from_where_it_was_defined(self):
+        self.assertEqual(self.checks_cwds("t() { pytest; }; cd /r && t"), [None])
+        self.assertEqual(self.checks_cwds("t() { pytest; }; (cd /r && t); t"), [None, "/s"])
+        self.assertEqual(self.checks_cwds("cd /r && t() { pytest; }; t"), ["/r"])
+
+    def test_redefinition_replaces_the_body(self):
+        self.assertEqual(self.checks_cwds("g() { pytest; }; g() { true; }; g"), [])
+        self.assertEqual(self.checks_cwds("g() { true; }; g() { pytest; }; g"), ["/s"])
+
+    def test_call_before_the_definition_is_not_seen(self):
+        self.assertEqual(self.checks_cwds("f() { g; }; g() { pytest; }; f"), [])
+
+    def test_function_keyword_body_is_seen_by_the_delete_and_copy_gates_like_the_paren_form(self):
+        for cmd in ("function g { rm -rf /x; }; g", "function g { rm -rf /x; }"):
+            self.assertEqual([a.paths for a in parse(cmd, "/start").args], [["/x"]], cmd)
+        keyword, parens = (parse(c, "/start") for c in ("function g { mv a /b; }", "g() { mv a /b; }"))
+        self.assertEqual(keyword.copies, [("/b", ["a"])])
+        self.assertEqual((keyword.args, keyword.copies), (parens.args, parens.copies))
 
 
 if __name__ == "__main__":
