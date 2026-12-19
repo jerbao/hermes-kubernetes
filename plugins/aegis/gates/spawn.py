@@ -20,6 +20,7 @@ Runner = Callable[[str, int], Tuple[int, str]]
 Check = Callable[[str, str, bool], Dict[str, Any]]
 PREFIX = "/tmp/aegis-spawn."
 TIMEOUT = 15
+STALE_MINUTES = 60    # far above the execute_code cell timeout (300 s by default)
 _SOURCE = base64.b64encode((Path(__file__).with_name("spawn_hook.py").read_text(encoding="utf-8")).encode()).decode()
 FAILED = {"allow": False, "reason": "Aegis: the subprocess gate failed; command blocked."}
 
@@ -92,7 +93,10 @@ def run(args: Any, next_call: Callable[[Any], Any], run: Runner, check: Check, o
     if not on:    # a kernel that took the hook in an earlier cell keeps it: point it at nothing
         return next_call({**args, "code": inject(code, None)})
     try:
-        rc, out = run(f"umask 077 && mktemp -d {PREFIX}XXXXXXXXXX", TIMEOUT)
+        # a process killed mid-cell skips the finally below: its channel is pruned here once it sits idle
+        folder, name = PREFIX.rsplit("/", 1)
+        rc, out = run(f"find {folder} -maxdepth 1 -type d -name '{name}*' -mmin +{STALE_MINUTES} "
+                      f"-exec rm -rf {{}} + 2>/dev/null; umask 077 && mktemp -d {PREFIX}XXXXXXXXXX", TIMEOUT)
         channel = (out or "").strip().splitlines()[-1] if (out or "").strip() else ""
     except Exception:
         rc, channel = 1, ""
