@@ -6,6 +6,7 @@ from unittest import mock
 
 import aegis as plugin  # noqa: E402
 from aegis.gates import gaps
+from . import stub_secret_scope
 from .test_gates import fake_ask, git_baseline
 from .test_plugin import Env
 
@@ -14,6 +15,9 @@ ANSWER = "Done. I did not add tests for m.py."
 
 
 class Dispatch(unittest.TestCase):
+    def setUp(self):
+        stub_secret_scope(self)
+
     def test_spawn_wake_card_and_the_bridge_for_the_tester_count(self):
         for name, args in (("agent_spawn", {"bot": TESTER}),
                            ("agent_spawn", {"bot": "tester-bg-bot"}),
@@ -38,6 +42,9 @@ class Dispatch(unittest.TestCase):
 
 
 class LeavesGap(unittest.TestCase):
+    def setUp(self):
+        stub_secret_scope(self)
+
     def test_no_model_call_without_answer_or_files_or_when_sensitive(self):
         calls = []
         ask = fake_ask({"q": 0.9}, calls)

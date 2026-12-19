@@ -19,11 +19,13 @@ import aegis as plugin  # noqa: E402
 from aegis.core import client, switches  # noqa: E402
 from aegis.gates import audit, evidence, research, verify
 from aegis.fundamentum import audit as shared, terminal as workspace  # noqa: E402
+from . import stub_secret_scope  # noqa: E402
 from .test_gates import fake_ask, git_baseline  # noqa: E402
 
 
 class Env(unittest.TestCase):
     def setUp(self):
+        stub_secret_scope(self)
         t = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix=".gate-")
         self.addCleanup(t.cleanup)
         self.dir = Path(os.path.realpath(t.name))
