@@ -33,6 +33,11 @@ class Env(unittest.TestCase):
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)
+        # sem hermes_constants no sys.path, home() cai no ~/.hermes real e ignora HERMES_HOME
+        for target, name in ((switches, "home"), (shared, "_home")):
+            p = mock.patch.object(target, name, lambda: Path(os.environ["HERMES_HOME"]))
+            p.start()
+            self.addCleanup(p.stop)
         before = set(threading.enumerate())
 
         def settle_workers():     # LIFO: runs before the env is restored
