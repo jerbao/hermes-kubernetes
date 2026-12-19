@@ -127,7 +127,7 @@
           - "/home/{{ terminal_user }}/.ssh"
           - sh
           - -c
-          - 'umask 077; touch "$1"; grep -qxF -- "$2" "$1" || { printf "%s\n" "$2" >> "$1"; echo added; }'
+          - 'umask 077; touch "$1"; chmod 600 "$1"; grep -qxF -- "$2" "$1" || { [ -z "$(tail -c1 "$1")" ] || echo >> "$1"; printf "%s\n" "$2" >> "$1"; echo added; }'
           - _
           - "/home/{{ terminal_user }}/.ssh/authorized_keys"
           - "{{ terminal_public_key }}"
