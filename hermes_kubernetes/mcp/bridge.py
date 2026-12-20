@@ -265,12 +265,15 @@ def attach_plugin(definition):
     if not root:
         return definition
     import base64
+    import gzip
     import io
     import tarfile
 
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        archive.add(root, arcname=".")
+    # mtime=0 keeps the archive hash stable, so the executor reuses its unpacked copy.
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as archive:
+            archive.add(root, arcname=".")
     return {**definition, "plugin_archive": base64.b64encode(buffer.getvalue()).decode()}
 
 

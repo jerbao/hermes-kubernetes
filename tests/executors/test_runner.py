@@ -843,6 +843,67 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(cwd, root / "data/profiles/default/workspace")
             self.assertFalse((root / "data/profiles/default/plugins").exists())
 
+    def test_plugin_archive_is_identical_when_packed_twice_at_different_times(self):
+        import itertools
+        from unittest import mock
+
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            _, definition = self.plugin(Path(directory))
+            # Every clock read differs by 5 s, so a gzip header stamped with now() would change.
+            clock = itertools.count(1_000_000, 5)
+            with mock.patch("time.time", side_effect=lambda: float(next(clock))):
+                first = attach_plugin(definition)["plugin_archive"]
+                second = attach_plugin(definition)["plugin_archive"]
+            self.assertEqual(first, second)
+
+    def unpack_definition(self, root):
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        local, definition = self.plugin(root)
+        shipped = attach_plugin(definition)
+        shutil.rmtree(local)
+        private = root / "private"
+        private.mkdir()
+        return shipped, private
+
+    def test_unpack_plugin_reuses_the_copy_a_concurrent_start_renamed_first(self):
+        from unittest import mock
+
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private = self.unpack_definition(Path(directory))
+            plugins = private / "plugins"
+            real_rename = Path.rename
+
+            def racing_rename(path, target):
+                # The other start wins: its non-empty copy is already at the target.
+                if path.parent == plugins and not Path(target).exists():
+                    Path(target).mkdir()
+                    (Path(target) / "cmd").write_text("other start")
+                return real_rename(path, target)
+
+            with mock.patch.object(Path, "rename", racing_rename):
+                unpack_plugin(shipped, private)
+            roots = list(plugins.iterdir())
+            self.assertEqual(len(roots), 1)
+            self.assertEqual(len(roots[0].name), 64)
+            self.assertEqual((roots[0] / "cmd").read_text(), "other start")
+
+    def test_unpack_plugin_propagates_oserror_when_no_copy_exists(self):
+        from unittest import mock
+
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private = self.unpack_definition(Path(directory))
+            with mock.patch.object(Path, "rename", side_effect=OSError(5, "disk error")):
+                with self.assertRaises(OSError):
+                    unpack_plugin(shipped, private)
+            self.assertEqual(list((private / "plugins").iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

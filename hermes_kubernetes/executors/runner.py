@@ -111,8 +111,11 @@ def unpack_plugin(definition, private):
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
                 tar.extractall(stage, filter="data")
             stage.rename(root)
-        except FileExistsError:
-            shutil.rmtree(stage)
+        except OSError:
+            # A concurrent start may have renamed its own copy first (ENOTEMPTY).
+            shutil.rmtree(stage, ignore_errors=True)
+            if not root.is_dir():
+                raise
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
@@ -407,7 +410,9 @@ class Runner:
                 channel.stdout.write((json.dumps(result, sort_keys=True) + "\n").encode())
                 channel.exit(0 if result["ok"] else 1)
                 return
-            argv, cwd, env = child_configuration(definition, self.directory, self.workspace)
+            argv, cwd, env = await asyncio.to_thread(
+                child_configuration, definition, self.directory, self.workspace
+            )
             private = Path(env["HOME"])
             package_argv = package_command(argv)
             if not has_active_override(package_argv, private):
