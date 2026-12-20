@@ -13,25 +13,25 @@ from hermes_kubernetes.runtime.write_roots import ROOT_VARIABLE, apply, roots
 
 class WriteRootsTests(unittest.TestCase):
     def test_roots_accepts_home_subfolders_without_reordering(self):
-        # Cobre: subpastas de home + falha se reordenar ou recusar /root e caminhos aninhados.
+        # Covers: home subfolders + fails if it reorders or refuses /root and nested paths.
         configured = ["/home/u/code-repos", "/home/u/notes/a", "/root/work"]
 
         self.assertEqual(roots({"write_roots": configured}), configured)
 
     def test_roots_defaults_to_empty_list(self):
-        # Cobre: chave ausente/lista vazia + falha se inventar raízes permitidas.
+        # Covers: missing key/empty list + fails if it invents allowed roots.
         for instance in ({}, {"write_roots": []}):
             with self.subTest(instance=instance):
                 self.assertEqual(roots(instance), [])
 
     def test_roots_rejects_non_lists(self):
-        # Cobre: tipo inválido + falha se aceitar string, objeto ou tupla como lista.
+        # Covers: invalid type + fails if it accepts a string, object or tuple as a list.
         for configured in (None, "/home/u/code-repos", {}, ("/home/u/code-repos",), 42):
             with self.subTest(configured=configured), self.assertRaises(ValueError):
                 roots({"write_roots": configured})
 
     def test_roots_rejects_unsafe_or_non_string_entries(self):
-        # Cobre: cada entrada + falha se aceitar homes, dot folders, traversal ou raízes externas.
+        # Covers: each entry + fails if it accepts homes, dot folders, traversal or external roots.
         for root in (
             "",
             "relative/path",
@@ -61,7 +61,7 @@ class WriteRootsTests(unittest.TestCase):
                 roots({"write_roots": ["/home/u/code-repos", root]})
 
     def test_apply_appends_once_and_preserves_order(self):
-        # Cobre: merge/idempotência + falha se revalidar raízes atuais, duplicar ou reordenar.
+        # Covers: merge/idempotence + fails if it revalidates current roots, duplicates or reorders.
         for current, extra, expected in (
             (["/opt/data"], ["/home/u/code-repos"], ["/opt/data", "/home/u/code-repos"]),
             (
@@ -89,7 +89,7 @@ class WriteRootsTests(unittest.TestCase):
                         )
 
     def test_apply_leaves_unrestricted_environment_unchanged(self):
-        # Cobre: variável ausente/vazia + falha se transformar unrestricted em restrito.
+        # Covers: missing/empty variable + fails if it turns unrestricted into restricted.
         with tempfile.TemporaryDirectory() as directory:
             policy = Path(directory)
             (policy / "instance.json").write_text(
@@ -108,7 +108,7 @@ class WriteRootsTests(unittest.TestCase):
                     self.assertEqual(stderr.getvalue(), "")
 
     def test_apply_without_configured_roots_keeps_existing_restriction(self):
-        # Cobre: chave ausente/lista vazia + falha se apagar a restrição já configurada.
+        # Covers: missing key/empty list + fails if it erases the restriction already configured.
         for instance in ({}, {"write_roots": []}):
             with self.subTest(instance=instance), tempfile.TemporaryDirectory() as directory:
                 policy = Path(directory)
@@ -120,7 +120,7 @@ class WriteRootsTests(unittest.TestCase):
                 self.assertEqual(environ, {"KEEP": "unchanged", ROOT_VARIABLE: "/opt/data"})
 
     def test_apply_missing_or_invalid_policy_does_not_raise_or_mutate(self):
-        # Cobre: falha aberta/validação atômica + falha se abortar ou liberar parte da lista.
+        # Covers: fail-open/atomic validation + fails if it aborts or releases part of the list.
         contents = [None, "{invalid json"] + [
             json.dumps({"write_roots": configured})
             for configured in (

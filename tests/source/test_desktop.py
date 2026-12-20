@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -169,7 +170,35 @@ class InstallApp(unittest.TestCase):
         self.assertIsNone(error)
         found = str(source / "apps/desktop/release/mac-arm64/Nyra.app")
         self.assertEqual(calls[0][:2], ["ditto", found])
-        self.assertIn(["osascript", "-e", 'tell application "Nyra" to quit'], calls)
+        self.assertTrue(any(c[0] == "osascript" and 'application "Nyra"' in c[2] for c in calls))
+
+    def test_quit_does_not_abort_when_no_app_runs_and_legacy_hermes_is_quit_too(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src"
+            (source / "apps/desktop/release/mac-arm64/Nyra.app").mkdir(parents=True)
+            destination = Path(folder) / "Applications/Nyra.app"
+            destination.parent.mkdir()
+            calls = []
+
+            def run(argv, **kwargs):
+                calls.append(argv)
+                if argv[0] == "ditto":
+                    Path(argv[2]).mkdir()
+                if argv[0] == "osascript" and kwargs.get("check"):
+                    raise subprocess.CalledProcessError(1, argv)
+
+            with (
+                patch.object(desktop.sys, "platform", "darwin"),
+                patch.object(desktop.subprocess, "run", run),
+                patch.object(desktop, "sign_app", lambda *a: None),
+            ):
+                desktop.install_app(source, destination)
+        quits = [c[2] for c in calls if c[0] == "osascript"]
+        self.assertEqual(
+            [("Nyra" in q, "Hermes" in q) for q in quits], [(True, False), (False, True)]
+        )
+        self.assertTrue(all("quit" in q for q in quits))
+        self.assertEqual(calls[-1][0], "open")
 
 
 class PackFlags(unittest.TestCase):

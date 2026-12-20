@@ -178,18 +178,13 @@ class Runtime:
             raise OperationError("file-not-found")
         with tempfile.TemporaryDirectory(prefix="hermes-sqlite-") as temporary:
             destination = Path(temporary) / "database.sqlite3"
-            started = time.monotonic()
-
-            def progress(status, remaining, total):
-                if time.monotonic() - started > 120:
-                    raise OperationError("database-backup-timeout")
-
             with (
                 closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as source,
                 closing(sqlite3.connect(destination)) as target,
             ):
                 source.execute("PRAGMA cache_size=-2048")
-                source.backup(target, pages=256, progress=progress, sleep=0.05)
+                # One step: a stepped backup restarts whenever the live writer commits.
+                source.backup(target)
             self.transfer(connection, destination)
 
     def execute(self, connection, request):

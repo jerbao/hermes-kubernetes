@@ -5,7 +5,9 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import unittest
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -85,19 +87,19 @@ class SpawnGateTest(unittest.TestCase):
 
     def deny_repo(self, command, cwd, refuse=False):
         self.seen.append((command, cwd))
-        return {"allow": "repo" not in command, "reason": "barrado: " + command}
+        return {"allow": "repo" not in command, "reason": "blocked: " + command}
 
     def test_final_argv_is_checked_for_every_way_to_start_a_process(self):
         out = self.run_cell(
             "import subprocess, os\n"
-            'alvo = "re" + "po"\n'
+            'target = "re" + "po"\n'
             'print("A", subprocess.run(["echo", "ok"], capture_output=True, text=True).stdout.strip())\n'
-            'for n, f in (("shell", lambda: subprocess.run("touch /tmp/" + alvo, shell=True)),\n'
-            '             ("system", lambda: os.system("echo " + alvo)),\n'
-            '             ("execvp", lambda: os.execvp("echo", ["echo", alvo])),\n'
-            '             ("posix", lambda: os.posix_spawn("/bin/echo", ["echo", alvo], os.environ))):\n'
+            'for n, f in (("shell", lambda: subprocess.run("touch /tmp/" + target, shell=True)),\n'
+            '             ("system", lambda: os.system("echo " + target)),\n'
+            '             ("execvp", lambda: os.execvp("echo", ["echo", target])),\n'
+            '             ("posix", lambda: os.posix_spawn("/bin/echo", ["echo", target], os.environ))):\n'
             '    try:\n        f(); print("PASSOU", n)\n'
-            '    except PermissionError as e: print("BLOQ", n, e)\n',
+            '    except PermissionError as e: print("BLOCKED", n, e)\n',
             self.deny_repo,
         )
         self.assertIn("A ok", out)
@@ -108,9 +110,35 @@ class SpawnGateTest(unittest.TestCase):
             ("execvp", "echo repo"),
             ("posix", "echo repo"),
         ):
-            self.assertIn(f"BLOQ {n} barrado: {cmd}", out)
+            self.assertIn(f"BLOCKED {n} blocked: {cmd}", out)
         self.assertIn("echo ok", [c for c, _ in self.seen])
         self.assertTrue(all(cwd == os.getcwd() for _, cwd in self.seen))
+
+    def test_session_cwd_is_not_left_in_the_channel(self):
+        start = self.enterContext(TemporaryDirectory())
+        session = {"cwd": start}
+
+        def remote(command, timeout):
+            # like the Hermes terminal: the session adopts the cwd the command ends in
+            done = subprocess.run(
+                ["sh", "-c", command + "\nprintf '\\n__CWD__%s' \"$(pwd)\""],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=session["cwd"],
+            )
+            out, _, session["cwd"] = done.stdout.rpartition("\n__CWD__")
+            return done.returncode, out
+
+        out = self.run_cell(
+            'import subprocess\nprint("A", subprocess.run(["echo", "ok"], capture_output=True, text=True).stdout.strip())\n',
+            lambda c, w, r=False: {"allow": True},
+            run=remote,
+        )
+        self.assertIn("A ok", out)
+        self.assertTrue(self.channels[0].startswith(spawn.PREFIX))
+        self.assertFalse(os.path.exists(self.channels[0]))
+        self.assertEqual(session["cwd"], start)
 
     def mp_cell(self, check):
         marker = os.path.join(self.tmp, "filho")
@@ -121,15 +149,15 @@ class SpawnGateTest(unittest.TestCase):
             "    p.start(); p.join(30)\n"
             '    print("RODOU", p.exitcode)\n'
             "except PermissionError as e:\n"
-            '    print("BLOQ", e)\n' % marker,
+            '    print("BLOCKED", e)\n' % marker,
             check,
         )
         return out, marker
 
     def test_multiprocessing_spawn_is_refused_when_the_gate_denies(self):
         self.tmp = self.enterContext(TemporaryDirectory())
-        out, marker = self.mp_cell(lambda c, w, r=False: {"allow": False, "reason": "barrado"})
-        self.assertIn("BLOQ barrado", out)
+        out, marker = self.mp_cell(lambda c, w, r=False: {"allow": False, "reason": "blocked"})
+        self.assertIn("BLOCKED blocked", out)
         self.assertNotIn("RODOU", out)
         self.assertFalse(os.path.exists(marker))
 
@@ -147,11 +175,13 @@ class SpawnGateTest(unittest.TestCase):
             "try:\n"
             '    libc.system\n    print("PASSOU")\n'
             "except AttributeError as e:\n"
-            '    print("BLOQ", e)\n'
+            '    print("BLOCKED", e)\n'
             'print("PID", libc.getpid() == os.getpid())\n',
             refusing,
         )
-        self.assertIn("BLOQ Aegis: ctypes system() through ctypes is blocked; use subprocess.", out)
+        self.assertIn(
+            "BLOCKED Aegis: ctypes system() through ctypes is blocked; use subprocess.", out
+        )
         self.assertNotIn("PASSOU", out)
         self.assertIn("PID True", out)
 
@@ -165,10 +195,10 @@ class SpawnGateTest(unittest.TestCase):
                     "try:\n"
                     f'    libc.{name}\n    print("PASSOU")\n'
                     "except AttributeError as e:\n"
-                    '    print("BLOQ", e)\n'
+                    '    print("BLOCKED", e)\n'
                 )
                 self.assertNotIn("PASSOU", out)
-                self.assertIn(f"BLOQ Aegis: ctypes {name}() through ctypes is blocked", out)
+                self.assertIn(f"BLOCKED Aegis: ctypes {name}() through ctypes is blocked", out)
 
     def test_ctypes_blocked_symbol_reads_as_missing_to_hasattr(self):
         out = self.libc_cell(
@@ -176,6 +206,48 @@ class SpawnGateTest(unittest.TestCase):
         )
         self.assertIn("FORK False", out)
         self.assertIn("PID True", out)
+
+    def test_ctypes_dlsym_and_dlvsym_are_blocked_but_puts_is_not(self):
+        out = self.libc_cell(
+            "for name in ('dlsym', 'dlvsym'):\n"
+            "    try:\n"
+            "        getattr(libc, name)\n"
+            '        print("PASSOU", name)\n'
+            "    except AttributeError as e:\n"
+            '        print("BLOCKED", name, e)\n'
+            'print("PUTS", libc.puts is not None)\n'
+        )
+        self.assertNotIn("PASSOU", out)
+        for name in ("dlsym", "dlvsym"):
+            self.assertIn(f"BLOCKED {name} Aegis: ctypes {name}() through ctypes is blocked", out)
+        self.assertIn("PUTS True", out)
+
+    def install_in_child(self, channel):
+        code = f"from plugins.aegis.gates import spawn_hook\nspawn_hook.install({channel!r})"
+        env = {**os.environ, "PYTHONPATH": os.getcwd()}
+        subprocess.run([sys.executable, "-c", code], check=True, env=env, capture_output=True)
+
+    def test_install_writes_sitecustomize_once_per_content_and_leaves_no_tmp(self):
+        channel = self.enterContext(TemporaryDirectory())
+        target = os.path.join(channel, "sitecustomize.py")
+        self.install_in_child(channel)
+        first = os.stat(target)
+        self.assertIn(f"install({channel!r})", Path(target).read_text())
+        self.install_in_child(channel)
+        second = os.stat(target)
+        self.assertEqual((second.st_ino, second.st_mtime_ns), (first.st_ino, first.st_mtime_ns))
+        self.assertEqual(os.listdir(channel), ["sitecustomize.py"])
+
+    def test_install_swaps_a_stale_sitecustomize_in_whole(self):
+        channel = self.enterContext(TemporaryDirectory())
+        target = os.path.join(channel, "sitecustomize.py")
+        with open(target, "w") as f:
+            f.write("stale\n")
+        before = os.stat(target).st_ino
+        self.install_in_child(channel)
+        self.assertNotEqual(os.stat(target).st_ino, before)
+        self.assertIn("aegis_spawn", Path(target).read_text())
+        self.assertEqual(os.listdir(channel), ["sitecustomize.py"])
 
     def test_ctypes_common_libc_symbols_pass(self):
         for name in ("getpid", "malloc", "strlen", "uname", "sysconf", "dlopen"):
@@ -203,12 +275,12 @@ class SpawnGateTest(unittest.TestCase):
             {
                 "code": spawn.inject(
                     'import os\ntry:\n    os.system("echo escapou")\n'
-                    'except PermissionError as e:\n    print("BLOQ", e)',
+                    'except PermissionError as e:\n    print("BLOCKED", e)',
                     spawn.PREFIX + "inexistente",
                 )
             }
         )
-        self.assertNotIn("BLOQ", out)
+        self.assertNotIn("BLOCKED", out)
         self.assertNotIn("escapou", out)  # the cell dies in the prelude, before any of its code
         self.assertIn("FileNotFoundError", out)
 
@@ -227,11 +299,11 @@ class SpawnGateTest(unittest.TestCase):
     def test_check_that_raises_fails_closed(self):
         out = self.run_cell(
             'import os\ntry:\n    os.system("echo escapou")\nexcept PermissionError as e:\n'
-            '    print("BLOQ", e)',
+            '    print("BLOCKED", e)',
             lambda c, w, r=False: 1 / 0,
         )
-        self.assertIn("BLOQ Aegis: the subprocess gate failed", out)
-        self.assertNotIn("escapou\n", out.replace("BLOQ", ""))
+        self.assertIn("BLOCKED Aegis: the subprocess gate failed", out)
+        self.assertNotIn("escapou\n", out.replace("BLOCKED", ""))
 
     def test_unanswered_channel_blocks(self):
         def deaf(command, timeout):
@@ -248,11 +320,11 @@ class SpawnGateTest(unittest.TestCase):
         with patch.object(spawn, "_SOURCE", short):
             out = self.run_cell(
                 'import os\ntry:\n    os.system("echo escapou")\nexcept PermissionError as e:\n'
-                '    print("BLOQ", e)',
+                '    print("BLOCKED", e)',
                 lambda c, w, r=False: {"allow": True},
                 run=deaf,
             )
-        self.assertIn("BLOQ Aegis: the gate did not answer", out)
+        self.assertIn("BLOCKED Aegis: the gate did not answer", out)
 
     def test_mode_off_does_not_consult(self):
         calls = []
@@ -286,13 +358,13 @@ class SpawnGateTest(unittest.TestCase):
 
         def check(command, cwd, refuse=False):
             asked.append(command)
-            return {"allow": next(verdicts), "reason": "barrado"}
+            return {"allow": next(verdicts), "reason": "blocked"}
 
-        cell = 'import os\ntry:\n    print("rc", os.system("echo mesmo >/dev/null"))\nexcept PermissionError as e:\n    print("BLOQ", e)'
+        cell = 'import os\ntry:\n    print("rc", os.system("echo mesmo >/dev/null"))\nexcept PermissionError as e:\n    print("BLOCKED", e)'
         first = self.run_cell(cell, check, child=kernel)
         second = self.run_cell(cell, check, child=kernel)
         self.assertIn("rc 0", first)
-        self.assertIn("BLOQ barrado", second)
+        self.assertIn("BLOCKED blocked", second)
         self.assertEqual(asked, ["echo mesmo >/dev/null"] * 2)
         # one hook only: the second install re-pointed the first
         count = self.run_cell(
@@ -360,6 +432,46 @@ class SpawnGateTest(unittest.TestCase):
             self.run_cell("print(1)", lambda c, w, r=False: {"allow": True}, child=boom)
         self.assertFalse(os.path.exists(self.channels[0]))
 
+    def prune_cell(self, tmp, run=None):
+        with patch.object(spawn, "PREFIX", os.path.join(tmp, "aegis-spawn.")):
+            return self.run_cell("print(1)", lambda c, w, r=False: {"allow": True}, run=run)
+
+    def test_stale_sibling_channel_is_pruned_and_fresh_or_foreign_kept(self):
+        import time
+
+        with TemporaryDirectory() as tmp:
+            old, fresh, other = (
+                os.path.join(tmp, n) for n in ("aegis-spawn.old", "aegis-spawn.fresh", "other-old")
+            )
+            for d in (old, fresh, other):
+                os.mkdir(d)
+            for d in (old, other):
+                os.utime(d, (time.time() - 7200,) * 2)
+            self.prune_cell(tmp)
+            self.assertFalse(os.path.exists(old))
+            self.assertTrue(os.path.isdir(fresh))
+            self.assertTrue(os.path.isdir(other))
+
+    def test_channel_30_minutes_old_is_kept(self):
+        import time
+
+        with TemporaryDirectory() as tmp:
+            edge = os.path.join(tmp, "aegis-spawn.edge")
+            os.mkdir(edge)
+            t = time.time() - 30 * 60
+            os.utime(edge, (t, t))
+            self.prune_cell(tmp)
+            self.assertTrue(os.path.isdir(edge))
+
+    def test_failing_find_does_not_stop_the_cell(self):
+        with TemporaryDirectory() as tmp:
+            out = self.prune_cell(
+                tmp, run=lambda c, t: sh(c.replace("find ", "find-does-not-exist ", 1), t)
+            )
+            self.assertIn("1", out)
+            self.assertEqual(len(self.channels), 1)
+            self.assertTrue(self.channels[0].startswith(os.path.join(tmp, "aegis-spawn.")))
+
     def test_mktemp_failing_blocks_without_running(self):
         ran = []
         for run in (
@@ -386,28 +498,58 @@ class SpawnGateTest(unittest.TestCase):
 
     def test_spawn_child_cannot_edit_the_repo_with_sed_through_os_system(self):
         self.tmp = self.enterContext(TemporaryDirectory())
-        alvo = os.path.join(self.tmp, "arquivo")
-        with open(alvo, "w") as f:
+        target = os.path.join(self.tmp, "file")
+        with open(target, "w") as f:
             f.write("x=1\n")
 
         def no_sed(command, cwd, refuse=False):
             self.seen.append(command)
-            return {"allow": "sed" not in command, "reason": "barrado: sed"}
+            return {"allow": "sed" not in command, "reason": "blocked: sed"}
 
         out = self.run_cell(
             "import multiprocessing, os\n"
             'p = multiprocessing.get_context("spawn").Process(target=os.system, args=(%r,))\n'
             "p.start(); p.join(60)\n"
-            'print("EXIT", p.exitcode)\n' % f"sed -i s/1/2/ {alvo}",
+            'print("EXIT", p.exitcode)\n' % f"sed -i s/1/2/ {target}",
             no_sed,
         )
         self.assertIn("EXIT 1", out)
-        self.assertIn("PermissionError: barrado: sed", out)
-        with open(alvo) as f:
+        self.assertIn("PermissionError: blocked: sed", out)
+        with open(target) as f:
             self.assertEqual(f.read(), "x=1\n")
         self.assertTrue(any(c.startswith("sed -i") for c in self.seen), self.seen)
         # the interpreter's own argv was allowed: the child did start
         self.assertTrue(any("multiprocessing" in c for c in self.seen), self.seen)
+
+    def test_spawn_child_still_runs_the_environments_sitecustomize_and_stays_gated(self):
+        self.tmp = self.enterContext(TemporaryDirectory())
+        target = os.path.join(self.tmp, "file")
+        with open(target, "w") as f:
+            f.write("x=1\n")
+        marker_file = os.path.join(self.tmp, "marker_file")
+        env_dir = os.path.join(self.tmp, "env")
+        os.mkdir(env_dir)
+        with open(os.path.join(env_dir, "sitecustomize.py"), "w") as f:
+            f.write("import os\nopen(os.environ['SC_MARKER_FILE'], 'a').write('x\\n')\n")
+        self.enterContext(
+            patch.dict(os.environ, {"PYTHONPATH": env_dir, "SC_MARKER_FILE": marker_file})
+        )
+
+        def no_sed(command, cwd, refuse=False):
+            self.seen.append(command)
+            return {"allow": "sed" not in command, "reason": "blocked: sed"}
+
+        self.run_cell(
+            "import multiprocessing, os\n"
+            'p = multiprocessing.get_context("spawn").Process(target=os.system, args=(%r,))\n'
+            "p.start(); p.join(60)\n" % f"sed -i s/1/2/ {target}",
+            no_sed,
+        )
+        with open(marker_file) as f:
+            self.assertGreater(len(f.read().splitlines()), 1)
+        self.assertTrue(any(c.startswith("sed -i") for c in self.seen), self.seen)
+        with open(target) as f:
+            self.assertEqual(f.read(), "x=1\n")
 
     def test_off_cell_takes_the_old_channel_out_of_pythonpath(self):
         kernel = Kernel()
@@ -438,18 +580,94 @@ class SpawnGateTest(unittest.TestCase):
         spawn.answer(
             "\n".join(
                 (
-                    line("a", command="ctypes system()", cwd="/", refuse=True),
-                    line("b", command="true", cwd="/"),
+                    line("1_1_1", command="ctypes system()", cwd="/", refuse=True),
+                    line("1_1_2", command="true", cwd="/"),
                 )
             ),
             lambda c, w, r: got.append((c, r)) or {"allow": True},
         )
         self.assertEqual(got, [("ctypes system()", True), ("true", False)])
 
+    def test_answer_ignores_names_that_are_not_the_hooks_own_shape(self):
+        import base64
+
+        body = base64.b64encode(json.dumps({"command": "true", "cwd": "/"}).encode()).decode()
+        got = []
+        verdicts = spawn.answer(
+            "\n".join(
+                f"{name} {body}" for name in ("req_x;touch${IFS}y", "req_1_2_3.tmp", "req_1_2_3")
+            ),
+            lambda c, w, r: got.append(c) or {"allow": True},
+        )
+        self.assertEqual(list(verdicts), ["res_1_2_3"])
+        self.assertEqual(got, ["true"])
+
+    def test_run_shadow_without_a_channel_still_runs_the_cell_unhooked(self):
+        seen = []
+
+        def no_mktemp(command, timeout):
+            return 1, ""
+
+        args = {"code": "print(1)"}
+        out = spawn.run(
+            args, lambda a: seen.append(a) or "ran", no_mktemp, refusing, on=True, strict=False
+        )
+        self.assertEqual(out, "ran")
+        self.assertEqual(seen, [{"code": spawn.inject("print(1)", None)}])
+        strict = spawn.run(args, lambda a: seen.append(a) or "ran", no_mktemp, refusing, on=True)
+        self.assertIn("could not open the subprocess gate", json.loads(strict)["error"])
+        self.assertEqual(len(seen), 1)
+
+    def poll_command(self):
+        commands = []
+        stop = threading.Event()
+
+        def run(command, timeout):
+            commands.append(command)
+            stop.set()
+            return 0, ""
+
+        spawn.serve("/tmp/aegis-spawn.x", run, refusing, stop)
+        return commands[0]
+
+    def test_poll_reads_a_large_multiline_request_as_one_line_without_gnu_base64(self):
+        import base64
+
+        poll = self.poll_command()
+        self.assertNotIn("base64 -w0", poll)
+        request = json.dumps({"command": "echo " + "x" * 200, "cwd": "/"}, indent=2)
+        with TemporaryDirectory() as tmp:
+            Path(tmp, "req_1_2_3").write_text(request)
+            Path(tmp, "req_1_2_4.tmp").write_text("partial")
+            _, out = sh(poll.replace("/tmp/aegis-spawn.x", tmp), 20)
+        self.assertEqual(len(out.splitlines()), 1, out)
+        name, _, body = out.strip().partition(" ")
+        self.assertEqual(name, "req_1_2_3")
+        self.assertGreater(len(body), 76)
+        self.assertEqual(json.loads(base64.b64decode(body)), json.loads(request))
+
+    def test_serve_backs_off_while_idle(self):
+        polls = []
+        stop = threading.Event()
+
+        def run(command, timeout):
+            polls.append(command)
+            return 0, ""
+
+        worker = threading.Thread(
+            target=spawn.serve, args=("/tmp/aegis-spawn.x", run, refusing, stop)
+        )
+        worker.start()
+        stop.wait(2)
+        stop.set()
+        worker.join(5)
+        self.assertGreaterEqual(len(polls), 3)
+        self.assertLess(len(polls), 10)
+
 
 class PluginSpawnGateTest(unittest.TestCase):
     def setUp(self):
-        for p in (patch.object(aegis.audit, "write"),):
+        for p in (patch.object(aegis.audit, "write"), patch.object(aegis.refusals, "refusal")):
             p.start()
             self.addCleanup(p.stop)
 
@@ -469,21 +687,36 @@ class PluginSpawnGateTest(unittest.TestCase):
                 tool_name=tool,
                 args={
                     "code": 'import os\ntry:\n    os.system("echo x")\n'
-                    'except PermissionError as e:\n    print("BLOQ", e)'
+                    'except PermissionError as e:\n    print("BLOCKED", e)'
                 },
                 next_call=one_shot,
             )
 
     def test_mode_on_refusal_raises_in_the_script_and_reaches_the_terminal_gate(self):
         out = self.cell("on", allow=False)
-        self.assertIn("BLOQ no repo", out)
+        self.assertIn("BLOCKED no repo", out)
         self.assertEqual(self.checked[0]["command"], "echo x")
         self.assertEqual(self.checked[0]["workdir"], os.getcwd())
 
     def test_mode_shadow_logs_and_lets_the_process_run(self):
         out = self.cell("shadow", allow=False)
-        self.assertNotIn("BLOQ", out)
-        self.assertEqual(aegis.audit.write.call_args[0][1]["ev"], "would_block")
+        self.assertNotIn("BLOCKED", out)
+        args, kw = aegis.refusals.refusal.call_args
+        self.assertEqual(args, ("aegis", "would_block", "execute_code.spawn", "no repo"))
+        self.assertEqual(kw["mode"], "shadow")
+        for call in aegis.audit.write.call_args_list:
+            self.assertNotIn(call[0][1].get("ev"), ("block", "would_block"))
+
+    def test_mode_on_refusal_is_recorded_as_a_block_of_the_spawn(self):
+        self.cell("on", allow=False)
+        args, kw = aegis.refusals.refusal.call_args
+        self.assertEqual(args, ("aegis", "block", "execute_code.spawn", "no repo"))
+        self.assertEqual(kw["mode"], "on")
+        aegis.refusals.refusal.assert_called_once()
+
+    def test_an_allowed_spawn_records_nothing(self):
+        self.cell("on", allow=True)
+        aegis.refusals.refusal.assert_not_called()
 
     def test_mode_off_never_asks(self):
         self.cell("off", allow=False)
@@ -499,20 +732,24 @@ class PluginSpawnGateTest(unittest.TestCase):
             out = aegis.tool_execution(
                 tool_name="execute_code", args={"code": self.CTYPES}, next_call=one_shot
             )
-        return out, [c.args[1] for c in aegis.audit.write.call_args_list]
+        return out, aegis.refusals.refusal.call_args
 
     def test_shadow_ctypes_system_runs_and_audits_would_block_without_the_gate(self):
-        out, events = self.ctypes_cell("shadow")
+        out, (args, kw) = self.ctypes_cell("shadow")
         self.assertIn("rc 0", out)
-        self.assertEqual([e["ev"] for e in events], ["would_block"])
-        self.assertEqual(events[0]["tool"], "execute_code.spawn")
-        self.assertIn("ctypes system()", events[0]["reason"])
+        self.assertEqual(args[:3], ("aegis", "would_block", "execute_code.spawn"))
+        self.assertEqual(args[3], "ctypes_spawn")
+        self.assertEqual(kw["detail"], "ctypes system()")
+        self.assertEqual(kw["mode"], "shadow")
 
     def test_on_ctypes_system_is_blocked_and_audits_block_without_the_gate(self):
-        out, events = self.ctypes_cell("on")
+        out, (args, kw) = self.ctypes_cell("on")
         self.assertNotIn("rc 0", out)
         self.assertIn("AttributeError", out)
-        self.assertEqual([e["ev"] for e in events], ["block"])
+        self.assertEqual(args[:3], ("aegis", "block", "execute_code.spawn"))
+        self.assertEqual(args[3], "ctypes_spawn")
+        self.assertEqual(kw["detail"], "ctypes system()")
+        self.assertEqual(kw["mode"], "on")
 
     def test_other_tools_skip_the_spawn_gate(self):
         with patch.object(aegis, "_spawn_gate", side_effect=AssertionError):

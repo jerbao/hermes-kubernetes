@@ -6,6 +6,7 @@ Skipped when Hermes or its test fakes are not available.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -81,22 +82,30 @@ def install_plugin(profile_home: Path) -> Path:
     return dest
 
 
+def gateway_states(tmp_path) -> list[Path]:
+    return [p for p in (tmp_path / "home" / "gateway_state.json",
+                        tmp_path / "home" / "profiles" / "lima" / "gateway_state.json") if p.exists()]
+
+
 @pytest.fixture
 def stop_gateway(tmp_path):
     """The bot turn leaves a ``gateway run --idle-exit`` of this test's home alive for 600 s; stop only that one."""
     yield
-    try:
-        pid = json.loads((tmp_path / "home" / "gateway_state.json").read_text())["pid"]
-        os.kill(pid, signal.SIGTERM)
-    except (OSError, ValueError, KeyError, TypeError):
-        return  # no gateway was started, or it already exited
-    for _ in range(100):
+    for state in gateway_states(tmp_path):
         try:
-            os.kill(pid, 0)
-        except OSError:
-            return
-        time.sleep(0.1)
-    os.kill(pid, signal.SIGKILL)
+            pid = json.loads(state.read_text())["pid"]
+            os.kill(pid, signal.SIGTERM)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue  # already exited or unreadable state
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(0.1)
+        else:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
 
 
 def test_agent_runs_real_hermes_turn_with_plugin_in_bot_mode(tmp_path, monkeypatch, stop_gateway):
@@ -117,6 +126,7 @@ def test_agent_runs_real_hermes_turn_with_plugin_in_bot_mode(tmp_path, monkeypat
                                           extra_config="plugins:\n  enabled: [concilium]\n"
                                                        "  isolation: in_process\n")
         install_plugin(lima)
+        monkeypatch.delenv("HERMES_UNMANAGED_GATEWAY_DISABLED", raising=False)
         monkeypatch.setenv("HERMES_HOME", str(root))
         monkeypatch.setenv("HERMES_MESH_ROOT", str(root / "mesh"))
         host = RealHermesHost(tmp_path, root)
@@ -129,6 +139,7 @@ def test_agent_runs_real_hermes_turn_with_plugin_in_bot_mode(tmp_path, monkeypat
 
         record = team.read()["agents"]["lima"]
         assert record["status"] == "done", record.get("error")
+        assert gateway_states(tmp_path), "the bot turn left no gateway_state.json under the test home or the lima profile"
         assert "final: 2 issues in auth.py" in output and "[agent-mesh] lima (lima) done" in output
         tool_reply = [m for m in server.main_requests()[-1]["messages"] if m["role"] == "tool"]
         assert [m["body"] for m in team.messages(to=PARENT)] == ["found 2 issues so far"], tool_reply

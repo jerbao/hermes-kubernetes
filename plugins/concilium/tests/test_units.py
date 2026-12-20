@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import os
 import sys
 import threading
 
+import pytest
+
 from agent_mesh import acl, progress
 from agent_mesh import runner as runner_mod
-from agent_mesh.runner import Runner
+from agent_mesh.runner import Runner, initial_query
 from agent_mesh.store import PARENT, Team, new_agent_record, unique_agent_id
 
 
@@ -157,6 +160,37 @@ def test_argv_first_run_freezes_the_whole_budget(tmp_path):
 def test_argv_first_run_budget_ignores_elapsed_time(tmp_path):
     argv = _argv_of(tmp_path, started_at=1.0)
     assert argv[argv.index("--run-budget") + 1] == "600"
+
+
+_WORKTREE = {"path": "/w/t", "branch": "b"}
+
+
+def _query(monkeypatch, scratch, **extra) -> str:
+    if scratch is None:
+        monkeypatch.delenv("AEGIS_SCRATCH_DIRS", raising=False)
+    else:
+        monkeypatch.setenv("AEGIS_SCRATCH_DIRS", scratch)
+    return initial_query({"id": "ag-1", "task": "do X", **extra})
+
+
+@pytest.mark.parametrize("extra", [{"worktree": _WORKTREE}, {"workdir": "/w/d"}, {}],
+                         ids=["worktree", "workdir", "bare"])
+def test_initial_query_points_scratch_folder_under_first_dir(monkeypatch, extra):
+    lines = [ln for ln in _query(monkeypatch, "/a/scratch", **extra).splitlines() if "/a/scratch/ag-1/" in ln]
+    assert len(lines) == 1
+
+
+def test_initial_query_uses_first_of_several_scratch_dirs(monkeypatch):
+    text = _query(monkeypatch, os.pathsep.join(["/a/scratch", "/b/other"]), worktree=_WORKTREE)
+    assert "/a/scratch/ag-1/" in text and "/b/other" not in text
+
+
+@pytest.mark.parametrize("scratch", [None, ""], ids=["unset", "empty"])
+@pytest.mark.parametrize("extra", [{"worktree": _WORKTREE}, {"workdir": "/w/d"}], ids=["worktree", "workdir"])
+def test_initial_query_without_scratch_dirs_adds_no_line(monkeypatch, scratch, extra):
+    text = _query(monkeypatch, scratch, **extra)
+    assert "ag-1/" not in text and text == _query(monkeypatch, None, **extra)
+    assert text.startswith("do X\n\n") and text.endswith("final result for the main assistant.")
 
 
 def test_argv_known_session_sends_the_current_budget_with_update_limits(tmp_path):

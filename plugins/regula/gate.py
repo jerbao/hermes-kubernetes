@@ -117,7 +117,7 @@ _LOOSE = (
 )
 
 _REMOTE = r'''
-import json, os, subprocess, sys
+import json, os, re, subprocess, sys
 a = json.loads(sys.argv[1])
 root = a["root"]
 def run(*c):
@@ -231,7 +231,16 @@ if a["mode"] == "pr":
     seen = {}
     status_repo = a["repo"] or "{owner}/{repo}"
     if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
-        status_repo = a["head"].split(":", 1)[0] + "/" + status_repo.rsplit("/", 1)[-1]
+        # the fork may be renamed and --head is the agent's word: take only a fork of this very repo
+        who = a["head"].split(":", 1)[0]
+        # gh also accepts --head <base owner>:<branch>, and /forks never lists the base repo itself
+        if who.lower() != sh("gh", "api", "repos/" + status_repo, "--jq", ".owner.login").strip().lower():
+            # match in Python: who never enters the jq program, and GitHub logins are case-insensitive
+            forks = (r.partition("\t") for r in sh("gh", "api", "--paginate", "repos/" + status_repo + "/forks",
+                                                   "--jq", ".[] | [.owner.login, .full_name] | @tsv").splitlines())
+            status_repo = next((name for login, _, name in forks if name and login.lower() == who.lower()), "")
+            if not status_repo:
+                raise SystemExit(out(error="no fork of this repo owned by " + who))
     revs = [sha] + sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
     owner, name = status_repo.split("/", 1)
     # one GraphQL call for the head and its ancestors; -F only expands {owner}/{repo}, -f keeps a name like "123" a string
@@ -255,9 +264,11 @@ if a["mode"] == "pr":
         for i, rev in enumerate(revs[1:], 1):
             got = verdicts(i)
             if got.get(a["signers"][0]) == "success":
+                # MARK's own pattern instead of a line cap: a large diff is scanned whole and stays small
+                mark = re.compile(r"(?:#|//|/\*)\s?shortcut:")
                 inherited = {"sha": rev, "statuses": got, "changed": changed(rev, sha), "added": [
                     l[1:] for l in sh("git", "diff", "-U0", "--no-color", rev, sha).splitlines()
-                    if l.startswith("+") and not l.startswith("+++")][:5000]}
+                    if l.startswith("+") and not l.startswith("+++") and mark.search(l)]}
                 break
     text = None
     for d in [a["agent"]] + AGENTS:

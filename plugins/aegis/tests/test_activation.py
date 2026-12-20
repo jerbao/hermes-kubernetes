@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest import mock
 
 import aegis as plugin
-from aegis.core import client, limits
+from aegis.core import client, limits, switches
+from aegis.fundamentum import audit as shared
 from aegis.gates import activation
 from .test_gates import fake_ask
 
@@ -25,6 +26,13 @@ class Activation(unittest.TestCase):
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)
+        # Without hermes_constants on sys.path, switches.home() falls back to the real
+        # ~/.hermes and the activation log lands in the user's real folder: pin it to the
+        # temporary HERMES_HOME, the same way test_plugin.Env does.
+        for target, name in ((switches, "home"), (shared, "_home")):
+            p = mock.patch.object(target, name, lambda: Path(os.environ["HERMES_HOME"]))
+            p.start()
+            self.addCleanup(p.stop)
         # AEGIS_LIMITS is read through agent.secret_scope, absent outside Hermes
         p = mock.patch.object(limits, "admit", lambda shadow: (True, "limits_off"))
         p.start()

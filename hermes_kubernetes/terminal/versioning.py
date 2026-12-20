@@ -20,6 +20,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import threading
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -228,6 +229,149 @@ def git_projection(root):
     return result
 
 
+def git_bytes(root, *args):
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), *args], capture_output=True, timeout=90, check=False
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
+def find_blob(root, blobs, wanted):
+    """Stream blobs through one cat-file and stop at the first whose digest is wanted.
+
+    None means every blob was read and none matched; a failed read raises.
+    """
+    proc = subprocess.Popen(
+        ["git", "-C", str(root), "cat-file", "--batch"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    timer = threading.Timer(90, proc.kill)
+    timer.start()
+    try:
+        for blob in blobs:
+            proc.stdin.write(blob + b"\n")
+            proc.stdin.flush()
+            header = proc.stdout.readline().split()
+            if len(header) != 3:
+                if header and header[-1] == b"missing":
+                    continue
+                raise ValueError("cat-file stopped answering")
+            data = proc.stdout.read(int(header[2]) + 1)[:-1]
+            if len(data) != int(header[2]):
+                raise ValueError("cat-file returned a short blob")
+            if digest(data) == wanted:
+                return data
+        return None
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.communicate()
+
+
+def merge_base(root, name, entry, theirs):
+    """Content both sides started from: baseline blob, else a Git version equal to it."""
+    if not (root / ".git").exists():
+        return None
+    if isinstance(entry, dict) and entry.get("blob"):
+        data = git_bytes(root, "cat-file", "blob", entry["blob"])
+        if data is not None:
+            return data
+    # Without a recorded blob, a past commit holding the baseline (or, with no
+    # baseline, the pod's) content is the version the lagging side still has.
+    wanted = sha_of(entry) or theirs
+    raw = git_bytes(root, "log", "-m", "--format=", "--raw", "--no-abbrev", "--", name) or b""
+    blobs = dict.fromkeys(
+        line.split()[3]
+        for line in raw.splitlines()
+        if line.startswith(b":") and line.split()[3].strip(b"0")
+    )
+    if not blobs:
+        return None
+    # The same history and wanted content cannot gain a match, so skip a repeated full scan.
+    misses = root / ".local/versioning/no-base.json"
+    key = digest(raw) + ":" + wanted
+    try:
+        known = json.loads(misses.read_text()) if misses.is_file() else {}
+    except ValueError:
+        known = {}
+    if not isinstance(known, dict):
+        known = {}
+    if known.get(name) == key:
+        return None
+    try:
+        data = find_blob(root, blobs, wanted)
+    except (OSError, ValueError):
+        return None
+    if data is None:
+        try:
+            atomic(misses, dump({**known, name: key}))
+        except (OSError, ValueError):
+            pass
+    return data
+
+
+MISSING = object()
+
+
+def merge_json(base, ours, theirs, path=""):
+    if not all(isinstance(v, dict) for v in (base, ours, theirs)):
+        return MISSING, [path or "."]
+    result, bad = {}, []
+    for key in sorted(set(base) | set(ours) | set(theirs)):
+        o, a, b = (v.get(key, MISSING) for v in (base, ours, theirs))
+        if a == b or b == o:
+            value = a
+        elif a == o:
+            value = b
+        else:
+            value, sub = merge_json(o, a, b, path + "." + key if path else key)
+            bad += sub
+        if value is not MISSING:
+            result[key] = value
+    return result, bad
+
+
+def merge_text(ours, base, theirs):
+    with tempfile.TemporaryDirectory() as directory:
+        paths = [Path(directory) / n for n in ("ours", "base", "theirs")]
+        for path, data in zip(paths, (ours, base, theirs)):
+            path.write_bytes(data)
+        try:
+            result = subprocess.run(
+                ["git", "merge-file", "-p", *map(str, paths)], capture_output=True, timeout=90
+            )
+        except subprocess.TimeoutExpired:
+            return None, "merge-error"
+    # git merge-file: 0 clean, 1..127 conflicting hunks, negative (255) error.
+    if result.returncode == 0:
+        return result.stdout, None
+    return None, result.returncode if 0 < result.returncode < 128 else "merge-error"
+
+
+def three_way(root, name, entry, ours, theirs):
+    """Return (merged bytes, None) or (None, conflicting JSON keys / hunk count)."""
+    base = merge_base(root, name, entry, theirs["sha256"])
+    if base is None:
+        return None, "no-base"
+    a, b = base64.b64decode(ours["data"]), base64.b64decode(theirs["data"])
+    if name.endswith(".json"):
+        try:
+            merged, bad = merge_json(*(json.loads(x) for x in (base, a, b)))
+        except ValueError:
+            return None, "invalid-json"
+        return (None, bad) if bad else (dump(merged), None)
+    return merge_text(a, base, b)
+
+
+def sha_of(entry):
+    return entry.get("sha256") if isinstance(entry, dict) else entry
+
+
 def reconcile(root, runtime):
     state = root / ".local/versioning/baseline.json"
     previous = json.loads(state.read_text()) if state.is_file() else {}
@@ -236,10 +380,10 @@ def reconcile(root, runtime):
     except PendingRuntime:
         return {"status": "waiting-for-runtime", "profiles": {}}
     local = projection(root)
-    baseline, changes, copies, conflicts = {}, {}, {}, []
+    baseline, changes, copies, conflicts, details = {}, {}, {}, [], {}
     inventories = []
     for name in sorted(set(previous) | set(local) | set(remote["files"])):
-        old = previous.get(name)
+        old = sha_of(previous.get(name))
         ours = local.get(name, {}).get("sha256")
         theirs = remote["files"].get(name, {}).get("sha256")
         if ours == theirs:
@@ -250,11 +394,28 @@ def reconcile(root, runtime):
         elif theirs == old:
             changes[name] = {"expected": theirs, **local.get(name, {"data": None})}
             baseline[name] = ours
-        else:
-            if name.endswith("/installations.json") and name in local and name in remote["files"]:
+        elif name in local and name in remote["files"]:
+            if name.endswith("/installations.json"):
                 inventories.append(name)
-            else:
+                continue
+            merged, detail = three_way(
+                root, name, previous.get(name), local[name], remote["files"][name]
+            )
+            if merged is None:
                 conflicts.append(name)
+                details[name] = detail
+                continue
+            item = {
+                "data": base64.b64encode(merged).decode(),
+                "sha256": digest(merged),
+                "mode": local[name]["mode"],
+            }
+            changes[name] = {"expected": theirs, **item}
+            copies[name] = item
+            baseline[name] = item["sha256"]
+        else:
+            conflicts.append(name)
+            details[name] = "deleted-on-one-side"
     # Installation inventories describe actual installed sources. Rebuilding
     # them after a release is not a competing plugin/link configuration edit.
     derived = {
@@ -266,12 +427,28 @@ def reconcile(root, runtime):
     for name in inventories:
         ours = json.loads(base64.b64decode(local[name]["data"]))
         theirs = json.loads(base64.b64decode(remote["files"][name]["data"]))
-        if {k: v for k, v in ours.items() if k not in derived} != {
-            k: v for k, v in theirs.items() if k not in derived
-        }:
-            conflicts.append(name)
-            continue
+        mine = {k: v for k, v in ours.items() if k not in derived}
         desired = json.loads(json.dumps(theirs))
+        if mine != {k: v for k, v in theirs.items() if k not in derived}:
+            base = merge_base(root, name, previous.get(name), remote["files"][name]["sha256"])
+            try:
+                base = json.loads(base) if base is not None else None
+            except ValueError:
+                base = None
+            if not isinstance(base, dict):
+                conflicts.append(name)
+                details[name] = "no-base"
+                continue
+            merged, bad = merge_json(
+                {k: v for k, v in base.items() if k not in derived},
+                mine,
+                {k: v for k, v in theirs.items() if k not in derived},
+            )
+            if bad:
+                conflicts.append(name)
+                details[name] = bad
+                continue
+            desired = {**merged, **{k: v for k, v in theirs.items() if k in derived}}
         prefix = name.removesuffix("installations.json")
         for path, change in list(changes.items()):
             if path.startswith(prefix + "skills/") and change.get("data") is None:
@@ -320,12 +497,17 @@ def reconcile(root, runtime):
             copies[name] = item
             baseline[name] = checksum
     if conflicts:
-        atomic(root / ".local/versioning/conflicts.json", dump({"paths": conflicts}))
-        return {
+        atomic(
+            root / ".local/versioning/conflicts.json",
+            dump({"paths": conflicts, "details": {k: v for k, v in details.items() if v}}),
+        )
+        result = {
             "status": "conflict",
             "conflicts": conflicts,
             "profiles": remote["profiles"],
         }
+        notify(root, runtime, {name: details.get(name) for name in conflicts})
+        return result
     # Runtime CAS must succeed before changing the Git projection/baseline.
     applied = runtime.apply(changes) if changes else None
     for name, item in copies.items():
@@ -334,7 +516,7 @@ def reconcile(root, runtime):
             path.unlink(missing_ok=True)
         else:
             atomic(path, base64.b64decode(item["data"]), item["mode"])
-    atomic(state, dump({k: v for k, v in baseline.items() if v is not None}))
+    atomic(state, dump(with_blobs(root, {k: v for k, v in baseline.items() if v is not None})))
     terminal_config = root / "config.yaml"
     if terminal_config.is_file():
         try:
@@ -352,7 +534,111 @@ def reconcile(root, runtime):
         result["runtime_apply"] = applied
         if applied.get("restart_required"):
             atomic(root / ".local/versioning/reload-required.json", dump(applied))
+    notify(root, runtime, {})
     return result
+
+
+def with_blobs(root, baseline):
+    """Record each file's Git blob so the next conflict has a merge base."""
+    names = [n for n in sorted(baseline) if (root / n).is_file()]
+    if not names or not (root / ".git").exists():
+        return baseline
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(root), "hash-object", "-w", "--stdin-paths"],
+            input="\n".join(names) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=600,
+            check=False,
+        )
+        blobs = result.stdout.split()
+        if result.returncode or len(blobs) != len(names):
+            return baseline
+        # Blobs are unreachable from any commit; a ref to a tree of them keeps git gc from pruning them.
+        tree = subprocess.run(
+            ["git", "-C", str(root), "mktree"],
+            input="".join(f"100644 blob {b}\t{b}\n" for b in sorted(set(blobs))),
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        ).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return baseline
+    if tree:
+        git_bytes(root, "update-ref", "refs/hermes/baseline", tree)
+    return {**baseline, **{n: {"sha256": baseline[n], "blob": b} for n, b in zip(names, blobs)}}
+
+
+NOTIFY_HOUR = 9
+
+
+def notify(root, runtime, conflicts, now=None):
+    """Queue a notice for a new conflict set to instance.json ``notify_target``; send it
+    from NOTIFY_HOUR in the instance timezone.
+
+    Never raises: a failed notice must not change the sync result.
+    """
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        path = root / "instance.json"
+        instance = json.loads(path.read_text()) if path.is_file() else {}
+        target = instance.get("notify_target")
+        if not target:
+            return
+        directory = root / ".local/versioning"
+        marker, queue = directory / "notify.json", directory / "notify-queue.jsonl"
+        current = None
+        if conflicts:
+            current = digest(dump(sorted([n, conflicts[n]] for n in conflicts)))
+        previous = json.loads(marker.read_text()) if marker.is_file() else {}
+        pending = (
+            [json.loads(l) for l in queue.read_text().splitlines() if l] if queue.is_file() else []
+        )
+        if current != previous.get("signature"):
+            atomic(marker, dump({"signature": current}))
+            if current:
+                text = notice_text(conflicts, instance.get("name") or "Hermes")
+                pending.append({"signature": current, "text": text})
+        # A notice whose conflict set is gone or replaced is stale.
+        pending = [p for p in pending if p["signature"] == current]
+        now = now or datetime.now(ZoneInfo(instance.get("timezone") or "UTC"))
+        client = getattr(runtime, "client", None)
+        if pending and client is not None and now.hour >= NOTIFY_HOUR:
+            left = []
+            for entry in pending:
+                try:
+                    sent = client.execute(
+                        ["hermes", "send", "--json", "-t", target, entry["text"]],
+                        io.BytesIO(),
+                        io.BytesIO(),
+                        timeout=90,
+                    )
+                    if sent["returncode"] or sent["timed_out"]:
+                        left.append(entry)
+                except Exception:
+                    left.append(entry)
+            pending = left
+        atomic(queue, "".join(json.dumps(p) + "\n" for p in pending).encode())
+    except Exception:
+        pass
+
+
+def notice_text(conflicts, assistant="Hermes"):
+    lines = ["[%s] Hermes sync stopped: %d file(s) in real conflict" % (assistant, len(conflicts))]
+    for name in sorted(conflicts)[:5]:
+        detail = conflicts[name]
+        if isinstance(detail, list):
+            detail = ", ".join(detail[:3]) + (" +%d" % (len(detail) - 3) if len(detail) > 3 else "")
+        elif isinstance(detail, int):
+            detail = "%d hunk(s)" % detail
+        lines.append("- %s: %s" % (name.removeprefix("customizations/"), detail))
+    footer = "Details: ~/.hermes/.local/versioning/conflicts.json"
+    body = "\n".join(lines)[: 600 - len(footer) - 1]
+    return body + "\n" + footer
 
 
 def git(root, *args, check=True):
