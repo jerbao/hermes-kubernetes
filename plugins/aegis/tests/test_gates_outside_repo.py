@@ -668,6 +668,30 @@ class FindRsyncRoots(Env):
                 v = self.verdict(cmd)
                 self.assertEqual((v.allow, v.reason), (False, reason))
 
+    def test_rsync_delete_into_repo_blocks_whatever_the_flags_or_source(self):
+        # Covers: a repo destination without evidence is blocked with grouped flags (-at, -aS), an option with a value after the destination, an unknown option and a remote source.
+        # Breaks if: the rsync parser loses the destination (-T/--timeout/--zl/--nosuch) or treats a host:/rsync:// source as a root.
+        sc, pl = self.sc, self.repo / "plugins"
+        for cmd in (f"rsync -at --delete {sc}/ {pl}/", f"rsync -aS --delete {sc}/ {pl}/",
+                    f"rsync -a --delete {sc}/ {pl}/ --timeout 5", f"rsync -a --delete {sc}/ {pl}/ -T /tmp",
+                    f"rsync -a --delete {sc}/ {pl}/ --zl 1", f"rsync -a --delete {sc}/ {pl}/ --nosuch v",
+                    f"rsync -a --delete host:x/ {pl}/", f"rsync -a --delete user@host:x/ {pl}/",
+                    f"rsync -a --delete rsync://h/m/ {pl}/"):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertEqual((v.allow, v.reason), (False, "uncovered"))
+
+    def test_rsync_without_a_delete_into_a_repo_or_with_other_roots_is_allowed(self):
+        # Covers: --delay-updates is not --delete; unknown option or remote source with a destination outside a repo; repo source -> scratch/remote; remote without delete.
+        # Breaks if: a --de* prefix is treated as delete, or a wrong root (source/remote) is counted as the delete destination.
+        sc, o, pl = self.sc, self.o, self.repo / "plugins"
+        for cmd in (f"rsync -a --delay-updates {sc}/ {pl}/", f"rsync -a --delete {sc}/ {o}/ --nosuch v",
+                    f"rsync -a --delete host:x/ {o}/", f"rsync -a --delete {pl}/ host:x/",
+                    f"rsync -a host:x/ {pl}/", f"rsync -at --delete {pl}/ {sc}/x/"):
+            with self.subTest(cmd=cmd):
+                v = self.verdict(cmd)
+                self.assertTrue(v.allow, v)
+
 
 if __name__ == "__main__":
     unittest.main()
