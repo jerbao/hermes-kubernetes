@@ -134,6 +134,20 @@ class Run(Env):
                 self.assertEqual(len(seen), tries)
                 self.assertIn("reason: budget", json.loads(out)["aegis"])
 
+    def test_a_budget_of_zero_or_less_returns_the_block_annotated_without_a_try(self):
+        # Covers: budget <= 0 exits before the 1st pause: why=budget, 0 attempts, no sleep, `again` not called, original result annotated.
+        # Breaks if: the budget check turns False (it would sleep 1 s and retry), or budget<=0 is treated as "no deadline".
+        for budget in (0, -3):
+            with self.subTest(budget=budget):
+                seen = []
+                out, sleeper = self.hold(lambda a: seen.append(a) or good(), budget=budget)
+                self.assertEqual((seen, sleeper.calls), ([], []))
+                body = json.loads(out)
+                self.assertEqual(body["error"], LOAD)
+                self.assertIn("over 0 attempt(s); reason: budget", body["aegis"])
+                ev = [e for e in self.events("gates") if e.get("ev") == "held"][-1]
+                self.assertEqual((ev["attempts"], ev["why"]), (0, "budget"))
+
     def test_the_duration_of_the_last_try_counts_in_the_budget(self):
         # Cobre: `took` entra na conta: tentativa de 10 s; a próxima custa 11 gastos + pausa 2 + took 10 = 23.
         # Derruba: a conta sem `took`.
@@ -351,6 +365,26 @@ class Wiring(Env):
                     plugin.tool_execution(tool_name="read_file", args={"path": "x"}, next_call=slow,
                                           session_id="s", turn_id="t")
                 self.assertEqual(run.call_args[0][-1], expected)
+
+    def test_a_first_call_slower_than_the_deadline_leaves_a_negative_budget_and_no_retry(self):
+        # Covers: a 7 s next_call with a 5 s deadline -> budget -2 reaches the real held.run: no retry, why=budget.
+        # Breaks if: a negative budget is treated as no deadline, or the hold runs past the Hermes deadline.
+        now = [100.0]
+        slow_block = block(held.PREFIX + " (exit code 255: boom)")
+
+        def slow(args):
+            now[0] += 7.0
+            return slow_block
+
+        again = mock.Mock()
+        with mock.patch.object(plugin.waiting, "hermes_deadline", return_value=5.0), \
+                mock.patch.object(plugin.time, "monotonic", side_effect=lambda: now[0]), \
+                mock.patch.object(plugin.held, "hooked", return_value=again):
+            out = plugin.tool_execution(tool_name="read_file", args={"path": "x"}, next_call=slow,
+                                        session_id="s", turn_id="t")
+        again.assert_not_called()
+        self.assertEqual(json.loads(out)["error"], held.PREFIX + " (exit code 255: boom)")
+        self.assertIn("over 0 attempt(s); reason: budget", json.loads(out)["aegis"])
 
 
 class Switch(Env):
