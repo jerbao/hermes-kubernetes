@@ -7,25 +7,28 @@ profile selection may apply.
 
 ```sh
 python3 hermes.py runtime exec --timeout 3600 -- \
-  hermes --profile default plugins install IDENTIFIER --yes-deps --enable
+  hermes --profile default plugins install IDENTIFIER --yes-deps --no-enable
 python3 hermes.py runtime exec -- hermes --profile default plugins list --user --json
 ```
 
 Use a catalog name, Git URL or `owner/repo`. `--ref` accepts a full 40-character
 Git commit. `exec` has no interactive stdin. `--yes-deps` consents to installing
-the requested dependencies; `--enable` requests activation. `--no-enable` installs
-without activation. `--no-deps` leaves the plugin disabled and without its
+the requested dependencies; `--no-enable` installs without activation. Always
+pass it: enabling is a separate step. `--no-deps` leaves the plugin
+disabled and without its
 dependencies; do not report this as a functional installation.
 
 Portable Agent Plugins v1 have their own admission rules and may remain disabled.
-Inspect the returned registry and name, then explicitly enable when appropriate.
+Inspect the returned registry and name. Enable only when the user asks, with the
+aegis `plugin_enable` tool (`name`, `profile`). Always pass the profile the
+plugin was installed in: an omitted `profile` means `default`. The tool refuses
+when the user's messages do not ask for that plugin.
 Preserve admission, permission and tool replacement errors. Do not silently add
 `--force`, `--allow-removed` or `--allow-tool-override`. Downloading source alone
 does not prove success. Verify only the affected plugin using a script.
 
 ```sh
 python3 hermes.py runtime exec -- hermes --profile default plugins disable NAME
-python3 hermes.py runtime exec -- hermes --profile default plugins enable NAME
 python3 hermes.py runtime exec -- hermes --profile default plugins check-updates --json
 python3 hermes.py runtime exec --timeout 3600 -- hermes --profile default plugins update NAME
 python3 hermes.py runtime exec -- hermes --profile default plugins remove NAME

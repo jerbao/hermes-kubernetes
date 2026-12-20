@@ -28,16 +28,16 @@ load because name and path collide.
 
 What code can check becomes a hook in the plugin that owns the subject. What needs judgement stays
 a skill, shipped by that plugin with `ctx.register_skill(name, path)`: namespaced `plugin:skill`,
-read-only, and not listed in the system prompt's skill index (Hermes docs,
-`website/docs/developer-guide/plugins/index.md`, "Bundle skills"). The owning plugin's recommender
+read-only, and listed in the system prompt's skill index (`agent/prompt_builder.py`,
+`_plugin_skill_prompt_rows`). The owning plugin's recommender
 (aegis) says which skill to load.
 
 ## Mapping
 
 | Upstream skill | Becomes | Owner |
 |---|---|---|
-| verification-before-completion | Hook: an answer claiming done/passing with an edit after the last run is flagged (`verify.py`; card t_4d0ce441) | aegis |
-| test-driven-development | Hook: changed code without a new or run test routes to `testador` (card t_135e2aab); RED/GREEN steps stay a skill | aegis |
+| verification-before-completion | Hook: an answer claiming done/passing with an edit after the last run is flagged (`verify.py`; card ) | aegis |
+| test-driven-development | Hook: changed code without a new or run test routes to `testador`; RED/GREEN steps stay a skill | aegis |
 | systematic-debugging | Skill | aegis |
 | writing-skills | Skill, merged with `hermes-agent-skill-authoring` into one | aegis |
 | brainstorming | Skill; output location per the project docs spec | regula |

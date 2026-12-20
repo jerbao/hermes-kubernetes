@@ -1,0 +1,25 @@
+#!/bin/bash
+# vigiles: end of an execute_code cell. $1 cell (hx-c-*), $2 on|shadow
+here=${0%/*} f=${0%/*}/cells/$1.cell
+[ -r "$f" ] || exit 0
+read -r pid base < "$f"; rm -f "$f"
+d=/sys/fs/cgroup$base/$1
+[ -d "$d" ] || exit 0
+in_cell() { grep -q "/$1\$" "/proc/$pid/cgroup" 2>/dev/null; }
+# the kernel outlives the cell: it goes back to its scope before the cell's group is emptied
+in_cell "$1" && echo "$pid" > "/sys/fs/cgroup$base/cgroup.procs" 2>/dev/null
+names=
+while read -r p; do read -r c < "/proc/$p/comm" 2>/dev/null && names+=" $p:$c"; done < "$d/cgroup.procs"
+if [ "$2" != on ]; then
+  [ -n "$names" ] && echo "vigiles (shadow): would stop at the end of the cell:$names"
+  rmdir "$d" 2>/dev/null
+  exit 0
+fi
+if [ -n "$names" ] && ! in_cell "$1"; then
+  echo 1 > "$d/cgroup.kill"
+  for _ in $(seq 50); do [ -s "$d/cgroup.procs" ] || break; sleep 0.02; done
+  echo "vigiles: stopped at the end of the cell:$names"
+fi
+rmdir "$d" 2>/dev/null
+[ -f "$here/cells/$1.docker" ] && rm -f "$here/cells/$1.docker" && "$here/reap" "$1"
+true

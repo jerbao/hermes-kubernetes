@@ -1,4 +1,4 @@
-"""regula: board_notify (post_tool_call de kanban_create inscreve cards raiz no `quadro` do board). Sem kanban nem pod reais."""
+"""regula: board_notify (post_tool_call of kanban_create subscribes root cards to the `quadro` of the board). No real kanban or pod."""
 
 import json
 import logging
@@ -12,7 +12,7 @@ BOARD = "vpn-hub"
 
 @pytest.fixture
 def bn(hooks, monkeypatch):
-    """O módulo vem do plugin carregado (hooks.board_notify); as costuras de kanban/sessão viram doubles."""
+    """The module comes from the loaded plugin (hooks.board_notify); the kanban/session seams become doubles."""
     m = hooks.board_notify
     m.calls = []
     m.desc = f"VPN hub\nqb: sess-1"
@@ -52,15 +52,15 @@ def subs(bn):
     return [c for c in bn.calls if c[0] == "subscribe"]
 
 
-def test_card_raiz_e_inscrito_no_quadro_do_board_com_perfil_padrao_e_modo_wake(bn):
+def test_root_card_is_subscribed_to_the_board_quadro_with_default_profile_and_wake_mode(bn):
     create(bn)
     assert [c[1] for c in subs(bn)] == [
         {"board": BOARD, "task_id": "t_1", "session_id": "sess-1", "notifier_profile": "qb", "delivery_mode": "wake"}
     ]
-    assert [c[0] for c in bn.calls] == ["subscribe"]  # sessão viva e descrição com `qb:`: nada a recriar
+    assert [c[0] for c in bn.calls] == ["subscribe"]  # live session and description with `qb:`: nothing to recreate
 
 
-def test_perfil_do_notificador_vem_da_variavel(bn, monkeypatch):
+def test_notifier_profile_comes_from_the_variable(bn, monkeypatch):
     monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "outro")
     bn.desc = "VPN hub\noutro: sess-1"
     create(bn)
@@ -72,19 +72,19 @@ def test_perfil_do_notificador_vem_da_variavel(bn, monkeypatch):
     (None, {"ok": True, "task_id": "t_1", "subscribed": True}, "ok"),
     (None, {"ok": False, "error": "boom", "task_id": "t_1", "subscribed": False}, "ok"),
     (None, None, "error"),
-], ids=["com-parents", "ja-inscrito", "result-de-erro", "status-de-erro"])
-def test_nao_inscreve(bn, args, result, status):
+], ids=["with-parents", "already-subscribed", "error-result", "error-status"])
+def test_does_not_subscribe(bn, args, result, status):
     create(bn, args=args, result=result, status=status)
     assert bn.calls == []
 
 
-def test_outra_ferramenta_nao_inscreve(bn):
+def test_another_tool_does_not_subscribe(bn):
     create(bn, tool="kanban_comment")
     assert bn.calls == []
 
 
-@pytest.mark.parametrize("parents", [None, [], ()], ids=["ausente", "lista-vazia", "tupla-vazia"])
-def test_parents_vazio_conta_como_card_raiz(bn, parents):
+@pytest.mark.parametrize("parents", [None, [], ()], ids=["missing", "empty-list", "empty-tuple"])
+def test_empty_parents_counts_as_root_card(bn, parents):
     create(bn, args={"title": "t", "assignee": "dev", "board": BOARD, "parents": parents})
     assert len(subs(bn)) == 1
 
@@ -93,21 +93,21 @@ def test_parents_vazio_conta_como_card_raiz(bn, parents):
     ("VPN hub\nqb: sess-1", {"sess-1"}),
     ("VPN hub", set()),
     ("", set()),
-], ids=["sessao-encerrada", "descricao-sem-quadro", "descricao-vazia"])
-def test_hook_sem_sessao_viva_so_dispara_o_processo_em_segundo_plano(bn, desc, ended):
+], ids=["closed-session", "description-without-quadro", "empty-description"])
+def test_hook_without_live_session_only_fires_the_background_process(bn, desc, ended):
     bn.desc, bn.ended = desc, ended
     create(bn)
     assert bn.calls == [("spawn_detached", BOARD, "t_1", "qb")]
 
 
-def test_hook_sem_sessao_viva_passa_o_perfil_da_variavel(bn, monkeypatch):
+def test_hook_without_live_session_passes_the_variable_profile(bn, monkeypatch):
     monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "outro")
     bn.desc = ""
     create(bn)
     assert bn.calls == [("spawn_detached", BOARD, "t_1", "outro")]
 
 
-def test_background_sessao_encerrada_cria_nova_regrava_descricao_e_inscreve_nela(bn):
+def test_background_closed_session_creates_new_rewrites_description_and_subscribes_it(bn):
     bn.ended.add("sess-1")
     bn._background(BOARD, "t_1", "qb")
     assert bn.calls[0] == ("create_session", "qb", BOARD)
@@ -118,57 +118,57 @@ def test_background_sessao_encerrada_cria_nova_regrava_descricao_e_inscreve_nela
     assert [c[0] for c in bn.calls] == ["create_session", "write_description", "subscribe"]
 
 
-def test_background_descricao_sem_quadro_acrescenta_a_linha(bn):
+def test_background_description_without_quadro_appends_the_line(bn):
     bn.desc = "VPN hub"
     bn._background(BOARD, "t_1", "outro")
     assert bn.calls[0] == ("create_session", "outro", BOARD)
-    assert bn.desc == "VPN hub\noutro: sess-2"  # a linha leva o perfil, não um nome fixo
+    assert bn.desc == "VPN hub\noutro: sess-2"  # the line carries the profile, not a fixed name
     assert [c[1]["session_id"] for c in subs(bn)] == ["sess-2"]
 
 
-def test_background_descricao_vazia_grava_so_a_linha(bn):
+def test_background_empty_description_writes_only_the_line(bn):
     bn.desc = ""
     bn._background(BOARD, "t_1", "qb")
     assert bn.desc == "qb: sess-2"
 
 
-def test_background_sessao_viva_inscreve_sem_criar(bn):
+def test_background_live_session_subscribes_without_creating(bn):
     bn._background(BOARD, "t_1", "qb")
     assert [c[0] for c in bn.calls] == ["subscribe"]
     assert subs(bn)[0][1]["session_id"] == "sess-1"
 
 
-@pytest.mark.parametrize("quebra", ["subscribe", "spawn_detached", "read_description"])
-def test_falha_vai_so_para_o_log_e_nao_levanta(bn, monkeypatch, caplog, quebra):
+@pytest.mark.parametrize("broken_seam", ["subscribe", "spawn_detached", "read_description"])
+def test_failure_goes_only_to_the_log_and_does_not_raise(bn, monkeypatch, caplog, broken_seam):
     def boom(*a, **k):
         raise RuntimeError("kaboom")
 
-    if quebra == "spawn_detached":
+    if broken_seam == "spawn_detached":
         bn.desc = ""
-    monkeypatch.setattr(bn, quebra, boom)
+    monkeypatch.setattr(bn, broken_seam, boom)
     caplog.set_level(logging.DEBUG)
-    create(bn)  # não pode levantar
+    create(bn)  # must not raise
     assert any("kaboom" in r.getMessage() for r in caplog.records)
 
 
-@pytest.mark.parametrize("valor", ["", "   "])
-def test_variavel_vazia_desliga_o_hook(bn, monkeypatch, valor):
-    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", valor)
+@pytest.mark.parametrize("raw_value", ["", "   "])
+def test_empty_variable_turns_the_hook_off(bn, monkeypatch, raw_value):
+    monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", raw_value)
     bn.desc = ""
     create(bn)
     assert bn.calls == []
 
 
-def test_variavel_ausente_desliga_o_hook_por_padrao(bn, monkeypatch):
+def test_missing_variable_turns_the_hook_off_by_default(bn, monkeypatch):
     monkeypatch.delenv("REGULA_BOARD_NOTIFIER_PROFILE")
     bn.desc = ""
     create(bn)
     assert bn.calls == []
 
 
-def test_perfil_diferente_de_quadro_sem_sessao_viva_dispara_com_o_perfil(bn, monkeypatch):
+def test_profile_other_than_quadro_without_live_session_fires_with_the_profile(bn, monkeypatch):
     monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "outro")
-    bn.desc = "VPN hub\nqb: sess-1"  # a linha de outro perfil não conta
+    bn.desc = "VPN hub\nqb: sess-1"  # another profile's line does not count
     create(bn)
     assert bn.calls == [("spawn_detached", BOARD, "t_1", "outro")]
 
@@ -193,7 +193,7 @@ def inproc(monkeypatch):
             seen["closed"] += 1
 
     def add_notify_sub(c, **kw):
-        assert c is conn  # a conexão é a de connect_closing
+        assert c is conn  # the connection is the one from connect_closing
         seen["adds"].append(kw)
 
     pkg = sys.modules.get("hermes_cli") or types.ModuleType("hermes_cli")
@@ -206,7 +206,7 @@ def inproc(monkeypatch):
     monkeypatch.setitem(sys.modules, "hermes_cli", pkg)
 
     def no_subprocess(*a, **k):
-        seen["spawned"].append(a[:1])  # o hook engole exceções: registrar é o que o teste enxerga
+        seen["spawned"].append(a[:1])  # the hook swallows exceptions: recording is what the test can see
         raise AssertionError(f"subprocess aberto no caminho do hook: {a[:1]}")
 
     for fn in ("run", "Popen", "check_output", "check_call", "call"):
@@ -214,7 +214,7 @@ def inproc(monkeypatch):
     return seen
 
 
-def test_subscribe_inscreve_direto_com_add_notify_sub_sem_subprocesso(hooks, inproc):
+def test_subscribe_subscribes_directly_with_add_notify_sub_without_subprocess(hooks, inproc):
     hooks.board_notify.subscribe(board=BOARD, task_id="t_1", session_id="sess-1",
                                  notifier_profile="outro", delivery_mode="wake")
     assert inproc["spawned"] == []
@@ -224,7 +224,7 @@ def test_subscribe_inscreve_direto_com_add_notify_sub_sem_subprocesso(hooks, inp
     assert inproc["closed"] == 1
 
 
-def test_subscribe_propaga_falha_do_add_notify_sub_e_fecha_a_conexao(hooks, inproc, monkeypatch):
+def test_subscribe_propagates_add_notify_sub_failure_and_closes_the_connection(hooks, inproc, monkeypatch):
     import sys
 
     def boom(c, **kw):
@@ -237,12 +237,12 @@ def test_subscribe_propaga_falha_do_add_notify_sub_e_fecha_a_conexao(hooks, inpr
     assert inproc["closed"] == 1
 
 
-def test_hook_com_sessao_viva_inscreve_em_processo_sem_abrir_subprocesso(hooks, inproc, monkeypatch):
-    m = hooks.board_notify  # subscribe real: só a descrição e a sessão são doubles
+def test_hook_with_live_session_subscribes_in_process_without_opening_a_subprocess(hooks, inproc, monkeypatch):
+    m = hooks.board_notify  # real subscribe: only the description and the session are doubles
     monkeypatch.setattr(m, "read_description", lambda board: "VPN hub\nqb: sess-1")
     monkeypatch.setattr(m, "session_ended", lambda profile, sid: False)
     monkeypatch.setenv("REGULA_BOARD_NOTIFIER_PROFILE", "qb")
-    monkeypatch.setattr(m, "spawn_detached", lambda *a: pytest.fail("não devia disparar o processo em segundo plano"))
+    monkeypatch.setattr(m, "spawn_detached", lambda *a: pytest.fail("should not fire the background process"))
     m.on_tool_call("kanban_create", {"title": "t", "assignee": "dev", "board": BOARD}, "ok",
                    json.dumps({"ok": True, "task_id": "t_1", "subscribed": False}))
     assert inproc["spawned"] == []

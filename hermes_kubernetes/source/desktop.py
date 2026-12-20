@@ -20,7 +20,10 @@ TESTS = [
     "src/lib/provider-limit.test.ts",
     "src/app/shell/model-menu-panel.test.tsx",
     "src/store/browser-tab-title.test.ts",
+    "src/components/assistant-ui/thread/turn-work-fold.test.ts",
+    "src/components/assistant-ui/thread/response-group-background-fold.test.ts",
 ]
+ELECTRON_TESTS = ["electron/product-identity.test.ts"]
 # The MSIX logos (assets/appx) keep upstream art: this build packs no MSIX.
 ICONS = Path(__file__).with_name("desktop-icons")
 
@@ -110,15 +113,18 @@ def install_app(source, destination):
     """Replace a macOS application transactionally, retaining all user data."""
     if sys.platform != "darwin" or destination.suffix != ".app":
         raise ValueError("--install-app requires a macOS .app destination")
-    candidates = list((source / "apps/desktop/release").glob("mac*/Hermes.app"))
+    candidates = list((source / "apps/desktop/release").glob("mac*/Nyra.app"))
     if len(candidates) != 1:
-        raise ValueError("Pack exactly one native Hermes.app before installing")
+        raise ValueError("Pack exactly one native Nyra.app before installing")
     with tempfile.TemporaryDirectory(prefix=".hermes-install-", dir=destination.parent) as folder:
         staged = Path(folder) / destination.name
         previous = Path(folder) / "previous.app"
         subprocess.run(["ditto", str(candidates[0]), str(staged)], check=True)
         sign_app(source, staged)
-        subprocess.run(["osascript", "-e", 'tell application "Hermes" to quit'], check=True)
+        # The app being replaced may be the legacy Hermes; quitting must not fail when none runs.
+        for name in ("Nyra", "Hermes"):
+            script = f'if application "{name}" is running then tell application "{name}" to quit'
+            subprocess.run(["osascript", "-e", script], check=False)
         if destination.exists():
             destination.rename(previous)
         try:
@@ -163,6 +169,11 @@ def main():
         )
     if args.test:
         subprocess.run([PNPM, "run", "test:ui", *TESTS], cwd=app, check=True)
+        subprocess.run(
+            [PNPM, "exec", "vitest", "run", "--project", "electron", *ELECTRON_TESTS],
+            cwd=app,
+            check=True,
+        )
     if args.build or args.pack:
         try:
             build(root, source, args.target)

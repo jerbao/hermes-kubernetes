@@ -10,7 +10,6 @@ from pathlib import Path as _Path
 if __name__ == "__main__" and "__file__" in globals():
     _sys.path.insert(0, str(_Path(__file__).resolve().parents[2]))
 import argparse
-import io
 import json
 import os
 from pathlib import Path
@@ -20,6 +19,7 @@ import time
 import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
+from hermes_kubernetes.checks.live_versioning import create_fixture
 from hermes_kubernetes.operations.protocol import Client
 from hermes_kubernetes.state.versioning import atomic, dump
 
@@ -45,20 +45,7 @@ def main():
         + name
         + "\n"
     )
-    base = (
-        'import os,json;from pathlib import Path;p=Path(os.environ["HERMES_HOME"])/'
-        + repr(relative)
-        + "\n"
-    )
     report = {"fixture": name, "passed": False}
-
-    def native(code):
-        out, err = io.BytesIO(), io.BytesIO()
-        result = client.execute(
-            ["/opt/hermes/.venv/bin/python", "-c", base + code], out, err, timeout=60
-        )
-        if result["returncode"] or result["timed_out"]:
-            raise RuntimeError("Owned timer fixture operation failed")
 
     def wait_for(present):
         deadline = time.monotonic() + a.timeout
@@ -88,11 +75,7 @@ def main():
         )
 
     try:
-        native(
-            "assert not p.exists();p.parent.mkdir();p.write_text("
-            + repr(body)
-            + ');p.chmod(0o600);print(json.dumps({"created":True}))'
-        )
+        create_fixture(client, relative, body)
         print(
             json.dumps({"phase": "waiting-for-timer-publication", "fixture": name}),
             flush=True,
@@ -103,11 +86,7 @@ def main():
             flush=True,
         )
     finally:
-        native(
-            "\nif p.exists():\n assert "
-            + repr(name)
-            + ' in p.read_text();p.unlink();p.parent.rmdir()\nprint(json.dumps({"removed":True}))'
-        )
+        client.task("fixture-remove", {"path": relative})
         report["removal"] = wait_for(False)
         report["passed"] = "creation" in report
         atomic(ROOT / ".local/versioning/timer-proof.json", dump(report))

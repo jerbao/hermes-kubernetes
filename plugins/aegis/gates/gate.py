@@ -198,12 +198,21 @@ def _check_shell(args: dict, entries: set, space: Optional[spaces.Lazy] = None, 
     cwd = workdir if workdir and posixpath.isabs(workdir) else posixpath.normpath(
         posixpath.join(space.get().cwd, workdir or "."))
     plan = parse(command, cwd)
-    facts = space.get().inspect(request(cwd=cwd, repos=[cwd], **plan.request()))
+    facts = space.get().inspect(request(cwd=cwd, repos=[cwd, *plan.roots], **plan.request()))
     writes = shell.resolve(plan, facts)
     verdict = _uncovered(facts, [t for t in writes.targets if t in writes.existing], writes.trees, entries, space)
     if not verdict.allow or not writes.unresolved:
         return verdict
+    # only deletes: an unknown `rm` file, redirect, ln or plain rsync target still goes through the rules below
+    if plan.blind:   # the target may be any folder, a protected repo included: nothing here can clear it
+        return Verdict(False, "A recursive delete (rm -r, mv, cp, find -delete or -exec, xargs, rsync --delete) "
+                              "whose target path could not be resolved (a variable, a command substitution, or a "
+                              "cd into an unknown folder). Retry with the literal absolute path.", "unresolved")
     scratch = facts.get("scratch") or []
+    for root in plan.roots:   # find/rsync --delete under a literal folder: only a repo the agent has not looked at blocks
+        top = (facts.get("repos") or {}).get(root)
+        if top and not _scratch(top, scratch) and not evidence.covers(entries, "codegraph", top):
+            return Verdict(False, f"{root}: {RECIPE}", "uncovered")
     if writes.targets and all(_scratch(t, scratch) for t in writes.targets):
         return ALLOW
     top = (facts.get("repos") or {}).get(cwd)

@@ -7,13 +7,14 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from aegis.core import client  # noqa: E402
+from aegis.core import client, switches  # noqa: E402
 from aegis.gates import audit, evidence, gate, research, verify
-from aegis.fundamentum import probe, shell, terminal as workspace  # noqa: E402
+from aegis.fundamentum import audit as shared, probe, shell, terminal as workspace  # noqa: E402
 
 
 def git_baseline(repo):
@@ -37,8 +38,24 @@ class Tmp(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.dir = Path(os.path.realpath(t.name))
         env = {k: v for k, v in os.environ.items() if k != "HERMES_HOME"}
-        env["HERMES_HOME"] = str(self.dir / "hermes")
+        env["HERMES_HOME"] = env["HOME"] = str(self.dir / "hermes")
         p = mock.patch.dict(os.environ, env, clear=True)
+        p.start()
+        self.addCleanup(p.stop)
+        # Without hermes_constants on sys.path, switches.home() falls back to the real
+        # ~/.hermes and the audit logs land in the user's real folder: pin it to the
+        # temporary HERMES_HOME, the same way test_plugin.Env does.
+        for target, name in ((switches, "home"), (shared, "_home")):
+            p = mock.patch.object(target, name, lambda: Path(os.environ["HERMES_HOME"]))
+            p.start()
+            self.addCleanup(p.stop)
+        # Without agent.secret_scope importable, setting() answers its default and
+        # AEGIS_SCRATCH_DIRS is invisible: read the env vars the way Hermes does.
+        scope = types.ModuleType("agent.secret_scope")
+        scope.get_secret = lambda name, default=None: os.environ.get(name, default)
+        agent = types.ModuleType("agent")
+        agent.secret_scope = scope
+        p = mock.patch.dict(sys.modules, {"agent": agent, "agent.secret_scope": scope})
         p.start()
         self.addCleanup(p.stop)
         evidence.forget_all()
@@ -620,9 +637,10 @@ class RemoteTerminal(Tmp):
         self.commands = []
 
     def host(self):
-        def run(command, timeout):        # what a remote shell does with the probe: run it elsewhere
+        def run(command, timeout, stdin=None):        # what a remote shell does with the probe: run it elsewhere
             self.commands.append(command)
-            done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+            done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout,
+                                  input=stdin)
             return done.returncode, done.stdout
         return workspace.Lazy(lambda: workspace.RemoteWorkspace(str(self.repo), run))
 
@@ -638,7 +656,7 @@ class RemoteTerminal(Tmp):
         self.assertEqual(self.commands, [])
 
     def test_an_unreachable_terminal_blocks_and_says_why(self):
-        dead = workspace.Lazy(lambda: workspace.RemoteWorkspace("/x", lambda c, t: (255, "ssh: connection refused")))
+        dead = workspace.Lazy(lambda: workspace.RemoteWorkspace("/x", lambda c, t, s: (255, "ssh: connection refused")))
         v = gate.check("write_file", {"path": "/x/a.py"}, "s", "t", workspace=dead)
         self.assertEqual(v.reason, "error")
         self.assertIn("ssh: connection refused", v.message)
@@ -653,7 +671,7 @@ class RemoteTerminal(Tmp):
 
 class LookupCalls(unittest.TestCase):
     def test_questions_use_the_research_model_and_the_caller_can_override(self):
-        # Cobre: setdefault de model/backup_model em _ask. Derruba: removê-lo, ou sobrescrever o do chamador.
+        # Covers: setdefault of model/backup_model in _ask. Breaks: removing it, or overriding the caller's.
         seen = []
 
         def ask(state, questions, **kw):

@@ -48,9 +48,9 @@ class BrandTests(unittest.TestCase):
     def test_every_icon_has_a_destination_in_pinned_upstream(self):
         upstream = ROOT / "hermes-agent"
         if not upstream.is_dir():
-            self.skipTest(f"{upstream} ausente: checkout do upstream fixado não foi feito")
+            self.skipTest(f"{upstream} missing: the pinned upstream checkout was not done")
         for rel in icons():
-            self.assertTrue((upstream / rel).is_file(), f"upstream não tem {rel}")
+            self.assertTrue((upstream / rel).is_file(), f"upstream does not have {rel}")
 
 
 def git(source, *args):

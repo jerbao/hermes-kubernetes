@@ -1,5 +1,5 @@
 diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
-index eb2bedde..843eca58 100644
+index 22305042..495793cc 100644
 --- a/gateway/run_notifications.py
 +++ b/gateway/run_notifications.py
 @@ -159,6 +159,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
@@ -23,7 +23,7 @@ index eb2bedde..843eca58 100644
                      candidate_evt = dict(candidate_evt, _automation_identities=[
                          producer_identity(self, evt) for _text, evt, _future in entries_to_deliver])
 diff --git a/gateway/session_automation.py b/gateway/session_automation.py
-index 42237cd8..3fde6493 100644
+index eac3e09a..e580abde 100644
 --- a/gateway/session_automation.py
 +++ b/gateway/session_automation.py
 @@ -166,7 +166,8 @@ def _waiting_completion(authority, evt, event):
@@ -81,10 +81,10 @@ index cac0fe74..8b182985 100644
          # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
          await reopen_for_turn(authority, ref)
 diff --git a/terminal_backends/process_registry.py b/terminal_backends/process_registry.py
-index fbc18e92..c9693fd5 100644
+index c5941d39..31a8d57e 100644
 --- a/terminal_backends/process_registry.py
 +++ b/terminal_backends/process_registry.py
-@@ -169,6 +169,7 @@ class ProcessSession:
+@@ -171,6 +171,7 @@ class ProcessSession:
      parent_session_id: str = ""
      notify_on_complete: bool = False            # Queue agent notification on exit
      completion_output_chars: int = 0            # Output chars the completion carries; 0 = COMPLETION_OUTPUT_CHARS
@@ -92,7 +92,7 @@ index fbc18e92..c9693fd5 100644
      watch_patterns: list[str] = field(default_factory=list)
      heartbeat_seconds: int = 0                  # 0 = off; else a "heartbeat" event every N s while running
      total_output_chars: int = 0                 # Chars ever ingested (the buffer is a rolling tail)
-@@ -246,7 +247,7 @@ _CHECKPOINT_FIELDS = (
+@@ -248,7 +249,7 @@ _CHECKPOINT_FIELDS = (
      "command", "pid", "pid_scope", "host_start_time", "systemd_unit", "wsl_chain", "cwd",
      "started_at", "task_id", "owner_task_id", "session_key",
      *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
@@ -101,7 +101,7 @@ index fbc18e92..c9693fd5 100644
      "heartbeat_seconds", "persist_on_release", "output_log")
  _CHECKPOINT_DEFAULTS = {
      f.name: ([] if f.name == "watch_patterns" else f.default)
-@@ -1171,6 +1172,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
+@@ -1168,6 +1169,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                  **producer_fields(session.sandbox_key),
                  "command": session.command,
                  **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
@@ -241,10 +241,10 @@ index 5c223ae3..ccd07f7f 100644
 +    else:
 +        assert "wake_when_unviewed" not in event
 diff --git a/tools/terminal_tool.py b/tools/terminal_tool.py
-index afbbdfd8..04d6c9a0 100644
+index 093da25d..da11a050 100644
 --- a/tools/terminal_tool.py
 +++ b/tools/terminal_tool.py
-@@ -1580,6 +1580,7 @@ def terminal_tool(
+@@ -1624,6 +1624,7 @@ def terminal_tool(
      watch_patterns: Optional[list[str]] = None,
      _host_local: bool = False,
      _completion_output_chars: int = 0,
@@ -252,7 +252,7 @@ index afbbdfd8..04d6c9a0 100644
      heartbeat: int = 0,
      persist_on_release: bool = False,
  ) -> str:
-@@ -1601,6 +1602,8 @@ def terminal_tool(
+@@ -1646,6 +1647,8 @@ def terminal_tool(
      process_manage kill, and the user from the process UI (#41225).
      ``_completion_output_chars`` (internal) sizes the completion notification's output for a
      spawner whose output is the payload (a bot DM's reply); 0 keeps the usual tail.
@@ -261,7 +261,7 @@ index afbbdfd8..04d6c9a0 100644
      ``_host_local`` forces the local backend for Hermes-owned control-plane
      children (kept in a separate env cache from the configured backend).
      """
-@@ -1684,6 +1687,7 @@ def terminal_tool(
+@@ -1720,6 +1723,7 @@ def terminal_tool(
                      watch_patterns=watch_patterns, approval_note=verdict.note,
                      pty_disabled_reason=_PTY_DISABLED_REASON if pty_disabled else None,
                      completion_output_chars=_completion_output_chars,
