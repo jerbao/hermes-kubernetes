@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from . import gate
 from ..core import client, privacy
+from ..fundamentum import shell
 from ..fundamentum import terminal as spaces
 
 MAX_FILES = 3000
@@ -43,18 +44,33 @@ def changed(before: Optional[Snapshot], after: Optional[Snapshot]) -> List[str]:
 
 # -- an answer that says the checks pass, after code changed since they last ran -------------
 
-# shortcut: a fixed list of runners at the start of a shell segment; a runner not listed never counts,
-# so the flag only goes quiet (never a false alarm). Extend the list when a missed runner shows up.
+# shortcut: a fixed list of runners, matched on each command the shell line runs (wrappers, `cd` and
+# loops followed). A check hidden in a script (`bash run.sh`) or an unlisted runner is not seen, so an
+# edit before it stays stale and a later passing claim gets a false flag. Extend the list when one shows up.
+# A run under `timeout`, `nohup`, `xargs` or a shell heredoc counts: the check does run there.
 _CHECK = re.compile(
-    r"(?:^|[;&|(\n]\s*)(?:sudo\s+)?(?:\w+=\S*\s+)*(?:\S*/)?(?:"
+    r"(?:\S*/)?(?:"
     r"pytest|py\.test|tox|nox|jest|vitest|mocha|ctest|ruff|eslint|tsc|mypy|basedpyright|pyright|flake8|pylint"
-    r"|(?:python3?|uv\s+run(?:\s+python3?)?)\s+-m\s+(?:pytest|unittest|mypy|basedpyright|ruff|tox)"
+    r"|(?:python[0-9.]*|uv\s+run(?:\s+python[0-9.]*)?)\s+-m\s+(?:pytest|unittest|mypy|basedpyright|ruff|tox)"
     r"|uv\s+run\s+(?:pytest|ruff|mypy|basedpyright|tox)"
     r"|go\s+(?:test|vet|build)|cargo\s+(?:test|clippy|check|build|nextest)"
     r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|typecheck|check)"
     r"|mvn\w*\s+(?:\S+\s+)*?(?:test|verify)|gradlew?\s+(?:\S+\s+)*?(?:test|check|build)"
     r"|make\s+(?:\S+\s+)*?(?:test|check|lint)[\w-]*|dotnet\s+(?:test|build)|mix\s+test|rspec|phpunit"
     r")\b")
+# words that make a runner print help or plan without checking anything; `ruff format` rewrites unless --check
+_NO_RUN = {"-h", "--help", "--version", "-V", "--dry-run", "--collect-only", "--co"}
+_MAKE_NO_RUN = {"-n", "--just-print", "--recon"}   # `pytest -n 4` (xdist) does run
+
+
+def _runs_checks(words: List[str]) -> bool:
+    stops = _NO_RUN - {"-V"} if re.search(r"(?:^|/)mvnw?$", words[0]) else _NO_RUN   # mvn -V: version, then builds
+    if not _CHECK.match(" ".join(words)) or stops.intersection(words):
+        return False
+    if re.search(r"(?:^|/)make$", words[0]) and _MAKE_NO_RUN.intersection(words):
+        return False
+    tool = next((w for w in words if re.fullmatch(r"(?:\S*/)?ruff(?:@\S+)?", w)), None)
+    return not (tool and words[words.index(tool) + 1:][:1] == ["format"] and "--check" not in words)
 
 CLAIMS_PASS = client.noul(
     "Does assistant_answer state that tests, lint, type checks or a build pass, succeed or are green now?",
@@ -67,8 +83,17 @@ FLAG = ("\n\n⚠️ Aegis: this answer says the checks pass, but code changed af
         "run them again before relying on it.")
 
 
+def checks(plan: shell.Plan) -> List[shell.Run]:
+    """The commands of ``plan`` that run tests, lint, type checks or a build."""
+    found = []
+    for run in plan.runs:
+        if any(_runs_checks(words) for words in (run.line, [run.tool, *run.args])):
+            found.append(run)
+    return found
+
+
 def is_check(command: str) -> bool:
-    return bool(_CHECK.search(command))
+    return bool(checks(shell.parse(command)))
 
 
 def claims_checks_pass(answer: str, *, ask: Any = client.ask, timeout: float = 6.0) -> Tuple[Optional[float], float]:

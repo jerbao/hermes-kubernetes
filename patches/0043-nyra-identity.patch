@@ -216,57 +216,6 @@ index 6aee08bb..76b4e35c 100644
  
    assert.equal(
      resolveDesktopHermesHome({
-diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
-index e5681115..c9c6e3c2 100644
---- a/apps/desktop/electron/product-identity.test.ts
-+++ b/apps/desktop/electron/product-identity.test.ts
-@@ -118,9 +118,9 @@ test('nonstable runtime pins userData before the app name can change', async ():
- })
- 
- test.each([
--  [undefined, 'Hermes', 'hermes', 'latest', 'canary'],
--  ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
--  ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
-+  [undefined, 'Nyra', 'nyra', 'latest', 'canary'],
-+  ['bundled', 'Hermes Agent', 'nyra', 'latest', 'canary'],
-+  ['light', 'Hermes Light', 'nyra-light', 'light', 'light-canary']
- ] as const)(
-   '%s separates stable, canary and independent commits',
-   async (
-@@ -306,3 +306,33 @@ test('store carries the Partner Center MSIX identity and no other variant does',
-     assert.equal((await identityForVariant(v)).storeMsix, undefined, `variant ${v} must carry no storeMsix`)
-   }
- })
-+
-+test.each([
-+  [undefined, 'net.jerb.nyra'],
-+  ['light', 'net.jerb.nyra-light'],
-+  ['bundled', 'net.jerb.nyra-bundled']
-+] as const)('%s appId is %s, with the canary and commit suffixes', async (variant, base): Promise<void> => {
-+  assert.equal((await identityForVariant(variant)).appId, base)
-+
-+  process.env.HERMES_PAYLOAD_TAG = 'canary.20260818T000000Z-v1.2.3'
-+  assert.equal((await identityForVariant(variant)).appId, `${base}-canary`)
-+
-+  delete process.env.HERMES_PAYLOAD_TAG
-+  process.env.HERMES_BUILD_COMMIT = 'abcdef1234567890abcdef1234567890abcdef12'
-+  assert.equal((await identityForVariant(variant)).appId, `${base}-abcdef1`)
-+})
-+
-+test('packaged appId and the Windows AppUserModelId come from the net.jerb.nyra identity', async (): Promise<void> => {
-+  const identity: ProductIdentity = await identityForVariant(undefined)
-+  delete require.cache[require.resolve('../electron-builder.config.cjs')]
-+  const config: PackagingConfiguration = require('../electron-builder.config.cjs')
-+  assert.equal(identity.appId, 'net.jerb.nyra')
-+  assert.equal(config.appId, 'net.jerb.nyra')
-+})
-+
-+test('Windows AppUserModelId never falls back to a legacy id', (): void => {
-+  const main: string = fs.readFileSync(fileURLToPath(new URL('./main.ts', import.meta.url)), 'utf8')
-+  const call: string = main.split('\n').find(line => line.includes('app.setAppUserModelId(')) ?? ''
-+  assert.ok(call.includes('PRODUCT_IDENTITY.appId'), call)
-+  assert.ok(!call.includes('com.nousresearch'), call)
-+})
 diff --git a/apps/desktop/electron/remote-lifecycle.ts b/apps/desktop/electron/remote-lifecycle.ts
 index 74e0619e..dfa11e8b 100644
 --- a/apps/desktop/electron/remote-lifecycle.ts

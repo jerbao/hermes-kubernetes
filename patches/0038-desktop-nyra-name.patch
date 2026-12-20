@@ -1,3 +1,289 @@
+diff --git a/apps/desktop/electron/entry.ts b/apps/desktop/electron/entry.ts
+index 4ff43183..19f77ddf 100644
+--- a/apps/desktop/electron/entry.ts
++++ b/apps/desktop/electron/entry.ts
+@@ -6,6 +6,7 @@ import { app } from 'electron'
+ 
+ import { resolveDesktopHermesHome } from './data-paths'
+ import { releasePackagedWorkingDirectory } from './packaged-working-directory'
++import { migrateLegacyUserData } from './product-identity'
+ import { readDesktopLaunchConfig } from './renderer-heap-flags'
+ import { restoreUserProxyEnv } from './updater/system-proxy-env'
+ import { hasNvidiaProprietaryDriver, wslgLaunchArgs } from './wslg-launch'
+@@ -81,5 +82,6 @@ if (args) {
+     process.once(signal, () => child.kill(signal))
+   }
+ } else {
++  migrateLegacyUserData(app)
+   await import('./main')
+ }
+diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
+index e5681115..976b5da1 100644
+--- a/apps/desktop/electron/product-identity.test.ts
++++ b/apps/desktop/electron/product-identity.test.ts
+@@ -15,6 +15,7 @@ import type { AppInfo as BuilderAppInfo, Configuration, Metadata, Packager, Prot
+ import { build, type BuildResult } from 'esbuild'
+ import { afterEach, beforeEach, test, vi } from 'vitest'
+ 
++import type * as Runtime from './product-identity'
+ import type { applyDesktopIdentity, ProductIdentity } from './product-identity'
+ 
+ type PackagingConfiguration = Omit<Configuration, 'extraMetadata' | 'mac' | 'msix' | 'protocols' | 'win'> & {
+@@ -118,9 +119,9 @@ test('nonstable runtime pins userData before the app name can change', async ():
+ })
+ 
+ test.each([
+-  [undefined, 'Hermes', 'hermes', 'latest', 'canary'],
+-  ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
+-  ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
++  [undefined, 'Nyra', 'nyra', 'latest', 'canary'],
++  ['bundled', 'Hermes Agent', 'nyra', 'latest', 'canary'],
++  ['light', 'Hermes Light', 'nyra-light', 'light', 'light-canary']
+ ] as const)(
+   '%s separates stable, canary and independent commits',
+   async (
+@@ -306,3 +307,182 @@ test('store carries the Partner Center MSIX identity and no other variant does',
+     assert.equal((await identityForVariant(v)).storeMsix, undefined, `variant ${v} must carry no storeMsix`)
+   }
+ })
++
++async function migrateWith(
++  appData: string,
++  identity: Partial<ProductIdentity>,
++  cpSync?: (...args: unknown[]) => void
++): Promise<void> {
++  if (cpSync) {
++    vi.doMock('node:fs', async (importOriginal): Promise<object> => ({
++      ...(await importOriginal<typeof fs>()),
++      cpSync
++    }))
++  }
++
++  const runtime: typeof Runtime = await import('./product-identity')
++  const base: ProductIdentity = runtime.PRODUCT_IDENTITY
++
++  runtime.migrateLegacyUserData({ getPath: (): string => appData }, { ...base, ...identity } as ProductIdentity)
++  vi.doUnmock('node:fs')
++}
++
++function appDataWith(...folders: string[]): string {
++  const root: string = fs.mkdtempSync(path.join(os.tmpdir(), 'nyra-migrate-'))
++
++  for (const folder of folders) {
++    fs.mkdirSync(path.join(root, folder), { recursive: true })
++    fs.writeFileSync(path.join(root, folder, 'state.txt'), folder)
++  }
++
++  return root
++}
++
++const NYRA: Partial<ProductIdentity> = { appNamePascal: 'Nyra', artifactNamePascal: 'Nyra' }
++
++test('legacy Hermes userData is copied to Nyra when only Hermes exists', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  await migrateWith(root, NYRA)
++  assert.equal(fs.readFileSync(path.join(root, 'Nyra', 'state.txt'), 'utf8'), 'Hermes')
++})
++
++test('legacy userData migration keeps the legacy folder untouched', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  await migrateWith(root, NYRA)
++  assert.equal(fs.readFileSync(path.join(root, 'Hermes', 'state.txt'), 'utf8'), 'Hermes')
++})
++
++test('legacy userData migration is a no-op when Nyra already exists', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes', 'Nyra')
++  await migrateWith(root, NYRA)
++  assert.equal(fs.readFileSync(path.join(root, 'Nyra', 'state.txt'), 'utf8'), 'Nyra')
++})
++
++test('legacy userData migration is a no-op when neither folder exists', async (): Promise<void> => {
++  const root: string = appDataWith()
++  await migrateWith(root, NYRA)
++  assert.deepEqual(fs.readdirSync(root), [])
++})
++
++test('a failing legacy copy is logged and does not throw', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  const error = vi.spyOn(console, 'error').mockImplementation((): void => {})
++
++  await migrateWith(root, NYRA, (): void => {
++    throw new Error('disk full')
++  })
++  assert.equal(error.mock.calls.length, 1)
++  error.mockRestore()
++})
++
++test('a failed copy leaves neither Nyra nor Nyra.partial, and a later call migrates', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  const error = vi.spyOn(console, 'error').mockImplementation((): void => {})
++
++  await migrateWith(root, NYRA, (_from: unknown, to: unknown): void => {
++    fs.mkdirSync(to as string, { recursive: true })
++    fs.writeFileSync(path.join(to as string, 'half.txt'), 'half')
++    throw new Error('disk full')
++  })
++  error.mockRestore()
++  assert.deepEqual(fs.readdirSync(root), ['Hermes'])
++
++  vi.resetModules()
++  await migrateWith(root, NYRA)
++  assert.equal(fs.readFileSync(path.join(root, 'Nyra', 'state.txt'), 'utf8'), 'Hermes')
++  assert.deepEqual(fs.readdirSync(root).sort(), ['Hermes', 'Nyra'])
++})
++
++test("another pid's leftover partial is left untouched and Nyra gets only the legacy content", async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  const other: string = path.join(root, `Nyra.partial-${process.pid + 1}`)
++  fs.mkdirSync(other)
++  fs.writeFileSync(path.join(other, 'stale.txt'), 'stale')
++  await migrateWith(root, NYRA)
++  assert.deepEqual(fs.readdirSync(path.join(root, 'Nyra')), ['state.txt'])
++  assert.deepEqual(fs.readdirSync(other), ['stale.txt'])
++})
++
++test("a leftover partial with this process's pid is replaced, not merged", async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++  const own: string = path.join(root, `Nyra.partial-${process.pid}`)
++  fs.mkdirSync(own)
++  fs.writeFileSync(path.join(own, 'stale.txt'), 'stale')
++  await migrateWith(root, NYRA)
++  assert.deepEqual(fs.readdirSync(path.join(root, 'Nyra')), ['state.txt'])
++  assert.deepEqual(fs.readdirSync(root).sort(), ['Hermes', 'Nyra'])
++})
++
++test('losing the race to another instance keeps its full Nyra, leaves no partial and stays silent', async (): Promise<void> => {
++  const root: string = appDataWith('Hermes')
++
++  for (let i: number = 0; i < 200; i++) {
++    fs.writeFileSync(path.join(root, 'Hermes', `f${i}.txt`), String(i))
++  }
++
++  const error = vi.spyOn(console, 'error').mockImplementation((): void => {})
++
++  await migrateWith(root, NYRA, (from: unknown, to: unknown): void => {
++    fs.cpSync(from as string, path.join(root, 'Nyra'), { recursive: true })
++    fs.cpSync(from as string, to as string, { recursive: true })
++  })
++  const calls: number = error.mock.calls.length
++  error.mockRestore()
++  assert.equal(fs.readdirSync(path.join(root, 'Nyra')).length, 201)
++  assert.deepEqual(fs.readdirSync(root).sort(), ['Hermes', 'Nyra'])
++  assert.equal(calls, 0)
++})
++
++test('entry.ts migrates legacy userData before it loads main', (): void => {
++  const source: string = fs.readFileSync(path.join(import.meta.dirname, 'entry.ts'), 'utf8')
++  const migrate: number = source.indexOf('migrateLegacyUserData(app)')
++  const load: number = source.indexOf("import('./main')")
++
++  assert.ok(migrate > 0, 'entry.ts must call migrateLegacyUserData(app)')
++  assert.ok(load > migrate, "migrateLegacyUserData must run before import('./main')")
++  assert.doesNotMatch(source, /^import .*['"]\.\/main['"]/m, 'main must not be imported statically')
++})
++
++test('legacy userData migration is a no-op for a non-Nyra identity', async (): Promise<void> => {
++  const other: string[] = [
++    appDataWith('Hermes'),
++    appDataWith('Hermes')
++  ]
++
++  await migrateWith(other[0], { appNamePascal: 'Hermes', artifactNamePascal: 'Hermes' })
++  await migrateWith(other[1], { appNamePascal: 'Nyra', artifactNamePascal: 'NyraCanary' })
++
++  for (const root of other) {
++    assert.equal(fs.existsSync(path.join(root, 'Nyra')), false)
++  }
++})
++
++test.each([
++  [undefined, 'net.jerb.nyra'],
++  ['light', 'net.jerb.nyra-light'],
++  ['bundled', 'net.jerb.nyra-bundled']
++] as const)('%s appId is %s, with the canary and commit suffixes', async (variant, base): Promise<void> => {
++  assert.equal((await identityForVariant(variant)).appId, base)
++
++  process.env.HERMES_PAYLOAD_TAG = 'canary.20260818T000000Z-v1.2.3'
++  assert.equal((await identityForVariant(variant)).appId, `${base}-canary`)
++
++  delete process.env.HERMES_PAYLOAD_TAG
++  process.env.HERMES_BUILD_COMMIT = 'abcdef1234567890abcdef1234567890abcdef12'
++  assert.equal((await identityForVariant(variant)).appId, `${base}-abcdef1`)
++})
++
++test('packaged appId and the Windows AppUserModelId come from the net.jerb.nyra identity', async (): Promise<void> => {
++  const identity: ProductIdentity = await identityForVariant(undefined)
++  delete require.cache[require.resolve('../electron-builder.config.cjs')]
++  const config: PackagingConfiguration = require('../electron-builder.config.cjs')
++  assert.equal(identity.appId, 'net.jerb.nyra')
++  assert.equal(config.appId, 'net.jerb.nyra')
++})
++
++test('Windows AppUserModelId never falls back to a legacy id', (): void => {
++  const main: string = fs.readFileSync(fileURLToPath(new URL('./main.ts', import.meta.url)), 'utf8')
++  const call: string = main.split('\n').find(line => line.includes('app.setAppUserModelId(')) ?? ''
++  assert.ok(call.includes('PRODUCT_IDENTITY.appId'), call)
++  assert.ok(!call.includes('com.nousresearch'), call)
++})
+diff --git a/apps/desktop/electron/product-identity.ts b/apps/desktop/electron/product-identity.ts
+index 8ca5f6cf..247174f4 100644
+--- a/apps/desktop/electron/product-identity.ts
++++ b/apps/desktop/electron/product-identity.ts
+@@ -5,7 +5,7 @@
+ // test runs import the .cjs itself so the derivation exists in exactly
+ // one place.
+ 
+-import { mkdirSync } from 'node:fs'
++import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+ // without this rename it breaks due to some bundler injection of the same name
+ import { createRequire as nodeCreateRequire } from 'node:module'
+ import path from 'node:path'
+@@ -23,6 +23,45 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
+     ? Object.freeze(nodeCreateRequire(import.meta.url)('../product-identity.cjs') as ProductIdentity)
+     : Object.freeze(__HERMES_PRODUCT_IDENTITY__)
+ 
++/** One-time carry-over of the pre-rename state: productName Hermes became Nyra, so Electron's
++ * default userData moved to an empty <appData>/Nyra. Copies only when the new folder is missing
++ * and never touches the legacy folder; a failed copy is logged and the app starts with a fresh folder.
++ * entry.ts calls it before importing main: any getPath('userData') creates the folder.
++ */
++export function migrateLegacyUserData(
++  app: { getPath(name: 'appData'): string },
++  identity: Readonly<ProductIdentity> = PRODUCT_IDENTITY
++): void {
++  // Only the stable Nyra build uses the default folder; other identities pin their own.
++  if (identity.appNamePascal !== 'Nyra' || identity.appNamePascal !== identity.artifactNamePascal) {
++    return
++  }
++
++  const appData: string = app.getPath('appData')
++  const legacy: string = path.join(appData, 'Hermes')
++  const current: string = path.join(appData, identity.appNamePascal)
++
++  if (existsSync(current) || !existsSync(legacy)) {
++    return
++  }
++
++  // Copy aside and rename, so an interrupted copy never leaves a half folder that blocks the next try.
++  // The pid keeps two first-launch instances from sharing, or deleting, each other's copy; the rename picks one.
++  // shortcut: a crash mid-copy leaves its .partial-<pid> folder behind, sweep stale ones if users report them.
++  const partial: string = `${current}.partial-${process.pid}`
++
++  try {
++    rmSync(partial, { recursive: true, force: true })
++    cpSync(legacy, partial, { recursive: true, errorOnExist: false })
++    renameSync(partial, current)
++  } catch (error) {
++    rmSync(partial, { recursive: true, force: true })
++    if (!existsSync(current)) {
++      console.error(`[hermes] could not migrate ${legacy} to ${current}; starting with an empty folder`, error)
++    }
++  }
++}
++
+ /** Pin before the first userData lookup and single-instance lock. Electron's
+  * later display-name changes must not redirect an installed build's state.
+  * Stable keeps its historical userData and runtime naming behavior.
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
 index 7bf60de0..c816c89d 100644
 --- a/apps/desktop/package.json

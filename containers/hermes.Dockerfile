@@ -35,7 +35,14 @@ RUN /opt/hermes/.venv/bin/python /opt/hermes-personal/hermes_kubernetes/backup/t
 COPY skills/ /opt/hermes-personal/skills/
 COPY plugins/ /opt/hermes/plugins/
 # Bundled plugins load from the image venv; PM installs python_dependencies only for plugins it builds itself.
-RUN /opt/hermes/.venv/bin/python -c "import subprocess; from pathlib import Path; from pm.install import uv_launcher; from pm.plugin_declarations import read_python_declaration as read; deps=[d for p in sorted(Path('/opt/hermes/plugins').glob('*/plugin.yaml')) for d in read(p.parent).install_requirements]; deps and subprocess.run([str(uv_launcher('uv')), 'pip', 'install', '--no-cache', '--python', '/opt/hermes/.venv/bin/python', *deps], check=True)" && \
+# The hashed lock (dependencies/plugins, from the plugins' python_dependencies) replaces a per-manifest install;
+# requests, tiktoken's other dependency, comes from the core lock.
+COPY dependencies/plugins/requirements.txt /opt/hermes-personal/dependencies/plugins/requirements.txt
+# tiktoken downloads its encodings on first use; bake cl100k_base (plugins/sequela) so the pod needs no egress.
+ENV TIKTOKEN_CACHE_DIR=/opt/hermes/tiktoken-cache
+RUN /opt/hermes/.venv/bin/python -c "import subprocess; from pm.install import uv_launcher; subprocess.run([str(uv_launcher('uv')), 'pip', 'install', '--no-cache', '--require-hashes', '--no-deps', '--python', '/opt/hermes/.venv/bin/python', '-r', '/opt/hermes-personal/dependencies/plugins/requirements.txt'], check=True)" && \
+    /opt/hermes/.venv/bin/python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')" && \
+    chmod -R a+rX /opt/hermes/tiktoken-cache && \
     /opt/hermes/.venv/bin/python -c "from pm.install import drift; d = drift(); assert not d, d"
 COPY config/ /opt/hermes-personal/config/
 ENV HERMES_HOME=/opt/data

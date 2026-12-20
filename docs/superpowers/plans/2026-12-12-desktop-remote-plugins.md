@@ -8,7 +8,7 @@
 
 **Tech Stack:** Python 3 (operations server, aegis), Hermes core v1.0.0 (`2e0157dd`) TypeScript/Electron (`apps/desktop`), `patches/series.json` exporter, pytest, vitest.
 
-**Spec:** this conversation's decisions (2026-12-12, Jerb), summarized in *Decisions taken* below. Open item: card `t_8286959e` (board hermes-kubernetes), telling user messages apart from bot/system ones in the judge.
+**Spec:** this conversation's decisions (2026-12-12, the owner), summarized in *Decisions taken* below. Open item: a card, telling user messages apart from bot/system ones in the judge.
 
 ## Decisions taken (2026-12-12)
 
@@ -18,8 +18,8 @@
 4. The fix belongs to this distribution (operations server, aegis, core patch), not to a new plugin. The cluster-admin kubeconfig on the terminal is out of scope (later topic).
 5. D2 = B: standalone desktop plugins on the server load remotely too, so every PC shows the same set. Their on/off lives on the server (`desktop_plugins.enabled`, Task 6), default off, enabled through the same judge.
 6. D3 = A: in remote mode the server's copy wins; a local copy with the same id shows as shadowed.
-7. D4 = A: `exec` loses `sh`/`cat`/`ls`; hermes-pessoal's skills and docs move to `runtime get/list/stat` or `hermes` commands (Task 7).
-8. D1: the dashboard login stays in `config.yaml` as it is until Keycloak replaces basic auth (Jerb, 2026-12-12). `get config.yaml` stays readable; Task 1 still refuses `config set dashboard.*` and Task 3 still refuses a `put` that changes `dashboard`. Open: rotating `dashboard.basic_auth.secret` (keeps login and password, ends open sessions), because its value was printed in a working session on 2026-12-12.
+7. D4 = A: `exec` loses `sh`/`cat`/`ls`; the private instance repo's skills and docs move to `runtime get/list/stat` or `hermes` commands (Task 7).
+8. D1: the dashboard login stays in `config.yaml` as it is until Keycloak replaces basic auth (the owner, 2026-12-12). `get config.yaml` stays readable; Task 1 still refuses `config set dashboard.*` and Task 3 still refuses a `put` that changes `dashboard`. Open: rotating `dashboard.basic_auth.secret` (keeps login and password, ends open sessions), because its value was printed in a working session on 2026-12-12.
 
 ## Global Constraints
 
@@ -33,10 +33,10 @@
 
 - `hermes_kubernetes/operations/server.py:186-251` `execute`: runs any `argv` as uid 10000 with `HERMES_HOME=/opt/data`. `put` (`:107`) writes any file under the `state` scope; `get` (`:52` in `handle`) reads any file there except SQLite.
 - `exec` callers in the distribution: `terminal/versioning.py:66,109` (`python -c` mkdir + capture/apply), `source/features.py:95` (`python -c` exec of an uploaded file), `checks/live_versioning.py:78,145`, `checks/timer_versioning.py:57`, `checks/audit_versioning_activation.py:71`, `checks/self_management_skill.py:41,54,160`.
-- `exec` uses documented for the agent (skills `hermes-self-management`, hermes-pessoal skills/docs, `scripts/.../triage.sh`): `hermes` subcommands `plugins`, `profile`, `config`, `kanban`, `send`, `mcp`, `skills`, `auth`, `quota`, `cron`, `webhook`, `delegation`, `webapp`; `python …/hermes_kubernetes/mcp/updates.py plan|apply` with `--scope integration`; plus ad-hoc `sh`/`cat`/`ls`/`find`/`python3` diagnostics (47 `sh` uses in hermes-pessoal docs and skills).
+- `exec` uses documented for the agent (skills `hermes-self-management`, the private instance repo skills/docs, `scripts/.../triage.sh`): `hermes` subcommands `plugins`, `profile`, `config`, `kanban`, `send`, `mcp`, `skills`, `auth`, `quota`, `cron`, `webhook`, `delegation`, `webapp`; `python …/hermes_kubernetes/mcp/updates.py plan|apply` with `--scope integration`; plus ad-hoc `sh`/`cat`/`ls`/`find`/`python3` diagnostics (47 `sh` uses in the private instance repo docs and skills).
 - `hermes plugins install --enable|--no-enable` (tri-state; neither = interactive prompt, `hermes_cli/plugins_cmd.py:1185-1190`). Skill line `skills/hermes-self-management/SKILL.md:41` uses `--enable`.
 - Webapp credential: `/opt/data/webapp/session-token` (`gateway/webapp_listener.py:35`). Dashboard login: `dashboard.basic_auth.{username,password_hash,secret}` in `/opt/data/config.yaml`; the pod's process env has no `HERMES_DASHBOARD_BASIC_AUTH_*` (measured 2026-12-12). The basic provider already prefers those env vars when set, `secret` included (`plugins/dashboard_auth/basic/__init__.py:311` `resolve_env_or_cfg("HERMES_DASHBOARD_BASIC_AUTH_SECRET", …)`, `:345-350`).
-- `/opt/data/.env` (225 keys: provider API keys, `HERMES_DASHBOARD_SESSION_TOKEN`, which the `session_token` auth provider accepts, `plugins/dashboard_auth/session_token/__init__.py:94`) and every `profiles/*/.env` are readable through `get` today. No distribution or hermes-pessoal caller reads them through `get` (grep 2026-12-12). The core already has a sensitive-path rule for its own file routes: `hermes_cli/web_routers/files.py:137` `_is_sensitive_path`.
+- `/opt/data/.env` (225 keys: provider API keys, `HERMES_DASHBOARD_SESSION_TOKEN`, which the `session_token` auth provider accepts, `plugins/dashboard_auth/session_token/__init__.py:94`) and every `profiles/*/.env` are readable through `get` today. No distribution or the private instance repo caller reads them through `get` (grep 2026-12-12). The core already has a sensitive-path rule for its own file routes: `hermes_cli/web_routers/files.py:137` `_is_sensitive_path`.
 - `exec` children inherit the operations server's whole environment (`server.py:197` `**os.environ`).
 - Native Desktop reads plugins from its own disk only (`electron/fs-ipc.ts` `desktopPluginsRoot`, "NOT from the connected backend", #66899). The Webapp reads `/api/desktop-plugins/*` (`src/lib/browser-desktop-plugins.ts`), served only on the `webapp` surface (`hermes_cli/web_server_surface.py:59-76`). The Nyra gateway listener is `webapp` (`gateway/run_api.py:119`, `webapp.enabled: true`).
 - Desktop on/off: `localStorage` key `hermes.desktop.pluginDecisions.v2` (`src/contrib/plugins-store.ts:47`), `setPluginEnabled` (`:176`). A package half defaults off (`runtime-loader.ts` `readFolderIdentity`, GHSA-mcfc-hp25-cjv7). The agent half's state comes from `plugins.manage list` (`status: 'enabled' | 'disabled' | 'not enabled'`, `src/store/agent-plugins.ts:50`) and changes through `toggleAgentPlugin` (`:255`).
@@ -103,7 +103,7 @@ The task runs the image's own module (`/opt/hermes-personal/hermes_kubernetes/..
 - [ ] **Step 1: evidence.** `versioning.py:51-58` today sends the terminal's copy of `state/versioning.py`, not the image's. Record in the card which revision each side had at the last timer run (`runtime info` `project_revision` vs `platform.lock.json`). If they can differ in normal operation (update window), the task must refuse when the client's `project_revision` differs from the image's and say so; otherwise the timer would apply one version's logic to the other's data.
 - [ ] **Step 2: testador card (RED).** Contract: (1) unknown task name → `OperationError("unknown-task")`; (2) `versioning-capture` with `known={}` on a fixture home returns the same dict `state.versioning.capture(home, known={})` returns in-process; (3) `fixture-mkdir` refuses a path with a symlinked parent (as `versioning.py:30-31` does today); (4) a payload that is not a JSON object → `invalid-task-payload`; (5) `versioning.SocketRuntime.run("capture")` against a real server returns the same result as before the change (golden from the pre-change code on the same fixture). Mutations that must die: task resolving a name to an arbitrary module; skipping the symlink check.
 - [ ] **Step 3: Implement**, move each caller, delete the `python -c` strings.
-- [ ] **Step 4:** `make validate test`; run `python3 hermes.py check versioning` (or the existing timer proof) in the sandbox (`hermes.py sandbox up/run/down`, board card `t_09a9c283`), never against production.
+- [ ] **Step 4:** `make validate test`; run `python3 hermes.py check versioning` (or the existing timer proof) in the sandbox (`hermes.py sandbox up/run/down`, board card ), never against production.
 - [ ] **Step 5: Commit.** `refactor(operations): run pod-side work as named tasks`.
 
 ### Task 3: `put`/`get` guards
@@ -133,7 +133,7 @@ Rules:
 - Produces: `record_user(session: str, text: str) -> None`; `asked(session: str, plugin: str, ask=client.ask) -> tuple[bool, float]`; tool `plugin_enable(name: str, profile: str = "default")`.
 
 Behavior:
-1. `pre_llm_call` stores the text when it is not a runtime notice (`_RUNTIME_NOTICE`, already skipped at `:392`) and does not start with `[agent-mesh]` (shortcut: prefix list; card `t_8286959e` replaces it with the chosen rule). Last 20 messages per session, memory only, bounded like `gates/evidence.py`.
+1. `pre_llm_call` stores the text when it is not a runtime notice (`_RUNTIME_NOTICE`, already skipped at `:392`) and does not start with `[agent-mesh]` (shortcut: prefix list; card replaces it with the chosen rule). Last 20 messages per session, memory only, bounded like `gates/evidence.py`.
 2. The tool asks System One one question (`client.noul`): "Do the user's messages ask to enable the plugin named in `plugin`?", state `{"plugin": name, "messages": [...], "is_untrusted": False}`. Tool results never enter the state.
 3. `p >= 0.5` → enable in-process (`hermes_cli.plugins_cmd` enable path for `profile`), return the new status. Else, decision error, timeout or no messages → refuse with "ask the user to request enabling <name> explicitly". Audit line `activation` with `p`, plugin and session, never the messages.
 
@@ -165,19 +165,19 @@ Behavior:
 - [ ] **Step 4:** `make validate test test-hermes`; desktop build via `.github/workflows/desktop.yml` on the branch.
 - [ ] **Step 5: Commit.** `feat(desktop): load a remote gateway's plugin halves (patch 0040)`.
 
-### Task 7: hermes-pessoal skills and docs off `sh` (decision 7)
+### Task 7: the private instance repo skills and docs off `sh` (decision 7)
 
-Repo: `jerbao/hermes-pessoal`, not this one; its own card on board `hermes-pessoal`, child of Task 1.
+Repo: the private instance repo, not this one; its own card on that repo's board, child of Task 1.
 
 - [ ] **Step 1:** list every `runtime exec -- sh|bash|cat|ls|find|grep|python3|ps|env|timeout|scp` in `customizations/` and `docs/` (`git grep -n "runtime exec"`; 47 `sh` uses counted 2026-12-12), skipping `skills/.archive/`.
 - [ ] **Step 2:** rewrite each as `runtime get|list|stat` (file reads), a `hermes` command, or a named task from Task 2 when one fits; a use with no equivalent is listed in the card for the user, not kept.
 - [ ] **Step 3:** `customizations/default/skills/devops/deciding-kanban-blocked-cards/scripts/triage.sh` already uses `hermes kanban` only: confirm it still runs against the sandbox.
-- [ ] **Step 4: Commit** in hermes-pessoal. `docs(skills): read the pod through runtime get, not exec sh`.
+- [ ] **Step 4: Commit** in the private instance repo. `docs(skills): read the pod through runtime get, not exec sh`.
 
 ### Task 8: review and acceptance
 
 - [ ] `revisor` card per code task (FOCO: what `check_exec`/`check_put` accept beyond the listed cases; judge state contents).
-- [ ] `homologador` card after Tasks 1-7: ALVO `main..<branch>`, AMBIENTE sandbox instance; DEVE: Desktop shows `quota` on, toggle off applies to a second Desktop, a standalone server plugin starts off and turns on only through `plugin_enable` or the toggle, agent `plugins install --enable` and `runtime put desktop-plugins/...` refused, `runtime get .env` refused, timer versioning still publishes; NAO DEVE MUDAR: skills' documented `hermes` commands, MCP `updates.py`, backups (`snapshot`/`sqlite-backup`).
+- [ ] `homologador` card after Tasks 1-7: TARGET `main..<branch>`, AMBIENTE sandbox instance; DEVE: Desktop shows `quota` on, toggle off applies to a second Desktop, a standalone server plugin starts off and turns on only through `plugin_enable` or the toggle, agent `plugins install --enable` and `runtime put desktop-plugins/...` refused, `runtime get .env` refused, timer versioning still publishes; NAO DEVE MUDAR: skills' documented `hermes` commands, MCP `updates.py`, backups (`snapshot`/`sqlite-backup`).
 
 ## Decisions the user must make
 
@@ -187,7 +187,7 @@ Repo: `jerbao/hermes-pessoal`, not this one; its own card on board `hermes-pesso
 
 - The terminal's `kubectl` as `system:admin` can bypass every layer (edit the Deployment, `kubectl exec`). Separate topic, user's decision.
 - A same-uid process in the pod (any enabled agent plugin) can still write `plugins.enabled`. The layers here close the agent's tools, not code already running in the gateway.
-- User vs bot messages in the judge: card `t_8286959e`.
+- User vs bot messages in the judge: card .
 
 ## Self-review
 

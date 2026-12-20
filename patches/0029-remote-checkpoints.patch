@@ -259,7 +259,7 @@ index 3234751f..890bc6b1 100644
          """Over the cap on the take path: drop the oldest snapshot of every project once and
          defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
 diff --git a/agent/subagents/spawn.py b/agent/subagents/spawn.py
-index 94c7ed53..41db7d72 100644
+index 94c7ed53..625f5072 100644
 --- a/agent/subagents/spawn.py
 +++ b/agent/subagents/spawn.py
 @@ -307,6 +307,13 @@ def _build_child_agent(
@@ -284,6 +284,17 @@ index 94c7ed53..41db7d72 100644
                      # A profile route carries that profile's identity (its SOUL.md under the bound home).
                      **({"load_soul_identity": True} if profile_home is not None else {}),
                  )
+@@ -524,8 +532,8 @@ def _build_children(
+                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
+                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
+                 **_route_overrides(route),
+-                # A spawn always inherits the parent's toolsets; a continued child keeps its own.
+-                **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
++                # A spawn takes its route's toolsets (None = the parent's); a continued child keeps its own.
++                **{"toolsets": route.toolsets, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
+             )
+         except ValueError as exc:
+             # An owner refusal can land mid-batch: the siblings built so far hold reservations.
 diff --git a/agent/tool_executor.py b/agent/tool_executor.py
 index e94cc397..aebd2b4f 100644
 --- a/agent/tool_executor.py

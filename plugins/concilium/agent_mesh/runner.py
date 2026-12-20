@@ -183,7 +183,23 @@ class Runner:
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                           encoding="utf-8", errors="replace", env=env)
             self._set(child_pid=self.child.pid)
-            out, err = self.child.communicate()
+            while True:
+                left = seconds_left(self._record())
+                try:
+                    # a resumed session keeps its whole --run-budget, so the deadline is enforced here
+                    out, err = self.child.communicate(timeout=None if left is None else max(left, 1))
+                    break
+                except subprocess.TimeoutExpired:
+                    left = seconds_left(self._record())
+                    if left is None or left > 0:  # the budget was raised mid-turn
+                        continue
+                    self.child.terminate()
+                    try:
+                        out, err = self.child.communicate(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        self.child.kill()
+                        out, err = self.child.communicate()
+                    break
             return self.child.returncode, out or "", err or ""
         except OSError as exc:
             return 127, "", str(exc)
@@ -261,6 +277,12 @@ class Runner:
             # stdout also carries the inline diffs of every file edit, so the answer would sit past the
             # notification cut; the session's last assistant message is the answer itself.
             reply = (self._final_reply(session_id, before) or out).strip()
+            left = seconds_left(self._record())
+            if code != 0 and not self.stopping and left is not None and left <= 0:
+                outcome, detail = "paused", f"reached max_minutes={record['budget']['max_minutes']}"
+                if reply:
+                    self._keep_result(reply)
+                break
             if code != 0 and not self.stopping:
                 outcome, detail = "failed", failure_detail(code, out, err)
                 if reply:
@@ -325,6 +347,13 @@ def initial_query(record: dict[str, Any]) -> str:
             "integrates your branch.")
     elif record.get("workdir"):
         parts.append(f"Working directory on the terminal host: {record['workdir']}.")
+    # os.environ, not setting(): the runner has no secret scope, and get_secret raises under multiplexing
+    scratch = [d for d in os.environ.get("AEGIS_SCRATCH_DIRS", "").split(os.pathsep) if d]  # process env
+    if scratch:
+        parts.append(
+            f"Scratch: create anything you will delete later (scripts, logs, venvs, copies) under "
+            f"{scratch[0].rstrip('/')}/{record['id']}/; it is the only place you may delete, and it is "
+            "cleaned after a few days. Do not use /tmp.")
     parts.append("When you are done, reply with your final result for the main assistant.")
     return "\n\n".join(parts)
 

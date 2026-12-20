@@ -49,8 +49,8 @@ def test_edits_after_an_apply_and_a_wake_survive_close(mesh, host, settings, tmp
 def test_mesh_command_never_reaches_other_conversations(mesh, host):
     _spawn(mesh, "lima", "@work 300")
     host.key = "agent:main:whatsapp:group:other"
-    assert mesh.command("") == "Nenhum agente nesta conversa."
-    assert mesh.command("stop all") == "Nenhum agente encontrado para encerrar."
+    assert mesh.command("") == "No agent in this conversation."
+    assert mesh.command("stop all") == "No agent found to close."
     host.key = "agent:main:whatsapp:dm:test"
     assert team_of(mesh).read()["agents"]["lima"]["status"] in ("starting", "running")
 
@@ -295,11 +295,19 @@ def test_starting_agent_whose_runner_vanished_is_reconciled(mesh, host, monkeypa
     assert team.read()["agents"]["lima"]["status"] == "failed"
 
 
-def test_has_live_agents_reconciles_a_running_agent_whose_runner_died(mesh, host):
+def test_has_live_agents_reconciles_a_running_agent_whose_runner_died(mesh, host, monkeypatch):
     _spawn(mesh, "lima", "@work 1")
     team = team_of(mesh)
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
+    real_kill = os.kill
+
+    def kill(pid, sig):  # CI may hand the dead PID to another process before the assert
+        if pid == dead.pid:
+            raise ProcessLookupError
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(core.os, "kill", kill)
     with team.update() as state:
         state["agents"]["lima"].update(status="running", pid=dead.pid)
     assert mesh.has_live_agents() is False
@@ -393,6 +401,11 @@ def _aged_agent(mesh, host, settings, tmp_path, *, task="@write $WT/a.txt one", 
     if status == "done":
         host.finish(team.read()["agents"]["lima"]["process_id"])
         wait_status(team, "lima", {"done"})
+    else:  # the runner writes status=running in _begin/_claim_turn; runs==1 means those writes are over
+        deadline = time.monotonic() + 20
+        while team.read()["agents"]["lima"]["runs"] < 1:
+            assert time.monotonic() < deadline, "runner never claimed its first turn"
+            time.sleep(0.01)
     with team.update() as state:
         record = state["agents"]["lima"]
         record["status"] = status
@@ -402,6 +415,11 @@ def _aged_agent(mesh, host, settings, tmp_path, *, task="@write $WT/a.txt one", 
 
 def _next_spawn_gcs(mesh):
     _spawn(mesh, "pesquisa", "@work 300")  # any spawn runs _gc() first
+
+
+def _checkout_gone(path):
+    # under ~/mesh-worktrees the host's `codegraph init` recreates .codegraph/ in the dir after git removes it
+    return not (Path(path) / ".git").exists()
 
 
 def _listed(repo, path):
@@ -414,7 +432,7 @@ def test_gc_removes_worktree_of_agent_done_for_4_days(mesh, host, settings, tmp_
     repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
     assert Path(wt["path"]).exists() and _listed(repo, wt["path"])
     _next_spawn_gcs(mesh)
-    assert not Path(wt["path"]).exists()
+    assert _checkout_gone(wt["path"])
     assert team.read()["agents"]["lima"]["worktree"]["removed"] is True
     assert not _listed(repo, wt["path"])
 
@@ -424,7 +442,7 @@ def test_gc_keeps_unintegrated_work_on_the_branch(mesh, host, settings, tmp_path
     repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
     assert (Path(wt["path"]) / "a.txt").read_text().strip() == "one"
     _next_spawn_gcs(mesh)
-    assert not Path(wt["path"]).exists()
+    assert _checkout_gone(wt["path"])
     shown = subprocess.run(["git", "show", f"{wt['branch']}:a.txt"], cwd=repo, capture_output=True, text=True)
     assert wt["branch"].startswith("mesh/") and shown.stdout.strip() == "one", shown.stderr
     assert team.read()["agents"]["lima"]["worktree"]["branch_kept"]
@@ -454,7 +472,7 @@ def test_gc_commit_failure_cannot_lose_work_pre_commit_hook_is_bypassed(mesh, ho
     hook.write_text("#!/bin/sh\nexit 1\n")
     hook.chmod(0o755)
     _next_spawn_gcs(mesh)
-    assert not Path(wt["path"]).exists()
+    assert _checkout_gone(wt["path"])
     shown = subprocess.run(["git", "show", f"{wt['branch']}:a.txt"], cwd=repo, capture_output=True, text=True)
     assert shown.stdout.strip() == "one", shown.stderr
 
@@ -481,7 +499,7 @@ def test_gc_leaves_undelivered_result_collectable(mesh, host, settings, tmp_path
     with team.update() as state:
         state["agents"]["lima"]["result_delivered"] = False
     _next_spawn_gcs(mesh)
-    assert not Path(wt["path"]).exists()
+    assert _checkout_gone(wt["path"])
     assert team.read()["agents"]["lima"]["status"] == "done"
     waited = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
     assert len(waited["finished"]) == 1, waited

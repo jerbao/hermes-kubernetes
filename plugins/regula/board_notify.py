@@ -111,7 +111,7 @@ def _background(board: str, task_id: str, profile: str) -> None:
         subscribe(board=board, task_id=task_id, session_id=_session(profile, board),
                   notifier_profile=profile, delivery_mode="wake")
     except subprocess.CalledProcessError as exc:
-        # check=True esconde o stderr do `hermes` filho; sem isso o log só diz o código de saída
+        # check=True hides the child `hermes` stderr; without it the log only shows the exit code
         log.error("board_notify %s %s: %s\n%s%s", board, task_id, exc, exc.stderr or "", exc.stdout or "")
         raise
 

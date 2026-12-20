@@ -145,6 +145,19 @@ def test_bad_runner_reply_raises_project_error(reply):
         project.load(lambda c, t: reply, "/r")
 
 
+@pytest.mark.parametrize("out, snippet", [("", "''"), ("lixo\noutra linha", "outra linha")])
+def test_exit_0_without_marker_error_names_marker_and_output(out, snippet):
+    with pytest.raises(project.ProjectError) as e:
+        project.load(lambda c, t: (0, out), "/r")
+    assert "without REGULA-PROJECT line" in str(e.value)
+    assert snippet in str(e.value)
+
+
+def test_exit_0_with_marker_after_noise_loads():
+    p = project.load(lambda c, t: (0, "ruido\n" + VALID), "/r")
+    assert p.root == "/r" and p.files == {}
+
+
 def test_exit_3_not_a_repo_is_none():
     assert project.load(lambda c, t: (3, ""), "/r") is None
 

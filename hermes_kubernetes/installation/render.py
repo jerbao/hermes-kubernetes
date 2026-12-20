@@ -22,6 +22,8 @@ def documents(settings, manifest):
         "timezone": s["TIMEZONE"],
         "proxy": {"base_url": s["MODEL_BASE_URL"]},
     }
+    if s["NOTIFY_TARGET"]:
+        instance["notify_target"] = s["NOTIFY_TARGET"]
     if s.write_roots():
         instance["write_roots"] = s.write_roots()
     base = (

@@ -297,7 +297,7 @@ def test_runner_spawns_the_bot_without_project_plugins_and_without_the_team_cwd(
             self.pid = 4242
             self.returncode = 0
 
-        def communicate(self):
+        def communicate(self, timeout=None):
             return ("", "")
 
     monkeypatch.setattr(subprocess, "Popen", _Popen)

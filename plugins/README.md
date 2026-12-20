@@ -2,7 +2,7 @@
 
 Each `plugins/<name>/` is a Hermes plugin. The image bundles every one of them
 under `/opt/hermes/plugins/<name>`; enable one with
-`hermes plugins enable <name>`. A plugin that does not depend on a distribution
+the aegis tool `plugin_enable(name, profile)` (omitted `profile` means `default`). A plugin that does not depend on a distribution
 patch also installs on a stock Hermes straight from this subdirectory:
 
 ```bash
