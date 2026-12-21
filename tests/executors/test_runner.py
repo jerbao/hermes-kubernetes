@@ -875,7 +875,7 @@ class WorkspaceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             shipped, private = self.unpack_definition(Path(directory))
-            plugins = private / "plugins"
+            plugins = private / "plugins" / "default"
             real_rename = Path.rename
 
             def racing_rename(path, target):
@@ -902,7 +902,7 @@ class WorkspaceTests(unittest.TestCase):
             with mock.patch.object(Path, "rename", side_effect=OSError(5, "disk error")):
                 with self.assertRaises(OSError):
                     unpack_plugin(shipped, private)
-            self.assertEqual(list((private / "plugins").iterdir()), [])
+            self.assertEqual(list((private / "plugins" / "default").iterdir()), [])
 
     def test_plugin_archive_is_identical_after_utime_without_content_change(self):
         from hermes_kubernetes.mcp.bridge import attach_plugin
@@ -921,7 +921,7 @@ class WorkspaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             shipped, private = self.unpack_definition(root)
-            plugins = private / "plugins"
+            plugins = private / "plugins" / "default"
             old = plugins / hashlib.sha256(b"old").hexdigest()
             old.mkdir(parents=True)
             (old / "cmd").write_text("old")
@@ -942,6 +942,36 @@ class WorkspaceTests(unittest.TestCase):
             marker.write_text("x")
             unpack_plugin(shipped, private)
             self.assertTrue(marker.exists())
+
+    def test_unpack_plugin_prune_never_touches_another_servers_copy(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shipped, private = self.unpack_definition(root)
+            other = root / "other"
+            other.mkdir()
+            (other / "cmd").write_text("different")
+            env = {**shipped["env"], "PLUGIN_ROOT": str(other)}
+            first = {**shipped, "server": "a"}
+            second = {**attach_plugin({**shipped, "env": env, "cwd": str(other), "command": str(other / "cmd")}), "server": "b"}
+            self.assertNotEqual(first["plugin_archive"], second["plugin_archive"])
+            for definition in (first, second, first, second):
+                unpack_plugin(definition, private)
+            for name in ("a", "b"):
+                copies = list((private / "plugins" / name).iterdir())
+                self.assertEqual(len(copies), 1)
+                self.assertTrue((copies[0] / "cmd").is_file())
+
+    def test_unpack_plugin_rejects_invalid_server_name(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private = self.unpack_definition(Path(directory))
+            with self.assertRaises(ValueError):
+                unpack_plugin({**shipped, "server": "../x"}, private)
+            self.assertFalse((private / "plugins").exists())
 
 
 if __name__ == "__main__":
