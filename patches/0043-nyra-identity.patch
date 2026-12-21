@@ -248,7 +248,7 @@ index 1553bee1..6d563b8a 100644
      }
    }
 diff --git a/apps/desktop/electron/data-paths.test.ts b/apps/desktop/electron/data-paths.test.ts
-index 6aee08bb..76b4e35c 100644
+index 6aee08bb..8549795d 100644
 --- a/apps/desktop/electron/data-paths.test.ts
 +++ b/apps/desktop/electron/data-paths.test.ts
 @@ -24,7 +24,7 @@ test('default data roots append the suffix literally on each platform', (): void
@@ -285,6 +285,56 @@ index 6aee08bb..76b4e35c 100644
  
    assert.equal(
      resolveDesktopHermesHome({
+@@ -76,3 +85,49 @@ test('explicit homes and userData retain precedence, and suffixed Windows homes
+     'C:\\custom'
+   )
+ })
++
++test('data home rule: .nyra if it exists, else .hermes if it exists, else .nyra; nothing is probed for creation', (): void => {
++  const cases: [string, string[], string][] = [
++    ['only .hermes', ['/h/.hermes'], '/h/.hermes'],
++    ['only .nyra', ['/h/.nyra'], '/h/.nyra'],
++    ['both', ['/h/.nyra', '/h/.hermes'], '/h/.nyra'],
++    ['neither', [], '/h/.nyra']
++  ]
++
++  for (const [label, existing, expected] of cases) {
++    const directoryExists = (p: string): boolean => existing.includes(p)
++
++    assert.equal(platformDefaultHermesHome('/h', {}, 'linux', directoryExists), expected, label)
++    assert.equal(resolveDesktopHermesHome({ home: '/h', env: {}, platform: 'darwin', directoryExists }), expected, label)
++  }
++})
++
++test('data home rule applies the suffix to both names', (): void => {
++  const env: NodeJS.ProcessEnv = { HERMES_DATA_DIR_SUFFIX: '-beta' }
++
++  assert.equal(platformDefaultHermesHome('/h', env, 'linux', p => p === '/h/.hermes-beta'), '/h/.hermes-beta')
++  assert.equal(platformDefaultHermesHome('/h', env, 'linux', p => p === '/h/.hermes'), '/h/.nyra-beta')
++  assert.equal(platformDefaultHermesHome('/h', env, 'linux', p => ['/h/.nyra-beta', '/h/.hermes-beta'].includes(p)), '/h/.nyra-beta')
++})
++
++test('data home rule on win32: %LOCALAPPDATA%\\nyra, else \\hermes, else \\nyra; legacy ~/.nyra then ~/.hermes', (): void => {
++  const env: NodeJS.ProcessEnv = { LOCALAPPDATA: 'D:\\L' }
++  const home = 'C:\\Users\\t'
++  const homeOf = (existing: string[]) => resolveDesktopHermesHome({ home, env, platform: 'win32', directoryExists: p => existing.includes(p) })
++
++  assert.equal(homeOf(['D:\\L\\hermes']), 'D:\\L\\hermes')
++  assert.equal(homeOf(['D:\\L\\hermes', 'D:\\L\\nyra']), 'D:\\L\\nyra')
++  assert.equal(homeOf([]), 'D:\\L\\nyra')
++  assert.equal(homeOf(['C:\\Users\\t\\.hermes']), 'C:\\Users\\t\\.hermes')
++  assert.equal(homeOf(['C:\\Users\\t\\.hermes', 'C:\\Users\\t\\.nyra']), 'C:\\Users\\t\\.nyra')
++  assert.equal(homeOf(['C:\\Users\\t\\.nyra', 'D:\\L\\hermes']), 'D:\\L\\hermes')
++})
++
++test('HERMES_HOME wins over the data home rule', (): void => {
++  const directoryExists = (): boolean => true
++
++  assert.equal(
++    resolveDesktopHermesHome({ home: '/h', env: { HERMES_HOME: '/explicit' }, platform: 'linux', directoryExists }),
++    '/explicit'
++  )
++})
 diff --git a/apps/desktop/electron/fs-ipc.ts b/apps/desktop/electron/fs-ipc.ts
 index 4e861d9d..38d4a34d 100644
 --- a/apps/desktop/electron/fs-ipc.ts
@@ -1621,7 +1671,7 @@ index 2805a177..a9ac0278 100755
  
  run_stage() (
 diff --git a/scripts/run_tests.sh b/scripts/run_tests.sh
-index adec113d..7bc63391 100755
+index adec113d..fa91a6b8 100755
 --- a/scripts/run_tests.sh
 +++ b/scripts/run_tests.sh
 @@ -78,15 +78,22 @@ _account_home() {
@@ -1631,7 +1681,7 @@ index adec113d..7bc63391 100755
 +# The data home rule (hermes_constants.data_home) under $1 with suffix $2:
 +# .nyra if it exists, else .hermes if it exists, else .nyra.
 +_data_home() {
-+  if [ -d "$1/.nyra$2" ] || [ ! -d "$1/.hermes$2" ]; then printf '%s\n' "$1/.nyra$2"; else printf '%s\n' "$1/.hermes$2"; fi
++  if [ -d "$1/.nyra${2:-}" ] || [ ! -d "$1/.hermes${2:-}" ]; then printf '%s\n' "$1/.nyra${2:-}"; else printf '%s\n' "$1/.hermes${2:-}"; fi
 +}
  # Prints the account home, then the pinned Python minor.
  _account_tool_store() {
@@ -3227,12 +3277,53 @@ index 266c6ed5..c2882906 100644
  
      def test_root_shaped_hermes_home_follows_the_flag_and_the_sticky_active_profile(self, monkeypatch, tmp_path):
          """Mirror ``_apply_profile_override``: an exported root ``HERMES_HOME`` is the root, not the
+diff --git a/tests/scripts/test_run_in_hermes_env.py b/tests/scripts/test_run_in_hermes_env.py
+index a3006af3..13cc540c 100644
+--- a/tests/scripts/test_run_in_hermes_env.py
++++ b/tests/scripts/test_run_in_hermes_env.py
+@@ -178,3 +178,36 @@ def test_no_command_is_a_usage_error(checkout: Path):
+     run = _run_in(checkout, sentinel=None)
+     assert run.returncode == 2
+     assert "usage" in run.stderr
++
++
++def test_a_home_with_only_dot_hermes_is_found_and_nothing_is_created(tmp_path: Path):
++    """_activation.sh's bootstrap Python and run_tests.sh's account stores follow the data-home rule."""
++    import re
++
++    fake = tmp_path / "h"   # the faked $HOME
++    account = tmp_path / "a"  # the OS account's home, as the getent shim reports it
++    for home in (fake, account):
++        store = home / ".hermes" / "tools"
++        (store / "python-3.12" / "bin").mkdir(parents=True)
++        (store / "facts.json").write_text("{}", encoding="utf-8")
++    _shim(fake / ".hermes" / "tools" / "python-3.12" / "bin" / "python3")
++    _shim(tmp_path / "bin" / "getent")  # replaced below: prints a passwd line for the account
++    (tmp_path / "bin" / "getent").write_text(f"#!/bin/sh\necho 'u:x:1:1::{posix(account)}:/bin/sh'\n", encoding="utf-8")
++    funcs = "\n".join(
++        re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", (REPO_ROOT / "scripts" / "run_tests.sh").read_text(encoding="utf-8"),
++                  re.S | re.M).group(0)
++        for name in ("_account_home", "_data_home", "_account_stores")
++    )
++    script = (f'set -euo pipefail\n. "{posix(REPO_ROOT / "scripts" / "_activation.sh")}"\n{funcs}\n'
++              f'hermes_bootstrap_python "{posix(tmp_path / "repo")}"\n_account_stores\n')
++    env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "HERMES_RUNTIME_DIR", "HERMES_DATA_DIR_SUFFIX")}
++    env.update(HOME=posix(fake), PATH=f"{posix(tmp_path / 'bin')}{os.pathsep}{os.environ['PATH']}")
++    run = subprocess.run([bash(), "-c", script], capture_output=True, text=True, env=env, timeout=60, check=False)
++
++    assert run.returncode == 0, run.stderr
++    assert run.stdout.splitlines() == [
++        posix(fake / ".hermes" / "tools" / "python-3.12" / "bin" / "python3"),
++        posix(account / ".hermes" / "tools"),
++    ]
++    assert sorted(p.name for p in fake.iterdir()) == [".hermes"]
++    assert sorted(p.name for p in account.iterdir()) == [".hermes"]
 diff --git a/tests/test_nyra_data_folder.py b/tests/test_nyra_data_folder.py
 new file mode 100644
-index 00000000..25ed7d8c
+index 00000000..e6466983
 --- /dev/null
 +++ b/tests/test_nyra_data_folder.py
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,183 @@
 +"""Contract of the ~/.nyra data folder (nyra-identity Task 3)."""
 +
 +import hashlib
@@ -3293,7 +3384,7 @@ index 00000000..25ed7d8c
 +    }
 +
 +
-+def test_creating_the_home_leaves_a_populated_dot_hermes_byte_identical(tmp_path):
++def test_a_populated_dot_hermes_is_the_home_and_stays_byte_identical(tmp_path):
 +    home = tmp_path / "home"
 +    legacy = home / ".hermes"
 +    (legacy / "sessions").mkdir(parents=True)
@@ -3301,15 +3392,91 @@ index 00000000..25ed7d8c
 +    (legacy / "sessions" / "s1.json").write_bytes(b"\x00\x01legacy")
 +    (legacy / ".env").write_text("KEY=legacy\n")
 +    before = _tree_hashes(legacy)
-+    assert not (home / ".nyra").exists()
 +
 +    env = {"HOME": str(home), "PATH": os.environ["PATH"], "PYTHONPATH": str(REPO)}
-+    code = "from hermes_cli.config import ensure_hermes_home; ensure_hermes_home()"
-+    subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path), check=True,
-+                   capture_output=True, text=True, timeout=120)
++    code = ("from hermes_cli.config import ensure_hermes_home; from hermes_constants import get_hermes_home;"
++            " ensure_hermes_home(); print(get_hermes_home())")
++    run = subprocess.run([sys.executable, "-c", code], env=env, cwd=str(tmp_path), check=True,
++                         capture_output=True, text=True, timeout=120)
 +
-+    assert (home / ".nyra" / "sessions").is_dir()
-+    assert _tree_hashes(legacy) == before
++    assert run.stdout.strip().splitlines()[-1] == str(legacy)
++    assert not (home / ".nyra").exists()
++    assert {p.name for p in home.iterdir()} == {".hermes"}
++    assert {k: v for k, v in _tree_hashes(legacy).items() if k in before} == before
++
++
++@pytest.mark.parametrize(
++    ("existing", "expected"),
++    [((".hermes",), ".hermes"), ((".nyra",), ".nyra"), ((".nyra", ".hermes"), ".nyra"), ((), ".nyra")],
++)
++def test_data_home_picks_nyra_then_hermes_then_nyra_and_creates_nothing(tmp_path, existing, expected):
++    tmp_path = tmp_path / "parent"
++    tmp_path.mkdir()
++    for name in existing:
++        (tmp_path / name).mkdir()
++
++    assert hermes_constants.data_home(tmp_path, ".nyra", ".hermes") == tmp_path / expected
++    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(existing)
++
++
++def test_data_home_applies_the_suffix_to_both_names(tmp_path):
++    (tmp_path / ".hermes-beta").mkdir()
++    (tmp_path / ".nyra").mkdir()
++    assert hermes_constants.data_home(tmp_path, ".nyra", ".hermes", "-beta") == tmp_path / ".hermes-beta"
++    (tmp_path / ".nyra-beta").mkdir()
++    assert hermes_constants.data_home(tmp_path, ".nyra", ".hermes", "-beta") == tmp_path / ".nyra-beta"
++    assert hermes_constants.data_home(tmp_path, ".nyra", ".hermes") == tmp_path / ".nyra"
++
++
++def test_platform_default_follows_the_rule_on_posix(no_hermes_home, monkeypatch):
++    monkeypatch.setattr(sys, "platform", "linux")
++    home = no_hermes_home / "Home"
++    home.mkdir()
++    assert get_hermes_home() == home / ".nyra"
++    (home / ".hermes").mkdir()
++    assert get_hermes_home() == home / ".hermes"
++    monkeypatch.setenv("HERMES_DATA_DIR_SUFFIX", "-beta")
++    assert get_hermes_home() == home / ".nyra-beta"
++    (home / ".hermes-beta").mkdir()
++    assert get_hermes_home() == home / ".hermes-beta"
++    assert sorted(p.name for p in home.iterdir()) == [".hermes", ".hermes-beta"]
++
++
++def test_platform_default_follows_the_rule_on_windows(no_hermes_home, monkeypatch):
++    monkeypatch.setattr(sys, "platform", "win32")
++    local = no_hermes_home / "Local"
++    local.mkdir()
++    monkeypatch.setenv("LOCALAPPDATA", str(local))
++    assert get_hermes_home() == local / "nyra"
++    (local / "hermes").mkdir()
++    assert get_hermes_home() == local / "hermes"
++    (local / "nyra").mkdir()
++    assert get_hermes_home() == local / "nyra"
++    monkeypatch.setenv("HERMES_DATA_DIR_SUFFIX", "-beta")
++    assert get_hermes_home() == local / "nyra-beta"
++    (local / "hermes-beta").mkdir()
++    assert get_hermes_home() == local / "hermes-beta"
++
++
++def test_hermes_home_wins_over_the_rule(no_hermes_home, monkeypatch):
++    (no_hermes_home / "Home" / ".nyra").mkdir(parents=True)
++    (no_hermes_home / "Home" / ".hermes").mkdir()
++    monkeypatch.setenv("HERMES_HOME", str(no_hermes_home / "elsewhere"))
++    assert get_hermes_home() == no_hermes_home / "elsewhere"
++
++
++def test_sudo_invoker_default_home_uses_a_legacy_home(tmp_path, monkeypatch):
++    import pwd
++    import types
++
++    invoker = tmp_path / "invoker"
++    (invoker / ".hermes").mkdir(parents=True)
++    monkeypatch.setattr(os, "geteuid", lambda: 0, raising=False)
++    monkeypatch.setenv("SUDO_USER", "invoker")
++    monkeypatch.setattr(pwd, "getpwnam", lambda name: types.SimpleNamespace(pw_dir=str(invoker)))
++    assert hermes_constants.sudo_invoker_default_home() == invoker / ".hermes"
++    (invoker / ".nyra").mkdir()
++    assert hermes_constants.sudo_invoker_default_home() == invoker / ".nyra"
 +
 +
 +def test_known_dir_globs_never_match_dot_hermes(monkeypatch):
