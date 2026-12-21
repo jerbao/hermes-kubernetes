@@ -27,7 +27,7 @@ import json, os, pathlib, subprocess, sys, threading
 definition = json.loads(sys.stdin.buffer.readline())
 env = os.environ.copy()
 home = pathlib.Path.home()
-workspace = home / ".hermes"
+workspace = home / ".nyra" if (home / ".nyra").is_dir() or not (home / ".hermes").is_dir() else home / ".hermes"
 env["PATH"] = str(home / ".local/bin") + ":" + str(workspace / "hermes-agent/.venv/bin") + ":" + str(workspace / "hermes-agent/venv/bin") + ":" + env.get("PATH", "")
 env.update({str(k): str(v) for k, v in definition.get("env", {}).items()})
 def copy(source, destination):
@@ -259,11 +259,31 @@ def profile_name(home, root):
     return home.name
 
 
+def attach_plugin(definition):
+    """Plugin stdio servers point at plugin_root, which exists only here; ship it."""
+    root = (definition.get("env") or {}).get("PLUGIN_ROOT")
+    if not root:
+        return definition
+    import base64
+    import gzip
+    import io
+    import tarfile
+
+    buffer = io.BytesIO()
+    # mtime=0 keeps the archive hash stable, so the executor reuses its unpacked copy.
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as archive:
+            archive.add(root, arcname=".")
+    return {**definition, "plugin_archive": base64.b64encode(buffer.getvalue()).decode()}
+
+
 def main():
     name, home, ssh_home, original = settings()
     if original is None:
         original = json.loads((home / "state/hermes-ssh-mcp.json").read_text())[name]
-    definition = {**original, "profile": profile_name(home, ssh_home), "server": name}
+    definition = attach_plugin(
+        {**original, "profile": profile_name(home, ssh_home), "server": name}
+    )
     policy = json.loads((Path("/etc/hermes-policy") / "instance.json").read_text())
     executor, legacy_server, definition = prepare_definition(name, definition, policy)
     command = build_mcp_command(

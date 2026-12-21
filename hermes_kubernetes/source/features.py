@@ -15,7 +15,7 @@ import subprocess
 # The prior lock exceeds one socket frame and SSH argv: it arrives over stdin and is uploaded.
 HELPER = r"""
 import json,pathlib,sys,tempfile,uuid
-root=pathlib.Path.home()/'.hermes'
+h=pathlib.Path.home();root=h/'.nyra' if (h/'.nyra').is_dir() or not (h/'.hermes').is_dir() else h/'.hermes'
 lock=root/'platform.lock.json'
 bundle=root/'.local/platform'/json.loads(lock.read_text())['revision'] if lock.is_file() else root
 sys.path.insert(0,str(bundle))

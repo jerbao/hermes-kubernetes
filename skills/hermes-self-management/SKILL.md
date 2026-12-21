@@ -4,7 +4,7 @@ description: Manage this Hermes Kubernetes instance through its active runtime, 
 ---
 
 The shell tool runs on an external SSH terminal. Gateway and Desktop/API run in
-Kubernetes. The private instance Git repository is `~/.nyra` on the terminal;
+Kubernetes. The private instance Git repository is `~/.nyra` on the terminal (`~/.hermes` on a legacy install without `~/.nyra`);
 the active `HERMES_HOME` is on the pod's PVC. Similar paths do not mean that the
 terminal and pod share a Python runtime or a writable core installation.
 

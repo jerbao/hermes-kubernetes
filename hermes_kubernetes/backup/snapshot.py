@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from hermes_kubernetes.state.home import data_home
 
 EXCLUDED = {
     "hermes-agent",
@@ -126,7 +127,7 @@ def snapshot(home, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--home", type=Path, default=Path.home() / ".hermes")
+    parser.add_argument("--home", type=Path, default=data_home())
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     snapshot(args.home.resolve(), args.output.resolve())

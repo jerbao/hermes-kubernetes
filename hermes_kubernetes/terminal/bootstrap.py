@@ -1,4 +1,4 @@
-"""Bootstrap the Git project at ~/.nyra without replacing personal state."""
+"""Bootstrap the Git project at the data folder (~/.nyra, or an existing ~/.hermes) without replacing personal state."""
 
 import sys as _sys
 from pathlib import Path as _Path
@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from hermes_kubernetes.state.home import data_home
 
 
 def git(root, *args):
@@ -24,7 +25,7 @@ def git(root, *args):
 def prepare(repo, enable_sync=False, home=None, check=False, bundle=None):
     if not re.fullmatch(r"git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?", repo):
         raise ValueError("Use a GitHub SSH repository URL")
-    workspace = Path(home).expanduser().absolute() if home else Path.home() / ".hermes"
+    workspace = Path(home).expanduser().absolute() if home else data_home()
     if workspace.is_symlink() or (workspace / ".git").is_symlink():
         raise ValueError("Repository paths must not be symlinks")
     if (workspace / ".git").exists():

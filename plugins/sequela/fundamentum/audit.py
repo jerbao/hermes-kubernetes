@@ -33,7 +33,9 @@ def _home() -> Path:
     try:
         from hermes_constants import get_hermes_home
     except ImportError:
-        return Path.home() / ".hermes"
+        home = Path.home()  # same rule as hermes_constants.data_home
+        legacy = (home / ".hermes").is_dir() and not (home / ".nyra").is_dir()
+        return home / (".hermes" if legacy else ".nyra")
     return get_hermes_home()
 
 

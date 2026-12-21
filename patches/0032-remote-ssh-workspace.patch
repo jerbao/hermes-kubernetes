@@ -182,7 +182,7 @@ index c27b439d..13d08d42 100644
      from agent.runtime_cwd import set_session_cwd
      from agent.runtime_scope import bind_terminal_policy
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 008307ae..7f822be1 100644
+index 008307ae..069b3d73 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
 @@ -6,10 +6,12 @@ import base64
@@ -237,7 +237,36 @@ index 008307ae..7f822be1 100644
  
  _SSH_RENAME_SCRIPT = r"""
  import ctypes, errno, json, os, platform, sys
-@@ -683,6 +717,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
+@@ -389,7 +423,8 @@ cfg = json.loads(sys.stdin.read())
+ src = cfg["source"]
+ dst = cfg["destination"]
+ home = os.path.realpath(cfg["remote_home"] or os.path.expanduser("~"))
+-hermes_root = os.path.join(home, ".hermes")
++# Both data folders stay protected: a stock Hermes may share the remote account.
++hermes_roots = [os.path.join(home, ".nyra"), os.path.join(home, ".hermes")]
+ casefold_fs = sys.platform == "darwin"
+ sfiles = set(cfg["sensitive_files"])
+ sseqs = [tuple(s) for s in cfg["sensitive_dir_seqs"]]
+@@ -417,6 +452,9 @@ def under(p, base):
+     return kp == kb or kp.startswith(kb + "/")
+ 
+ def under_hermes_protected(p):
++    return any(under_root_protected(p, root) for root in hermes_roots)
++
++def under_root_protected(p, hermes_root):
+     kp, kh = k(p), k(hermes_root).rstrip("/")
+     if not (kp == kh or kp.startswith(kh + "/")):
+         return False
+@@ -449,7 +487,7 @@ def is_sensitive(p):
+     return under_hermes_protected(p)
+ 
+ def is_protected_root(p):
+-    return p == "/" or under(home, p) or under(hermes_root, p)
++    return p == "/" or under(home, p) or any(under(root, p) for root in hermes_roots)
+ 
+ def check_pair(raw_p, resolved_p):
+     if is_protected_root(raw_p) or is_protected_root(resolved_p):
+@@ -683,6 +721,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
      return None
  
  

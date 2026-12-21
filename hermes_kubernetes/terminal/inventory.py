@@ -15,6 +15,8 @@ import stat
 import subprocess
 import time
 
+from hermes_kubernetes.state.home import data_home
+
 
 def command(argv, timeout=15, env=None):
     try:
@@ -48,12 +50,12 @@ def tool_inventory(home):
     user_environment["PATH"] = os.pathsep.join(
         [
             str(home / ".local/bin"),
-            str(home / ".hermes/node/bin"),
+            str(data_home(home) / "node/bin"),
             user_environment.get("PATH", "/usr/bin:/bin"),
         ]
     )
     for name, relative in {
-        "hermes_python": ".hermes/hermes-agent/venv/bin/python",
+        "hermes_python": str(data_home(home).relative_to(home) / "hermes-agent/venv/bin/python"),
         "node": ".local/bin/node",
         "npm": ".local/bin/npm",
         "uv": ".local/bin/uv",

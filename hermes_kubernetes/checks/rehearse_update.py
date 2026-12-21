@@ -31,6 +31,7 @@ from pathlib import Path, PurePosixPath
 import yaml
 
 from hermes_kubernetes.backup.state import MANIFEST
+from hermes_kubernetes.state.home import data_home
 
 
 class RehearsalRejected(RuntimeError):
@@ -51,7 +52,7 @@ def reject_active_home(home: Path, *, environ: dict | None = None) -> None:
     protected = (
         {Path(env["HERMES_HOME"]).expanduser().resolve()} if env.get("HERMES_HOME") else set()
     )
-    protected.add((Path.home() / ".hermes").resolve())
+    protected.add(data_home().resolve())
     if resolved in protected:
         raise RehearsalRejected(
             "Refusing active HERMES_HOME; provide an offline snapshot or a separate copy"
