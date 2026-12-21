@@ -36,6 +36,11 @@ def _rule_names() -> list[str]:
 def _shell_match(name: str, pattern: str) -> bool:
     # bash globbing: per path segment, and a leading dot is never matched by a wildcard
     a, b = name.split("/"), pattern.split("/")
+    if name.endswith("/"):
+        # a directory entry is hit by a pattern inside it or by one that names it or an ancestor
+        a = a[:-1]
+        n = min(len(a), len(b))
+        a, b = a[:n], b[:n]
     return len(a) == len(b) and all(
         fnmatch.fnmatchcase(x, y) and (not x.startswith(".") or y.startswith("."))
         for x, y in zip(a, b)
