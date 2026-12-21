@@ -627,7 +627,12 @@
         "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
         "tests/test_project_dir_nyra.py",
         "tests/agent/test_verify_manifest_nyra_dir.py",
-        "tests/agent/test_project_skills_nyra_dir.py"
+        "tests/agent/test_project_skills_nyra_dir.py",
+        "scripts/run_tests.sh",
+        "scripts/_activation.sh",
+        "setup-hermes.sh",
+        "activate.ps1",
+        "setup-hermes.ps1"
       ],
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
