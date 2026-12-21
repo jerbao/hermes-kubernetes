@@ -62,19 +62,21 @@ index 77e2b237..5b619ad9 100644
      params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.main._create_titled_session)
      params["row_cwd"] = ""
 diff --git a/hermes_cli/main.py b/hermes_cli/main.py
-index af96fddf..a0b4038a 100644
+index af96fddf..47c3e003 100644
 --- a/hermes_cli/main.py
 +++ b/hermes_cli/main.py
-@@ -167,7 +167,7 @@ def _early_interface_config_path() -> str:
+@@ -167,7 +167,9 @@ def _early_interface_config_path() -> str:
      home = os.environ.get("HERMES_HOME")
      if home:
          return os.path.join(home, "config.yaml")
 -    return os.path.join(os.path.expanduser("~"), ".hermes", "config.yaml")
-+    return os.path.join(os.path.expanduser("~"), ".nyra", "config.yaml")
++    from hermes_constants import data_home
++
++    return str(data_home(Path.home(), ".nyra", ".hermes") / "config.yaml")
  
  
  def _config_default_interface_early() -> str:
-@@ -1213,7 +1213,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
+@@ -1213,7 +1215,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
      return None
  
  
@@ -83,7 +85,7 @@ index af96fddf..a0b4038a 100644
      """Create a fresh titled session (``chat -c <title> --create-if-missing``).
  
      The gateway is the single writer: it creates the session and records the title with user
-@@ -1225,7 +1225,7 @@ def _create_titled_session(title: str) -> Optional[str]:
+@@ -1225,7 +1227,7 @@ def _create_titled_session(title: str) -> Optional[str]:
      """
      try:
          from hermes_cli.gateway_session_store import create_titled_session
@@ -92,7 +94,7 @@ index af96fddf..a0b4038a 100644
      except Exception:
          # Programmatic callers rely on --create-if-missing being deterministic;
          # swallow the failure but log the cause so it lands in errors.log
-@@ -1258,10 +1258,10 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
+@@ -1258,10 +1260,10 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
                  # and proceed. See #86794. The classic CLI's gateway writes it (the single writer);
                  # the TUI keeps main's local row.
                  if use_tui:
@@ -105,7 +107,7 @@ index af96fddf..a0b4038a 100644
                  if new_sid:
                      args.resume = new_sid
                  else:
-@@ -1542,6 +1542,7 @@ def cmd_chat(args):
+@@ -1542,6 +1544,7 @@ def cmd_chat(args):
          "query": args.query,
          "oneshot": bool(getattr(args, "oneshot_exit", False)),
          "run_budget": getattr(args, "run_budget", None),

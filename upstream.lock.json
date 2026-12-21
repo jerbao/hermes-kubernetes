@@ -249,7 +249,7 @@
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "sha256": "4982c5b2358a6f2f31d4dd4b248c99f8c60f2eb31af1318ce61c48ad3f63e66b",
+      "sha256": "a0fff07fcb0ae6ed1ec16e93d5d321438329443964bf0b27623a1372c6ef601f",
       "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0037) instead of refusing them",
       "native_tests": [
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
@@ -321,8 +321,8 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "95a12e6fa9a21da5ce2a0457c39cfb38197ad312b84bc46ebad194e390764e37",
-      "description": "Nyra identity: the default data folder is ~/.nyra (Windows %LOCALAPPDATA%\\nyra), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
+      "sha256": "1ba067b357e813aaf434a8a311308bfa755eb75a850c36272175425addf02e97",
+      "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
         "tests/hermes_platform/test_resolver_core.py",

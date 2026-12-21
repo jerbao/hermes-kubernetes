@@ -1,18 +1,21 @@
 diff --git a/activate.ps1 b/activate.ps1
-index e58ed04c..8d81bd5f 100755
+index e58ed04c..2dd04de9 100755
 --- a/activate.ps1
 +++ b/activate.ps1
-@@ -33,8 +33,8 @@ foreach ($candidate in @("$repo\.venv\Scripts\python.exe", "$repo\venv\Scripts\p
+@@ -33,7 +33,12 @@ foreach ($candidate in @("$repo\.venv\Scripts\python.exe", "$repo\venv\Scripts\p
  }
  if (-not $py) {
      $roots = @($env:HERMES_RUNTIME_DIR, "$repo\..\tools")
 -    $homeRoot = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\hermes" }
--    $roots += (Join-Path $homeRoot 'tools')
-+    $homeRoot = if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\nyra" }
-+    $roots += (Join-Path $homeRoot 'tools'), (Join-Path $HOME '.hermes/tools')
++    # Data home rule (hermes_constants.data_home): nyra if it exists, else an existing hermes, else nyra.
++    $homeRoot = $env:HERMES_HOME
++    if (-not $homeRoot) {
++        $homeRoot = "$env:LOCALAPPDATA\nyra"
++        if (-not (Test-Path -LiteralPath $homeRoot) -and (Test-Path -LiteralPath "$env:LOCALAPPDATA\hermes")) { $homeRoot = "$env:LOCALAPPDATA\hermes" }
++    }
+     $roots += (Join-Path $homeRoot 'tools')
      foreach ($root in $roots) {
          if (-not $root) { continue }
-         foreach ($entry in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'python-*' -ErrorAction SilentlyContinue)) {
 diff --git a/agent/credential_pool.py b/agent/credential_pool.py
 index 1af521eb..dde864db 100644
 --- a/agent/credential_pool.py
@@ -559,15 +562,18 @@ index f37466e8..383fc0ea 100644
                  continue
              target = link_dir / name
 diff --git a/hermes_cli/_startup_fast.py b/hermes_cli/_startup_fast.py
-index 0b75f543..9e8034dc 100644
+index 0b75f543..eb47b464 100644
 --- a/hermes_cli/_startup_fast.py
 +++ b/hermes_cli/_startup_fast.py
-@@ -137,7 +137,7 @@ def active_profile_may_override_home(hermes_root: str) -> bool:
+@@ -137,7 +137,10 @@ def active_profile_may_override_home(hermes_root: str) -> bool:
  
  
  def _default_home() -> str:
 -    return os.path.join(os.path.expanduser("~"), ".hermes")
-+    return os.path.join(os.path.expanduser("~"), ".nyra")
++    home = os.path.expanduser("~")
++    legacy = os.path.join(home, ".hermes")
++    new = os.path.join(home, ".nyra")
++    return legacy if os.path.isdir(legacy) and not os.path.isdir(new) else new
  
  
  def _resolved_home() -> str:
@@ -646,18 +652,23 @@ index 8e5201df..4bcbd243 100644
  
      return ""
 diff --git a/hermes_cli/dashboard_procs.py b/hermes_cli/dashboard_procs.py
-index 5bbd8023..80fc4bce 100644
+index 5bbd8023..698630a4 100644
 --- a/hermes_cli/dashboard_procs.py
 +++ b/hermes_cli/dashboard_procs.py
-@@ -212,9 +212,9 @@ def _hermes_home_for_pid(pid: int, *, require_launch_identity: bool = False, arg
+@@ -209,12 +209,14 @@ def _hermes_home_for_pid(pid: int, *, require_launch_identity: bool = False, arg
+         Path(env_home).parent.name == "profiles" or env.get("HERMES_UPDATE_POST_SWAP") == "1"
+     ):
+         return env_home
++    from hermes_constants import data_home
++
      if sys.platform == "win32":
          local_appdata = env.get("LOCALAPPDATA", "").strip()
          base = Path(local_appdata) if local_appdata else Path(env.get("USERPROFILE") or Path.home()) / "AppData" / "Local"
 -        default_home = base / "hermes"
-+        default_home = base / "nyra"
++        default_home = data_home(base, "nyra", "hermes")
      else:
 -        default_home = Path(env.get("HOME") or _pid_passwd_home(pid) or Path.home()) / ".hermes"
-+        default_home = Path(env.get("HOME") or _pid_passwd_home(pid) or Path.home()) / ".nyra"
++        default_home = data_home(Path(env.get("HOME") or _pid_passwd_home(pid) or Path.home()), ".nyra", ".hermes")
      root = profile_root_for_env_home(env_home, default_home)
      fixed_identity = any(env.get(k) for k in ("HERMES_SUPERVISED_CHILD", "HERMES_S6_SUPERVISED_CHILD",
                                                 "HERMES_GATEWAY_EXTERNAL_SUPERVISOR",
@@ -684,36 +695,42 @@ index f8555087..598eea36 100644
              check_ok(f"Hermes command managed by {method} ({command})")
          else:
 diff --git a/hermes_cli/env_loader.py b/hermes_cli/env_loader.py
-index 49b570f6..1dae7e81 100644
+index 49b570f6..951febb7 100644
 --- a/hermes_cli/env_loader.py
 +++ b/hermes_cli/env_loader.py
-@@ -1575,4 +1575,4 @@ def _process_hermes_home() -> Path:
+@@ -1575,4 +1575,6 @@ def _process_hermes_home() -> Path:
  
          return get_routing_process_hermes_home()
      except Exception:
 -        return Path.home() / ".hermes"
-+        return Path.home() / ".nyra"
++        from hermes_constants import data_home
++
++        return data_home(Path.home(), ".nyra", ".hermes")
 diff --git a/hermes_cli/gateway.py b/hermes_cli/gateway.py
-index f50ca017..732faaa8 100644
+index f50ca017..c96820be 100644
 --- a/hermes_cli/gateway.py
 +++ b/hermes_cli/gateway.py
-@@ -2885,8 +2885,8 @@ def _hermes_home_for_target_user(target_home_dir: str) -> str:
+@@ -2885,8 +2885,10 @@ def _hermes_home_for_target_user(target_home_dir: str) -> str:
      current_hermes_raw = os.environ.get("HERMES_HOME", "").strip()
      current_hermes = Path(current_hermes_raw).expanduser() if current_hermes_raw else get_hermes_home()
      # Keep paths lexical: resolving a non-existent path can bake a different HERMES_HOME into the unit.
 -    current_default = Path.home() / ".hermes"
 -    target_default = Path(target_home_dir) / ".hermes"
-+    current_default = Path.home() / ".nyra"
-+    target_default = Path(target_home_dir) / ".nyra"
++    from hermes_constants import data_home
++
++    current_default = data_home(Path.home(), ".nyra", ".hermes")
++    target_default = data_home(Path(target_home_dir), ".nyra", ".hermes")
      try:
          # Default ~/.hermes or a profile/subdir of it → preserve the relative structure under the target.
          return str(target_default / current_hermes.relative_to(current_default))
-@@ -3050,7 +3050,7 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None)
+@@ -3050,7 +3052,9 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None)
          username, group_name, home_dir, uid = _system_service_identity(run_as_user)
          hermes_home = _hermes_home_for_target_user(home_dir)
          # Profile arg relative to the TARGET user's ~/.hermes when hermes_home lives under it.
 -        target_root = Path(home_dir) / ".hermes"
-+        target_root = Path(home_dir) / ".nyra"
++        from hermes_constants import data_home
++
++        target_root = data_home(Path(home_dir), ".nyra", ".hermes")
          try:
              Path(hermes_home).resolve().relative_to(target_root.resolve())
              profile_arg = _profile_arg(hermes_home, default_root=target_root)
@@ -770,7 +787,7 @@ index 34a30cb0..b09aa870 100644
      reap = 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true;'
      reservation = expand_remote_path(connect_reservation_path(plan.ownership_id))
 diff --git a/hermes_cli/gateway_runtime_service_identity.py b/hermes_cli/gateway_runtime_service_identity.py
-index 9319e25d..3e7c0b0a 100644
+index 9319e25d..23b67a5f 100644
 --- a/hermes_cli/gateway_runtime_service_identity.py
 +++ b/hermes_cli/gateway_runtime_service_identity.py
 @@ -53,7 +53,7 @@ class ForeignRoot(ValueError):
@@ -782,12 +799,14 @@ index 9319e25d..3e7c0b0a 100644
          return home.parents[2]
      return home.parent
  
-@@ -227,7 +227,7 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
+@@ -227,7 +227,9 @@ def verify_systemd(props: dict[str, str], manager_env: str, home: Path, *, syste
      apply_unset_environment(env, props["UnsetEnvironment"])
      configured = env.get("HERMES_HOME", "").strip()
      if not configured:
 -        configured = str(_absolute(env.get("HOME") or pwd.getpwuid(uid).pw_dir) / ".hermes")
-+        configured = str(_absolute(env.get("HOME") or pwd.getpwuid(uid).pw_dir) / ".nyra")
++        from hermes_constants import data_home
++
++        configured = str(data_home(_absolute(env.get("HOME") or pwd.getpwuid(uid).pw_dir), ".nyra", ".hermes"))
      verify_home(home, configured)
      match = re.fullmatch(r"\{ path=(.*?) ; argv\[\]=(.*?) ; ignore_errors=(?:yes|no) ;(?:.*?)\}", props["ExecStart"])
      if not match or any(char in match[2] for char in ("$", "\\", "{", "}")):
@@ -1076,15 +1095,17 @@ index 7b45d191..23d0dcf2 100644
              # Fallback: blunt systemctl restart. This is what the old code always did; we get here only when
              # the graceful path failed (unit missing SIGUSR1 wiring, drain exceeded the budget,
 diff --git a/hermes_cli/update_fleet_scope.py b/hermes_cli/update_fleet_scope.py
-index 521bf0d1..8e86a303 100644
+index 521bf0d1..b412db5f 100644
 --- a/hermes_cli/update_fleet_scope.py
 +++ b/hermes_cli/update_fleet_scope.py
-@@ -144,7 +144,7 @@ def systemd_unit_hermes_home(scope_cmd: list, svc_name: str) -> str | None:
+@@ -144,7 +144,9 @@ def systemd_unit_hermes_home(scope_cmd: list, svc_name: str) -> str | None:
          if sep and key == "HERMES_HOME" and value.strip():
              return value.strip()
      if "--user" in scope_cmd:
 -        return str(Path.home() / ".hermes")
-+        return str(Path.home() / ".nyra")
++        from hermes_constants import data_home
++
++        return str(data_home(Path.home(), ".nyra", ".hermes"))
      return None
  
  
@@ -1124,30 +1145,46 @@ index 9d28e8e8..c001a137 100644
  
  
 diff --git a/hermes_constants.py b/hermes_constants.py
-index dda0ba73..77833db1 100644
+index dda0ba73..cf94392a 100644
 --- a/hermes_constants.py
 +++ b/hermes_constants.py
-@@ -75,8 +75,8 @@ def _platform_default_hermes_home(environ: Mapping[str, str], user_home: Callabl
+@@ -69,14 +69,24 @@ def _expand_hermes_home(path: str) -> Path:
+     return Path(os.path.expanduser(os.path.expandvars(path)))
+ 
+ 
++def data_home(parent: Path, new: str, legacy: str, suffix: str = "") -> Path:
++    """The data home under *parent*: ``new`` if it exists, else ``legacy`` if it exists, else ``new``.
++
++    Reads only; nothing is created and nothing is moved. The scripts apply the same rule.
++    """
++    if (parent / (new + suffix)).is_dir() or not (parent / (legacy + suffix)).is_dir():
++        return parent / (new + suffix)
++    return parent / (legacy + suffix)
++
++
+ def _platform_default_hermes_home(environ: Mapping[str, str], user_home: Callable[[], Path]) -> Path:
+     """The platform default that *environ* names, with the literal data-directory suffix."""
+     suffix = environ.get("HERMES_DATA_DIR_SUFFIX", "")
      if sys.platform == "win32":
          local_appdata = environ.get("LOCALAPPDATA", "").strip()
          base = Path(local_appdata) if local_appdata else user_home() / "AppData" / "Local"
 -        return base / ("hermes" + suffix)
 -    return user_home() / (".hermes" + suffix)
-+        return base / ("nyra" + suffix)
-+    return user_home() / (".nyra" + suffix)
++        return data_home(base, "nyra", "hermes", suffix)
++    return data_home(user_home(), ".nyra", ".hermes", suffix)
  
  
  def _get_platform_default_hermes_home() -> Path:
-@@ -170,7 +170,7 @@ def sudo_invoker_default_home() -> Path | None:
+@@ -170,7 +180,7 @@ def sudo_invoker_default_home() -> Path | None:
      import pwd
  
      try:
 -        return Path(pwd.getpwnam(sudo_user).pw_dir) / ".hermes"
-+        return Path(pwd.getpwnam(sudo_user).pw_dir) / ".nyra"
++        return data_home(Path(pwd.getpwnam(sudo_user).pw_dir), ".nyra", ".hermes")
      except KeyError:  # SUDO_USER not in passwd (chroot/container)
          return None
  
-@@ -309,6 +309,23 @@ LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node
+@@ -309,6 +319,23 @@ LOCAL_RUNTIME_ROOT_DIRS: frozenset[str] = frozenset({"models", "runtimes", "node
  # Where connector tool results save the files they return, under each profile's home.
  CONNECTOR_DOWNLOADS_SUBDIR = Path("downloads", "connectors")
  
@@ -1171,7 +1208,7 @@ index dda0ba73..77833db1 100644
  # get_default_hermes_root() memo keyed on (native home, expanded HERMES_HOME) so it stays
  # fresh when a test or plugin mutates either input; saves ~80us/call at 31+ sites.
  _default_hermes_root_memo: tuple[str, str, Path] | None = None
-@@ -342,7 +359,7 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
+@@ -342,7 +369,7 @@ def _is_hermes_profiles_root(profiles_dir: Path) -> bool:
      ``profiles/.deleted`` tombstone dir (only ``profile delete`` creates it), or the default root.
      """
      root = profiles_dir.parent
@@ -1180,7 +1217,7 @@ index dda0ba73..77833db1 100644
          return True
      try:
          if (profiles_dir / _DELETED_PROFILES_DIR).is_dir() or any(
-@@ -368,7 +385,7 @@ def named_profile_home(path: str | Path) -> Path | None:
+@@ -368,7 +395,7 @@ def named_profile_home(path: str | Path) -> Path | None:
          if (candidate.parent.name == "profiles" and not candidate.name.startswith(".")
                  and _is_hermes_profiles_root(candidate.parent)):
              return candidate
@@ -1308,20 +1345,31 @@ index a556865d..cc0c8f59 100644
      for root in roots:
          candidates.extend((ntpath.join(root, "bin", "bash.exe"),
 diff --git a/scripts/_activation.sh b/scripts/_activation.sh
-index 3dd566d4..76e4a58c 100644
+index 3dd566d4..4266aff6 100644
 --- a/scripts/_activation.sh
 +++ b/scripts/_activation.sh
-@@ -38,7 +38,7 @@ hermes_bootstrap_python() {
+@@ -33,12 +33,17 @@ hermes_sync() {
+ # hermes_bootstrap_python REPO: print the interpreter that can run pm before
+ # any dependency is importable. It only emits the environment; it installs nothing.
+ hermes_bootstrap_python() {
+-    local repo="$1" store candidate
++    local repo="$1" store candidate home
+     for candidate in "$repo/.venv/bin/python" "$repo/.venv/Scripts/python.exe" \
                       "$repo/venv/bin/python" "$repo/venv/Scripts/python.exe"; do
          [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
      done
 -    for store in "${HERMES_RUNTIME_DIR:-}" "$repo/../tools" "${HERMES_HOME:-$HOME/.hermes}/tools"; do
-+    for store in "${HERMES_RUNTIME_DIR:-}" "$repo/../tools" "${HERMES_HOME:-$HOME/.nyra}/tools" "$HOME/.hermes/tools"; do
++    # Data home rule (hermes_constants.data_home): ~/.nyra, else an existing ~/.hermes, else ~/.nyra.
++    home="${HERMES_HOME:-}"
++    if [ -z "$home" ]; then
++        if [ -d "$HOME/.nyra" ] || [ ! -d "$HOME/.hermes" ]; then home="$HOME/.nyra"; else home="$HOME/.hermes"; fi
++    fi
++    for store in "${HERMES_RUNTIME_DIR:-}" "$repo/../tools" "$home/tools"; do
          [ -n "$store" ] || continue
          for candidate in "$store"/python-*/bin/python3 "$store"/python-*/python.exe \
                           "$store"/python-*/bin/python "$store"/python-*/bin/python.exe; do
 diff --git a/scripts/install.ps1 b/scripts/install.ps1
-index f11cbfd0..11938268 100644
+index f11cbfd0..8b12a34a 100644
 --- a/scripts/install.ps1
 +++ b/scripts/install.ps1
 @@ -30,8 +30,8 @@ param(
@@ -1330,8 +1378,8 @@ index f11cbfd0..11938268 100644
      [string]$Channel = $(if ($env:HERMES_INSTALL_CHANNEL) { $env:HERMES_INSTALL_CHANNEL } else { "" }),
 -    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\hermes" }),
 -    [string]$InstallDir = $(if ($env:HERMES_HOME) { "$env:HERMES_HOME\hermes-agent" } else { "$env:LOCALAPPDATA\hermes\hermes-agent" }),
-+    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\nyra" }),
-+    [string]$InstallDir = $(if ($env:HERMES_HOME) { "$env:HERMES_HOME\hermes-agent" } else { "$env:LOCALAPPDATA\nyra\hermes-agent" }),
++    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } elseif (-not (Test-Path "$env:LOCALAPPDATA\nyra") -and (Test-Path "$env:LOCALAPPDATA\hermes")) { "$env:LOCALAPPDATA\hermes" } else { "$env:LOCALAPPDATA\nyra" }),
++    [string]$InstallDir = $(if ($env:HERMES_HOME) { "$env:HERMES_HOME\hermes-agent" } elseif (-not (Test-Path "$env:LOCALAPPDATA\nyra") -and (Test-Path "$env:LOCALAPPDATA\hermes")) { "$env:LOCALAPPDATA\hermes\hermes-agent" } else { "$env:LOCALAPPDATA\nyra\hermes-agent" }),
      [switch]$Manifest,
      [string]$Stage,
      [switch]$ProtocolVersion,
@@ -1340,7 +1388,7 @@ index f11cbfd0..11938268 100644
      } else {
          ConvertTo-LongPath $(
 -            if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\hermes" }
-+            if ($env:HERMES_HOME) { $env:HERMES_HOME } else { "$env:LOCALAPPDATA\nyra" }
++            if ($env:HERMES_HOME) { $env:HERMES_HOME } elseif (-not (Test-Path "$env:LOCALAPPDATA\nyra") -and (Test-Path "$env:LOCALAPPDATA\hermes")) { "$env:LOCALAPPDATA\hermes" } else { "$env:LOCALAPPDATA\nyra" }
          )
      }
      $resolvedDir = if ($script:BoundParams.ContainsKey('InstallDir')) {
@@ -1398,19 +1446,23 @@ index f11cbfd0..11938268 100644
  
  function New-DesktopShortcuts {
 diff --git a/scripts/install.sh b/scripts/install.sh
-index 2805a177..b68b9540 100755
+index 2805a177..a9ac0278 100755
 --- a/scripts/install.sh
 +++ b/scripts/install.sh
-@@ -27,7 +27,7 @@ INSTALL_COMMIT=""
+@@ -27,7 +27,11 @@ INSTALL_COMMIT=""
  # official repository's main line) or main (every commit). An explicit choice is persisted.
  CHANNEL="${HERMES_INSTALL_CHANNEL:-}"
  INSTALL_DIR="${HERMES_INSTALL_DIR:-}"
 -HERMES_HOME="${HERMES_HOME:-$HOME/.hermes}"
-+HERMES_HOME="${HERMES_HOME:-$HOME/.nyra}"
++HERMES_HOME="${HERMES_HOME:-}"
++# Data home rule (hermes_constants.data_home): ~/.nyra, else an existing ~/.hermes, else ~/.nyra.
++if [ -z "$HERMES_HOME" ]; then
++    if [ -d "$HOME/.nyra" ] || [ ! -d "$HOME/.hermes" ]; then HERMES_HOME="$HOME/.nyra"; else HERMES_HOME="$HOME/.hermes"; fi
++fi
  STAGE=""
  WANT_MANIFEST=false
  JSON=false
-@@ -1179,7 +1179,7 @@ stage_products() {
+@@ -1179,7 +1183,7 @@ stage_products() {
          "$boot_py" -I -B -X utf8 hermes_cli/source_completion.py "${args[@]}") \
          || fail "app products or command publication failed" products_build_failed
      wire_shell_path
@@ -1419,7 +1471,7 @@ index 2805a177..b68b9540 100755
  }
  
  stage_desktop() {
-@@ -1219,7 +1219,7 @@ stage_setup() {
+@@ -1219,7 +1223,7 @@ stage_setup() {
      # Save --no-gateway-service before setup runs, so setup never asks about the service.
      if [ "$GATEWAY_SERVICE" = decline ]; then save_gateway_decline; fi
      if ! has_terminal; then
@@ -1428,7 +1480,7 @@ index 2805a177..b68b9540 100755
          return 0
      fi
      "$INSTALL_DIR/.hermes/bin/hermes" setup </dev/tty || fail "setup failed" setup_failed
-@@ -1238,13 +1238,13 @@ stage_gateway() {
+@@ -1238,13 +1242,13 @@ stage_gateway() {
              case "$status" in
                  *'"enabled":true'*) ;;
                  *) STAGE_REASON="gateway service not enabled"
@@ -1444,7 +1496,7 @@ index 2805a177..b68b9540 100755
          return 0
      fi
      # Setup installs the service when it handles the gateway; ask only if it did not.
-@@ -1265,7 +1265,7 @@ stage_complete() {
+@@ -1265,7 +1269,7 @@ stage_complete() {
          "$INSTALL_DIR/.hermes/bin/hermes" update --set-channel "$CHANNEL" \
              || fail "could not save the $CHANNEL update channel" other
      fi
@@ -1453,7 +1505,7 @@ index 2805a177..b68b9540 100755
  }
  
  print_path_reload_hint() {
-@@ -1282,7 +1282,7 @@ print_path_reload_hint() {
+@@ -1282,7 +1286,7 @@ print_path_reload_hint() {
          bash|"") rc="source ~/.bashrc" ;;
          *) rc=". ~/.profile" ;;
      esac
@@ -1463,45 +1515,62 @@ index 2805a177..b68b9540 100755
  
  run_stage() (
 diff --git a/scripts/run_tests.sh b/scripts/run_tests.sh
-index adec113d..cc345c14 100755
+index adec113d..7bc63391 100755
 --- a/scripts/run_tests.sh
 +++ b/scripts/run_tests.sh
-@@ -82,11 +82,11 @@ _account_home() {
+@@ -78,15 +78,22 @@ _account_home() {
+   [ -n "$account" ] && [ -d "$account" ] && [ ! "$account" -ef "$HOME" ] || return 1
+   printf '%s\n' "$account"
+ }
++# The data home rule (hermes_constants.data_home) under $1 with suffix $2:
++# .nyra if it exists, else .hermes if it exists, else .nyra.
++_data_home() {
++  if [ -d "$1/.nyra$2" ] || [ ! -d "$1/.hermes$2" ]; then printf '%s\n' "$1/.nyra$2"; else printf '%s\n' "$1/.hermes$2"; fi
++}
+ # Prints the account home, then the pinned Python minor.
  _account_tool_store() {
-   local account py_minor
+-  local account py_minor
++  local account py_minor home
    [ -z "${HERMES_RUNTIME_DIR:-}" ] || return 1
 -  case "${HERMES_HOME:-}" in "" | "$HOME/.hermes" | "$HOME/.hermes/"*) ;; *) return 1 ;; esac
 -  [ ! -f "$HOME/.hermes/tools/facts.json" ] || return 1
-+  case "${HERMES_HOME:-}" in "" | "$HOME/.nyra" | "$HOME/.nyra/"*) ;; *) return 1 ;; esac
-+  [ ! -f "$HOME/.nyra/tools/facts.json" ] || return 1
++  home="$(_data_home "$HOME")"
++  case "${HERMES_HOME:-}" in "" | "$home" | "$home/"*) ;; *) return 1 ;; esac
++  [ ! -f "$home/tools/facts.json" ] || return 1
    account="$(_account_home)" || return 1
 -  [ -f "$account/.hermes/tools/facts.json" ] && [ -w "$account/.hermes/tools" ] || return 1
 -  py_minor="$(_store_has_pins "$account/.hermes/tools")" || return 1
-+  [ -f "$account/.nyra/tools/facts.json" ] && [ -w "$account/.nyra/tools" ] || return 1
-+  py_minor="$(_store_has_pins "$account/.nyra/tools")" || return 1
++  home="$(_data_home "$account")"
++  [ -f "$home/tools/facts.json" ] && [ -w "$home/tools" ] || return 1
++  py_minor="$(_store_has_pins "$home/tools")" || return 1
    printf '%s\n%s\n' "$account" "$py_minor"
  }
  # The pin rule covers a faked-HOME run that names the account's store itself.
-@@ -105,8 +105,8 @@ _account_stores() {
-   local account suffix
+@@ -102,11 +109,12 @@ _account_tool_store() {
+ # Prints the account's stores: its default home's, and the one
+ # HERMES_DATA_DIR_SUFFIX selects (hermes_constants._platform_default_hermes_home).
+ _account_stores() {
+-  local account suffix
++  local account suffix store
    account="$(_account_home)" || return 0
    for suffix in "" ${HERMES_DATA_DIR_SUFFIX:+"$HERMES_DATA_DIR_SUFFIX"}; do
 -    if [ -f "$account/.hermes$suffix/tools/facts.json" ]; then
 -      printf '%s\n' "$account/.hermes$suffix/tools"
-+    if [ -f "$account/.nyra$suffix/tools/facts.json" ]; then
-+      printf '%s\n' "$account/.nyra$suffix/tools"
++    store="$(_data_home "$account" "$suffix")/tools"
++    if [ -f "$store/facts.json" ]; then
++      printf '%s\n' "$store"
      fi
    done
  }
-@@ -185,16 +185,16 @@ _avoid_account_stores() {
+@@ -185,16 +193,16 @@ _avoid_account_stores() {
      return 1
    fi
    target="${target%$'\nx'}"
 -  # setup-hermes.sh stages its bootstrap uv into $HOME/.hermes/tools before pm
-+  # setup-hermes.sh stages its bootstrap uv into $HOME/.nyra/tools before pm
++  # setup-hermes.sh stages its bootstrap uv into $HOME's data home tools before pm
    # runs; when that is the account's store, point it at the one pm provisions.
 -  if [ -z "${HERMES_RUNTIME_DIR:-}" ] && _which_store "$HOME/.hermes/tools" "$stores" >/dev/null; then
-+  if [ -z "${HERMES_RUNTIME_DIR:-}" ] && _which_store "$HOME/.nyra/tools" "$stores" >/dev/null; then
++  if [ -z "${HERMES_RUNTIME_DIR:-}" ] && _which_store "$(_data_home "$HOME")/tools" "$stores" >/dev/null; then
      export HERMES_RUNTIME_DIR="$target"
    fi
    named="$(_which_store "$target" "$stores")" || return 0
@@ -1509,45 +1578,47 @@ index adec113d..cc345c14 100755
    # The suffix is appended literally (hermes_constants), `..` included.
 -  if ! fallback="$(_resolved_path "$HOME/.hermes${HERMES_DATA_DIR_SUFFIX:-}/tools" && printf x)"; then
 -    echo "error: faked HOME: $HOME/.hermes${HERMES_DATA_DIR_SUFFIX:-}/tools cannot be resolved (more than 40 symlinks, or a link readlink cannot read)" >&2
-+  if ! fallback="$(_resolved_path "$HOME/.nyra${HERMES_DATA_DIR_SUFFIX:-}/tools" && printf x)"; then
-+    echo "error: faked HOME: $HOME/.nyra${HERMES_DATA_DIR_SUFFIX:-}/tools cannot be resolved (more than 40 symlinks, or a link readlink cannot read)" >&2
++  if ! fallback="$(_resolved_path "$(_data_home "$HOME" "${HERMES_DATA_DIR_SUFFIX:-}")/tools" && printf x)"; then
++    echo "error: faked HOME: $(_data_home "$HOME" "${HERMES_DATA_DIR_SUFFIX:-}")/tools cannot be resolved (more than 40 symlinks, or a link readlink cannot read)" >&2
      return 1
    fi
    fallback="${fallback%$'\nx'}"
-@@ -219,7 +219,7 @@ _choose_tool_store() {
+@@ -219,7 +227,7 @@ _choose_tool_store() {
    local shared account
    shared="$(_account_tool_store)" || { _avoid_account_stores; return; }
    account="${shared%%$'\n'*}"
 -  export HERMES_RUNTIME_DIR="$account/.hermes/tools"
-+  export HERMES_RUNTIME_DIR="$account/.nyra/tools"
++  export HERMES_RUNTIME_DIR="$(_data_home "$account")/tools"
    # setup-hermes.sh's uv-managed bootstrap interpreter is the same kind of
    # cache, but only reused: a missing pinned minor would download into it.
    if [ -z "${UV_PYTHON_INSTALL_DIR:-}" ] && [ -w "$account/.local/share/uv/python" ] \
-@@ -253,8 +253,8 @@ fi
+@@ -253,8 +261,8 @@ fi
  # ── Live-gateway plugin (computed before we drop env) ───────────────────────
  EXTRA_PYTHONPATH=""
  EXTRA_PYTEST_PLUGINS=""
 -if [ -f "$HOME/.hermes/pytest_live_guard.py" ]; then
 -  EXTRA_PYTHONPATH="$HOME/.hermes"
-+if [ -f "$HOME/.nyra/pytest_live_guard.py" ]; then
-+  EXTRA_PYTHONPATH="$HOME/.nyra"
++if [ -f "$(_data_home "$HOME")/pytest_live_guard.py" ]; then
++  EXTRA_PYTHONPATH="$(_data_home "$HOME")"
    EXTRA_PYTEST_PLUGINS="pytest_live_guard"
  fi
  
 diff --git a/setup-hermes.ps1 b/setup-hermes.ps1
-index 8bb0b64b..55002827 100644
+index 8bb0b64b..c6b03822 100644
 --- a/setup-hermes.ps1
 +++ b/setup-hermes.ps1
-@@ -40,7 +40,7 @@ if (-not $artifact) { throw "no uv artifact for $target" }
+@@ -40,7 +40,9 @@ if (-not $artifact) { throw "no uv artifact for $target" }
  $pyPin = $lock.packages.python
  $pyVersion = if ($pyPin) { ($pyPin.version -split '\+')[0] -replace '^(\d+\.\d+).*', '$1' } else { '3.11' }
  
 -$store = if ($env:HERMES_RUNTIME_DIR) { $env:HERMES_RUNTIME_DIR } else { Join-Path $HOME '.hermes/tools' }
-+$store = if ($env:HERMES_RUNTIME_DIR) { $env:HERMES_RUNTIME_DIR } else { Join-Path $HOME '.nyra/tools' }
++# Data home rule (hermes_constants.data_home): ~/.nyra, else an existing ~/.hermes, else ~/.nyra.
++$dataHome = if ((Test-Path -LiteralPath (Join-Path $HOME '.nyra')) -or -not (Test-Path -LiteralPath (Join-Path $HOME '.hermes'))) { Join-Path $HOME '.nyra' } else { Join-Path $HOME '.hermes' }
++$store = if ($env:HERMES_RUNTIME_DIR) { $env:HERMES_RUNTIME_DIR } else { Join-Path $dataHome 'tools' }
  $entry = Join-Path $store "uv-$($uvPin.version)-$target"
  $uv = Join-Path $entry 'uv.exe'
  
-@@ -120,9 +120,9 @@ if (-not (Test-Path $envFile)) {
+@@ -120,9 +122,9 @@ if (-not (Test-Path $envFile)) {
  }
  
  # ---------------------------------------------------------------------------
@@ -1555,33 +1626,37 @@ index 8bb0b64b..55002827 100644
 +# Seed bundled skills into ~/.nyra/skills/
  # ---------------------------------------------------------------------------
 -$skillsDir = if ($env:HERMES_HOME) { Join-Path $env:HERMES_HOME 'skills' } else { Join-Path $HOME '.hermes/skills' }
-+$skillsDir = if ($env:HERMES_HOME) { Join-Path $env:HERMES_HOME 'skills' } else { Join-Path $HOME '.nyra/skills' }
++$skillsDir = if ($env:HERMES_HOME) { Join-Path $env:HERMES_HOME 'skills' } else { Join-Path $dataHome 'skills' }
  New-Item -ItemType Directory -Force -Path $skillsDir | Out-Null
  $sync = Join-Path $repo 'tools/skills_sync.py'
  $venvPy = Join-Path $repo 'venv/Scripts/python.exe'
 diff --git a/setup-hermes.sh b/setup-hermes.sh
-index d93b8195..a16e301f 100755
+index d93b8195..e876cd29 100755
 --- a/setup-hermes.sh
 +++ b/setup-hermes.sh
-@@ -106,7 +106,7 @@ uv_version="$(pin version)"
+@@ -106,7 +106,11 @@ uv_version="$(pin version)"
  py_version="$(pin version python | cut -d+ -f1 | cut -d. -f1,2)"
  [ -n "$uv_version" ] || { echo -e "${RED}✗${NC} no uv pin in pm/lock.json" >&2; exit 1; }
  
 -store="${HERMES_RUNTIME_DIR:-$HOME/.hermes/tools}"
-+store="${HERMES_RUNTIME_DIR:-$HOME/.nyra/tools}"
++# Data home rule (hermes_constants.data_home): ~/.nyra, else an existing ~/.hermes, else ~/.nyra.
++data_home() { # PARENT NEW LEGACY
++  if [ -d "$1/$2" ] || [ ! -d "$1/$3" ]; then printf '%s\n' "$1/$2"; else printf '%s\n' "$1/$3"; fi
++}
++store="${HERMES_RUNTIME_DIR:-$(data_home "$HOME" .nyra .hermes)/tools}"
  entry="$store/uv-$uv_version-$target"
  uv="$entry/uv"; [ "$os" = win32 ] && uv="$entry/uv.exe"
  
-@@ -216,7 +216,7 @@ echo -e "${CYAN}→${NC} Setting up hermes command..."
+@@ -216,7 +220,7 @@ echo -e "${CYAN}→${NC} Setting up hermes command..."
  # Reuse the bootstrap interpreter only to run the shared launcher writer.
  bin_dir="$HOME/.local/bin"
  if [ "$os" = win32 ]; then
 -    bin_dir="$(cygpath -am "${HERMES_HOME:-${LOCALAPPDATA:-$HOME/AppData/Local}/hermes}/bin")"
-+    bin_dir="$(cygpath -am "${HERMES_HOME:-${LOCALAPPDATA:-$HOME/AppData/Local}/nyra}/bin")"
++    bin_dir="$(cygpath -am "${HERMES_HOME:-$(data_home "${LOCALAPPDATA:-$HOME/AppData/Local}" nyra hermes)}/bin")"
  fi
  if ! "$boot_py" -I -X utf8 hermes_cli/_launchers.py "$bin_dir"; then
      echo -e "${RED}✗${NC} launcher publication failed" >&2
-@@ -263,14 +263,14 @@ if [ "$os" != win32 ]; then
+@@ -263,14 +267,14 @@ if [ "$os" != win32 ]; then
  fi
  
  # ============================================================================
@@ -1590,7 +1665,7 @@ index d93b8195..a16e301f 100755
  # ============================================================================
  
 -HERMES_SKILLS_DIR="${HERMES_HOME:-$HOME/.hermes}/skills"
-+HERMES_SKILLS_DIR="${HERMES_HOME:-$HOME/.nyra}/skills"
++HERMES_SKILLS_DIR="${HERMES_HOME:-$(data_home "$HOME" .nyra .hermes)}/skills"
  mkdir -p "$HERMES_SKILLS_DIR"
  
  echo ""
