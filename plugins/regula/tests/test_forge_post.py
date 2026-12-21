@@ -1,4 +1,4 @@
-"""regula: _publication pede ao usuario antes de postar ou editar texto num forge (issue, PR/MR, comentario, review)."""
+"""regula: _publication asks the user before posting or editing text on a forge (issue, PR/MR, comment, review)."""
 
 import pytest
 

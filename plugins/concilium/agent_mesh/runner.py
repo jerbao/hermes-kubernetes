@@ -34,7 +34,7 @@ _SESSION_ID_RE = re.compile(r"^session_id:\s*(\S+)\s*$", re.MULTILINE)
 
 
 class Runner:
-    def __init__(self, team: Team, agent_id: str, *, hermes_cli: str, profile_home: str | None,
+    def __init__(self, team: Team, agent_id: str, *, hermes_cli: str | None, profile_home: str | None,
                  env: dict[str, str], park_minutes: float):
         self.team = team
         self.agent_id = agent_id
@@ -155,7 +155,8 @@ class Runner:
     # -- one bot turn --------------------------------------------------------------------------
 
     def _argv(self, record: dict[str, Any], query_file: Path) -> list[str]:
-        argv = [self.hermes_cli, "-p", record["bot"], "chat", "--query-file", str(query_file), "-Q",
+        cli = [self.hermes_cli] if self.hermes_cli else [sys.executable, "-m", "hermes_cli.main"]
+        argv = [*cli, "-p", record["bot"], "chat", "--query-file", str(query_file), "-Q",
                 "--source", "tool", "--in", str(self.team.path), "-c", record["session_title"],
                 "--create-if-missing"]
         budget = record.get("budget") or {}
@@ -347,6 +348,13 @@ def initial_query(record: dict[str, Any]) -> str:
             "integrates your branch.")
     elif record.get("workdir"):
         parts.append(f"Working directory on the terminal host: {record['workdir']}.")
+    # os.environ, not setting(): the runner has no secret scope, and get_secret raises under multiplexing
+    scratch = [d for d in os.environ.get("AEGIS_SCRATCH_DIRS", "").split(os.pathsep) if d]  # process env
+    if scratch:
+        parts.append(
+            f"Scratch: create anything you will delete later (scripts, logs, venvs, copies) under "
+            f"{scratch[0].rstrip('/')}/{record['id']}/; it is the only place you may delete, and it is "
+            "cleaned after a few days. Do not use /tmp.")
     parts.append("When you are done, reply with your final result for the main assistant.")
     return "\n\n".join(parts)
 
@@ -493,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent_mesh.runner")
     parser.add_argument("--team", required=True)
     parser.add_argument("--agent", required=True)
-    parser.add_argument("--hermes-cli", default="hermes")
+    parser.add_argument("--hermes-cli")
     parser.add_argument("--hermes-src")
     parser.add_argument("--profile-home")
     parser.add_argument("--park-minutes", type=float, default=180.0)

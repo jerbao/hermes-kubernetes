@@ -103,6 +103,29 @@ def test_header_with_agent_folder():
     assert "\nProject agent folder: .claude/" in build({})
 
 
+def _with_hermes_constants(monkeypatch, **attrs):
+    import types
+
+    try:  # patch the real module: other plugins import more from it than CLI_NAME
+        import hermes_constants as mod
+    except ImportError:
+        mod = types.ModuleType("hermes_constants")
+        monkeypatch.setitem(sys.modules, "hermes_constants", mod)
+    monkeypatch.delattr(mod, "CLI_NAME", raising=False)
+    for k, v in attrs.items():
+        monkeypatch.setattr(mod, k, v, raising=False)
+
+
+def test_header_states_the_install_cli_command(monkeypatch):
+    _with_hermes_constants(monkeypatch, CLI_NAME="nyra")
+    assert "\nCLI command of this install: nyra\nProject agent folder:" in build({})
+
+
+def test_header_without_cli_name_says_hermes(monkeypatch):
+    _with_hermes_constants(monkeypatch)
+    assert "\nCLI command of this install: hermes\n" in build({})
+
+
 def test_header_without_agent_folder():
     out = context.build(proj({}, agent=None), set())
     assert out.startswith(context.PREFACE) and out.endswith("\nProject agent folder: .nyra/ (create on first write)")

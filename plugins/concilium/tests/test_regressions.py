@@ -295,11 +295,19 @@ def test_starting_agent_whose_runner_vanished_is_reconciled(mesh, host, monkeypa
     assert team.read()["agents"]["lima"]["status"] == "failed"
 
 
-def test_has_live_agents_reconciles_a_running_agent_whose_runner_died(mesh, host):
+def test_has_live_agents_reconciles_a_running_agent_whose_runner_died(mesh, host, monkeypatch):
     _spawn(mesh, "lima", "@work 1")
     team = team_of(mesh)
     dead = subprocess.Popen([sys.executable, "-c", "pass"])
     dead.wait()
+    real_kill = os.kill
+
+    def kill(pid, sig):  # CI may hand the dead PID to another process before the assert
+        if pid == dead.pid:
+            raise ProcessLookupError
+        return real_kill(pid, sig)
+
+    monkeypatch.setattr(core.os, "kill", kill)
     with team.update() as state:
         state["agents"]["lima"].update(status="running", pid=dead.pid)
     assert mesh.has_live_agents() is False

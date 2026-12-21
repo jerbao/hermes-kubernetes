@@ -273,7 +273,9 @@ terminal and remote workspace, the external MCP stdio executor, managed skills,
 subscription/quota display, session-control and approval RPCs, skill-catalog
 caches, prompt caching, remote checkpoints, the fallback compaction hook and the
 Nyra name/icon in Desktop and dashboard. See [patches/README.md](patches/README.md)
-for how to export a new one.
+for how to export a new one. [Differences from upstream](docs/upstream-differences.md)
+explains each patch group and what the distribution adds, for readers deciding
+whether to use or update it.
 
 `hermes_kubernetes.source.desktop` builds the patched Desktop app (renamed Nyra)
 from the same checkout; the macOS build uses
@@ -303,6 +305,7 @@ are not committed. [Directory guide](docs/structure.md).
 - [MCP executors](docs/operations/mcp.md), [Desktop/API capabilities](docs/operations/capabilities.md), [state and versioning](docs/operations/versioning.md)
 - [Disposable sandbox](docs/operations/sandbox.md), [SQLite contention](docs/operations/sqlite-contention.md)
 - [Encrypted backups](docs/operations/google-drive-backups.md), [workspace backups](docs/operations/workspace-backups.md)
+- [Differences from upstream](docs/upstream-differences.md)
 - [Plugins](plugins/README.md), [upstream patches](patches/README.md), [coupling map](docs/architecture/couplings.md)
 - [Repository directories and versioned files](docs/structure.md)
 
