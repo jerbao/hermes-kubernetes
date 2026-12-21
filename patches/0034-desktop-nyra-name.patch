@@ -37,7 +37,7 @@ index 07feb0f6..af49d495 100644
 +  assert.equal(renderer, template?.replace('${APP_NAME}', appName ?? ''))
 +})
 diff --git a/apps/desktop/electron/main.ts b/apps/desktop/electron/main.ts
-index 7dff5103..f8408fe9 100644
+index 7dff5103..8a27585f 100644
 --- a/apps/desktop/electron/main.ts
 +++ b/apps/desktop/electron/main.ts
 @@ -1402,7 +1402,7 @@ const BOOT_FAKE_STEP_MS = (() => {
@@ -49,7 +49,24 @@ index 7dff5103..f8408fe9 100644
  const HUD_WINDOW_TITLE = `${APP_NAME} HUD`
  
  // Native chrome follows the band the renderer draws, from the shell choice in the shared UI
-@@ -11577,7 +11577,7 @@ function spawnSecondaryWindow({
+@@ -1768,12 +1768,11 @@ Menu.setApplicationMenu(null)
+ // Windows toast notifications silently no-op unless an AppUserModelID is set:
+ // `new Notification().show()` returns without error and nothing appears. The
+ // AUMID must match the installed Start Menu shortcut's AUMID, which
+-// electron-builder derives from the build `appId` (com.nousresearch.hermes) —
+-// keep this string in sync with package.json `build.appId`. macOS/Linux don't
+-// need this, so gate it on Windows. (Fixes: desktop approval/turn notifications
+-// never firing on Windows.)
++// electron-builder derives from the build `appId` (product-identity.cjs).
++// macOS/Linux don't need this, so gate it on Windows. (Fixes: desktop
++// approval/turn notifications never firing on Windows.)
+ if (IS_WINDOWS) {
+-  app.setAppUserModelId(IDENTITY_APP_NAME ? PRODUCT_IDENTITY.appId : 'com.nousresearch.hermes')
++  app.setAppUserModelId(PRODUCT_IDENTITY.appId)
+ }
+ 
+ // Seed the native About panel with the best-known Hermes version. This is
+@@ -11577,7 +11576,7 @@ function spawnSecondaryWindow({
      height: SESSION_WINDOW_MIN_HEIGHT,
      minWidth: SESSION_WINDOW_MIN_WIDTH,
      minHeight: SESSION_WINDOW_MIN_HEIGHT,
@@ -58,7 +75,7 @@ index 7dff5103..f8408fe9 100644
      ...nativeWindowFrameOptions('chat'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -11679,7 +11679,7 @@ function spawnBrowserWindow(tabId) {
+@@ -11679,7 +11678,7 @@ function spawnBrowserWindow(tabId) {
      height: BROWSER_WINDOW_HEIGHT,
      minWidth: BROWSER_WINDOW_MIN_WIDTH,
      minHeight: BROWSER_WINDOW_MIN_HEIGHT,
@@ -67,7 +84,7 @@ index 7dff5103..f8408fe9 100644
      ...nativeWindowFrameOptions('browser'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('browser') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -11787,7 +11787,7 @@ function createInstanceWindow(
+@@ -11787,7 +11786,7 @@ function createInstanceWindow(
      ...nextInstanceBounds(source),
      minWidth: WINDOW_MIN_WIDTH,
      minHeight: WINDOW_MIN_HEIGHT,
@@ -76,7 +93,7 @@ index 7dff5103..f8408fe9 100644
      ...nativeWindowFrameOptions('chat'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -12869,7 +12869,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
+@@ -12869,7 +12868,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
      ),
      minWidth: WINDOW_MIN_WIDTH,
      minHeight: WINDOW_MIN_HEIGHT,

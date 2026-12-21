@@ -1276,7 +1276,7 @@ index 00000000..eb361be8
 +    assert calls == [("restore", {"cwd": "/w", "hash": "abc123", "file_path": None, "safe": True, "strict": True})]
 diff --git a/tools/checkpoint_remote.py b/tools/checkpoint_remote.py
 new file mode 100644
-index 00000000..ac232ddc
+index 00000000..ace20f01
 --- /dev/null
 +++ b/tools/checkpoint_remote.py
 @@ -0,0 +1,196 @@
@@ -1322,7 +1322,7 @@ index 00000000..ac232ddc
 +    except BlockingIOError:
 +        return False
 +
-+_home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".hermes")
++_home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".nyra")
 +_mod("hermes_constants", get_hermes_home=lambda: _home)
 +_mod("hermes_cli")
 +_mod("hermes_cli._subprocess_compat", selected_git_env=lambda env=None: dict(env if env is not None else os.environ),

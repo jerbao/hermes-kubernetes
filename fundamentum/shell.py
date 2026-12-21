@@ -216,8 +216,9 @@ class Plan:
     trees: List[str] = field(default_factory=list)                 # destinations that receive a whole tree
     unresolved: bool = False
     pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
-    blind: bool = False   # an `rm -r`, `mv` or `cp` whose target path is unknown: it may land anywhere
+    blind: bool = False   # a recursive delete whose target path is unknown: it may land anywhere
     runs: List[Run] = field(default_factory=list)                  # every command it runs, cd followed
+    roots: List[str] = field(default_factory=list)                 # literal folders a find/rsync deletes under
 
     def empty(self) -> bool:
         return not (self.files or self.args or self.copies or self.trees or self.unresolved)
@@ -247,6 +248,12 @@ class Plan:
         elif required:
             self.unresolved = True
 
+    def delete_root(self, raw: str, cwd: Optional[str]) -> None:
+        path = _path(raw, cwd)
+        if path is not None and path not in self.roots:
+            self.roots.append(path)
+        self.unresolved = True                # what it deletes below is only known when it runs
+
     def copy(self, dest: str, sources: List[str], cwd: Optional[str]) -> None:
         path = _path(dest, cwd)
         if path is None or _glob(path):
@@ -263,6 +270,7 @@ class Plan:
         self.trees += [t for t in other.trees if t not in self.trees]
         self.unresolved = self.unresolved or other.unresolved
         self.blind = self.blind or other.blind
+        self.roots += [r for r in other.roots if r not in self.roots]
         self.pending += [p for p in other.pending if p not in self.pending]
         self.runs += other.runs
 
@@ -303,6 +311,16 @@ def _path(raw: str, cwd: Optional[str]) -> Optional[str]:
     return posixpath.normpath(posixpath.join(cwd, path))
 
 
+def _blind(raw: str, cwd: Optional[str]) -> bool:
+    """``raw`` is a path nobody can place: it may land anywhere, a protected repo included."""
+    return _path(raw, cwd) is None
+
+
+def _recursive(args: List[str]) -> bool:
+    return any(a in ("-r", "-R", "--recursive") or (a[:1] == "-" and a[:2] != "--" and ("r" in a or "R" in a))
+               for a in args)
+
+
 # -- commands -------------------------------------------------------------------------------
 
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "fish"}
@@ -314,7 +332,7 @@ _WRAPPERS: Dict[str, Set[str]] = {
     "env": {"-u", "-C", "-S", "--unset", "--chdir"}, "nice": {"-n"}, "nohup": set(), "time": set(),
     "command": set(), "exec": {"-a"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
     "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a", "--max-args", "--max-procs", "--delimiter",
-              "--arg-file", "--replace"},
+              "--arg-file"},
     "stdbuf": {"-i", "-o", "-e"}, "ionice": {"-c", "-n", "-p"}, "chronic": set(), "caffeinate": set(),
     "npx": {"-p", "--package", "-c", "--call"}, "bunx": {"-p", "--package"}, "pnpx": set(),
     "uvx": {"--from", "--with", "--python", "-p", "--index", "--with-requirements"},
@@ -441,10 +459,45 @@ def _skip_wrappers(words: List[str]) -> Tuple[List[str], bool]:
         else:
             break
         while words and words[0].startswith("-") and words[0] != "-":
-            words = words[2:] if words[0] in valued else words[1:]
+            words = words[2:] if _ungroup(words[:1], valued)[-1] in valued else words[1:]   # `-0I {}` takes a value
         if name == "timeout" and words and re.fullmatch(r"[0-9.]+[smhd]?", words[0]):
             words = words[1:]
     return words, via_xargs
+
+
+def _ungroup(args: List[str], valued: Set[str]) -> List[str]:
+    """getopt short groups: ``-at DIR`` is ``-a -t DIR``, ``-tDIR`` is ``-t DIR``."""
+    out: List[str] = []
+    for i, a in enumerate(args):
+        if a == "--":
+            return out + args[i:]
+        k = 0
+        if a[:1] == "-" and a[:2] != "--" and len(a) > 2 and a not in valued:
+            k = next((k for k, c in enumerate(a[1:], 1) if "-" + c in valued), 0)
+        out += [a] if not k else ([a[:k]] if k > 1 else []) + ["-" + a[k]] + ([a[k + 1:]] if a[k + 1:] else [])
+    return out
+
+
+def _xargs_cp_blind(head: List[str], args: List[str], cwd: Optional[str]) -> bool:
+    """``xargs cp``: true unless the copies land in a known folder (``-t DIR``, or ``-I`` with a literal dest)."""
+    opts = _ungroup(head[max(i for i, w in enumerate(head) if posixpath.basename(w) == "xargs") + 1:],
+                    _WRAPPERS["xargs"])
+    mark = None
+    for i, o in enumerate(opts):
+        if o == "-I" and i + 1 < len(opts):
+            mark = opts[i + 1]
+        elif o.startswith("-I"):
+            mark = o[2:]
+        elif o in ("-i", "--replace"):
+            mark = "{}"
+        elif o.startswith(("-i", "--replace=")):
+            mark = o.partition("=")[2] if o.startswith("--") else o[2:]
+    valued = {"-t", "--target-directory", "-S", "--suffix"}
+    plain, values = _options(_ungroup(args, valued), valued)
+    dest = (values.get("-t") or values.get("--target-directory") or [None])[-1]
+    if dest is None and mark is not None and len(plain) >= 2:
+        dest = plain[-1]
+    return dest is None or (mark is not None and mark in dest) or _blind(dest, cwd)
 
 
 def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:
@@ -452,6 +505,7 @@ def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Op
     line = words
     while line and (_ASSIGN.fullmatch(line[0]) or line[0] in _KEYWORDS or line[0] == "time"):
         line = line[2:] if line[0] == "time" and line[1:2] == ["-p"] else line[1:]   # `time` is a keyword: `time f` calls f
+    full = words
     words, via_xargs = _skip_wrappers(words)
     if not words:
         return cwd
@@ -466,6 +520,8 @@ def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Op
     plan.runs.append(Run(cwd, cmd, args, line))
     if _writes(cmd, args, cwd, plan, depth) and via_xargs:
         plan.unresolved = True            # xargs appends the real file names
+        plan.blind = plan.blind or cmd == "mv" or (cmd == "rm" and _recursive(args)) \
+            or (cmd == "cp" and _xargs_cp_blind(full[:len(full) - len(words)], args, cwd))
     return cwd
 
 
@@ -519,10 +575,9 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
         return True
     if cmd in ("rm", "unlink", "shred"):
         plain, opts = _options(args, {"-n", "--iterations", "-s", "--size"})
-        recursive = any(o in ("-r", "-R", "--recursive") or (o[:2] != "--" and ("r" in o or "R" in o))
-                        for o in opts)
+        recursive = _recursive(list(opts))
         plan.tool(plain, cwd, recursive=recursive, required=False)
-        plan.blind = plan.blind or (cmd == "rm" and recursive and any(_path(a, cwd) is None for a in plain))
+        plan.blind = plan.blind or (cmd == "rm" and recursive and any(_blind(a, cwd) for a in plain))
         return True
     if cmd == "truncate":
         plain, _ = _options(args, {"-s", "--size", "-r", "--reference"})
@@ -654,12 +709,27 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     valued = {"-t", "--target-directory", "-S", "--suffix"}
     if cmd == "install":
         valued |= {"-m", "--mode", "-o", "--owner", "-g", "--group"}
-    elif cmd == "rsync":
-        valued |= {"-e", "--rsh", "--exclude", "--include", "--filter", "-f", "--chown", "--chmod", "--backup-dir",
-                   "--exclude-from", "--include-from", "--files-from", "--password-file", "--log-file"}
-    plain, opts = _options(args, valued)
+    elif cmd == "rsync":                               # rsync -t is --times and -S is --sparse: no value
+        # every option that takes a value in `rsync --help` (3.5.0): a missing one makes its value the dest
+        valued = (valued - {"-t", "--target-directory", "-S"}) | {"-B", "-e", "-@", "-T", "-f", "-M"} | {
+            "--" + o for o in (
+                "address backup-dir block-size bwlimit checksum-choice checksum-seed chmod chown compare-dest "
+                "compress-choice compress-level compress-threads confine-root contimeout copy-as copy-dest debug "
+                "early-input exclude exclude-from files-from filter groupmap iconv include include-from info "
+                "link-dest log-file log-file-format max-alloc max-delete max-size min-size modify-window "
+                "only-write-batch outbuf out-format partial-dir password-file port protocol read-batch "
+                "remote-option rsh rsync-path skip-compress sockopts stderr stop-after stop-at temp-dir timeout "
+                "usermap write-batch cc zc zl zt log-format").split()}
+    plain, opts = _options(_ungroup(args, valued), valued)
     if cmd == "rsync":
-        plain = [a for a in plain if not re.match(r"^[^/]*:", a)]   # host:path is not here
+        remote = [a for a in plain if re.match(r"^[^/]*:", a)]        # host:path is not here
+        if any(o in ("--del", "--delete") or o.startswith("--delete-") for o in opts):   # the dest loses what the source lacks
+            # an option value the list misses lands in plain: any local word after the first may be the dest
+            for d in plain[1:]:
+                if d not in remote:
+                    plan.blind = plan.blind or _blind(d, cwd)
+                    plan.delete_root(d, cwd)
+        plain = [a for a in plain if a not in remote]
     target = (opts.get("-t") or opts.get("--target-directory") or [None])[-1]
     if target is not None:
         dest, sources = target, plain
@@ -674,6 +744,9 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
         plan.tree(dest, cwd)                           # a file or a folder: cannot tell
     if cmd == "mv":                                    # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
+    if cmd == "rsync" and "--remove-source-files" in opts:          # a move: the sources go away
+        if any(_blind(s, cwd) for s in sources):
+            plan.unresolved = plan.blind = True
 
 
 def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:
@@ -768,7 +841,8 @@ def _patch(args: List[str], cwd: Optional[str], plan: Plan) -> None:
 
 
 def _find(args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> None:
-    if "-delete" in args:
+    deletes = "-delete" in args
+    if deletes:
         plan.unresolved = True
     i = 0
     while i < len(args):
@@ -781,8 +855,20 @@ def _find(args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> None:
                 if i + 1 < j else False
             if writes or not inner.empty():
                 plan.unresolved = True                    # it writes to whatever find matched
+                deletes = deletes or inner.blind or (_name(args[i + 1]) == "mv"
+                                                     or (_name(args[i + 1]) == "rm" and _recursive(args[i + 2:j]))
+                                                     or (_name(args[i + 1]) in _SHELLS   # `sh -c 'rm -r {}'`
+                                                         and any(a.recursive for a in inner.args)))
             i = j
         i += 1
+    if deletes:                                           # it deletes under every starting point
+        k = 0
+        while k < len(args) and (args[k] in ("-H", "-L", "-P") or args[k].startswith("-O")):
+            k += 1
+        roots = list(itertools.takewhile(lambda a: not a.startswith(("-", "(", "!")), args[k:])) or ["."]
+        plan.blind = plan.blind or any(_blind(r, cwd) for r in roots)
+        for r in roots:
+            plan.delete_root(r, cwd)
 
 
 def _rewriter(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool:

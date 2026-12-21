@@ -30,9 +30,15 @@ class Env(unittest.TestCase):
         plugin._drain_shadow()      # a shadow worker of the previous test must not write into this one's HERMES_HOME
         env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "OPENROUTER_API_KEY")}
         env["HERMES_HOME"] = str(self.dir / "hermes")
+        env["HOME"] = env["HERMES_HOME"]    # without hermes_constants, switches.home() is Path.home()/.hermes: the real kill switches
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)
+        # without hermes_constants on sys.path, switches.home and audit._home fall back to the real ~/.hermes; pin both to the test HERMES_HOME
+        for target, name in ((switches, "home"), (shared, "_home")):
+            p = mock.patch.object(target, name, lambda: Path(os.environ["HERMES_HOME"]))
+            p.start()
+            self.addCleanup(p.stop)
         before = set(threading.enumerate())
 
         def settle_workers():     # LIFO: runs before the env is restored

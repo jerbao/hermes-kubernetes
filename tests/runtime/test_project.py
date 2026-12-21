@@ -132,6 +132,30 @@ class BootstrapTests(unittest.TestCase):
                 )
             self.assertTrue((home / ".hermes").is_symlink())
 
+    def test_home_alias_creates_hermes_and_nyra_as_dot_symlinks_in_an_empty_home(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            with patch.object(Path, "home", return_value=home):
+                ensure_home_alias(home)
+            for name in (".hermes", ".nyra"):
+                self.assertTrue((home / name).is_symlink())
+                self.assertEqual(os.readlink(home / name), ".")
+
+    def test_home_alias_refuses_a_real_nyra_folder_and_a_nyra_link_elsewhere(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            (home / ".nyra").mkdir()
+            (home / ".nyra/personal").write_text("preserve")
+            with patch.object(Path, "home", return_value=home):
+                with self.assertRaises(ValueError):
+                    ensure_home_alias(home)
+                self.assertEqual((home / ".nyra/personal").read_text(), "preserve")
+                (home / ".nyra/personal").unlink()
+                (home / ".nyra").rmdir()
+                (home / ".nyra").symlink_to("elsewhere", target_is_directory=True)
+                with self.assertRaises(ValueError):
+                    ensure_home_alias(home)
+
     def test_home_alias_refuses_an_existing_owned_path_and_is_not_added_to_a_native_home(
         self,
     ):

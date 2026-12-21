@@ -8,17 +8,24 @@ from fundamentum.shell import parse
 class TreesTest(unittest.TestCase):
     def test_tree_writers_record_the_destination(self):
         for cmd, dest in [
-            ("cp -r x /d", "/d"), ("cp -a x /d", "/d"), ("rsync -a x/ /d/", "/d"), ("mv x /d", "/d"),
-            ("tar -xf a.tar -C /d", "/d"), ("unzip a.zip -d /d", "/d"),
+            ("cp -r x /d", "/d"),
+            ("cp -a x /d", "/d"),
+            ("rsync -a x/ /d/", "/d"),
+            ("mv x /d", "/d"),
+            ("tar -xf a.tar -C /d", "/d"),
+            ("unzip a.zip -d /d", "/d"),
         ]:
             with self.subTest(cmd):
                 self.assertIn(dest, [t.rstrip("/") for t in parse(cmd, "/w").trees])
 
     def test_git_clone_and_bsdtar_record_the_destination(self):
         for cmd, cwd, dest in [
-            ("git clone u /d", "/w", "/d"), ("git clone -b x --depth 1 u /d", "/w", "/d"),
-            ("git clone git@h:x/data.git", "/opt", "/opt/data"), ("git clone https://h/x/opt.git", "/opt", "/opt/opt"),
-            ("bsdtar -xf a -C /d", "/w", "/d"), ("gtar -xf a -C /d", "/w", "/d"),
+            ("git clone u /d", "/w", "/d"),
+            ("git clone -b x --depth 1 u /d", "/w", "/d"),
+            ("git clone git@h:x/data.git", "/opt", "/opt/data"),
+            ("git clone https://h/x/opt.git", "/opt", "/opt/opt"),
+            ("bsdtar -xf a -C /d", "/w", "/d"),
+            ("gtar -xf a -C /d", "/w", "/d"),
             ("unzip -dq a.zip", "/w", "/w/q"),
         ]:
             with self.subTest(cmd):

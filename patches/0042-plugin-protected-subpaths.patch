@@ -1,5 +1,5 @@
 diff --git a/agent/file_safety.py b/agent/file_safety.py
-index 2f7289d7..b0ee98c4 100644
+index 2f7289d7..ef370438 100644
 --- a/agent/file_safety.py
 +++ b/agent/file_safety.py
 @@ -28,6 +28,17 @@ from hermes_platform.host.facts import os_family
@@ -20,6 +20,15 @@ index 2f7289d7..b0ee98c4 100644
  
  def _constants_path(getter_name: str) -> Path:
      """Call ``hermes_constants.<getter_name>()`` (local import avoids cycles); ``~/.hermes`` on any failure."""
+@@ -36,7 +47,7 @@ def _constants_path(getter_name: str) -> Path:
+ 
+         return getattr(hermes_constants, getter_name)()
+     except Exception:
+-        return Path(os.path.expanduser("~/.hermes"))
++        return Path(os.path.expanduser("~/.nyra"))
+ 
+ 
+ def _hermes_home_path() -> Path:
 @@ -430,7 +441,7 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
          return "credential"
  
@@ -29,6 +38,15 @@ index 2f7289d7..b0ee98c4 100644
              with suppress(Exception):
                  if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
                      return "credential"
+@@ -681,7 +692,7 @@ def classify_sandbox_mirror_target(path: str) -> Optional[dict]:
+     # Need at least: sandboxes / <backend> / <task> / home / .hermes / <thing>; inner_idx = the .hermes part.
+     inner_idx = next(
+         (i + 4 for i, part in enumerate(parts)
+-         if part == "sandboxes" and i + 5 < len(parts) and parts[i + 3] == "home" and parts[i + 4] == ".hermes"),
++         if part == "sandboxes" and i + 5 < len(parts) and parts[i + 3] == "home" and parts[i + 4] in (".hermes", ".nyra")),
+         None,
+     )
+     if inner_idx is None:
 diff --git a/tests/agent/test_file_safety_plugin_subpaths.py b/tests/agent/test_file_safety_plugin_subpaths.py
 new file mode 100644
 index 00000000..5ef968d4
