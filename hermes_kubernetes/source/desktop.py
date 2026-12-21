@@ -25,17 +25,20 @@ TESTS = [
 ]
 
 
-def electron_tests(root):
+def electron_tests(root, source):
     groups = json.loads((root / "patches/series.json").read_text())["groups"]
     prefix = "apps/desktop/"
-    return sorted(
-        {
-            name[len(prefix) :]
-            for group in groups
-            for name in group["files"]
-            if name.startswith(prefix + "electron/") and name.endswith(".test.ts")
-        }
-    )
+    tests = set()
+    for group in groups:
+        for name in group["files"]:
+            if not name.startswith(prefix + "electron/"):
+                continue
+            path = Path(name[len(prefix) :])
+            # A patched module's sibling test must run even when no patch edits it.
+            test = path if path.name.endswith(".test.ts") else path.with_suffix(".test.ts")
+            if (source / prefix / test).is_file():
+                tests.add(str(test))
+    return sorted(tests)
 
 
 # The MSIX logos (assets/appx) keep upstream art: this build packs no MSIX.
@@ -184,7 +187,7 @@ def main():
     if args.test:
         subprocess.run([PNPM, "run", "test:ui", *TESTS], cwd=app, check=True)
         subprocess.run(
-            [PNPM, "exec", "vitest", "run", "--project", "electron", *electron_tests(root)],
+            [PNPM, "exec", "vitest", "run", "--project", "electron", *electron_tests(root, source)],
             cwd=app,
             check=True,
         )
