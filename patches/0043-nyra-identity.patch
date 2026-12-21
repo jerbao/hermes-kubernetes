@@ -412,6 +412,127 @@ index 4e861d9d..38d4a34d 100644
        path.join(app.getPath('home'), '.hermes')
      ],
      trashItem: target => shell.trashItem(target)
+diff --git a/apps/desktop/electron/remote-lifecycle.test.ts b/apps/desktop/electron/remote-lifecycle.test.ts
+index bdd76274..34192b68 100644
+--- a/apps/desktop/electron/remote-lifecycle.test.ts
++++ b/apps/desktop/electron/remote-lifecycle.test.ts
+@@ -29,6 +29,7 @@ import {
+   ownershipDirectory,
+   pidIsOurDashboard,
+   probeHermesVersion,
++  probeRemoteHermesHome,
+   probeRemotePlatform,
+   PROTOCOL_VERSION,
+   readLockfile,
+@@ -45,6 +46,7 @@ import {
+   validateRemotePath,
+   writeLockfile
+ } from './remote-lifecycle'
++import { shellSshDouble } from './remote-ssh-exec.test-helpers'
+ import type { SshConnection } from './ssh-connection'
+ 
+ const OWNERSHIP_ID = '0123456789abcdef0123456789abcdef'
+@@ -77,8 +79,8 @@ function ownedLock(over: any = {}) {
+     pid: 333,
+     port: 40000,
+     profile: '',
+-    hermesPath: '~/.local/bin/hermes',
+-    hermesHome: '~/.hermes',
++    hermesPath: '~/.local/bin/nyra',
++    hermesHome: '~/.nyra',
+     logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE),
+     tokenFingerprint: fingerprintToken('stored-token'),
+     startedAt: '2026-07-14T00:00:00.000Z',
+@@ -450,9 +452,9 @@ test('probeRemotePlatform rejects unsupported remote platforms', async () => {
+ })
+ 
+ test('ownership paths are isolated by ownership ID and spawn nonce', () => {
+-  assert.equal(ownershipDirectory(OWNERSHIP_ID), `~/.hermes/desktop-ssh/${OWNERSHIP_ID}`)
+-  assert.equal(lockfilePath(OWNERSHIP_ID), `~/.hermes/desktop-ssh/${OWNERSHIP_ID}/backend.lock.json`)
+-  assert.equal(spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE), `~/.hermes/desktop-ssh/${OWNERSHIP_ID}/${SPAWN_NONCE}.log`)
++  assert.equal(ownershipDirectory(OWNERSHIP_ID), `~/.nyra/desktop-ssh/${OWNERSHIP_ID}`)
++  assert.equal(lockfilePath(OWNERSHIP_ID), `~/.nyra/desktop-ssh/${OWNERSHIP_ID}/backend.lock.json`)
++  assert.equal(spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE), `~/.nyra/desktop-ssh/${OWNERSHIP_ID}/${SPAWN_NONCE}.log`)
+ })
+ 
+ test('readLockfile returns null ONLY for a missing/empty lockfile', async () => {
+@@ -558,6 +560,33 @@ test('cleanupStale is inert when handed a skew sentinel (defense in depth)', asy
+   assert.equal(ssh.calls.length, 0, 'skew must short-circuit before any remote command')
+ })
+ 
++for (const [label, existing, expected] of [
++  ['legacy only', ['.hermes'], '.hermes'],
++  ['nyra only', ['.nyra'], '.nyra'],
++  ['both', ['.nyra', '.hermes'], '.nyra'],
++  ['neither', [], '.nyra']
++] as const) {
++  test(`lock dir and home probe follow the data-home rule on a remote with ${label}`, async () => {
++    const home = await mkdtemp(path.join(os.tmpdir(), 'rl-home-'))
++
++    try {
++      for (const name of existing) {
++        await mkdir(path.join(home, name))
++      }
++
++      const ssh = shellSshDouble({ shell: 'bash', env: { HOME: home, PATH: process.env.PATH } }) as unknown as SshConnection
++      await writeLockfile(ssh, OWNERSHIP_ID, ownedLock({ pid: 7, port: 9 }))
++
++      const lock = path.join(home, expected, 'desktop-ssh', OWNERSHIP_ID, 'backend.lock.json')
++      assert.equal(JSON.parse(await readFile(lock, 'utf8')).pid, 7)
++      assert.equal(((await readLockfile(ssh, OWNERSHIP_ID)) as any).pid, 7)
++      assert.equal(await probeRemoteHermesHome(ssh), path.join(home, expected))
++    } finally {
++      await rm(home, { recursive: true, force: true })
++    }
++  })
++}
++
+ test('writeLockfile mkdir -ps and stamps the schema version', async () => {
+   const ssh = fakeSsh([])
+   await writeLockfile(ssh, OWNERSHIP_ID, ownedLock({ pid: 7, port: 9 }))
+@@ -1205,7 +1234,7 @@ test('managed SSH maps a local scope to a different non-default remote profile',
+   assert.match(spawn, /--profile\b/)
+   assert.ok(spawn.includes('writer_2'))
+   assert.match(spawn, /serve\s+--isolated/)
+-  assert.match(spawn, /\.hermes\/desktop-ssh\/[0-9a-f]{32}\/[0-9a-f]{16}\.token/)
++  assert.match(spawn, /\/desktop-ssh\/[0-9a-f]{32}\/[0-9a-f]{16}\.token/)
+   assert.ok(!spawn.includes(' work'), 'the local Desktop scope must not become the remote profile')
+ })
+ 
+@@ -1637,13 +1666,13 @@ test('expandRemotePath preserves spaces as data', () => {
+ 
+ test('buildSpawnCommand includes --ssh-session-token-file when tokenFilePath is provided', () => {
+   const cmd = buildSpawnCommand('/x/hermes', 'work', {
+-    tokenFilePath: `~/.hermes/desktop-ssh/${OWNERSHIP_ID}/${SPAWN_NONCE}.token`,
++    tokenFilePath: `~/.nyra/desktop-ssh/${OWNERSHIP_ID}/${SPAWN_NONCE}.token`,
+     logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE),
+     spawnNonce: SPAWN_NONCE
+   })
+ 
+   assert.match(cmd, /--ssh-session-token-file/)
+-  assert.match(cmd, /\.hermes\/desktop-ssh\//)
++  assert.match(cmd, /\/desktop-ssh\//)
+ })
+ 
+ test('spawnRemoteDashboard removes a token file when upload reporting fails', async () => {
+@@ -1813,7 +1842,7 @@ test('spawnRemoteDashboard fails with update-required when remote lacks --ssh-se
+ })
+ 
+ test('readLockfile treats a log path outside the exact ownership and spawn path as skew', async () => {
+-  const lock = ownedLock({ logPath: '~/.hermes/desktop-ssh/other.log' })
++  const lock = ownedLock({ logPath: '~/.nyra/desktop-ssh/other.log' })
+   const ssh = fakeSsh([[/cat .*lock\.json/, JSON.stringify(lock)]])
+   assert.equal(isLockfileSkew(await readLockfile(ssh, OWNERSHIP_ID)), true)
+ })
+@@ -2112,7 +2141,7 @@ test.skipIf(process.platform === 'win32')(
+       )
+ 
+       const [reservation, lock, ownerFile] = stdout.split('\n')
+-      const base = `${fakeHome}/.hermes/desktop-ssh/${OWNERSHIP_ID}`
++      const base = `${fakeHome}/.nyra/desktop-ssh/${OWNERSHIP_ID}`
+       assert.equal(reservation, `${base}/.connect.lock`)
+       assert.equal(lock, `${base}/backend.lock.json`)
+       assert.equal(ownerFile, `${base}/.connect.lock/owner`)
 diff --git a/apps/desktop/electron/remote-lifecycle.ts b/apps/desktop/electron/remote-lifecycle.ts
 index 74e0619e..175ad564 100644
 --- a/apps/desktop/electron/remote-lifecycle.ts
@@ -3520,15 +3641,14 @@ index a3006af3..13cc540c 100644
 +    assert sorted(p.name for p in account.iterdir()) == [".hermes"]
 diff --git a/tests/test_nyra_data_folder.py b/tests/test_nyra_data_folder.py
 new file mode 100644
-index 00000000..e6466983
+index 00000000..36676e57
 --- /dev/null
 +++ b/tests/test_nyra_data_folder.py
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,237 @@
 +"""Contract of the ~/.nyra data folder (nyra-identity Task 3)."""
 +
 +import hashlib
 +import os
-+import re
 +import subprocess
 +import sys
 +from fnmatch import fnmatchcase
@@ -3694,19 +3814,74 @@ index 00000000..e6466983
 +            assert not any(fnmatchcase(c, g) for c in legacy), g
 +
 +
-+def test_desktop_ssh_folder_is_named_the_same_in_python_and_electron():
-+    dash = (REPO / "hermes_cli/main_dashboard.py").read_text()
-+    ts = (REPO / "apps/desktop/electron/remote-lifecycle.ts").read_text()
-+    py = (REPO / "hermes_cli/gateway_connections_ssh_remote.py").read_text()
++class _BashSsh:
++    """Runs the emitted remote command in bash under a throwaway $HOME, as the remote shell would."""
 +
-+    token_root = re.search(r'token_root = Path\.home\(\) / "([^"]+)" / "([^"]+)"', dash)
-+    lock_ts = re.search(r"const REMOTE_LOCK_DIR = '([^']+)'", ts)
-+    lock_py = re.search(r'^REMOTE_LOCK_DIR = "([^"]+)"', py, re.M)
-+    assert token_root and lock_ts and lock_py
-+    folder = "/".join(("~", *token_root.groups()))
-+    assert folder == "~/.nyra/desktop-ssh"
-+    assert lock_ts.group(1) == folder
-+    assert lock_py.group(1) == folder
++    def __init__(self, home: Path):
++        self.env = {"HOME": str(home), "PATH": os.environ["PATH"]}
++
++    def exec(self, command: str, **_kw) -> str:
++        run = subprocess.run(["bash", "-c", command], env=self.env, capture_output=True, text=True,
++                             timeout=30, check=True)
++        return run.stdout
++
++
++class _Recorder:
++    def __init__(self):
++        self.commands = []
++
++    def exec(self, command: str, **_kw) -> str:
++        self.commands.append(command)
++        return "x"
++
++
++@pytest.mark.parametrize(
++    "existing", [(".hermes",), (".nyra",), (".nyra", ".hermes"), ()], ids=["legacy", "nyra", "both", "neither"]
++)
++def test_remote_desktop_ssh_dir_is_the_validator_root_for_every_home_shape(no_hermes_home, monkeypatch, existing):
++    from hermes_cli import gateway_connections_ssh_remote as remote
++    from hermes_cli.main_dashboard import _read_ssh_session_token_file
++
++    monkeypatch.setattr(sys, "platform", "linux")
++    home = no_hermes_home / "Home"
++    home.mkdir()
++    for name in existing:
++        (home / name).mkdir()
++    oid = "0123456789abcdef0123456789abcdef"
++    ssh = _BashSsh(home)
++
++    emitted = Path(ssh.exec(f"printf %s {remote.expand_remote_path(remote.ownership_directory(oid))}"))
++    assert emitted == hermes_constants.data_home(home, ".nyra", ".hermes") / "desktop-ssh" / oid
++    assert sorted(p.name for p in home.iterdir()) == sorted(existing)
++
++    # The token validator accepts a file under exactly the directory the emitter resolved.
++    emitted.mkdir(parents=True, mode=0o700)
++    token = emitted / "0123456789abcdef.token"
++    token.write_text("ab" * 32)
++    token.chmod(0o600)
++    assert _read_ssh_session_token_file(str(token)) == "ab" * 32
++
++    # The remote hermes-home probe agrees with get_hermes_home() on the same account.
++    recorder = _Recorder()
++    remote.probe_remote_hermes_home(recorder)
++    assert Path(ssh.exec(recorder.commands[0]).strip()) == get_hermes_home()
++
++
++def test_remote_lock_creation_on_a_legacy_only_account_stays_in_dot_hermes(no_hermes_home, monkeypatch):
++    from hermes_cli import gateway_connections_ssh_remote as remote
++
++    monkeypatch.setattr(sys, "platform", "linux")
++    home = no_hermes_home / "Home"
++    (home / ".hermes").mkdir(parents=True)
++    oid = "0123456789abcdef0123456789abcdef"
++
++    remote.write_lockfile(_BashSsh(home), oid, {"pid": 1})
++
++    assert (home / ".hermes" / "desktop-ssh" / oid / "backend.lock.json").is_file()
++    assert get_hermes_home() == home / ".hermes"
++    assert hermes_constants.data_home(home, ".nyra", ".hermes") == home / ".hermes"
++    listing = subprocess.run(["ls", "-A", str(home)], capture_output=True, text=True, check=True).stdout
++    assert listing.split() == [".hermes"]
 diff --git a/tests/test_project_dir_nyra.py b/tests/test_project_dir_nyra.py
 new file mode 100644
 index 00000000..90020163

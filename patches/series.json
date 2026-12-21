@@ -605,6 +605,7 @@
         "hermes_cli/gui_uninstall.py",
         "apps/desktop/electron/data-paths.test.ts",
         "apps/desktop/electron/backend-env.test.ts",
+        "apps/desktop/electron/remote-lifecycle.test.ts",
         "tests/gateway/test_status_store_launcher.py",
         "tests/hermes_cli/test_linux_desktop_entry.py",
         "tests/hermes_cli/test_post_update_expose_cli.py",
