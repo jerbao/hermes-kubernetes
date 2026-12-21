@@ -412,6 +412,43 @@ index 4e861d9d..38d4a34d 100644
        path.join(app.getPath('home'), '.hermes')
      ],
      trashItem: target => shell.trashItem(target)
+diff --git a/apps/desktop/electron/remote-lifecycle-dev-server.test.ts b/apps/desktop/electron/remote-lifecycle-dev-server.test.ts
+index 770e9293..76f8a49c 100644
+--- a/apps/desktop/electron/remote-lifecycle-dev-server.test.ts
++++ b/apps/desktop/electron/remote-lifecycle-dev-server.test.ts
+@@ -85,8 +85,8 @@ function ownedLock(devServer?: string): Record<string, unknown> {
+     pid: 333,
+     port: 40000,
+     profile: '',
+-    hermesPath: '~/.local/bin/hermes',
+-    hermesHome: '~/.hermes',
++    hermesPath: '~/.local/bin/nyra',
++    hermesHome: '~/.nyra',
+     logPath: spawnLogPath(OWNERSHIP_ID, SPAWN_NONCE),
+     tokenFingerprint: fingerprintToken(REUSE_TOKEN),
+     startedAt: '2026-07-14T00:00:00.000Z',
+diff --git a/apps/desktop/electron/remote-lifecycle-spawn.test.ts b/apps/desktop/electron/remote-lifecycle-spawn.test.ts
+index da36d9f9..8c7bdf4c 100644
+--- a/apps/desktop/electron/remote-lifecycle-spawn.test.ts
++++ b/apps/desktop/electron/remote-lifecycle-spawn.test.ts
+@@ -1,5 +1,6 @@
+ import assert from 'node:assert/strict'
+ import { type ChildProcess, exec as execCallback, type ExecOptionsWithStringEncoding, spawn } from 'node:child_process'
++import { existsSync } from 'node:fs'
+ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+ import os from 'node:os'
+ import path from 'node:path'
+@@ -85,7 +86,9 @@ async function spawnFixture(launcher: 'setsid' | 'nohup', owned: boolean): Promi
+   const root: string = await mkdtemp(path.join(os.tmpdir(), 'hermes-spawn-'))
+   const bin: string = path.join(root, 'bin')
+   const shell: string = (await exec('command -v sh', { shell: 'sh' })).stdout.trim()
+-  const localPath = (remotePath: string): string => remotePath.replace(/^~/, root)
++  // `~/.nyra` is the data home: .nyra if present, else the legacy .hermes this fixture builds.
++  const localPath = (remotePath: string): string =>
++    remotePath.replace(/^~\/\.nyra(?=\/|$)/, existsSync(path.join(root, '.nyra')) || !existsSync(path.join(root, '.hermes')) ? `${root}/.nyra` : `${root}/.hermes`).replace(/^~/, root)
+   const env: NodeJS.ProcessEnv = { HOME: root, HERMES_HOME: path.join(root, '.hermes'), PATH: bin, LANG: 'C.UTF-8' }
+ 
+   const run = async (command: string): Promise<{ stdout: string; stderr: string }> => shellExec(command, { shell, env })
 diff --git a/apps/desktop/electron/remote-lifecycle.test.ts b/apps/desktop/electron/remote-lifecycle.test.ts
 index bdd76274..34192b68 100644
 --- a/apps/desktop/electron/remote-lifecycle.test.ts
@@ -2524,6 +2561,63 @@ index 00000000..a7b368ee
 +    assert auth_oauth_grants._heal_forked_single_use_oauth_grants("xai-oauth") is None
 +    assert real_root.read_text(encoding="utf-8") == before
 +    assert not (tmp_path / "profile").exists()
+diff --git a/tests/hermes_cli/test_gateway_connections_ssh.py b/tests/hermes_cli/test_gateway_connections_ssh.py
+index 0cce67f9..322717e7 100644
+--- a/tests/hermes_cli/test_gateway_connections_ssh.py
++++ b/tests/hermes_cli/test_gateway_connections_ssh.py
+@@ -290,6 +290,13 @@ def remote_home(tmp_path):
+     return home, hermes
+ 
+ 
++def _on_remote(home: Path, path: str) -> Path:
++    """Where the remote's `~/.nyra/x` lands: the data-home rule picks .nyra or a legacy .hermes."""
++    from hermes_constants import data_home
++
++    return data_home(home, ".nyra", ".hermes") / path.removeprefix("~/.nyra/")
++
++
+ def _run_remote(shell: str, command: str, home: Path) -> subprocess.CompletedProcess:
+     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(home)}
+     return subprocess.run([shell, "-c", command], env=env, capture_output=True, text=True, timeout=30, check=False)
+@@ -318,7 +325,7 @@ def test_spawn_command_detaches_serve_and_publishes_its_pid(shell, remote_home):
+     assert result.returncode == 0, result.stderr
+     pid = int(result.stdout.strip().splitlines()[-1])
+     try:
+-        lock_file = home / lockfile_path(OID).removeprefix("~/")
++        lock_file = _on_remote(home, lockfile_path(OID))
+         lock = parse_lockfile(lock_file.read_text(), OID)
+         assert isinstance(lock, dict) and lock["pid"] == pid and lock["profile"] == "work"
+         argv_file = home / "argv"
+@@ -326,9 +333,9 @@ def test_spawn_command_detaches_serve_and_publishes_its_pid(shell, remote_home):
+         argv = argv_file.read_text().splitlines()
+         assert argv[:2] == ["--profile", "work"]
+         assert argv[2:9] == ["serve", "--isolated", "--host", "127.0.0.1", "--port", "0", "--ssh-session-token-file"]
+-        assert argv[9] == str(home / spawn_token_path(OID, NONCE).removeprefix("~/"))
++        assert argv[9] == str(_on_remote(home, spawn_token_path(OID, NONCE)))
+         assert argv[10:12] == ["--ssh-owner-nonce", NONCE] and argv[12] == "DESKTOP=1"
+-        log = home / spawn_log_path(OID, NONCE).removeprefix("~/")
++        log = _on_remote(home, spawn_log_path(OID, NONCE))
+         wait_until(lambda: READY_RE.search(log.read_text()) is not None, timeout=10)
+         assert int(READY_RE.search(log.read_text()).group(1)) == 43210
+ 
+@@ -366,7 +373,7 @@ def test_a_quote_in_the_hermes_path_still_proves_ownership_of_our_serve(tmp_path
+     assert result.returncode == 0, result.stderr
+     pid = int(result.stdout.strip().splitlines()[-1])
+     try:
+-        lock = parse_lockfile((home / lockfile_path(OID).removeprefix("~/")).read_text(), OID)
++        lock = parse_lockfile(_on_remote(home, lockfile_path(OID)).read_text(), OID)
+         wait_until(lambda: NONCE.encode() in subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)],
+                                                             capture_output=True, check=False).stdout, timeout=10)
+         assert pid_is_our_serve(_LocalShell(home), lock, OID) is True
+@@ -382,7 +389,7 @@ def test_spawn_command_refuses_while_an_update_marker_is_live(remote_home):
+     marker.write_text(f"{os.getpid()}\n{int(time.time())}\n")
+     result = _run_remote("sh", build_spawn_command(_plan(home, hermes)), home)
+     assert result.returncode == 75 and f"LIVE:{os.getpid()}" in result.stderr
+-    assert not (home / lockfile_path(OID).removeprefix("~/")).exists()
++    assert not _on_remote(home, lockfile_path(OID)).exists()
+     assert not (home / "argv").exists()
+ 
+ 
 diff --git a/tests/hermes_cli/test_linux_desktop_entry.py b/tests/hermes_cli/test_linux_desktop_entry.py
 index 16754275..b0fde31a 100644
 --- a/tests/hermes_cli/test_linux_desktop_entry.py

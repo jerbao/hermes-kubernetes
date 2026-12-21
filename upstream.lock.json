@@ -321,7 +321,7 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "5ca690584cbd82ca2479cf725efb80b027ea58442f34ff0990d25211470ccf77",
+      "sha256": "aff6b896b18747a3132d3fb08176adf9735897cdb2a193af0c6b5e4a4e3b5569",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",

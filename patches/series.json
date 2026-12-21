@@ -640,7 +640,10 @@
         "scripts/_activation.sh",
         "setup-hermes.sh",
         "activate.ps1",
-        "setup-hermes.ps1"
+        "setup-hermes.ps1",
+        "tests/hermes_cli/test_gateway_connections_ssh.py",
+        "apps/desktop/electron/remote-lifecycle-dev-server.test.ts",
+        "apps/desktop/electron/remote-lifecycle-spawn.test.ts"
       ],
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
