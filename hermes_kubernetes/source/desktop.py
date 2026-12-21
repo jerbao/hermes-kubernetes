@@ -23,7 +23,21 @@ TESTS = [
     "src/components/assistant-ui/thread/turn-work-fold.test.ts",
     "src/components/assistant-ui/thread/response-group-background-fold.test.ts",
 ]
-ELECTRON_TESTS = ["electron/product-identity.test.ts"]
+
+
+def electron_tests(root):
+    groups = json.loads((root / "patches/series.json").read_text())["groups"]
+    prefix = "apps/desktop/"
+    return sorted(
+        {
+            name[len(prefix) :]
+            for group in groups
+            for name in group["files"]
+            if name.startswith(prefix + "electron/") and name.endswith(".test.ts")
+        }
+    )
+
+
 # The MSIX logos (assets/appx) keep upstream art: this build packs no MSIX.
 ICONS = Path(__file__).with_name("desktop-icons")
 
@@ -170,7 +184,7 @@ def main():
     if args.test:
         subprocess.run([PNPM, "run", "test:ui", *TESTS], cwd=app, check=True)
         subprocess.run(
-            [PNPM, "exec", "vitest", "run", "--project", "electron", *ELECTRON_TESTS],
+            [PNPM, "exec", "vitest", "run", "--project", "electron", *electron_tests(root)],
             cwd=app,
             check=True,
         )
