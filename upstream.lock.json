@@ -40,7 +40,7 @@
     },
     {
       "path": "patches/0004-mcp-stdio-executor.patch",
-      "sha256": "e27137d8aabdd23d4858296d1736ce084c2f4b2067f595a3fcd302dc31b7223c",
+      "sha256": "4653d579deaa75d08d5f672f2699a9db15c55418a908e84686569d7617243077",
       "description": "External stdio executor and MCP catalog transport in the interface API",
       "native_tests": [
         "tests/tools/test_mcp_stdio_executor.py"

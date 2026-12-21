@@ -34,10 +34,10 @@ index a3731a97..01e03c91 100644
          # The flag is the user's off switch; availability additionally requires
 diff --git a/tests/tools/test_mcp_stdio_executor.py b/tests/tools/test_mcp_stdio_executor.py
 new file mode 100644
-index 00000000..87f693f6
+index 00000000..011b08c1
 --- /dev/null
 +++ b/tests/tools/test_mcp_stdio_executor.py
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,87 @@
 +"""The native Desktop MCP RPCs keep definitions editable under remote execution."""
 +import json
 +from contextlib import contextmanager
@@ -103,6 +103,28 @@ index 00000000..87f693f6
 +    with patch('tools.mcp.connection._npx_cached_bin', side_effect=AssertionError('host cache is not remote code')):
 +        assert await _preflight_stdio_command('fixture', 'npx', ['fixture@1.0'], remote=True) == ('npx', ['fixture@1.0'])
 +    assert checked == [('npx', ['fixture@1.0'])]
++
++
++def test_plugin_stdio_server_reaches_the_executor_with_its_pod_command_cwd_and_plugin_root(tmp_path, monkeypatch):
++    from hermes_cli.agent_plugins import _translate_stdio
++    from tools.mcp_tool_executor import execution_parameters
++    monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'home'))
++    root, data = tmp_path / 'plugin', tmp_path / 'data'
++    root.mkdir()
++    config = _translate_stdio({'command': './cmd', 'args': ['--x'], 'env': {'K': 'v'}}, root, data)
++    executor = {'command': 'ssh-mcp', 'args': ['run']}
++    command, args, child_env, cwd = execution_parameters(
++        executor, 'plug', config, config['command'], config['args'],
++        {'PATH': '/bin', 'HERMES_HOME': 'x', 'KEEP': '1'}, config['cwd'])
++    assert (command, args, cwd) == ('ssh-mcp', ['run'], None)
++    sent = json.loads(child_env['HERMES_MCP_EXECUTION'])['definition']
++    assert sent['command'] == str(root / 'cmd')
++    assert sent['args'] == ['--x']
++    assert sent['cwd'] == str(root)
++    assert sent['env']['PLUGIN_ROOT'] == str(root)
++    assert sent['env']['PLUGIN_DATA'] == str(data)
++    assert sent['env']['K'] == 'v' and sent['env']['KEEP'] == '1'
++    assert 'HERMES_HOME' not in sent['env']
 diff --git a/tools/mcp/connection.py b/tools/mcp/connection.py
 index 6f21f121..c357ca26 100644
 --- a/tools/mcp/connection.py

@@ -1,4 +1,4 @@
-"""regula: cache negativo da carga de permissões (_FAILED / _FAIL_TTL / _FAIL_MIN_COST) com relógio falso."""
+"""regula: negative cache for permissions loading (_FAILED / _FAIL_TTL / _FAIL_MIN_COST) with a fake clock."""
 
 import types
 
@@ -22,7 +22,7 @@ class Clock:
 
 @pytest.fixture
 def world(hooks, monkeypatch):
-    """Relógio falso; `load` gasta `cost` segundos e falha (ou devolve o projeto se cost é None)."""
+    """Fake clock; `load` spends `cost` seconds and fails (or returns the project if cost is None)."""
     clock = Clock()
     box = types.SimpleNamespace(clock=clock, cost=0.0, ok=False, calls=0)
 
@@ -122,11 +122,11 @@ def test_falha_antiga_fora_de_janela_mais_ttl_nao_conta_como_repeticao(world):
     fail(world, 1.0)
     world.clock.now += 2.0 + world.hooks._FAIL_TTL + 1     # janela 2s + TTL: passou
     fail(world, 1.0)
-    assert world.hooks._FAILED[KEY][2] == 2.0              # 2*custo, nao 2*janela anterior
+    assert world.hooks._FAILED[KEY][2] == 2.0              # 2*cost, not 2*previous window
 
 
 def test_falha_dentro_de_janela_mais_ttl_continua_dobrando(world):
     fail(world, 1.0)
-    world.clock.now += 2.0 + world.hooks._FAIL_TTL - 1     # ainda dentro
+    world.clock.now += 2.0 + world.hooks._FAIL_TTL - 1     # still inside
     fail(world, 1.0)
     assert world.hooks._FAILED[KEY][2] == 4.0

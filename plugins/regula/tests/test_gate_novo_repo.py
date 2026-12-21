@@ -1,4 +1,4 @@
-"""regula: gate.where com `~` e push em repo novo / branch nova, com repos git reais e remote bare."""
+"""regula: gate.where with `~` and push to a new repo / new branch, with real git repos and a bare remote."""
 
 import subprocess
 

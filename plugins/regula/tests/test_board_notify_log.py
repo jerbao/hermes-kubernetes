@@ -22,14 +22,12 @@ def _log_with(log: Path, text: str, times: int = 1, deadline: float = 30.0) -> s
 def _setup(tmp_path, monkeypatch):
     home = tmp_path / "home"  # no logs/: spawn_detached is the one that creates it
     home.mkdir()
-    bin_ = tmp_path / "bin"
-    bin_.mkdir()
-    fake = bin_ / "hermes"
-    fake.write_text(f"#!/bin/sh\necho {FAKE} >&2\nexit 3\n")
-    fake.chmod(0o755)
     stubs = tmp_path / "stubs"
     (stubs / "hermes_cli").mkdir(parents=True)
     (stubs / "hermes_cli" / "__init__.py").write_text("")
+    (stubs / "hermes_cli" / "main.py").write_text(
+        f"import sys\nsys.stderr.write('{FAKE}\\n')\nsys.exit(3)\n"
+    )
     (stubs / "hermes_cli" / "kanban_db_boards.py").write_text(
         "def read_board_metadata(board):\n    return {}\n"
         "def write_board_metadata(board, description=''):\n    pass\n"
@@ -38,7 +36,6 @@ def _setup(tmp_path, monkeypatch):
         "import os\nfrom pathlib import Path\n\ndef get_hermes_home():\n    return Path(os.environ['HERMES_HOME'])\n"
     )
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
     monkeypatch.setenv("PYTHONPATH", str(stubs))
     # the parent also imports hermes_constants inside spawn_detached
     const = types.ModuleType("hermes_constants")

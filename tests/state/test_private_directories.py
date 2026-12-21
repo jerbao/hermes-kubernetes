@@ -18,7 +18,7 @@ class IndexCachePrivateTests(unittest.TestCase):
         cache = home / "skills/.hub/index-cache"
         cache.mkdir(parents=True)
         with open(cache / "hermes-index.json", "wb") as big:
-            big.truncate(native.MAX_FILE + 1)  # esparso: sem gastar disco
+            big.truncate(native.MAX_FILE + 1)  # sparse: no disk spent
         return home
 
     def test_source_files_skips_index_cache(self):
