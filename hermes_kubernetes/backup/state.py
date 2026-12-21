@@ -51,6 +51,7 @@ TRANSIENT_LOCAL = {
     "functional-validation",
 }
 MANIFEST = "__hermes_snapshot_manifest__.json"
+HOME_ALIASES = (".hermes", ".nyra")
 
 
 def retained(name):
@@ -131,14 +132,18 @@ def build_snapshot(home, output, *, filter_func=None):
                 folders[:] = sorted(
                     n for n in folders if include(str((parent / n).relative_to(home)))
                 )
-                # Bootstrap recreates this runtime alias after restore. Its entire
+                # Bootstrap recreates these runtime aliases after restore. Their
                 # target is already archived through the canonical state root.
-                if (
-                    parent == home
-                    and (home / ".hermes").is_symlink()
-                    and os.readlink(home / ".hermes") == "."
-                ):
-                    folders[:] = [n for n in folders if n != ".hermes"]
+                if parent == home:
+                    folders[:] = [
+                        n
+                        for n in folders
+                        if not (
+                            n in HOME_ALIASES
+                            and (home / n).is_symlink()
+                            and os.readlink(home / n) == "."
+                        )
+                    ]
                 for name in folders:
                     if (parent / name).is_symlink():
                         raise RuntimeError(
