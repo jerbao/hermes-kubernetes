@@ -321,7 +321,7 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "46840d564c71c9705e236384411cfc530c31d7bc1fb8de3d1b5cb1bdf7d598f7",
+      "sha256": "6d2148f70bc2c2ba2a82285d136e2d67d873041d8b164a2de28e66de655947b8",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -358,7 +358,8 @@
         "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
         "tests/test_project_dir_nyra.py",
         "tests/agent/test_verify_manifest_nyra_dir.py",
-        "tests/agent/test_project_skills_nyra_dir.py"
+        "tests/agent/test_project_skills_nyra_dir.py",
+        "tests/hermes_cli/test_gateway_connections_ssh.py"
       ]
     },
     {
@@ -481,6 +482,7 @@
     "tests/test_project_dir_nyra.py",
     "tests/agent/test_verify_manifest_nyra_dir.py",
     "tests/agent/test_project_skills_nyra_dir.py",
+    "tests/hermes_cli/test_gateway_connections_ssh.py",
     "tests/tools/test_kanban_tools.py",
     "tests/hermes_cli/test_kanban_cli.py",
     "tests/agent/test_system_prompt.py",

@@ -682,7 +682,8 @@
         "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
         "tests/test_project_dir_nyra.py",
         "tests/agent/test_verify_manifest_nyra_dir.py",
-        "tests/agent/test_project_skills_nyra_dir.py"
+        "tests/agent/test_project_skills_nyra_dir.py",
+        "tests/hermes_cli/test_gateway_connections_ssh.py"
       ]
     },
     {

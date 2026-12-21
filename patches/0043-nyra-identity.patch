@@ -450,7 +450,7 @@ index da36d9f9..8c7bdf4c 100644
  
    const run = async (command: string): Promise<{ stdout: string; stderr: string }> => shellExec(command, { shell, env })
 diff --git a/apps/desktop/electron/remote-lifecycle.test.ts b/apps/desktop/electron/remote-lifecycle.test.ts
-index bdd76274..8f5f8c38 100644
+index bdd76274..88a8a8e7 100644
 --- a/apps/desktop/electron/remote-lifecycle.test.ts
 +++ b/apps/desktop/electron/remote-lifecycle.test.ts
 @@ -29,6 +29,7 @@ import {
@@ -503,7 +503,7 @@ index bdd76274..8f5f8c38 100644
 +  ['both', ['.nyra', '.hermes'], '.nyra'],
 +  ['neither', [], '.nyra']
 +] as const) {
-+  test(`lock dir and home probe follow the data-home rule on a remote with ${label}`, async () => {
++  test.skipIf(process.platform === 'win32')(`lock dir and home probe follow the data-home rule on a remote with ${label}`, async () => {
 +    const home = await mkdtemp(path.join(os.tmpdir(), 'rl-home-'))
 +
 +    try {
@@ -3790,10 +3790,10 @@ index a3006af3..13cc540c 100644
 +    assert sorted(p.name for p in account.iterdir()) == [".hermes"]
 diff --git a/tests/test_nyra_data_folder.py b/tests/test_nyra_data_folder.py
 new file mode 100644
-index 00000000..36676e57
+index 00000000..0c6c3a60
 --- /dev/null
 +++ b/tests/test_nyra_data_folder.py
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,240 @@
 +"""Contract of the ~/.nyra data folder (nyra-identity Task 3)."""
 +
 +import hashlib
@@ -3934,6 +3934,7 @@ index 00000000..36676e57
 +    assert get_hermes_home() == no_hermes_home / "elsewhere"
 +
 +
++@pytest.mark.platforms("posix")
 +def test_sudo_invoker_default_home_uses_a_legacy_home(tmp_path, monkeypatch):
 +    import pwd
 +    import types
@@ -3987,6 +3988,7 @@ index 00000000..36676e57
 +@pytest.mark.parametrize(
 +    "existing", [(".hermes",), (".nyra",), (".nyra", ".hermes"), ()], ids=["legacy", "nyra", "both", "neither"]
 +)
++@pytest.mark.platforms("posix")
 +def test_remote_desktop_ssh_dir_is_the_validator_root_for_every_home_shape(no_hermes_home, monkeypatch, existing):
 +    from hermes_cli import gateway_connections_ssh_remote as remote
 +    from hermes_cli.main_dashboard import _read_ssh_session_token_file
@@ -4016,6 +4018,7 @@ index 00000000..36676e57
 +    assert Path(ssh.exec(recorder.commands[0]).strip()) == get_hermes_home()
 +
 +
++@pytest.mark.platforms("posix")
 +def test_remote_lock_creation_on_a_legacy_only_account_stays_in_dot_hermes(no_hermes_home, monkeypatch):
 +    from hermes_cli import gateway_connections_ssh_remote as remote
 +
