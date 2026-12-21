@@ -178,7 +178,7 @@ class _Done:
         self.stdout, self.stderr = stdout, stderr
 
 
-def test_create_session_roda_o_host_e_nao_o_comando_hermes(hooks, monkeypatch):
+def test_create_session_runs_the_host_not_the_hermes_command(hooks, monkeypatch):
     import subprocess
     import sys
 
@@ -189,10 +189,10 @@ def test_create_session_roda_o_host_e_nao_o_comando_hermes(hooks, monkeypatch):
     assert "hermes" not in seen[0]
 
 
-def test_create_session_le_o_session_id_do_stderr(hooks, monkeypatch):
+def test_create_session_reads_session_id_from_stderr(hooks, monkeypatch):
     import subprocess
 
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: _Done(stdout="resposta", stderr="session_id: s-err\n"))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: _Done(stdout="answer", stderr="session_id: s-err\n"))
     assert hooks.board_notify.create_session("qb", BOARD) == "s-err"
 
 
