@@ -904,6 +904,45 @@ class WorkspaceTests(unittest.TestCase):
                     unpack_plugin(shipped, private)
             self.assertEqual(list((private / "plugins").iterdir()), [])
 
+    def test_plugin_archive_is_identical_after_utime_without_content_change(self):
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            local, definition = self.plugin(Path(directory))
+            first = attach_plugin(definition)["plugin_archive"]
+            os.utime(local / "cmd", (1_000_000, 1_000_000))
+            self.assertEqual(attach_plugin(definition)["plugin_archive"], first)
+
+    def test_unpack_plugin_drops_old_copies_and_keeps_current_data_and_stages(self):
+        import base64
+
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shipped, private = self.unpack_definition(root)
+            plugins = private / "plugins"
+            old = plugins / hashlib.sha256(b"old").hexdigest()
+            old.mkdir(parents=True)
+            (old / "cmd").write_text("old")
+            stage = plugins / "tmpother"
+            stage.mkdir()
+            data = private / "plugin-data" / "ns"
+            data.mkdir(parents=True)
+            (data / "keep").write_text("data")
+
+            unpack_plugin(shipped, private)
+            current = plugins / hashlib.sha256(base64.b64decode(shipped["plugin_archive"])).hexdigest()
+            self.assertFalse(old.exists())
+            self.assertTrue((current / "cmd").is_file())
+            self.assertTrue(stage.is_dir())
+            self.assertEqual((data / "keep").read_text(), "data")
+
+            marker = current / "marker"
+            marker.write_text("x")
+            unpack_plugin(shipped, private)
+            self.assertTrue(marker.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
