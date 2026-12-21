@@ -102,8 +102,12 @@ def unpack_plugin(definition, private):
     import tempfile
 
     data = base64.b64decode(archive, validate=True)
-    plugins = private / "plugins"
-    plugins.mkdir(mode=0o700, exist_ok=True)
+    server = definition.get("server", "default")
+    if not isinstance(server, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", server):
+        raise ValueError("Invalid MCP server name")
+    # One folder per server: <private> is per profile, and the prune below must not touch another server's copy.
+    plugins = private / "plugins" / server
+    plugins.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = plugins / hashlib.sha256(data).hexdigest()
     if not root.is_dir():
         stage = Path(tempfile.mkdtemp(dir=plugins))
