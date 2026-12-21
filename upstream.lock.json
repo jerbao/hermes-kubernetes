@@ -40,7 +40,7 @@
     },
     {
       "path": "patches/0004-mcp-stdio-executor.patch",
-      "sha256": "e27137d8aabdd23d4858296d1736ce084c2f4b2067f595a3fcd302dc31b7223c",
+      "sha256": "4653d579deaa75d08d5f672f2699a9db15c55418a908e84686569d7617243077",
       "description": "External stdio executor and MCP catalog transport in the interface API",
       "native_tests": [
         "tests/tools/test_mcp_stdio_executor.py"
@@ -77,7 +77,7 @@
     },
     {
       "path": "patches/0009-session-control-read-rpc.patch",
-      "sha256": "a7ed192b98fe3bb1c75e8f24453ce96f350ca0b617123f596ad2087bc00ab263",
+      "sha256": "10752e85d1ca336749cee38149d189be37d63457d3855fc762c305c03116953a",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -124,7 +124,7 @@
     },
     {
       "path": "patches/0018-skill-frontmatter-cache.patch",
-      "sha256": "8cabe4cfd1a447b229c9a1dcf9363a9b0f0306d311642d0eb4cb51487ba3a913",
+      "sha256": "fe1812be06ebf82d494143f0ed53545d375dbabd185f8927d1a793611a0c0dc6",
       "description": "Parse each distinct skill frontmatter once per process",
       "native_tests": [
         "tests/agent/test_skill_frontmatter_cache.py"
@@ -192,7 +192,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "2b14147d363e42e93eb8de3abe0e27b6c3ac5d7c27c152eec96b41d9b9b425f2",
+      "sha256": "a33866a63e204e70056b3bb800ab094acd7e8117194ab7624203aa34bc3246e3",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
@@ -211,7 +211,7 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "87414f52af61eeee02caab5d46e4c9d8245ab7b41cba2f73c86bde69f006ffa7",
+      "sha256": "33e99d13e761d2bbed6b358f18ab67ca8e5b186fc37f13c14edef81b28ece1a2",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
       "native_tests": [
         "tests/tools/test_checkpoint_inheritance.py",
@@ -235,7 +235,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "e6e4162eef82384869d6644f34968532b617aa762e1ee0183cf5f6b0a3c30092",
+      "sha256": "6a632977157b050eccb265ad2aeaaa5a52df9714996618b6212cc1413daa1923",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
@@ -249,7 +249,7 @@
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "sha256": "9819baed487c5155006be99c7cc3727579bba15b75a011e207b0e219e04fc505",
+      "sha256": "a0fff07fcb0ae6ed1ec16e93d5d321438329443964bf0b27623a1372c6ef601f",
       "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0037) instead of refusing them",
       "native_tests": [
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
@@ -258,7 +258,7 @@
     },
     {
       "path": "patches/0034-desktop-nyra-name.patch",
-      "sha256": "c1177070a493607f569b7492a336991ef3b3c67ad3ca764f4c48eea2d88a1567",
+      "sha256": "7fa36563e18a2e00342ed3e2c264c77c00d0f1bdcff5d1e7622030e3f7996ddf",
       "description": "Show the Desktop app as Nyra (windows, menu, About, HUD, browser tab, Windows exe description); file names, app id and userData stay Hermes",
       "native_tests": []
     },
@@ -287,7 +287,7 @@
     },
     {
       "path": "patches/0038-desktop-nyra-name.patch",
-      "sha256": "a46159b34737d8a9c470623ea6cd6959844e90c859644ba1e6782f4ee30c5ea7",
+      "sha256": "1d4f0e6b0750e1131340caef97a8062bec4c789c3b50ae5386da1146e487a71b",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
     },
@@ -318,6 +318,49 @@
       "sha256": "acf61e33a4ec666d69e959026f86c16586a0ced20491a13783577aa290a78eac",
       "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
       "native_tests": []
+    },
+    {
+      "path": "patches/0043-nyra-identity.patch",
+      "sha256": "6d2148f70bc2c2ba2a82285d136e2d67d873041d8b164a2de28e66de655947b8",
+      "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
+      "native_tests": [
+        "tests/approval/test_approval_hermes_home_spellings.py",
+        "tests/hermes_platform/test_resolver_core.py",
+        "tests/hermes_cli/test_post_update_expose_cli.py",
+        "tests/hermes_cli/test_source_launcher_publication.py",
+        "tests/hermes_cli/test_ensure_windows_bin_launchers.py",
+        "tests/hermes_cli/test_stale_pid_guard.py",
+        "tests/hermes_cli/test_linux_desktop_entry.py",
+        "tests/hermes_cli/test_ssh_session_token_parser.py",
+        "tests/hermes_cli/test_backup.py",
+        "tests/agent/test_redact_credential_stores.py",
+        "tests/agent/test_file_safety_sandbox_mirror.py",
+        "tests/gateway/test_status_store_launcher.py",
+        "tests/test_nyra_data_folder.py",
+        "tests/scripts/test_run_in_hermes_env.py",
+        "tests/agent/test_nyra_home_guards.py",
+        "tests/approval/test_approval_nyra_home.py",
+        "tests/gateway/test_remote_media_fetch_nyra_home.py",
+        "tests/hermes_cli/test_auth_seat_belts_nyra_home.py",
+        "tests/hermes_cli/test_nyra_home_process_and_write_gate.py",
+        "tests/hermes_cli/test_plugins_install_scan_nyra_home.py",
+        "tests/hermes_cli/test_project_dir_consumers_nyra.py",
+        "tests/hermes_cli/test_ssh_workspace_fs_nyra_home.py",
+        "tests/tools/test_skills_guard_nyra_home.py",
+        "tests/tui_gateway/test_canonical_profile_request_nyra.py",
+        "tests/hermes_cli/test_nyra_command_name.py",
+        "tests/hermes_cli/test_gui_uninstall.py",
+        "tests/agent/test_project_skills.py",
+        "tests/gateway/test_project_plugins_warning.py",
+        "tests/verify/test_environment_and_runner.py",
+        "tests/plugins/memory/test_discovery_sources.py",
+        "tests/hermes_cli/test_project_plugin_rce_bypass.py",
+        "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
+        "tests/test_project_dir_nyra.py",
+        "tests/agent/test_verify_manifest_nyra_dir.py",
+        "tests/agent/test_project_skills_nyra_dir.py",
+        "tests/hermes_cli/test_gateway_connections_ssh.py"
+      ]
     },
     {
       "path": "patches/0044-kanban-show-dedup.patch",
@@ -404,6 +447,42 @@
     "tests/hermes_cli/test_desktop_plugin_install.py",
     "tests/tui_gateway/test_plugins_manage_settings.py",
     "tests/tui_gateway/test_plugins_manage_remove.py",
+    "tests/approval/test_approval_hermes_home_spellings.py",
+    "tests/hermes_platform/test_resolver_core.py",
+    "tests/hermes_cli/test_post_update_expose_cli.py",
+    "tests/hermes_cli/test_source_launcher_publication.py",
+    "tests/hermes_cli/test_ensure_windows_bin_launchers.py",
+    "tests/hermes_cli/test_stale_pid_guard.py",
+    "tests/hermes_cli/test_linux_desktop_entry.py",
+    "tests/hermes_cli/test_ssh_session_token_parser.py",
+    "tests/hermes_cli/test_backup.py",
+    "tests/agent/test_redact_credential_stores.py",
+    "tests/agent/test_file_safety_sandbox_mirror.py",
+    "tests/gateway/test_status_store_launcher.py",
+    "tests/test_nyra_data_folder.py",
+    "tests/scripts/test_run_in_hermes_env.py",
+    "tests/agent/test_nyra_home_guards.py",
+    "tests/approval/test_approval_nyra_home.py",
+    "tests/gateway/test_remote_media_fetch_nyra_home.py",
+    "tests/hermes_cli/test_auth_seat_belts_nyra_home.py",
+    "tests/hermes_cli/test_nyra_home_process_and_write_gate.py",
+    "tests/hermes_cli/test_plugins_install_scan_nyra_home.py",
+    "tests/hermes_cli/test_project_dir_consumers_nyra.py",
+    "tests/hermes_cli/test_ssh_workspace_fs_nyra_home.py",
+    "tests/tools/test_skills_guard_nyra_home.py",
+    "tests/tui_gateway/test_canonical_profile_request_nyra.py",
+    "tests/hermes_cli/test_nyra_command_name.py",
+    "tests/hermes_cli/test_gui_uninstall.py",
+    "tests/agent/test_project_skills.py",
+    "tests/gateway/test_project_plugins_warning.py",
+    "tests/verify/test_environment_and_runner.py",
+    "tests/plugins/memory/test_discovery_sources.py",
+    "tests/hermes_cli/test_project_plugin_rce_bypass.py",
+    "tests/tui_gateway/test_tui_gateway_server_dispatch_and_redirect.py",
+    "tests/test_project_dir_nyra.py",
+    "tests/agent/test_verify_manifest_nyra_dir.py",
+    "tests/agent/test_project_skills_nyra_dir.py",
+    "tests/hermes_cli/test_gateway_connections_ssh.py",
     "tests/tools/test_kanban_tools.py",
     "tests/hermes_cli/test_kanban_cli.py",
     "tests/agent/test_system_prompt.py",

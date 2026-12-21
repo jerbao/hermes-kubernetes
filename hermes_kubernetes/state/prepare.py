@@ -13,7 +13,7 @@ import shutil
 import stat
 import tempfile
 
-from hermes_kubernetes.backup.state import retained
+from hermes_kubernetes.backup.state import HOME_ALIASES, retained
 
 
 def separate_env_files(home):
@@ -125,7 +125,7 @@ def plan(workspace, original_home):
                     continue
                 if (
                     not name
-                    and child.name == ".hermes"
+                    and child.name in HOME_ALIASES
                     and child.is_symlink()
                     and os.readlink(child) == "."
                 ):

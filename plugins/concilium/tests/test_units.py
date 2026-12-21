@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import os
+import sys
 import threading
 
+import pytest
+
 from agent_mesh import acl, progress
-from agent_mesh.runner import Runner
+from agent_mesh import runner as runner_mod
+from agent_mesh.runner import Runner, initial_query
 from agent_mesh.store import PARENT, Team, new_agent_record, unique_agent_id
 
 
@@ -157,11 +162,68 @@ def test_argv_first_run_budget_ignores_elapsed_time(tmp_path):
     assert argv[argv.index("--run-budget") + 1] == "600"
 
 
+_WORKTREE = {"path": "/w/t", "branch": "b"}
+
+
+def _query(monkeypatch, scratch, **extra) -> str:
+    if scratch is None:
+        monkeypatch.delenv("AEGIS_SCRATCH_DIRS", raising=False)
+    else:
+        monkeypatch.setenv("AEGIS_SCRATCH_DIRS", scratch)
+    return initial_query({"id": "ag-1", "task": "do X", **extra})
+
+
+@pytest.mark.parametrize("extra", [{"worktree": _WORKTREE}, {"workdir": "/w/d"}, {}],
+                         ids=["worktree", "workdir", "bare"])
+def test_initial_query_points_scratch_folder_under_first_dir(monkeypatch, extra):
+    lines = [ln for ln in _query(monkeypatch, "/a/scratch", **extra).splitlines() if "/a/scratch/ag-1/" in ln]
+    assert len(lines) == 1
+
+
+def test_initial_query_uses_first_of_several_scratch_dirs(monkeypatch):
+    text = _query(monkeypatch, os.pathsep.join(["/a/scratch", "/b/other"]), worktree=_WORKTREE)
+    assert "/a/scratch/ag-1/" in text and "/b/other" not in text
+
+
+@pytest.mark.parametrize("scratch", [None, ""], ids=["unset", "empty"])
+@pytest.mark.parametrize("extra", [{"worktree": _WORKTREE}, {"workdir": "/w/d"}], ids=["worktree", "workdir"])
+def test_initial_query_without_scratch_dirs_adds_no_line(monkeypatch, scratch, extra):
+    text = _query(monkeypatch, scratch, **extra)
+    assert "ag-1/" not in text and text == _query(monkeypatch, None, **extra)
+    assert text.startswith("do X\n\n") and text.endswith("final result for the main assistant.")
+
+
 def test_argv_known_session_sends_the_current_budget_with_update_limits(tmp_path):
     argv = _argv_of(tmp_path, session_id="sid", budget={"max_turns": 9, "max_minutes": 20})
     assert argv[argv.index("--max-turns") + 1] == "9"
     assert argv[argv.index("--run-budget") + 1] == "1200"
     assert argv[-1] == "--update-limits"
+
+
+def _assert_host_argv(argv: list[str]) -> None:
+    assert argv[:5] == [sys.executable, "-m", "hermes_cli.main", "-p", "b"]
+
+
+def test_argv_without_hermes_cli_runs_the_host_python(tmp_path):
+    runner = Runner(Team(tmp_path / "t"), "a", hermes_cli=None, profile_home=None, env={}, park_minutes=1)
+    _assert_host_argv(runner._argv({"bot": "b", "session_title": "T"}, tmp_path / "q.md"))
+
+
+def test_argv_with_hermes_cli_still_uses_it(tmp_path):
+    assert _argv_of(tmp_path)[0] == "x"
+
+
+def test_main_without_hermes_cli_flag_builds_the_host_argv(tmp_path, monkeypatch):
+    seen = []
+
+    class Spy(Runner):
+        def run(self):
+            seen.append(self._argv({"bot": "b", "session_title": "T"}, tmp_path / "q.md"))
+            return 0
+
+    monkeypatch.setattr(runner_mod, "Runner", Spy)
+    assert runner_mod.main(["--team", str(tmp_path / "t"), "--agent", "a", "--plain-env"]) == 0
+    _assert_host_argv(seen[0])
 
 
 def test_argv_without_budget_sends_no_limits(tmp_path):

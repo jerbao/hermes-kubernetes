@@ -19,19 +19,18 @@ import aegis as plugin  # noqa: E402
 from aegis.core import client, switches  # noqa: E402
 from aegis.gates import audit, evidence, research, verify
 from aegis.fundamentum import audit as shared, terminal as workspace  # noqa: E402
-from . import stub_secret_scope  # noqa: E402
 from .test_gates import fake_ask, git_baseline  # noqa: E402
 
 
 class Env(unittest.TestCase):
     def setUp(self):
-        stub_secret_scope(self)
         t = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix=".gate-")
         self.addCleanup(t.cleanup)
         self.dir = Path(os.path.realpath(t.name))
         plugin._drain_shadow()      # a shadow worker of the previous test must not write into this one's HERMES_HOME
         env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "OPENROUTER_API_KEY")}
         env["HERMES_HOME"] = str(self.dir / "hermes")
+        env["HOME"] = env["HERMES_HOME"]    # without hermes_constants, switches.home() is Path.home()/.hermes: the real kill switches
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)
