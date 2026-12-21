@@ -171,31 +171,82 @@ index adb3b57a..7cd590ce 100644
  
      # ── Hardcoded secrets ────────────────────────────────────────────
      # The lookahead skips a value that is itself an environment-variable NAME
+diff --git a/apps/desktop/electron/backend-env.ts b/apps/desktop/electron/backend-env.ts
+index fdf9c7d8..b61e5c73 100644
+--- a/apps/desktop/electron/backend-env.ts
++++ b/apps/desktop/electron/backend-env.ts
+@@ -3,6 +3,7 @@ import os from 'node:os'
+ import path from 'node:path'
+ 
+ import { resolveDesktopHermesHome } from './data-paths'
++import { directoryExists } from './fs-probes'
+ 
+ // macOS apps launched from Finder/Dock inherit only /usr/bin:/bin:/usr/sbin:/sbin,
+ // which misses Homebrew and user-installed CLI tools (codex, git credential
+@@ -199,7 +200,7 @@ function storeFirstPath(
+ ) {
+   const pathModule = pathModuleForPlatform(platform)
+   const delimiter = delimiterForPlatform(platform)
+-  const hermesHome = resolveDesktopHermesHome({ home: homedir, env: currentEnv, platform })
++  const hermesHome = resolveDesktopHermesHome({ home: homedir, env: currentEnv, platform, directoryExists })
+   const roots = [currentEnv?.HERMES_RUNTIME_DIR, pathModule.join(hermesHome, 'tools')].filter(Boolean)
+ 
+   const owned = (entry: string) =>
+diff --git a/apps/desktop/electron/data-paths.d.mts b/apps/desktop/electron/data-paths.d.mts
+index 8fbbc6c0..b83ab127 100644
+--- a/apps/desktop/electron/data-paths.d.mts
++++ b/apps/desktop/electron/data-paths.d.mts
+@@ -2,6 +2,7 @@ export function platformDefaultHermesHome(
+   home: string,
+   env?: NodeJS.ProcessEnv,
+   platform?: NodeJS.Platform,
++  directoryExists?: (directory: string) => boolean,
+ ): string
+ 
+ export function resolveDesktopUserData(defaultPath: string, env?: NodeJS.ProcessEnv): string
 diff --git a/apps/desktop/electron/data-paths.mjs b/apps/desktop/electron/data-paths.mjs
-index 1553bee1..03425eda 100644
+index 1553bee1..6d563b8a 100644
 --- a/apps/desktop/electron/data-paths.mjs
 +++ b/apps/desktop/electron/data-paths.mjs
-@@ -27,9 +27,9 @@ export function platformDefaultHermesHome(home, env = process.env, platform = pr
+@@ -23,13 +23,15 @@ function normalizeHermesHomeRoot(hermesHome, pathModule) {
+   return resolved
+ }
+ 
+-export function platformDefaultHermesHome(home, env = process.env, platform = process.platform) {
++// The owner's data-home rule (hermes_constants.data_home): `new` if it exists, else
++// `legacy` if it exists, else `new`. Reads only; nothing is created or moved.
++export function platformDefaultHermesHome(home, env = process.env, platform = process.platform, directoryExists = () => false) {
    const suffix = env.HERMES_DATA_DIR_SUFFIX || ''
-   if (platform === 'win32') {
-     const base = (env.LOCALAPPDATA || '').trim() || path.win32.join(home, 'AppData', 'Local')
+-  if (platform === 'win32') {
+-    const base = (env.LOCALAPPDATA || '').trim() || path.win32.join(home, 'AppData', 'Local')
 -    return path.win32.join(base, 'hermes') + suffix
-+    return path.win32.join(base, 'nyra') + suffix
-   }
+-  }
 -  return path.posix.join(home, '.hermes') + suffix
-+  return path.posix.join(home, '.nyra') + suffix
++  const win = platform === 'win32'
++  const paths = win ? path.win32 : path.posix
++  const parent = win ? (env.LOCALAPPDATA || '').trim() || path.win32.join(home, 'AppData', 'Local') : home
++  const [fresh, legacy] = [win ? 'nyra' : '.nyra', win ? 'hermes' : '.hermes'].map(name => paths.join(parent, name) + suffix)
++  return directoryExists(fresh) || !directoryExists(legacy) ? fresh : legacy
  }
  
  export function resolveDesktopUserData(defaultPath, env = process.env) {
-@@ -57,7 +57,7 @@ export function resolveDesktopHermesHome({ home, env = process.env, platform = p
-   const defaultHome = platformDefaultHermesHome(home, env, platform)
-   // Keep the legacy migration for ordinary installs, not isolated suffix runs.
-   if (platform === 'win32' && !env.HERMES_DATA_DIR_SUFFIX) {
+@@ -54,11 +56,11 @@ export function resolveDesktopHermesHome({ home, env = process.env, platform = p
+       return normalizeHermesHomeRoot(registryHome, paths)
+     }
+   }
+-  const defaultHome = platformDefaultHermesHome(home, env, platform)
+-  // Keep the legacy migration for ordinary installs, not isolated suffix runs.
+-  if (platform === 'win32' && !env.HERMES_DATA_DIR_SUFFIX) {
 -    const legacy = paths.join(home, '.hermes')
-+    const legacy = paths.join(home, '.nyra')
-     if (!directoryExists(defaultHome) && directoryExists(legacy)) {
+-    if (!directoryExists(defaultHome) && directoryExists(legacy)) {
++  const defaultHome = platformDefaultHermesHome(home, env, platform, directoryExists)
++  // Pre-LOCALAPPDATA installs lived in ~/.nyra or ~/.hermes; keep them for ordinary installs, not isolated suffix runs.
++  if (platform === 'win32' && !env.HERMES_DATA_DIR_SUFFIX && !directoryExists(defaultHome)) {
++    const legacy = [paths.join(home, '.nyra'), paths.join(home, '.hermes')].find(directoryExists)
++    if (legacy) {
        return legacy
      }
+   }
 diff --git a/apps/desktop/electron/data-paths.test.ts b/apps/desktop/electron/data-paths.test.ts
 index 6aee08bb..76b4e35c 100644
 --- a/apps/desktop/electron/data-paths.test.ts
@@ -234,6 +285,19 @@ index 6aee08bb..76b4e35c 100644
  
    assert.equal(
      resolveDesktopHermesHome({
+diff --git a/apps/desktop/electron/fs-ipc.ts b/apps/desktop/electron/fs-ipc.ts
+index 4e861d9d..38d4a34d 100644
+--- a/apps/desktop/electron/fs-ipc.ts
++++ b/apps/desktop/electron/fs-ipc.ts
+@@ -61,7 +61,7 @@ export function registerFsIpc({
+     userDataDir: () => app.getPath('userData'),
+     hermesHomes: () => [
+       hermesHome,
+-      platformDefaultHermesHome(app.getPath('home')),
++      platformDefaultHermesHome(app.getPath('home'), process.env, process.platform, directoryExists),
+       path.join(app.getPath('home'), '.hermes')
+     ],
+     trashItem: target => shell.trashItem(target)
 diff --git a/apps/desktop/electron/remote-lifecycle.ts b/apps/desktop/electron/remote-lifecycle.ts
 index 74e0619e..dfa11e8b 100644
 --- a/apps/desktop/electron/remote-lifecycle.ts
@@ -295,6 +359,48 @@ index 74e0619e..dfa11e8b 100644
      devServer = '',
      assertInstallClear = async () => {}
    }
+diff --git a/apps/desktop/electron/ssh-connection.ts b/apps/desktop/electron/ssh-connection.ts
+index 56a172cb..7220d682 100644
+--- a/apps/desktop/electron/ssh-connection.ts
++++ b/apps/desktop/electron/ssh-connection.ts
+@@ -37,6 +37,7 @@ import os from 'node:os'
+ import path from 'node:path'
+ 
+ import { platformDefaultHermesHome } from './data-paths'
++import { directoryExists } from './fs-probes'
+ import { type ControlMasterHolders, sharedControlMasterHolders } from './ssh-control-master-holders'
+ import { createChildLineStream, type RemoteLineStream } from './ssh-line-channel'
+ 
+@@ -237,7 +238,7 @@ function defaultControlDir(): string {
+     return path.join(os.tmpdir(), 'hermes-desktop-ssh')
+   }
+ 
+-  const homeDir = path.join(platformDefaultHermesHome(os.homedir()), 'desktop-ssh')
++  const homeDir = path.join(platformDefaultHermesHome(os.homedir(), process.env, process.platform, directoryExists), 'desktop-ssh')
+ 
+   // Include the filename and OpenSSH's temporary-listener suffix in the byte budget.
+   return Buffer.byteLength(path.join(homeDir, '0123456789abcdef.sock.0123456789abcdef')) <= 104
+diff --git a/apps/desktop/electron/updater-process.ts b/apps/desktop/electron/updater-process.ts
+index 80ad8aa2..39ca3ed6 100644
+--- a/apps/desktop/electron/updater-process.ts
++++ b/apps/desktop/electron/updater-process.ts
+@@ -31,6 +31,7 @@ export function resolveVenvDir(updateRoot: string): string {
+ 
+ import { resolveProbeTimeoutMs } from './backend-probes'
+ import { platformDefaultHermesHome } from './data-paths'
++import { directoryExists } from './fs-probes'
+ import { hiddenWindowsChildOptions } from './windows-child-options'
+ 
+ /** Exact installation identity; PATH may refer to another checkout. */
+@@ -146,7 +147,7 @@ const CMD_UNSAFE_PATH: RegExp = /["%&|<>^\r\n]/
+ /** Published user-bin launchers, at fixed locations: a GUI launch's PATH may omit them. */
+ function userBinLaunchers(isWindows: boolean, hermesHome: string, extraDirs: string[] = []): string[] {
+   const names: string[] = isWindows ? ['hermes.exe', 'hermes.cmd'] : ['hermes']
+-  const defaultHome: string = platformDefaultHermesHome(os.homedir(), process.env, isWindows ? 'win32' : 'linux')
++  const defaultHome: string = platformDefaultHermesHome(os.homedir(), process.env, isWindows ? 'win32' : 'linux', directoryExists)
+ 
+   const dirs: string[] = isWindows
+     ? [path.join(hermesHome || defaultHome, 'bin'), path.join(defaultHome, 'bin'), ...extraDirs]
 diff --git a/apps/desktop/electron/user-device/ipc.ts b/apps/desktop/electron/user-device/ipc.ts
 index 7622150f..9d1fd2a9 100644
 --- a/apps/desktop/electron/user-device/ipc.ts

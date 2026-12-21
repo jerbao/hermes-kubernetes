@@ -287,7 +287,7 @@
     },
     {
       "path": "patches/0038-desktop-nyra-name.patch",
-      "sha256": "13158008af1928a27b63f67aadc53887d597ae9e9b3534caaa7f719f5cac0b8e",
+      "sha256": "1d4f0e6b0750e1131340caef97a8062bec4c789c3b50ae5386da1146e487a71b",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
     },
@@ -321,7 +321,7 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "1ba067b357e813aaf434a8a311308bfa755eb75a850c36272175425addf02e97",
+      "sha256": "57cd7782a1567d5ee75f77390ab0035e0899efd9df8dd3bd0c9be3b4ff9b8d92",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",

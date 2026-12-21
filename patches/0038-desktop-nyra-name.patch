@@ -1,16 +1,29 @@
 diff --git a/apps/desktop/electron/entry.ts b/apps/desktop/electron/entry.ts
-index 4ff43183..19f77ddf 100644
+index 4ff43183..5f532045 100644
 --- a/apps/desktop/electron/entry.ts
 +++ b/apps/desktop/electron/entry.ts
-@@ -6,6 +6,7 @@ import { app } from 'electron'
+@@ -5,7 +5,9 @@ import path from 'node:path'
+ import { app } from 'electron'
  
  import { resolveDesktopHermesHome } from './data-paths'
++import { directoryExists } from './fs-probes'
  import { releasePackagedWorkingDirectory } from './packaged-working-directory'
 +import { migrateLegacyUserData } from './product-identity'
  import { readDesktopLaunchConfig } from './renderer-heap-flags'
  import { restoreUserProxyEnv } from './updater/system-proxy-env'
  import { hasNvidiaProprietaryDriver, wslgLaunchArgs } from './wslg-launch'
-@@ -81,5 +82,6 @@ if (args) {
+@@ -40,9 +42,7 @@ function configuredElectronFlags(env: NodeJS.ProcessEnv): string[] {
+   const home = resolveDesktopHermesHome({
+     home: os.homedir(),
+     env,
+-    // Linux-only pre-launch path; the win32 legacy-migration probe is never
+-    // consulted on posix, so its directoryExists callback is not needed here.
+-    directoryExists: () => false,
++    directoryExists,
+     readWindowsHome: () => null
+   })
+ 
+@@ -81,5 +81,6 @@ if (args) {
      process.once(signal, () => child.kill(signal))
    }
  } else {
