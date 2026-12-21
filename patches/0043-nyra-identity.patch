@@ -171,6 +171,70 @@ index adb3b57a..7cd590ce 100644
  
      # ── Hardcoded secrets ────────────────────────────────────────────
      # The lookahead skips a value that is itself an environment-variable NAME
+diff --git a/apps/desktop/electron/backend-env.test.ts b/apps/desktop/electron/backend-env.test.ts
+index 0e1a76bf..72162518 100644
+--- a/apps/desktop/electron/backend-env.test.ts
++++ b/apps/desktop/electron/backend-env.test.ts
+@@ -48,7 +48,7 @@ test('backend runs the store toolchain even after the login-shell PATH is merged
+   // `hermes desktop` hands Electron a PATH with the PM store first; the
+   // login-shell merge then puts nvm/Homebrew ahead of it in process.env.
+   const env: Record<string, string> = {
+-    PATH: '/Users/u/.hermes/tools/node-26.7.0-darwin-arm64/bin:/Users/u/.hermes/tools/uv-0.12.3-darwin-arm64:/usr/bin:/bin'
++    PATH: '/Users/u/.nyra/tools/node-26.7.0-darwin-arm64/bin:/Users/u/.nyra/tools/uv-0.12.3-darwin-arm64:/usr/bin:/bin'
+   }
+ 
+   const loginPath = '/Users/u/.nvm/versions/node/v20.0.0/bin:/opt/homebrew/bin:/usr/bin'
+@@ -65,14 +65,48 @@ test('backend runs the store toolchain even after the login-shell PATH is merged
+   const backend = buildDesktopBackendEnv({ currentEnv: env, platform: 'darwin', homedir: '/Users/u' })
+ 
+   assert.deepEqual(backend.PATH.split(':').slice(0, 5), [
+-    '/Users/u/.hermes/tools/node-26.7.0-darwin-arm64/bin',
+-    '/Users/u/.hermes/tools/uv-0.12.3-darwin-arm64',
++    '/Users/u/.nyra/tools/node-26.7.0-darwin-arm64/bin',
++    '/Users/u/.nyra/tools/uv-0.12.3-darwin-arm64',
+     '/Users/u/.nvm/versions/node/v20.0.0/bin',
+     '/opt/homebrew/bin',
+     '/usr/bin'
+   ])
+ })
+ 
++test('backend keeps an existing ~/.hermes store first when the login-shell PATH is merged in front', async () => {
++  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bk-'))
++
++  try {
++    const store = path.join(home, '.hermes', 'tools')
++    fs.mkdirSync(store, { recursive: true })
++
++    const env: Record<string, string> = {
++      PATH: [`${store}/node-26.7.0-darwin-arm64/bin`, `${store}/uv-0.12.3-darwin-arm64`, '/usr/bin'].join(':')
++    }
++
++    const execFileFn = (_file, _args, _options, callback) => {
++      queueMicrotask(() =>
++        callback(null, '__HERMES_LOGIN_PATH_START__/opt/homebrew/bin:/usr/bin__HERMES_LOGIN_PATH_END__', '')
++      )
++
++      return { stdin: { end() {} } }
++    }
++
++    await applyLoginShellPath({ env, platform: 'darwin', execFileFn })
++    assert.equal(env.PATH.split(':')[0], '/opt/homebrew/bin')
++
++    const backend = buildDesktopBackendEnv({ currentEnv: env, platform: 'darwin', homedir: home })
++
++    assert.deepEqual(backend.PATH.split(':').slice(0, 3), [
++      `${store}/node-26.7.0-darwin-arm64/bin`,
++      `${store}/uv-0.12.3-darwin-arm64`,
++      '/opt/homebrew/bin'
++    ])
++  } finally {
++    fs.rmSync(home, { recursive: true, force: true })
++  }
++})
++
+ test('HERMES_RUNTIME_DIR names the store; look-alike prefixes are not Hermes-owned', () => {
+   const store = '/Applications/Hermes.app/Contents/Resources/agent-payload/tools'
+ 
 diff --git a/apps/desktop/electron/backend-env.ts b/apps/desktop/electron/backend-env.ts
 index fdf9c7d8..b61e5c73 100644
 --- a/apps/desktop/electron/backend-env.ts
