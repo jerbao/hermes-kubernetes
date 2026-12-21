@@ -270,10 +270,17 @@ def attach_plugin(definition):
     import tarfile
 
     buffer = io.BytesIO()
-    # mtime=0 keeps the archive hash stable, so the executor reuses its unpacked copy.
+
+    def normalize(member):
+        member.mtime = 0
+        member.uid = member.gid = 0
+        member.uname = member.gname = ""
+        return member
+
+    # Hash must depend only on content and modes, so the executor reuses its unpacked copy.
     with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w") as archive:
-            archive.add(root, arcname=".")
+            archive.add(root, arcname=".", filter=normalize)
     return {**definition, "plugin_archive": base64.b64encode(buffer.getvalue()).decode()}
 
 

@@ -111,6 +111,10 @@ def unpack_plugin(definition, private):
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
                 tar.extractall(stage, filter="data")
             stage.rename(root)
+            # Only hash-named siblings go: a concurrent start's stage dir has a random name.
+            for old in plugins.iterdir():
+                if old != root and re.fullmatch(r"[0-9a-f]{64}", old.name) and old.is_dir():
+                    shutil.rmtree(old, ignore_errors=True)
         except OSError:
             # A concurrent start may have renamed its own copy first (ENOTEMPTY).
             shutil.rmtree(stage, ignore_errors=True)
