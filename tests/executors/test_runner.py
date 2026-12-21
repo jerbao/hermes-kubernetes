@@ -932,7 +932,9 @@ class WorkspaceTests(unittest.TestCase):
             (data / "keep").write_text("data")
 
             unpack_plugin(shipped, private)
-            current = plugins / hashlib.sha256(base64.b64decode(shipped["plugin_archive"])).hexdigest()
+            current = (
+                plugins / hashlib.sha256(base64.b64decode(shipped["plugin_archive"])).hexdigest()
+            )
             self.assertFalse(old.exists())
             self.assertTrue((current / "cmd").is_file())
             self.assertTrue(stage.is_dir())
@@ -955,7 +957,12 @@ class WorkspaceTests(unittest.TestCase):
             (other / "cmd").write_text("different")
             env = {**shipped["env"], "PLUGIN_ROOT": str(other)}
             first = {**shipped, "server": "a"}
-            second = {**attach_plugin({**shipped, "env": env, "cwd": str(other), "command": str(other / "cmd")}), "server": "b"}
+            second = {
+                **attach_plugin(
+                    {**shipped, "env": env, "cwd": str(other), "command": str(other / "cmd")}
+                ),
+                "server": "b",
+            }
             self.assertNotEqual(first["plugin_archive"], second["plugin_archive"])
             for definition in (first, second, first, second):
                 unpack_plugin(definition, private)
