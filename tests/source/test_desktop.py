@@ -242,7 +242,11 @@ class ElectronTests(unittest.TestCase):
             [
                 [
                     "apps/desktop/electron/zeta.test.ts",
+                    "apps/desktop/electron/mid.test.ts",
+                    "apps/desktop/electron/gamma.test.ts",
                     "apps/desktop/electron/alpha.test.ts",
+                    "apps/desktop/electron/delta.test.ts",
+                    "apps/desktop/electron/beta.test.ts",
                     "apps/desktop/electron/main.ts",
                     "apps/desktop/src/lib/x.test.ts",
                     "apps/desktop/src/app.ts",
@@ -250,9 +254,10 @@ class ElectronTests(unittest.TestCase):
                 ],
                 ["apps/desktop/electron/alpha.test.ts"],
             ],
-            ["electron/zeta.test.ts", "electron/alpha.test.ts", "electron/main.ts", "src/lib/x.test.ts"],
+            [f"electron/{n}.test.ts" for n in ("zeta", "mid", "gamma", "alpha", "delta", "beta")]
+            + ["electron/main.ts", "src/lib/x.test.ts"],
         )
-        self.assertEqual(got, ["electron/alpha.test.ts", "electron/zeta.test.ts"])
+        self.assertEqual(got, [f"electron/{n}.test.ts" for n in ("alpha", "beta", "delta", "gamma", "mid", "zeta")])
 
     def test_module_without_sibling_test_stays_out_and_sibling_is_pulled_in(self):
         got = self.derive(
