@@ -225,5 +225,45 @@ class PackFlags(unittest.TestCase):
         )
 
 
+class ElectronTests(unittest.TestCase):
+    def derive(self, files, existing):
+        with tempfile.TemporaryDirectory() as folder:
+            root, source = Path(folder) / "root", Path(folder) / "src"
+            (root / "patches").mkdir(parents=True)
+            groups = [{"files": f} for f in files]
+            (root / "patches/series.json").write_text(json.dumps({"groups": groups}))
+            for name in existing:
+                (source / "apps/desktop" / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / "apps/desktop" / name).touch()
+            return desktop.electron_tests(root, source)
+
+    def test_only_electron_tests_sorted_unprefixed_and_deduplicated(self):
+        got = self.derive(
+            [
+                [
+                    "apps/desktop/electron/zeta.test.ts",
+                    "apps/desktop/electron/alpha.test.ts",
+                    "apps/desktop/electron/main.ts",
+                    "apps/desktop/src/lib/x.test.ts",
+                    "apps/desktop/src/app.ts",
+                    "terminal_backends/credential_files.py",
+                ],
+                ["apps/desktop/electron/alpha.test.ts"],
+            ],
+            ["electron/zeta.test.ts", "electron/alpha.test.ts", "electron/main.ts", "src/lib/x.test.ts"],
+        )
+        self.assertEqual(got, ["electron/alpha.test.ts", "electron/zeta.test.ts"])
+
+    def test_module_without_sibling_test_stays_out_and_sibling_is_pulled_in(self):
+        got = self.derive(
+            [["apps/desktop/electron/entry.ts", "apps/desktop/electron/fs-ipc.ts"]],
+            ["electron/entry.ts", "electron/fs-ipc.ts", "electron/fs-ipc.test.ts"],
+        )
+        self.assertEqual(got, ["electron/fs-ipc.test.ts"])
+
+    def test_listed_test_missing_from_source_is_dropped(self):
+        self.assertEqual(self.derive([["apps/desktop/electron/gone.test.ts"]], []), [])
+
+
 if __name__ == "__main__":
     unittest.main()
