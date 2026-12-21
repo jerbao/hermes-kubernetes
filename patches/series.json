@@ -606,6 +606,8 @@
         "apps/desktop/electron/data-paths.test.ts",
         "apps/desktop/electron/backend-env.test.ts",
         "apps/desktop/electron/remote-lifecycle.test.ts",
+        "apps/desktop/scripts/bundle-env.test.mjs",
+        "apps/desktop/scripts/commit-stamp-identity.test.mjs",
         "tests/gateway/test_status_store_launcher.py",
         "tests/hermes_cli/test_linux_desktop_entry.py",
         "tests/hermes_cli/test_post_update_expose_cli.py",

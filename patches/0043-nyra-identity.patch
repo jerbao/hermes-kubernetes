@@ -450,7 +450,7 @@ index da36d9f9..8c7bdf4c 100644
  
    const run = async (command: string): Promise<{ stdout: string; stderr: string }> => shellExec(command, { shell, env })
 diff --git a/apps/desktop/electron/remote-lifecycle.test.ts b/apps/desktop/electron/remote-lifecycle.test.ts
-index bdd76274..34192b68 100644
+index bdd76274..8f5f8c38 100644
 --- a/apps/desktop/electron/remote-lifecycle.test.ts
 +++ b/apps/desktop/electron/remote-lifecycle.test.ts
 @@ -29,6 +29,7 @@ import {
@@ -527,6 +527,24 @@ index bdd76274..34192b68 100644
  test('writeLockfile mkdir -ps and stamps the schema version', async () => {
    const ssh = fakeSsh([])
    await writeLockfile(ssh, OWNERSHIP_ID, ownedLock({ pid: 7, port: 9 }))
+@@ -809,7 +838,7 @@ test.skipIf(process.platform !== 'linux')(
+     const entrypoint = path.join(installDir, 'hermes')
+     const launcher = path.join(temp, 'hermes launcher')
+     const python = (await exec('command -v python3')).stdout.trim()
+-    const tokenPath = path.join(os.homedir(), spawnTokenPath(OWNERSHIP_ID, SPAWN_NONCE).replace(/^~\//, ''))
++    const tokenPath = path.join(temp, spawnTokenPath(OWNERSHIP_ID, SPAWN_NONCE).replace(/^~\//, ''))
+ 
+     await mkdir(venvBin, { recursive: true })
+     await symlink(python, pythonLink)
+@@ -876,7 +905,7 @@ test.skipIf(process.platform !== 'linux')(
+             return `${JSON.stringify(lock)}\n`
+           }
+ 
+-          return (await exec(command, { shell: '/bin/bash' })).stdout
++          return (await exec(command, { shell: '/bin/bash', env: { ...process.env, HOME: temp } })).stdout
+         }
+       }
+ 
 @@ -1205,7 +1234,7 @@ test('managed SSH maps a local scope to a different non-default remote profile',
    assert.match(spawn, /--profile\b/)
    assert.ok(spawn.includes('writer_2'))
@@ -777,6 +795,43 @@ index bffacf23..1fbc98fe 100644
      'Assert-NoReparse $hermesHome $true',
      '$candidate=[IO.Path]::Combine($hermesHome, "hermes-agent\\venv\\Scripts\\hermes.exe")',
      '$candidatePython=[IO.Path]::Combine([IO.Path]::GetDirectoryName($candidate), "python.exe")',
+diff --git a/apps/desktop/scripts/bundle-env.test.mjs b/apps/desktop/scripts/bundle-env.test.mjs
+index 819579dd..0a92ee75 100644
+--- a/apps/desktop/scripts/bundle-env.test.mjs
++++ b/apps/desktop/scripts/bundle-env.test.mjs
+@@ -34,8 +34,8 @@ test('explicit clears beat inherited homes and prevent Windows registry fallback
+     delete env.HERMES_DATA_DIR_SUFFIX
+     delete env.HERMES_DESKTOP_USER_DATA_DIR
+     const actual = JSON.parse(execFileSync(process.execPath, [outfile], { env, encoding: 'utf8' }))
+-    expect(actual).toEqual({ cleared: '', home: 'C:\\Users\\test\\AppData\\Local\\hermesmagic-test',
+-      child: 'C:\\Users\\test\\AppData\\Local\\hermesmagic-test', registryReads: 0 })
++    expect(actual).toEqual({ cleared: '', home: 'C:\\Users\\test\\AppData\\Local\\nyramagic-test',
++      child: 'C:\\Users\\test\\AppData\\Local\\nyramagic-test', registryReads: 0 })
+   } finally {
+     rmSync(root, { recursive: true, force: true })
+   }
+diff --git a/apps/desktop/scripts/commit-stamp-identity.test.mjs b/apps/desktop/scripts/commit-stamp-identity.test.mjs
+index 6a805f2f..2ed4107d 100644
+--- a/apps/desktop/scripts/commit-stamp-identity.test.mjs
++++ b/apps/desktop/scripts/commit-stamp-identity.test.mjs
+@@ -52,7 +52,7 @@ test('desktop stamp uses the admitted checkout rather than the dispatch SHA', ()
+     assert.equal(stamp.tag, null)
+     assert.equal(stamp.updateMechanism, 'external')
+     assert.equal(stamp.bundleEnv, undefined)
+-    assert.deepEqual(stamp.runtime, { ...runtime, commands: { hermes: `bin/hermes-${feature.slice(0, 7)}` } })
++    assert.deepEqual(stamp.runtime, { ...runtime, commands: { hermes: `bin/nyra-${feature.slice(0, 7)}` } })
+     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(build, 'agent-payload/app/install-stamp.json'), 'utf8')), stamp)
+     // A commit bundle records its baked defaults/clears as data so the smoke
+     // driver can replay them without running the app.
+@@ -83,7 +83,7 @@ test('desktop stamp uses the admitted checkout rather than the dispatch SHA', ()
+     assert.deepEqual(fs.readFileSync(out), kept)
+     assert.equal(run({ HERMES_BUILD_COMMIT: '', HERMES_PAYLOAD_TAG: 'v1.2.3', GITHUB_SHA: feature }).status, 0)
+     assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).tag, 'v1.2.3')
+-    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).runtime, runtime)
++    assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).runtime, { ...runtime, commands: { hermes: 'bin/nyra' } })
+   } finally {
+     fs.rmSync(temp, { recursive: true, force: true })
+   }
 diff --git a/bots/relay.py b/bots/relay.py
 index 696a2706..b4b19495 100644
 --- a/bots/relay.py
