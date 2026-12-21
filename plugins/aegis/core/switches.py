@@ -41,11 +41,12 @@ def _configured() -> Dict[str, Any]:
 
 
 def home() -> Path:
-    """The active profile's Hermes home; outside Hermes, ~/.hermes."""
+    """The active profile's Hermes home; outside Hermes, ~/.nyra if it exists, else ~/.hermes."""
     try:
         from hermes_constants import get_hermes_home
     except ImportError:
-        return Path.home() / ".hermes"
+        nyra = Path.home() / ".nyra"
+        return nyra if nyra.is_dir() else Path.home() / ".hermes"
     return get_hermes_home()
 
 

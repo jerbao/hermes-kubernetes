@@ -173,9 +173,32 @@ def test_profile_other_than_quadro_without_live_session_fires_with_the_profile(b
     assert bn.calls == [("spawn_detached", BOARD, "t_1", "outro")]
 
 
+class _Done:
+    def __init__(self, stdout="", stderr=""):
+        self.stdout, self.stderr = stdout, stderr
+
+
+def test_create_session_runs_the_host_not_the_hermes_command(hooks, monkeypatch):
+    import subprocess
+    import sys
+
+    seen = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: seen.append(argv) or _Done(stderr="session_id: s1\n"))
+    hooks.board_notify.create_session("qb", BOARD)
+    assert seen[0][:3] == [sys.executable, "-m", "hermes_cli.main"]
+    assert "hermes" not in seen[0]
+
+
+def test_create_session_reads_session_id_from_stderr(hooks, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: _Done(stdout="answer", stderr="session_id: s-err\n"))
+    assert hooks.board_notify.create_session("qb", BOARD) == "s-err"
+
+
 @pytest.fixture
 def inproc(monkeypatch):
-    """Fakes de hermes_cli.kanban_db_notify/kanban_db_connect + subprocess que falha: nada sai do processo."""
+    """Fakes for hermes_cli.kanban_db_notify/kanban_db_connect + a failing subprocess: nothing leaves the process."""
     import contextlib
     import subprocess
     import sys

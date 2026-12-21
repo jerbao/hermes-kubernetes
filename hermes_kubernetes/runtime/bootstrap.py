@@ -20,6 +20,7 @@ from hermes_kubernetes.runtime.configuration import (
     restore_mcp,
     ssh_workspace_configuration,
 )
+from hermes_kubernetes.backup.state import HOME_ALIASES
 from hermes_kubernetes.state.prepare import separate_env_files
 
 
@@ -61,14 +62,15 @@ def ssh_configuration(instance, home):
 
 
 def ensure_home_alias(home):
-    """Keep legacy HOME/.hermes lookups valid when HOME is the PVC state root."""
+    """Keep HOME/.hermes and HOME/.nyra lookups valid when HOME is the PVC state root."""
     if Path.home().resolve() != home.resolve():
         return
-    alias = home / ".hermes"
-    if not alias.exists() and not alias.is_symlink():
-        alias.symlink_to(".", target_is_directory=True)
-    if not alias.is_symlink() or os.readlink(alias) != ".":
-        raise ValueError("HOME/.hermes conflicts with the canonical Hermes state")
+    for name in HOME_ALIASES:
+        alias = home / name
+        if not alias.exists() and not alias.is_symlink():
+            alias.symlink_to(".", target_is_directory=True)
+        if not alias.is_symlink() or os.readlink(alias) != ".":
+            raise ValueError(f"HOME/{name} conflicts with the canonical Hermes state")
 
 
 def prepare_configuration(home, root, inherited=None, *, instance=None):
