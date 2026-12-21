@@ -110,7 +110,10 @@ class StatePreparationTests(unittest.TestCase):
             }
             self.assertEqual(
                 tree,
-                {"profiles/analyst/SOUL.md": b"profile\x00bytes", "config.yaml": b"model: fixture\n"},
+                {
+                    "profiles/analyst/SOUL.md": b"profile\x00bytes",
+                    "config.yaml": b"model: fixture\n",
+                },
             )
             for alias in (".hermes", ".nyra"):
                 self.assertFalse((target / alias).exists() or (target / alias).is_symlink())
