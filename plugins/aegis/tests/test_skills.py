@@ -783,8 +783,8 @@ class Register(unittest.TestCase):
     def test_without_a_model_the_task_has_no_defaults_and_no_llm(self):
         # Covers: ctx without get_config, or with None, "", "   " or a non-string value -> defaults=None and skills.LLM None.
         # Breaks if: defaults with an empty model, LLM handed over with no model configured.
-        for label, ctx in (("sem get_config", self.ctx()), ("None", self.ctx(None)), ("vazio", self.ctx("")),
-                           ("espaços", self.ctx("   ")), ("número", self.ctx(123)),
+        for label, ctx in (("no get_config", self.ctx()), ("None", self.ctx(None)), ("empty", self.ctx("")),
+                           ("spaces", self.ctx("   ")), ("number", self.ctx(123)),
                            ("lista", self.ctx(["claude-haiku-5-5"]))):
             with self.subTest(model=label):
                 plugin.register(ctx)
