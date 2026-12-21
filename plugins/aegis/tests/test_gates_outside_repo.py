@@ -502,8 +502,8 @@ class BlindMoveOutsideRepo(Env):
         return gate.check("terminal", {"command": command, "workdir": str(self.q)}, "s", "t")
 
     def test_recursive_rm_mv_cp_with_an_unresolved_path_outside_a_repo_is_blocked(self):
-        # Cobre: cd/arg que só o shell resolve pode cair num repo; sem repo no workdir o gate recusa (unresolved).
-        # Derruba: remover _blind_move de _check_shell (o `if not top` devolveria ALLOW).
+        # Covers: cd/arg that only the shell resolves can land in a repo; with no repo in the workdir the gate refuses (unresolved).
+        # Breaks if: _blind_move is removed from _check_shell (the `if not top` branch would return ALLOW).
         for cmd in ("cd $UNSET; rm -rf tree", "cd `pwd`; rm -rf tree", f"cd {self.p}; cd $UNSET; rm -rf tree",
                     "cd $U; mv a b", "cd $U; cp a b", "rm -rf $X"):
             with self.subTest(cmd=cmd):
@@ -511,8 +511,8 @@ class BlindMoveOutsideRepo(Env):
                 self.assertEqual((v.allow, v.reason), (False, "unresolved"))
 
     def test_xargs_rm_r_and_unresolved_target_directory_are_blocked_but_literal_forms_allowed(self):
-        # Cobre: rm -r sem caminho (stdin do xargs) e cp/mv -t/--target-directory com destino cego bloqueiam; -S valor e rm -f passam.
-        # Derruba: `not paths` fora do retorno True; -t/--target-directory fora da checagem de _path; -S/--suffix fora das opções com valor.
+        # Covers: rm -r without a path (xargs stdin) and cp/mv -t/--target-directory with a blind destination block; -S value and rm -f pass.
+        # Breaks if: `not paths` leaves the True return; -t/--target-directory leaves the _path check; -S/--suffix leaves the options-with-value set.
         blocked = ("echo tree | xargs rm -rf", "cd $U; xargs rm -rf < list",
                    "cp --target-directory=$D a", "mv --target-directory=$D a")
         allowed = (f"cp --target-directory={self.q}/d a", f"echo hi > $Y; cp -S $SUF {self.q}/a /tmp/b",
@@ -526,8 +526,8 @@ class BlindMoveOutsideRepo(Env):
                 self.assertTrue(self.run_in_q(cmd).allow)
 
     def test_grouped_short_options_and_xargs_replace_are_blocked_but_literal_forms_allowed(self):
-        # Cobre: -t agrupado (-rt/-vt/-ft/-t$D) e xargs -I/-i/--replace[=X]/-0I com destino cego bloqueiam; -vt literal, rsync -t, echo e rm -f passam.
-        # Derruba: _short_group/_options(grouped) fora de _copy/_blind_move; _xargs_replace fora do gate; --replace de volta em _WRAPPERS.
+        # Covers: grouped -t (-rt/-vt/-ft/-t$D) and xargs -I/-i/--replace[=X]/-0I with a blind destination block; literal -vt, rsync -t, echo and rm -f pass.
+        # Breaks if: _short_group/_options(grouped) leaves _copy/_blind_move; _xargs_replace leaves the gate; --replace returns to _WRAPPERS.
         blocked = ("cp -rt $D a", "cp -vt $D a", "cp -ft $D a", "cp -t$D a", "mv -ft $D a",
                    "echo $P/tree | xargs -I{} rm -rf {}", "cat list | xargs -I % rm -rf %",
                    "cat l | xargs -i rm -rf {}", "cat l | xargs --replace=X rm -rf X",
@@ -544,8 +544,8 @@ class BlindMoveOutsideRepo(Env):
                 self.assertTrue(self.run_in_q(cmd).allow)
 
     def test_xargs_replace_blind_only_where_written_and_mktemp_under_scratch(self):
-        # Cobre: -I só bloqueia quando o placeholder cai num caminho escrito (cp/mv/rm); mktemp -p/--tmpdir só vale com base literal sob scratch e template sem ../ -t -p extra.
-        # Derruba: tratar todo placeholder de xargs -I como cego (ou nenhum); _mktemp ignorar -p/--tmpdir ou aceitar base $U/relativa/fora do scratch.
+        # Covers: -I only blocks when the placeholder lands in a written path (cp/mv/rm); mktemp -p/--tmpdir only counts with a literal base under scratch and a template without ../ or an extra -t -p.
+        # Breaks if: every xargs -I placeholder is treated as blind (or none); _mktemp ignores -p/--tmpdir or accepts a $U/relative/outside-scratch base.
         S = self.q.parent / "scr"
         S.mkdir()
         s = str(S)
@@ -568,8 +568,8 @@ class BlindMoveOutsideRepo(Env):
                     self.assertTrue(self.run_in_q(cmd).allow)
 
     def test_mktemp_var_resolves_only_as_whole_rm_word(self):
-        # Cobre: $D de mktemp sob scratch só vale como palavra inteira de rm; "$D"/x, "$D"/*, cd/pushd, cp/mv e base fora do scratch bloqueiam.
-        # Derruba: _assign resolver <mktemp> em sufixo de caminho, cd/pushd, cp/mv ou com base fora do scratch.
+        # Covers: mktemp's $D under scratch only counts as a whole rm word; "$D"/x, "$D"/*, cd/pushd, cp/mv and a base outside scratch block.
+        # Breaks if: _assign resolves <mktemp> in a path suffix, cd/pushd, cp/mv, or with a base outside scratch.
         S = self.q.parent / "scr"
         S.mkdir()
         s = str(S)
@@ -592,8 +592,8 @@ class BlindMoveOutsideRepo(Env):
                     self.assertTrue(self.run_in_q(cmd).allow)
 
     def test_non_recursive_rm_literal_paths_and_non_move_writes_stay_allowed(self):
-        # Cobre: só rm -r/mv/cp com caminho cego bloqueiam; rm simples, redirect, sed -i e caminho literal passam.
-        # Derruba: bloquear todo caminho não resolvido fora de repo (ou rm sem -r).
+        # Covers: only rm -r/mv/cp with a blind path block; plain rm, redirect, sed -i and a literal path pass.
+        # Breaks if: every unresolved path outside a repo is blocked (or rm without -r).
         for cmd in ("cd $U; rm a", "echo hi > $X", "cd $U; sed -i s/a/b/ f", "cd $U; rm -rf /tmp/abs",
                     f"rm -rf {self.q}/zz"):
             with self.subTest(cmd=cmd):
@@ -623,8 +623,8 @@ class FindRsyncRoots(Env):
         return gate.check("terminal", {"command": command, "workdir": str(self.o)}, "s", "t")
 
     def test_xargs_0I_and_find_exec_cp_into_scratch_are_allowed(self):
-        # Cobre: `xargs -0I {}` / `-0 -I{}` desagrupados e `find -exec cp` (cópia, não delete) com destino em scratch.
-        # Derruba: -0I tratado como flag opaca (destino cego) ou find -exec cp contado como delete de O.
+        # Covers: ungrouped `xargs -0I {}` / `-0 -I{}` and `find -exec cp` (copy, not delete) with a destination in scratch.
+        # Breaks if: -0I is treated as an opaque flag (blind destination) or find -exec cp is counted as a delete of O.
         sc, o = self.sc, self.o
         for cmd in (f"find {sc} -print0 | xargs -0I {{}} cp {{}} {sc}/",
                     f"find {sc} -print0 | xargs -0 -I{{}} cp {{}} {sc}/",
@@ -634,8 +634,8 @@ class FindRsyncRoots(Env):
                 self.assertTrue(v.allow, v)
 
     def test_find_and_rsync_delete_of_a_folder_outside_a_repo_are_allowed(self):
-        # Cobre: raiz literal fora de repo (com .py dentro) libera find -delete, find -name -delete e rsync --delete.
-        # Derruba: delete_root vazio/ignorado (raiz com .py bloqueada como não coberta).
+        # Covers: a literal root outside a repo (with .py inside) allows find -delete, find -name -delete and rsync --delete.
+        # Breaks if: delete_root is empty/ignored (root with .py blocked as uncovered).
         sc, o = self.sc, self.o
         for cmd in (f"find {o} -delete", f"rsync -a --delete {sc}/ {o}/", f"find {o} -name '*.pyc' -delete"):
             with self.subTest(cmd=cmd):
@@ -643,8 +643,8 @@ class FindRsyncRoots(Env):
                 self.assertTrue(v.allow, v)
 
     def test_find_and_rsync_delete_inside_a_repo_block_without_codegraph_evidence(self):
-        # Cobre: raiz literal dentro de repo sem evidência -> uncovered; com codegraph explorado do repo -> allow.
-        # Derruba: gate ignorando Plan.roots (allow sem evidência) ou ignorando a evidência (block sempre).
+        # Covers: a literal root inside a repo without evidence -> uncovered; with the repo's codegraph explored -> allow.
+        # Breaks if: the gate ignores Plan.roots (allow without evidence) or ignores the evidence (always block).
         sc, plugins = self.sc, self.repo / "plugins"
         cmds = (f"find {plugins} -delete", f"rsync -a --delete {sc}/ {plugins}/")
         for cmd in cmds:
@@ -660,8 +660,8 @@ class FindRsyncRoots(Env):
                 self.assertTrue(v.allow, v)
 
     def test_find_exec_mv_and_rm_r_through_a_variable_still_block(self):
-        # Cobre: -exec mv sobre raiz dentro de repo sem evidência (uncovered) e rm -r $X (unresolved) seguem bloqueando.
-        # Derruba: afrouxar o exec para liberar tudo que não é rm.
+        # Covers: -exec mv over a root inside a repo without evidence (uncovered) and rm -r $X (unresolved) still block.
+        # Breaks if: exec is loosened to allow everything that is not rm.
         for cmd, reason in ((f"find {self.repo / 'plugins'} -exec mv {{}} {self.sc}/ \\;", "uncovered"),
                             ("rm -r $X", "unresolved")):
             with self.subTest(cmd=cmd):
