@@ -1,16 +1,29 @@
 diff --git a/apps/desktop/electron/entry.ts b/apps/desktop/electron/entry.ts
-index 4ff43183..19f77ddf 100644
+index 4ff43183..5f532045 100644
 --- a/apps/desktop/electron/entry.ts
 +++ b/apps/desktop/electron/entry.ts
-@@ -6,6 +6,7 @@ import { app } from 'electron'
+@@ -5,7 +5,9 @@ import path from 'node:path'
+ import { app } from 'electron'
  
  import { resolveDesktopHermesHome } from './data-paths'
++import { directoryExists } from './fs-probes'
  import { releasePackagedWorkingDirectory } from './packaged-working-directory'
 +import { migrateLegacyUserData } from './product-identity'
  import { readDesktopLaunchConfig } from './renderer-heap-flags'
  import { restoreUserProxyEnv } from './updater/system-proxy-env'
  import { hasNvidiaProprietaryDriver, wslgLaunchArgs } from './wslg-launch'
-@@ -81,5 +82,6 @@ if (args) {
+@@ -40,9 +42,7 @@ function configuredElectronFlags(env: NodeJS.ProcessEnv): string[] {
+   const home = resolveDesktopHermesHome({
+     home: os.homedir(),
+     env,
+-    // Linux-only pre-launch path; the win32 legacy-migration probe is never
+-    // consulted on posix, so its directoryExists callback is not needed here.
+-    directoryExists: () => false,
++    directoryExists,
+     readWindowsHome: () => null
+   })
+ 
+@@ -81,5 +81,6 @@ if (args) {
      process.once(signal, () => child.kill(signal))
    }
  } else {
@@ -18,7 +31,7 @@ index 4ff43183..19f77ddf 100644
    await import('./main')
  }
 diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
-index e5681115..a296d5b4 100644
+index e5681115..976b5da1 100644
 --- a/apps/desktop/electron/product-identity.test.ts
 +++ b/apps/desktop/electron/product-identity.test.ts
 @@ -15,6 +15,7 @@ import type { AppInfo as BuilderAppInfo, Configuration, Metadata, Packager, Prot
@@ -29,16 +42,20 @@ index e5681115..a296d5b4 100644
  import type { applyDesktopIdentity, ProductIdentity } from './product-identity'
  
  type PackagingConfiguration = Omit<Configuration, 'extraMetadata' | 'mac' | 'msix' | 'protocols' | 'win'> & {
-@@ -118,7 +119,7 @@ test('nonstable runtime pins userData before the app name can change', async ():
+@@ -118,9 +119,9 @@ test('nonstable runtime pins userData before the app name can change', async ():
  })
  
  test.each([
 -  [undefined, 'Hermes', 'hermes', 'latest', 'canary'],
-+  [undefined, 'Nyra', 'hermes', 'latest', 'canary'],
-   ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
-   ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
+-  ['bundled', 'Hermes Agent', 'hermes', 'latest', 'canary'],
+-  ['light', 'Hermes Light', 'hermes-light', 'light', 'light-canary']
++  [undefined, 'Nyra', 'nyra', 'latest', 'canary'],
++  ['bundled', 'Hermes Agent', 'nyra', 'latest', 'canary'],
++  ['light', 'Hermes Light', 'nyra-light', 'light', 'light-canary']
  ] as const)(
-@@ -306,3 +307,152 @@ test('store carries the Partner Center MSIX identity and no other variant does',
+   '%s separates stable, canary and independent commits',
+   async (
+@@ -306,3 +307,182 @@ test('store carries the Partner Center MSIX identity and no other variant does',
      assert.equal((await identityForVariant(v)).storeMsix, undefined, `variant ${v} must carry no storeMsix`)
    }
  })
@@ -191,6 +208,36 @@ index e5681115..a296d5b4 100644
 +    assert.equal(fs.existsSync(path.join(root, 'Nyra')), false)
 +  }
 +})
++
++test.each([
++  [undefined, 'net.jerb.nyra'],
++  ['light', 'net.jerb.nyra-light'],
++  ['bundled', 'net.jerb.nyra-bundled']
++] as const)('%s appId is %s, with the canary and commit suffixes', async (variant, base): Promise<void> => {
++  assert.equal((await identityForVariant(variant)).appId, base)
++
++  process.env.HERMES_PAYLOAD_TAG = 'canary.20260818T000000Z-v1.2.3'
++  assert.equal((await identityForVariant(variant)).appId, `${base}-canary`)
++
++  delete process.env.HERMES_PAYLOAD_TAG
++  process.env.HERMES_BUILD_COMMIT = 'abcdef1234567890abcdef1234567890abcdef12'
++  assert.equal((await identityForVariant(variant)).appId, `${base}-abcdef1`)
++})
++
++test('packaged appId and the Windows AppUserModelId come from the net.jerb.nyra identity', async (): Promise<void> => {
++  const identity: ProductIdentity = await identityForVariant(undefined)
++  delete require.cache[require.resolve('../electron-builder.config.cjs')]
++  const config: PackagingConfiguration = require('../electron-builder.config.cjs')
++  assert.equal(identity.appId, 'net.jerb.nyra')
++  assert.equal(config.appId, 'net.jerb.nyra')
++})
++
++test('Windows AppUserModelId never falls back to a legacy id', (): void => {
++  const main: string = fs.readFileSync(fileURLToPath(new URL('./main.ts', import.meta.url)), 'utf8')
++  const call: string = main.split('\n').find(line => line.includes('app.setAppUserModelId(')) ?? ''
++  assert.ok(call.includes('PRODUCT_IDENTITY.appId'), call)
++  assert.ok(!call.includes('com.nousresearch'), call)
++})
 diff --git a/apps/desktop/electron/product-identity.ts b/apps/desktop/electron/product-identity.ts
 index 8ca5f6cf..247174f4 100644
 --- a/apps/desktop/electron/product-identity.ts
@@ -263,7 +310,7 @@ index 7bf60de0..c816c89d 100644
    "version": "0.0.0",
    "description": "Native desktop shell for Hermes Agent.",
 diff --git a/apps/desktop/product-identity.cjs b/apps/desktop/product-identity.cjs
-index f4c072ed..5184a951 100644
+index f4c072ed..98d18ab0 100644
 --- a/apps/desktop/product-identity.cjs
 +++ b/apps/desktop/product-identity.cjs
 @@ -9,7 +9,7 @@
@@ -275,3 +322,21 @@ index f4c072ed..5184a951 100644
    light: {
      display: 'Hermes Light',
      kebab: 'hermes-light',
+@@ -59,7 +59,7 @@ const displayName = buildCommit
+ 
+ const kebabSuffix = buildCommit ? `-${buildCommit}` : canary ? '-canary' : ''
+ const pascalSuffix = buildCommit ? `Commit${buildCommit}` : canary ? 'Canary' : ''
+-const cliName = `${light ? 'hermes-light' : 'hermes'}${kebabSuffix}`
++const cliName = `${light ? 'nyra-light' : 'nyra'}${kebabSuffix}`
+ // A canary builds the Store package too (the canary runs every stable lane), but only stable
+ // releases ever submit one: canary publication never reaches the Store job.
+ if (store && buildCommit) {
+@@ -73,7 +73,7 @@ const identity = {
+   store,
+   light,
+   displayName,
+-  appId: `com.nousresearch.${name.kebab}${kebabSuffix}`,
++  appId: `net.jerb.${name.kebab.replace(/^hermes/, 'nyra')}${kebabSuffix}`,
+   // Store and commit builds do not publish a release feed.
+   channel: store || buildCommit ? null : light ? (canary ? 'light-canary' : 'light') : (canary ? 'canary' : 'latest'),
+   appNamePascal: `${name.pascal}${pascalSuffix}`,

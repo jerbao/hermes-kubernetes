@@ -1,7 +1,16 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index eba7127a..8d7b9329 100644
+index eba7127a..5801b624 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
+@@ -2765,7 +2765,7 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
+     except Exception:
+         pass
+     import shutil
+-    hermes_bin = shutil.which("hermes")
++    hermes_bin = shutil.which("nyra") or shutil.which("hermes")
+     if hermes_bin:
+         return [hermes_bin]
+     return None
 @@ -3892,7 +3892,8 @@ class GatewayRunner(
          ("compression", "proactive_prune_min_reclaim_tokens"),
          ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"),
