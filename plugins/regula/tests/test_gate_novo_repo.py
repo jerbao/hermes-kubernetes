@@ -10,25 +10,30 @@ from test_gate_pr import Run, commit, found, git, mkrepo, write
 from test_hooks import hooks  # noqa: F401  (fixture)
 
 LEDGER = ".nyra/PENDENCIAS.md"
-SHORTCUT = {"a.py": "x = 1  # short" "cut: x, y\n"}
+SHORTCUT = {"a.py": "x = 1  # shortcut: x, y\n"}
 
 
-@pytest.mark.parametrize("command,want", [
-    ("cd ~/code-repos/h/s && git hermes-commit -q -m x", "~/code-repos/h/s"),
-    ("cd ~ && git commit -m x", "~"),
-    ("pushd ~/r && git commit -m x", "~/r"),
-    ("git -C ~/r commit -m x", "~/r"),
-    ("git -C ~ commit -m x", "~"),
-    ("cd sub && git commit -m x", "/cwd/sub"),
-    ("git -C sub commit -m x", "/cwd/sub"),
-    ("cd /abs && git commit -m x", "/abs"),
-    ("git commit -m x", "/cwd"),
-])
+@pytest.mark.parametrize(
+    "command,want",
+    [
+        ("cd ~/code-repos/h/s && git hermes-commit -q -m x", "~/code-repos/h/s"),
+        ("cd ~ && git commit -m x", "~"),
+        ("pushd ~/r && git commit -m x", "~/r"),
+        ("git -C ~/r commit -m x", "~/r"),
+        ("git -C ~ commit -m x", "~"),
+        ("cd sub && git commit -m x", "/cwd/sub"),
+        ("git -C sub commit -m x", "/cwd/sub"),
+        ("cd /abs && git commit -m x", "/abs"),
+        ("git commit -m x", "/cwd"),
+    ],
+)
 def test_where_tilde_is_not_joined_to_cwd(command, want):
     assert gate.where(command, "/cwd", "commit") == want
 
 
-def test_gate_resolves_tilde_of_cd_in_terminal(hooks, monkeypatch, tmp_path):  # HOME == tmp_path (fixture)
+def test_gate_resolves_tilde_of_cd_in_terminal(
+    hooks, monkeypatch, tmp_path
+):  # HOME == tmp_path (fixture)
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
@@ -37,7 +42,8 @@ def test_gate_resolves_tilde_of_cd_in_terminal(hooks, monkeypatch, tmp_path):  #
 
     def runner(task_id, cwd):
         return lambda command, timeout: (lambda r: (r.returncode, r.stdout))(
-            subprocess.run(command, shell=True, cwd=cwd or tmp_path, capture_output=True, text=True))
+            subprocess.run(command, shell=True, cwd=cwd or tmp_path, capture_output=True, text=True)
+        )
 
     setup(hooks, cwd=str(tmp_path / "elsewhere"), warm=False)
     hooks._runner = runner
@@ -127,7 +133,12 @@ def without_origin_head(tmp_path, head="main"):
     git(root, "checkout", "-q", "-b", "feat")
     commit(root, {"b.py": "y = 2\n"})
     git(root, "push", "-q", "origin", "feat")
-    assert subprocess.run(["git", "-C", str(root), "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]).returncode != 0
+    assert (
+        subprocess.run(
+            ["git", "-C", str(root), "symbolic-ref", "-q", "refs/remotes/origin/HEAD"]
+        ).returncode
+        != 0
+    )
     return root
 
 
@@ -143,7 +154,9 @@ def test_pr_explicit_base_does_not_query_the_remote(tmp_path):
     assert msg and "lacks regula/review" in msg
 
 
-def test_push_without_upstream_considers_only_origin_and_blocks_commit_only_another_remote_has(tmp_path):
+def test_push_without_upstream_considers_only_origin_and_blocks_commit_only_another_remote_has(
+    tmp_path,
+):
     root = mkrepo(tmp_path, {LEDGER: "# Pendencias\n"})
     other = tmp_path / "other.git"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(other)], check=True)
@@ -158,4 +171,6 @@ def test_push_without_upstream_considers_only_origin_and_blocks_commit_only_anot
 def test_pr_remote_without_head_gives_clear_error(tmp_path):
     root = without_origin_head(tmp_path, head="nada")
     msg = gate.check("pr", "gh pr create --fill", Run(root), found(root))
-    assert msg and msg.startswith(gate.INFRA) and "default branch of origin" in msg and "--base" in msg
+    assert (
+        msg and msg.startswith(gate.INFRA) and "default branch of origin" in msg and "--base" in msg
+    )

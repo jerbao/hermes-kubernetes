@@ -19,7 +19,7 @@ import subprocess
 
 REMOTE = r"""
 import json,os,pathlib,subprocess,sys,types,uuid
-root=pathlib.Path.home()/'.hermes';revision=sys.argv[1]
+h=pathlib.Path.home();root=h/'.nyra' if (h/'.nyra').is_dir() or not (h/'.hermes').is_dir() else h/'.hermes';revision=sys.argv[1]
 from hermes_kubernetes.terminal.guard import guard
 with guard(root/'state/workspace-sync.lock',create=True,blocking=False):
  if not (root/'.local/versioning/baseline.json').is_file():raise RuntimeError('No completed projection; run the initial capture instead')

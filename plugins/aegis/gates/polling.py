@@ -3,12 +3,13 @@
 Pure regex, no model and no terminal host. The agent is told to hand the wait to the shell instead
 (``background`` + ``notify_on_complete``), which costs one turn when the command ends.
 """
+
 from __future__ import annotations
 
 import re
 from typing import Any, Optional
 
-MIN_SECONDS = 30   # guess: shorter sleeps are settling delays, not waits for a job to end
+MIN_SECONDS = 30  # guess: shorter sleeps are settling delays, not waits for a job to end
 _UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 # `sleep` as a command word: at the start or after ; & | ( or a newline
 _SLEEP = re.compile(r"(?:^|[;&|(\n])\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=\s|;|&|\||\)|$)")
@@ -37,4 +38,3 @@ def check(args: Any) -> Optional[str]:
     except Exception:
         return None
     return None
-

@@ -1,4 +1,5 @@
 """plugin_enable: only the user's own words in this session can turn a plugin on."""
+
 from __future__ import annotations
 
 import json
@@ -21,7 +22,9 @@ class Activation(unittest.TestCase):
     def setUp(self):
         t = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix=".gate-")
         self.addCleanup(t.cleanup)
-        env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "OPENROUTER_API_KEY")}
+        env = {
+            k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "OPENROUTER_API_KEY")
+        }
         env.update(HERMES_HOME=os.path.realpath(t.name), AEGIS_LIMITS="off")
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
@@ -52,8 +55,10 @@ class Activation(unittest.TestCase):
             self.enabled.append((n, profile))
             return {"ok": True}
 
-        with mock.patch.object(activation, "enable", enable), \
-                mock.patch.object(activation, "asked", lambda s, p: REAL_ASKED(s, p, ask=ask)):
+        with (
+            mock.patch.object(activation, "enable", enable),
+            mock.patch.object(activation, "asked", lambda s, p: REAL_ASKED(s, p, ask=ask)),
+        ):
             return json.loads(activation.tool({"name": name}, session_id=session))
 
     def asking(self, p):
@@ -90,8 +95,15 @@ class Activation(unittest.TestCase):
 
     def test_tool_result_never_reaches_the_judge(self):
         self.say("s1", "bom dia")
-        plugin.post_tool_call(tool_name="web_search", args={}, session_id="s1", turn_id="t", status="ok",
-                              tool_call_id="c", result="enable quota")
+        plugin.post_tool_call(
+            tool_name="web_search",
+            args={},
+            session_id="s1",
+            turn_id="t",
+            status="ok",
+            tool_call_id="c",
+            result="enable quota",
+        )
         self.call(self.asking(0.1))
         self.assertEqual(self.seen[0][0]["messages"], ["bom dia"])
         self.assertFalse(any("enable quota" in m for m in self.seen[0][0]["messages"]))
@@ -109,24 +121,34 @@ class EnableFallsBackToTheDesktop(unittest.TestCase):
     def run_enable(self, agent, desktop):
         import sys
         import types
+
         calls = []
         mods = {
             "hermes_cli": types.ModuleType("hermes_cli"),
             "hermes_cli.plugins_cmd": types.SimpleNamespace(
-                dashboard_set_agent_plugin_enabled=lambda n, enabled: calls.append(("agent", n)) or agent),
-            "hermes_cli.profiles": types.SimpleNamespace(get_profile_dir=lambda p: Path(__file__).parent),
-            "hermes_constants": types.SimpleNamespace(set_hermes_home_override=lambda h: None,
-                                                      reset_hermes_home_override=lambda t: None),
+                dashboard_set_agent_plugin_enabled=lambda n, enabled: calls.append(("agent", n))
+                or agent
+            ),
+            "hermes_cli.profiles": types.SimpleNamespace(
+                get_profile_dir=lambda p: Path(__file__).parent
+            ),
+            "hermes_constants": types.SimpleNamespace(
+                set_hermes_home_override=lambda h: None, reset_hermes_home_override=lambda t: None
+            ),
             # None in sys.modules makes the import raise ImportError: stock Hermes without patch 0040
-            "hermes_cli.desktop_plugin_install": None if desktop is None else types.SimpleNamespace(
-                set_desktop_enabled=lambda n, e: calls.append(("desktop", n, e)) or desktop),
+            "hermes_cli.desktop_plugin_install": None
+            if desktop is None
+            else types.SimpleNamespace(
+                set_desktop_enabled=lambda n, e: calls.append(("desktop", n, e)) or desktop
+            ),
         }
         with mock.patch.dict(sys.modules, mods):
             return activation.enable("loose", "default"), calls
 
     def test_a_standalone_desktop_plugin_goes_on_when_no_agent_plugin_has_the_name(self):
-        out, calls = self.run_enable({"ok": False, "error": "no agent plugin"},
-                                     {"ok": True, "desktop_enabled": ["loose"]})
+        out, calls = self.run_enable(
+            {"ok": False, "error": "no agent plugin"}, {"ok": True, "desktop_enabled": ["loose"]}
+        )
         self.assertEqual(out, {"ok": True, "desktop_enabled": ["loose"]})
         self.assertEqual(calls, [("agent", "loose"), ("desktop", "loose", True)])
 

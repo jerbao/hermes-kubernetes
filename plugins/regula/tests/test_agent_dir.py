@@ -31,7 +31,9 @@ def test_valid_value_becomes_own_folder_and_docs_name(monkeypatch):
     assert project.agent_dirs()[-1] == ".agentx" and ".nyra" not in project.agent_dirs()
 
 
-@pytest.mark.parametrize("raw_value", ["../x", "agentx", ".a/b", ".", "..", ".a b", ".a;rm", "/abs", ".x\n.y"])
+@pytest.mark.parametrize(
+    "raw_value", ["../x", "agentx", ".a/b", ".", "..", ".a b", ".a;rm", "/abs", ".x\n.y"]
+)
 def test_invalid_value_falls_back_to_nyra(monkeypatch, raw_value):
     monkeypatch.setenv(ENV, raw_value)
     assert project.own_dir() == ".nyra"
@@ -50,7 +52,10 @@ def test_load_finds_the_folder_and_reads_the_doc_with_the_new_name(home, monkeyp
     put(r / ".agentx" / "AGENTX.local.md", "LOCAL-X")
     got = project.load(run, str(r))
     assert got.agent_dir == ".agentx"
-    assert got.files[".agentx/AGENTX.md"] == "REGRA-X" and got.files[".agentx/AGENTX.local.md"] == "LOCAL-X"
+    assert (
+        got.files[".agentx/AGENTX.md"] == "REGRA-X"
+        and got.files[".agentx/AGENTX.local.md"] == "LOCAL-X"
+    )
 
 
 def test_load_with_new_value_ignores_nyra_and_with_default_ignores_agentx(home, monkeypatch):
@@ -109,7 +114,13 @@ def test_commit_gate_requires_line_in_agentx_pending(tmp_path, monkeypatch):
 def test_commit_gate_allows_with_line_in_agentx_pending(tmp_path, monkeypatch):
     monkeypatch.setenv(ENV, ".agentx")
     root = mkrepo(tmp_path, {LEDGER: "# Pendencias\n"})
-    stage(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n"})
+    stage(
+        root,
+        {
+            "a.py": "x = 1  # shortcut: x, y\n",
+            LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n",
+        },
+    )
     assert check(root, "commit", agent_dir=".agentx") is None
 
 

@@ -5,6 +5,7 @@ it. Shadow calls are refused first (at ``shadow_share`` of the rate limit), so a
 costs the experiment and never the live path. A brake, not an accountant: it never raises,
 and if its counter cannot be read it lets the call through.
 """
+
 from __future__ import annotations
 
 import json
@@ -110,7 +111,11 @@ def status() -> Dict[str, Any]:
     try:
         with _locked() as state:
             _roll(state, time.time())
-            return {**cfg, "this_minute": int(state.get("count") or 0),
-                    "spent_today_usd": round(float(state.get("usd") or 0), 6), "disabled": disabled()}
+            return {
+                **cfg,
+                "this_minute": int(state.get("count") or 0),
+                "spent_today_usd": round(float(state.get("usd") or 0), 6),
+                "disabled": disabled(),
+            }
     except OSError:
         return {**cfg, "disabled": disabled(), "error": "counter unreadable"}

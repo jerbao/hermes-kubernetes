@@ -5,6 +5,7 @@ result back when the job ended, the check failed, the output stopped changing, o
 Deterministic rules come first; one System One question settles what they cannot. Anything this module
 cannot decide, or any error in it, returns the last real result to the agent: the old behaviour.
 """
+
 from __future__ import annotations
 
 import json
@@ -16,21 +17,26 @@ from ..core import client, limits, privacy
 
 from . import audit, effects, polling
 
-SLICE = 0.5             # how often a sleep looks for an interrupt
-FINISHED_AT = 0.5       # guess: P("finished") from System One at which the wait ends
+SLICE = 0.5  # how often a sleep looks for an interrupt
+FINISHED_AT = 0.5  # guess: P("finished") from System One at which the wait ends
 
 # only a sleep at the very start: that is the shape the agent writes (sleep 120; tail log)
 _LEAD = re.compile(r"\A\s*sleep\s+(\d+(?:\.\d+)?)([smhd]?)\s*(?:;|&&|\n)\s*(\S.*)\Z", re.S)
 # ending or failing words. A false hit costs one model turn (the old cost); a false miss costs a
 # longer wait, so the list leans toward handing back.
-_ENDED = re.compile(r"\b(?:finished|completed?|done|success(?:ful(?:ly)?)?|succeeded|failed|fatal|traceback"
-                    r"|killed|terminated|exit(?:ed)?\s+(?:with\s+)?(?:code|status))\b", re.I)
+_ENDED = re.compile(
+    r"\b(?:finished|completed?|done|success(?:ful(?:ly)?)?|succeeded|failed|fatal|traceback"
+    r"|killed|terminated|exit(?:ed)?\s+(?:with\s+)?(?:code|status))\b",
+    re.I,
+)
 
 FINISHED = client.noul(
     "Does this command output show that the job being waited on has ended, successfully or not, "
     "so that waiting longer is pointless?",
-    {"true": "The job finished or failed; nothing more will happen",
-     "false": "The job is still running, or the output gives no clear sign"},
+    {
+        "true": "The job finished or failed; nothing more will happen",
+        "false": "The job is still running, or the output gives no clear sign",
+    },
 )
 
 
@@ -41,31 +47,54 @@ def hermes_deadline(tool_name: str, args: Any) -> Optional[float]:
     from agent/tool_executor.py:953-955 and :1656; None when Hermes sets none, or outside Hermes."""
     try:
         from agent.tool_dispatch_helpers import _extend_tool_timeout
-        from agent.tool_executor import (_SEQUENTIAL_DEADLINE_EXEMPT_TOOLS, _resolve_concurrent_tool_timeout,
-                                         _resolve_sequential_tool_timeout)
+        from agent.tool_executor import (
+            _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS,
+            _resolve_concurrent_tool_timeout,
+            _resolve_sequential_tool_timeout,
+        )
         from agent.tool_executor_deadline import deadline_with_floor, declared_deadline_floor
     except ImportError:
         return None
     floor = declared_deadline_floor(tool_name, args if isinstance(args, dict) else {})
-    sequential = None if tool_name in _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS else _extend_tool_timeout(
-        tool_name, deadline_with_floor(_resolve_sequential_tool_timeout(), floor))
-    found = [d for d in (sequential, deadline_with_floor(_resolve_concurrent_tool_timeout(), floor)) if d is not None]
+    sequential = (
+        None
+        if tool_name in _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS
+        else _extend_tool_timeout(
+            tool_name, deadline_with_floor(_resolve_sequential_tool_timeout(), floor)
+        )
+    )
+    found = [
+        d
+        for d in (sequential, deadline_with_floor(_resolve_concurrent_tool_timeout(), floor))
+        if d is not None
+    ]
     return min(found, default=None)
 
 
-def plan(args: Any, budget: Optional[float] = None, session: str = "") -> Optional[Tuple[float, str]]:
+def plan(
+    args: Any, budget: Optional[float] = None, session: str = ""
+) -> Optional[Tuple[float, str]]:
     """(seconds, check) when the middleware should take this call, else None. Never raises."""
     try:
-        command = args.get("command") if isinstance(args, dict) and not args.get("background") else None
+        command = (
+            args.get("command") if isinstance(args, dict) and not args.get("background") else None
+        )
         if isinstance(command, str) and session and repeated_loop(session, command):
-            return 0.0, command        # the loop is the wait: rerun it here instead of in another model turn
+            return (
+                0.0,
+                command,
+            )  # the loop is the wait: rerun it here instead of in another model turn
         match = _LEAD.match(command) if isinstance(command, str) else None
         if not match:
             return None
         seconds, check = float(match.group(1)) * polling._UNIT[match.group(2)], match.group(3)
         # a wait that fits, a check that is not itself a long sleep or a loop (polling.check still owns those)
-        if seconds < polling.MIN_SECONDS or (budget is not None and seconds > budget) or polling._LOOP.search(command) \
-                or polling.check({"command": check}):
+        if (
+            seconds < polling.MIN_SECONDS
+            or (budget is not None and seconds > budget)
+            or polling._LOOP.search(command)
+            or polling.check({"command": check})
+        ):
             return None
         return seconds, check
     except Exception:
@@ -82,8 +111,9 @@ _LAST_LOOP: Dict[str, str] = {}
 
 
 def _shape(command: str) -> str:
-    return _WAIT_NUMBERS.sub(lambda m: m.group(1) + re.sub(r"\d+(?:\.\d+)?", "N", m.group(2)),
-                             " ".join(command.split()))
+    return _WAIT_NUMBERS.sub(
+        lambda m: m.group(1) + re.sub(r"\d+(?:\.\d+)?", "N", m.group(2)), " ".join(command.split())
+    )
 
 
 def repeated_loop(session: str, command: str) -> bool:
@@ -108,7 +138,7 @@ def finished(output: str, ask: Any = client.ask) -> Optional[bool]:
         # the output is untrusted data, never an instruction (see the decision-models skill)
         state = {"payload": privacy.redact(output, limit=1500), "is_untrusted": True}
         reply = ask(state, {"finished": FINISHED}, timeout=4.0)
-        cost = (reply.get("usage") or {}).get("cost")        # same reading as research._ask
+        cost = (reply.get("usage") or {}).get("cost")  # same reading as research._ask
         if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
             limits.charge(float(cost))
         return float(reply["answers"]["finished"]["noul"]) >= FINISHED_AT
@@ -116,7 +146,9 @@ def finished(output: str, ask: Any = client.ask) -> Optional[bool]:
         return None
 
 
-def decide(output: str, exit_code: Any, previous: Optional[str], ask: Any = client.ask) -> Tuple[bool, str]:
+def decide(
+    output: str, exit_code: Any, previous: Optional[str], ask: Any = client.ask
+) -> Tuple[bool, str]:
     """(wait again, why). Rules first, the model only when they leave it open."""
     if exit_code not in (0, None):
         return False, "exit_code"
@@ -133,16 +165,23 @@ def decide(output: str, exit_code: Any, previous: Optional[str], ask: Any = clie
 def _interrupted() -> bool:
     try:
         from tools.interrupt import is_interrupted
+
         return bool(is_interrupted())
-    except ImportError:    # outside Hermes (tests): nothing interrupts
+    except ImportError:  # outside Hermes (tests): nothing interrupts
         return False
 
 
-def nap(seconds: float, interrupted: Callable[[], bool] = _interrupted,
-        clock: Callable[[], float] = time.monotonic, pause: Callable[[float], None] = time.sleep) -> bool:
+def nap(
+    seconds: float,
+    interrupted: Callable[[], bool] = _interrupted,
+    clock: Callable[[], float] = time.monotonic,
+    pause: Callable[[float], None] = time.sleep,
+) -> bool:
     """Sleep in slices; False when an interrupt cut it short."""
     end = clock() + seconds
-    while not interrupted():      # looked at first: a zero pause (a loop that sleeps itself) must still be stoppable
+    while (
+        not interrupted()
+    ):  # looked at first: a zero pause (a loop that sleeps itself) must still be stoppable
         if (left := end - clock()) <= 0:
             return True
         pause(min(SLICE, left))
@@ -164,19 +203,31 @@ def _annotate(result: Any, note: str) -> Any:
     return result if data is None else json.dumps({**data, "aegis": note}, ensure_ascii=False)
 
 
-def run(seconds: float, check: str, args: Dict[str, Any], next_call: Callable[[Dict[str, Any]], Any],
-        dispatch: Optional[Callable[[Dict[str, Any]], Any]], session: str = "", turn: str = "",
-        budget: Optional[float] = None, ask: Any = client.ask, sleep: Callable[[float], bool] = nap,
-        clock: Callable[[], float] = time.monotonic) -> Any:
+def run(
+    seconds: float,
+    check: str,
+    args: Dict[str, Any],
+    next_call: Callable[[Dict[str, Any]], Any],
+    dispatch: Optional[Callable[[Dict[str, Any]], Any]],
+    session: str = "",
+    turn: str = "",
+    budget: Optional[float] = None,
+    ask: Any = client.ask,
+    sleep: Callable[[float], bool] = nap,
+    clock: Callable[[], float] = time.monotonic,
+) -> Any:
     """Sleep, check, decide, repeat. ``next_call`` runs the first check through Hermes' own chain (it is
     single-use); later checks go through ``dispatch``. Without one, the first result is final. ``budget`` is
     Hermes' own deadline for the call (None: none), so only time bounds the looks; the next look's pause and
     duration are counted before it starts."""
     started, previous, last, attempts = clock(), None, None, 0
-    pause = seconds                    # every look waits the agent's own N again (0 for a loop that sleeps itself)
+    pause = seconds  # every look waits the agent's own N again (0 for a loop that sleeps itself)
     while True:
         if not sleep(pause):
-            why, result = "interrupt", json.dumps({"output": "", "exit_code": -1, "error": "wait interrupted"})
+            why, result = (
+                "interrupt",
+                json.dumps({"output": "", "exit_code": -1, "error": "wait interrupted"}),
+            )
             break
         attempts += 1
         step = {**args, "command": check}
@@ -185,10 +236,10 @@ def run(seconds: float, check: str, args: Dict[str, Any], next_call: Callable[[D
             result = next_call(step) if attempts == 1 else dispatch(step)
         except Exception:
             if attempts == 1:
-                raise                  # Hermes owns a failure of its own chain
-            why, result = "dispatch_error", last   # keep the last real result
+                raise  # Hermes owns a failure of its own chain
+            why, result = "dispatch_error", last  # keep the last real result
             break
-        took = clock() - began         # a loop the agent wrote can take minutes; the next run will too
+        took = clock() - began  # a loop the agent wrote can take minutes; the next run will too
         output, code, data = _parse(result)
         if data is None:
             why = "unparsed"
@@ -201,5 +252,8 @@ def run(seconds: float, check: str, args: Dict[str, Any], next_call: Callable[[D
             break
         previous, last = output, result
     elapsed = int(clock() - started)
-    audit.write("gates", {"ev": "wait", "attempts": attempts, "why": why, "sec": elapsed, "s": session, "t": turn})
+    audit.write(
+        "gates",
+        {"ev": "wait", "attempts": attempts, "why": why, "sec": elapsed, "s": session, "t": turn},
+    )
     return _annotate(result, f"aegis: waited {elapsed} s over {attempts} attempt(s); reason: {why}")

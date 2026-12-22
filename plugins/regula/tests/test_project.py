@@ -102,8 +102,14 @@ def test_cwd_with_space(home):
 
 def test_files_collected_with_relative_keys(home):
     r = repo(home)
-    rels = ["CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore",
-            ".claude/settings.json", ".claude/rules/sub/x.md"]
+    rels = [
+        "CLAUDE.md",
+        "CLAUDE.local.md",
+        ".mcp.json",
+        ".claudeignore",
+        ".claude/settings.json",
+        ".claude/rules/sub/x.md",
+    ]
     for rel in rels:
         put(r / rel, rel)
     put(r / ".claude/rules/skip.txt", "not md")
@@ -138,8 +144,17 @@ def test_agent_dir_ignored_false_when_not_gitignored(home):
 VALID = 'REGULA-PROJECT {"root": "/r", "agent_dir": null, "ignored": false, "files": {}}\n'
 
 
-@pytest.mark.parametrize("reply", [(1, VALID), (4, "fatal: x"), (0, ""), (0, "garbage"), (0, "REGULA-PROJECT {not json\n"),
-                                   (0, "REGULA-PROJECT {}\n")])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        (1, VALID),
+        (4, "fatal: x"),
+        (0, ""),
+        (0, "garbage"),
+        (0, "REGULA-PROJECT {not json\n"),
+        (0, "REGULA-PROJECT {}\n"),
+    ],
+)
 def test_bad_runner_reply_raises_project_error(reply):
     with pytest.raises(project.ProjectError):
         project.load(lambda c, t: reply, "/r")
@@ -175,12 +190,13 @@ def test_dubious_ownership_exit_128_raises_project_error(home, monkeypatch):
     bin_ = home / "bin"
     bin_.mkdir()
     fake = bin_ / "git"
-    fake.write_text("#!/bin/sh\necho \"fatal: detected dubious ownership in repository at '$2'\" >&2\nexit 128\n")
+    fake.write_text(
+        "#!/bin/sh\necho \"fatal: detected dubious ownership in repository at '$2'\" >&2\nexit 128\n"
+    )
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bin_}{os.pathsep}{os.environ['PATH']}")
     with pytest.raises(project.ProjectError, match="dubious ownership"):
         project.load(run, str(repo_))
-
 
 
 def test_file_symlink_outside_root_ignored_inside_kept(home):
@@ -257,8 +273,13 @@ def test_rules_order_sorted(home):
         put(r / ".claude/rules" / rel)
     p = project.load(run, str(r))
     got = [k for k in p.files if k.startswith(".claude/rules/")]
-    assert got == [".claude/rules/top.md", ".claude/rules/a/b.md", ".claude/rules/a/y.md",
-                   ".claude/rules/b/a.md", ".claude/rules/b/z.md"]
+    assert got == [
+        ".claude/rules/top.md",
+        ".claude/rules/a/b.md",
+        ".claude/rules/a/y.md",
+        ".claude/rules/b/a.md",
+        ".claude/rules/b/z.md",
+    ]
 
 
 def test_rules_dir_symlink_inside_root_not_followed(home):

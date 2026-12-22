@@ -20,6 +20,11 @@ try:
 except ImportError:
     from context import MAX_CHARS, _SALT
 
+try:
+    from .fundamentum import audit
+except ImportError:
+    from fundamentum import audit
+
 log = logging.getLogger(__name__)
 
 BUDGET = 8
@@ -44,7 +49,9 @@ _OUTSIDE: set[Path] = set()
 _NOTED: set[Path] = set()
 _PIN_LOCK = threading.Lock()
 _RMW_LOCK = threading.Lock()
-_OUTSIDE_NOTE = "trust.json changed outside /regula; ignored until the user runs /regula trust or revoke again"
+_OUTSIDE_NOTE = (
+    "trust.json changed outside /regula; ignored until the user runs /regula trust or revoke again"
+)
 _ON_REVOKE: dict[str, Callable[[dict[str, Any]], str]] = {}
 Runner = Callable[[str, int], tuple[int, str]]
 
@@ -67,10 +74,6 @@ def _cap(v: Any) -> Any:
     if isinstance(v, list):
         return [_cap(x) for x in v]
     return v
-
-
-def touches_store(args: Any) -> bool:
-    return "regula/trust" in json.dumps(args, default=str)
 
 
 def _store_path() -> Path:
@@ -100,6 +103,7 @@ def _read() -> dict[str, bool]:
         if sha != pinned[0]:
             if path not in _OUTSIDE:
                 log.warning("regula: %s", _OUTSIDE_NOTE)
+                audit.refusal("regula", "denied", "trust.json", "outside_change")
             _OUTSIDE.add(path)
         return pinned[1]
 
@@ -351,7 +355,9 @@ def run(
                 if code == _RESERVED and it.get("scripts"):
                     bad = stderr.split(": FAILED")[0].strip().splitlines()[-1:] or ["?"]
                     STALE.add(it["root"])
-                    fail = f"not run: script changed since trust: {bad[0]}; review with /regula list"
+                    fail = (
+                        f"not run: script changed since trust: {bad[0]}; review with /regula list"
+                    )
             except Exception as exc:
                 fail = f"could not run ({exc})"
         if fail:

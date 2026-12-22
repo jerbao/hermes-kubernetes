@@ -27,7 +27,7 @@ import json, os, pathlib, subprocess, sys, threading
 definition = json.loads(sys.stdin.buffer.readline())
 env = os.environ.copy()
 home = pathlib.Path.home()
-workspace = home / ".hermes"
+workspace = home / ".nyra" if (home / ".nyra").is_dir() or not (home / ".hermes").is_dir() else home / ".hermes"
 env["PATH"] = str(home / ".local/bin") + ":" + str(workspace / "hermes-agent/.venv/bin") + ":" + str(workspace / "hermes-agent/venv/bin") + ":" + env.get("PATH", "")
 env.update({str(k): str(v) for k, v in definition.get("env", {}).items()})
 def copy(source, destination):

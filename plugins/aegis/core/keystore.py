@@ -1,6 +1,7 @@
 """The API key, read through the active profile's secret scope. Only ever read: nothing here
 writes it, prints it or returns it from ``describe``.
 """
+
 from __future__ import annotations
 
 from typing import Dict, Optional

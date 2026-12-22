@@ -4,6 +4,7 @@ Hermes may run the terminal over ssh or in a container while the plugin runs in 
 "does this file exist" has to be asked on the terminal host. Both kinds of workspace answer the
 same ``probe`` request; the remote one ships ``probe.py`` there and runs it with ``python3``.
 """
+
 from __future__ import annotations
 
 import base64
@@ -43,7 +44,7 @@ class LocalWorkspace(Workspace):
     def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
         try:
             return probe.inspect({**request, "cwd": request.get("cwd") or self.cwd})
-        except Exception as exc:   # an unreadable path or a broken git: same contract as remote
+        except Exception as exc:  # an unreadable path or a broken git: same contract as remote
             raise ProbeError(f"local probe failed: {type(exc).__name__}") from None
 
 
@@ -53,7 +54,10 @@ _COMMAND: Optional[str] = None
 def _command() -> str:
     global _COMMAND
     if _COMMAND is None:
-        program = Path(probe.__file__).read_text(encoding="utf-8") + "\nimport sys\nmain(sys.stdin.read())\n"
+        program = (
+            Path(probe.__file__).read_text(encoding="utf-8")
+            + "\nimport sys\nmain(sys.stdin.read())\n"
+        )
         encoded = base64.b64encode(program.encode("utf-8")).decode("ascii")
         # base64 survives every quoting layer between here and the remote shell
         _COMMAND = f"python3 -c \"import base64; exec(base64.b64decode('{encoded}').decode())\""
@@ -80,7 +84,9 @@ class RemoteWorkspace(Workspace):
 
     def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
         try:
-            code, output = self._run(_command(), TIMEOUT, _payload({**request, "cwd": request.get("cwd") or self.cwd}))
+            code, output = self._run(
+                _command(), TIMEOUT, _payload({**request, "cwd": request.get("cwd") or self.cwd})
+            )
         except ProbeError:
             raise
         except Exception as exc:
@@ -88,7 +94,7 @@ class RemoteWorkspace(Workspace):
         for line in reversed((output or "").splitlines()):
             if line.startswith(MARKER):
                 try:
-                    return json.loads(line[len(MARKER):])
+                    return json.loads(line[len(MARKER) :])
                 except ValueError:
                     break
         tail = (output or "").strip().splitlines()[-1:] or [""]
@@ -122,13 +128,15 @@ def for_task(task_id: str) -> Workspace:
 
     ops = _get_file_ops(task_id or "default")
     # where a command without workdir runs: this session's own cwd record, else the environment's
-    cwd = get_session_cwd(get_current_session_key(default="") or task_id or "") or getattr(ops.env, "cwd", None)
+    cwd = get_session_cwd(get_current_session_key(default="") or task_id or "") or getattr(
+        ops.env, "cwd", None
+    )
     if (_get_env_config().get("env_type") or "local") == "local":
         return LocalWorkspace(cwd)
 
     def run(command: str, timeout: int, stdin: Optional[str] = None) -> Tuple[int, str]:
         # No cwd argument: the environment adopts the cwd a command ends in, and this must not move it.
-        # The probe reads only the repo, never the synced ~/.hermes tree, so it skips the pre-command sync.
+        # The probe reads only the repo, never the synced data folder tree, so it skips the pre-command sync.
         with _without_file_sync():
             result = ops._exec(command, timeout=timeout, stdin_data=stdin)
         return result.exit_code, result.stdout
@@ -139,6 +147,6 @@ def for_task(task_id: str) -> Workspace:
 def _without_file_sync():
     try:
         from tools.environments.file_sync import without_file_sync
-    except ImportError:     # a Hermes without the opt-out still syncs, as before
+    except ImportError:  # a Hermes without the opt-out still syncs, as before
         return contextlib.nullcontext()
     return without_file_sync()

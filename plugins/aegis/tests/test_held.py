@@ -3,6 +3,7 @@
 Covers aegis.gates/held.py (blocked, decide, run, TOOLS), the `held` switch and the wiring in
 aegis/__init__.py (tool_execution). No real sleeping: clock, nap, question and `again` are fakes.
 """
+
 from __future__ import annotations
 
 import json
@@ -39,14 +40,26 @@ class Blocked(unittest.TestCase):
     def test_any_other_result_is_not_recognised(self):
         # Covers: rule block, another plugin's error, prefix mid-text, no error, non-JSON, wrong types.
         # Breaks if: `in` instead of `startswith`, or the regula deny is recognized as a load failure.
-        for other in (block("regula: Read(.env) is denied by a project permission"),
-                      block("x " + held.PREFIX), block("aegis: " + held.PREFIX),
-                      json.dumps({"output": held.PREFIX}), json.dumps({"error": 5}), json.dumps([held.PREFIX]),
-                      "not json", "", None, 3, good(), {"error": None}):
+        for other in (
+            block("regula: Read(.env) is denied by a project permission"),
+            block("x " + held.PREFIX),
+            block("aegis: " + held.PREFIX),
+            json.dumps({"output": held.PREFIX}),
+            json.dumps({"error": 5}),
+            json.dumps([held.PREFIX]),
+            "not json",
+            "",
+            None,
+            3,
+            good(),
+            {"error": None},
+        ):
             with self.subTest(other=other):
                 self.assertIsNone(held.blocked(other))
 
-    def test_a_prefix_before_the_block_is_skipped_and_escaped_newlines_inside_the_json_are_not(self):
+    def test_a_prefix_before_the_block_is_skipped_and_escaped_newlines_inside_the_json_are_not(
+        self,
+    ):
         # Covers: text + "\n\n" before the JSON (concilium transform) is recognized; an escaped "\n\n" inside the string does not cut.
         # Breaks if: the rsplit (prefix) is removed or it cuts at an escaped "\\n\\n".
         self.assertEqual(held.blocked("[agent-mesh] x\n\n" + block()), LOAD)
@@ -60,23 +73,38 @@ class Decide(Env):
     def test_the_transient_markers_wait_without_asking_the_model(self):
         # Covers: exit code 255, timeout, 'without REGULA-PROJECT line', Connection, ssh -> waits, ask is never called.
         # Breaks if: System One is spent on a case the rule already decides.
-        for text in ("exit code 255: x", "timed out", "Timeout", "exit code 0 without REGULA-PROJECT line: ''",
-                     "Connection refused", "ssh: connect to host"):
+        for text in (
+            "exit code 255: x",
+            "timed out",
+            "Timeout",
+            "exit code 0 without REGULA-PROJECT line: ''",
+            "Connection refused",
+            "ssh: connect to host",
+        ):
             with self.subTest(text=text):
                 calls = []
-                self.assertEqual(held.decide(held.PREFIX + " (" + text + ")", fake_ask({"clears": 0.0}, calls)),
-                                 (True, "transient_marker"))
+                self.assertEqual(
+                    held.decide(held.PREFIX + " (" + text + ")", fake_ask({"clears": 0.0}, calls)),
+                    (True, "transient_marker"),
+                )
                 self.assertEqual(calls, [])
 
     def test_otherwise_one_question_settles_it(self):
         # Covers: no marker -> ONE `clears` question; >= FINISHED_AT waits, below it returns.
         # Breaks if: asking twice, or inverting the verdict.
         calls = []
-        self.assertEqual(held.decide("exit code 1: weird", fake_ask({"clears": 0.9}, calls)), (True, "model_transient"))
+        self.assertEqual(
+            held.decide("exit code 1: weird", fake_ask({"clears": 0.9}, calls)),
+            (True, "model_transient"),
+        )
         self.assertEqual(len(calls), 1)
         self.assertIn("clears", calls[0][1])
-        self.assertEqual(held.decide("exit code 1: weird", fake_ask({"clears": 0.1})), (False, "model_lasting"))
-        self.assertEqual(held.decide("x", fake_ask({"clears": waiting.FINISHED_AT})), (True, "model_transient"))
+        self.assertEqual(
+            held.decide("exit code 1: weird", fake_ask({"clears": 0.1})), (False, "model_lasting")
+        )
+        self.assertEqual(
+            held.decide("x", fake_ask({"clears": waiting.FINISHED_AT})), (True, "model_transient")
+        )
 
     def test_the_message_goes_to_the_model_as_untrusted_data(self):
         # Covers: state = {payload, is_untrusted: True}.
@@ -98,15 +126,27 @@ class Decide(Env):
         with mock.patch.object(held.limits, "admit", return_value=(False, "skipped_rate")):
             self.assertEqual(held.decide("x", fake_ask({"clears": 0.9})), (False, "undecided"))
         with mock.patch.object(held.limits, "admit", return_value=(False, "skipped_rate")):
-            self.assertEqual(held.decide("ssh down", fake_ask({"clears": 0.9})), (True, "transient_marker"))
+            self.assertEqual(
+                held.decide("ssh down", fake_ask({"clears": 0.9})), (True, "transient_marker")
+            )
 
 
 class Run(Env):
     def hold(self, again, message="exit code 255: boom", budget=1e9, sleep=None, clock=None, **kw):
         clock = clock or Clock()
         sleep = sleep or Sleeper(clock)
-        out = held.run(block(), message, {"path": "x"}, again, "s", "t", budget, kw.pop("ask", fake_ask({})),
-                       sleep, clock)
+        out = held.run(
+            block(),
+            message,
+            {"path": "x"},
+            again,
+            "s",
+            "t",
+            budget,
+            kw.pop("ask", fake_ask({})),
+            sleep,
+            clock,
+        )
         return out, sleep
 
     def test_backoff_doubles_between_retries(self):
@@ -170,8 +210,18 @@ class Run(Env):
         seen, asked = [], []
         sleeper = Sleeper(Clock())
         original = block()
-        out = held.run(original, "exit code 255: boom", {}, lambda a: seen.append(a), "s", "t", None,
-                       fake_ask({"clears": 0.9}, asked), sleeper, Clock())
+        out = held.run(
+            original,
+            "exit code 255: boom",
+            {},
+            lambda a: seen.append(a),
+            "s",
+            "t",
+            None,
+            fake_ask({"clears": 0.9}, asked),
+            sleeper,
+            Clock(),
+        )
         self.assertEqual(out, original)
         self.assertEqual((seen, asked, sleeper.calls), ([], [], []))
         self.assertEqual([e for e in self.events("gates") if e.get("ev") == "held"], [])
@@ -180,7 +230,9 @@ class Run(Env):
         # Covers: with a huge budget, 20 consecutive attempts and the backoff keeps doubling (1, 2, 4, ...).
         # Breaks if: a hidden attempt cap.
         seen = []
-        out, sleeper = self.hold(lambda a: seen.append(a) or (good() if len(seen) == 20 else block()))
+        out, sleeper = self.hold(
+            lambda a: seen.append(a) or (good() if len(seen) == 20 else block())
+        )
         self.assertEqual(len(seen), 20)
         self.assertEqual(sleeper.calls[:6], [1.0, 2.0, 4.0, 8.0, 16.0, 32.0])
 
@@ -209,7 +261,11 @@ class Run(Env):
     def test_a_success_is_cleared_not_other_error(self):
         # Covers: result without `error` (or empty/None error) -> cleared.
         # Breaks if: other_error becomes the reason for everything.
-        for ok in (good(), json.dumps({"error": None, "content": "x"}), json.dumps({"error": "", "content": "x"})):
+        for ok in (
+            good(),
+            json.dumps({"error": None, "content": "x"}),
+            json.dumps({"error": "", "content": "x"}),
+        ):
             with self.subTest(ok=ok):
                 out, _ = self.hold(lambda a: ok)
                 self.assertIn("reason: cleared", json.loads(out)["aegis"])
@@ -228,7 +284,9 @@ class Run(Env):
         out, _ = self.hold(lambda a: good())
         data = json.loads(out)
         self.assertEqual(data["content"], "ok")
-        self.assertTrue(data["aegis"].startswith("aegis: held regula block for 1 s over 1 attempt(s)"))
+        self.assertTrue(
+            data["aegis"].startswith("aegis: held regula block for 1 s over 1 attempt(s)")
+        )
 
     def test_a_lasting_fault_is_returned_without_a_single_retry(self):
         # Covers: decide says no -> the original result, no annotation, `again` never called, no pause.
@@ -236,8 +294,18 @@ class Run(Env):
         seen = []
         sleeper = Sleeper(Clock())
         original = block(held.PREFIX + " (missing file)")
-        out = held.run(original, "missing file", {}, lambda a: seen.append(a), "s", "t", 100,
-                       fake_ask({"clears": 0.1}), sleeper, Clock())
+        out = held.run(
+            original,
+            "missing file",
+            {},
+            lambda a: seen.append(a),
+            "s",
+            "t",
+            100,
+            fake_ask({"clears": 0.1}),
+            sleeper,
+            Clock(),
+        )
         self.assertEqual(out, original)
         self.assertEqual((seen, sleeper.calls), ([], []))
 
@@ -245,7 +313,9 @@ class Run(Env):
         # Covers: outside Hermes (again None) -> returns, without sleeping.
         sleeper = Sleeper(Clock())
         original = block()
-        self.assertEqual(held.run(original, "exit code 255", {}, None, budget=100, sleep=sleeper), original)
+        self.assertEqual(
+            held.run(original, "exit code 255", {}, None, budget=100, sleep=sleeper), original
+        )
         self.assertEqual(sleeper.calls, [])
 
     def test_an_interrupt_returns_the_last_result(self):
@@ -253,7 +323,9 @@ class Run(Env):
         # Breaks if: holding the turn after cancellation.
         clock = Clock()
         seen = []
-        out, _ = self.hold(lambda a: seen.append(a), sleep=Sleeper(clock, interrupted=True), clock=clock)
+        out, _ = self.hold(
+            lambda a: seen.append(a), sleep=Sleeper(clock, interrupted=True), clock=clock
+        )
         self.assertEqual(seen, [])
         self.assertIn("reason: interrupt", json.loads(out)["aegis"])
         self.assertEqual(json.loads(out)["error"], LOAD)
@@ -274,7 +346,9 @@ class Run(Env):
         self.hold(lambda a: good())
         ev = [e for e in self.events("gates") if e.get("ev") == "held"]
         self.assertEqual(len(ev), 1)
-        self.assertEqual((ev[0]["attempts"], ev[0]["why"], ev[0]["s"], ev[0]["t"]), (1, "cleared", "s", "t"))
+        self.assertEqual(
+            (ev[0]["attempts"], ev[0]["why"], ev[0]["s"], ev[0]["t"]), (1, "cleared", "s", "t")
+        )
 
 
 class Tools(unittest.TestCase):
@@ -295,10 +369,18 @@ class Wiring(Env):
             seen.append(args)
             return result_
 
-        with mock.patch.object(plugin.held, "run", return_value="held") as run, \
-                mock.patch.object(plugin.held, "hooked", return_value="AGAIN"):
-            out = plugin.tool_execution(tool_name=tool, args={"path": "x"}, next_call=next_call,
-                                        session_id="s", turn_id="t", **kw)
+        with (
+            mock.patch.object(plugin.held, "run", return_value="held") as run,
+            mock.patch.object(plugin.held, "hooked", return_value="AGAIN"),
+        ):
+            out = plugin.tool_execution(
+                tool_name=tool,
+                args={"path": "x"},
+                next_call=next_call,
+                session_id="s",
+                turn_id="t",
+                **kw,
+            )
         return out, seen, run
 
     def test_a_blocked_read_is_held(self):
@@ -344,7 +426,9 @@ class Wiring(Env):
         # Breaks if: held has no cap, running past the call's deadline.
         with mock.patch.object(plugin.waiting, "hermes_deadline", return_value=123.0):
             _, _, run = self.go("read_file")
-        self.assertAlmostEqual(run.call_args[0][-1], 123.0, delta=1.0)    # minus the instant the first call took
+        self.assertAlmostEqual(
+            run.call_args[0][-1], 123.0, delta=1.0
+        )  # minus the instant the first call took
 
     def test_the_time_of_the_first_call_is_taken_off_the_budget(self):
         # Covers: held.run gets hermes_deadline minus what the first next_call spent (7 s); no deadline stays None.
@@ -358,12 +442,19 @@ class Wiring(Env):
         for deadline, expected in ((123.0, 116.0), (None, None)):
             with self.subTest(deadline=deadline):
                 now[0] = 100.0
-                with mock.patch.object(plugin.waiting, "hermes_deadline", return_value=deadline), \
-                        mock.patch.object(plugin.time, "monotonic", side_effect=lambda: now[0]), \
-                        mock.patch.object(plugin.held, "run", return_value="held") as run, \
-                        mock.patch.object(plugin.held, "hooked", return_value="AGAIN"):
-                    plugin.tool_execution(tool_name="read_file", args={"path": "x"}, next_call=slow,
-                                          session_id="s", turn_id="t")
+                with (
+                    mock.patch.object(plugin.waiting, "hermes_deadline", return_value=deadline),
+                    mock.patch.object(plugin.time, "monotonic", side_effect=lambda: now[0]),
+                    mock.patch.object(plugin.held, "run", return_value="held") as run,
+                    mock.patch.object(plugin.held, "hooked", return_value="AGAIN"),
+                ):
+                    plugin.tool_execution(
+                        tool_name="read_file",
+                        args={"path": "x"},
+                        next_call=slow,
+                        session_id="s",
+                        turn_id="t",
+                    )
                 self.assertEqual(run.call_args[0][-1], expected)
 
     def test_a_first_call_slower_than_the_deadline_leaves_a_negative_budget_and_no_retry(self):
@@ -377,11 +468,18 @@ class Wiring(Env):
             return slow_block
 
         again = mock.Mock()
-        with mock.patch.object(plugin.waiting, "hermes_deadline", return_value=5.0), \
-                mock.patch.object(plugin.time, "monotonic", side_effect=lambda: now[0]), \
-                mock.patch.object(plugin.held, "hooked", return_value=again):
-            out = plugin.tool_execution(tool_name="read_file", args={"path": "x"}, next_call=slow,
-                                        session_id="s", turn_id="t")
+        with (
+            mock.patch.object(plugin.waiting, "hermes_deadline", return_value=5.0),
+            mock.patch.object(plugin.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(plugin.held, "hooked", return_value=again),
+        ):
+            out = plugin.tool_execution(
+                tool_name="read_file",
+                args={"path": "x"},
+                next_call=slow,
+                session_id="s",
+                turn_id="t",
+            )
         again.assert_not_called()
         self.assertEqual(json.loads(out)["error"], held.PREFIX + " (exit code 255: boom)")
         self.assertIn("over 0 attempt(s); reason: budget", json.loads(out)["aegis"])
@@ -410,8 +508,15 @@ class Switch(Env):
 class HookedRetry(Env):
     """held.hooked against the real Hermes (hermes_cli/tools), with fake pre-hooks, registry and lifecycle."""
 
-    RAW = json.dumps({"matches": [{"path": ".env", "line": 1, "content": "API_KEY=xyz"},
-                                  {"path": "app.py", "line": 3, "content": "x"}], "total_count": 2})
+    RAW = json.dumps(
+        {
+            "matches": [
+                {"path": ".env", "line": 1, "content": "API_KEY=xyz"},
+                {"path": "app.py", "line": 3, "content": "x"},
+            ],
+            "total_count": 2,
+        }
+    )
     IDS = {"task_id": "t", "session_id": "s1", "tool_call_id": "c", "turn_id": "t1"}
 
     def setUp(self):
@@ -427,7 +532,11 @@ class HookedRetry(Env):
         self.seen.append(held.RETRYING.get())
         if self.raises:
             raise RuntimeError("pre hook boom")
-        blocked = plugin.pre_tool_call(tool_name, args, **{k: kw[k] for k in ("session_id", "turn_id", "task_id", "tool_call_id")})
+        blocked = plugin.pre_tool_call(
+            tool_name,
+            args,
+            **{k: kw[k] for k in ("session_id", "turn_id", "task_id", "tool_call_id")},
+        )
         return (blocked["message"], args) if blocked else (None, args)
 
     @staticmethod
@@ -438,10 +547,13 @@ class HookedRetry(Env):
 
     def again(self):
         import hermes_cli.lifecycle, hermes_cli.plugins, tools.registry  # noqa: F401,E401  (mock.patch needs the submodule already imported)
-        patches = [mock.patch("hermes_cli.plugins._dispatch_pre_tool_call_hooks", self.pre_hooks),
-                   mock.patch("tools.registry.registry.dispatch", lambda *a, **k: self.RAW),
-                   mock.patch("hermes_cli.lifecycle.has_hook", lambda n: n == "transform_tool_result"),
-                   mock.patch("hermes_cli.lifecycle.invoke_hook", lambda n, **kw: self.hide_env(**kw))]
+
+        patches = [
+            mock.patch("hermes_cli.plugins._dispatch_pre_tool_call_hooks", self.pre_hooks),
+            mock.patch("tools.registry.registry.dispatch", lambda *a, **k: self.RAW),
+            mock.patch("hermes_cli.lifecycle.has_hook", lambda n: n == "transform_tool_result"),
+            mock.patch("hermes_cli.lifecycle.invoke_hook", lambda n, **kw: self.hide_env(**kw)),
+        ]
         for p in patches:
             p.start()
             self.addCleanup(p.stop)
@@ -481,10 +593,16 @@ class HookedRetry(Env):
             again({"pattern": "API"})
         self.assertNotIn(("s1", "t1"), plugin._SEARCH_COUNTS)
         for i in range(plugin.MAX_SEARCHES_PER_TURN):
-            self.assertIsNone(plugin.pre_tool_call("search_files", {"pattern": f"p{i}"}, session_id="s1", turn_id="t1"))
+            self.assertIsNone(
+                plugin.pre_tool_call(
+                    "search_files", {"pattern": f"p{i}"}, session_id="s1", turn_id="t1"
+                )
+            )
         again({"pattern": "API"})
         self.assertEqual(plugin._SEARCH_COUNTS[("s1", "t1")], plugin.MAX_SEARCHES_PER_TURN)
-        blocked = plugin.pre_tool_call("search_files", {"pattern": "overflow"}, session_id="s1", turn_id="t1")
+        blocked = plugin.pre_tool_call(
+            "search_files", {"pattern": "overflow"}, session_id="s1", turn_id="t1"
+        )
         self.assertIn("Aegis loop breaker", blocked["message"])
 
     def test_the_ids_of_the_middleware_reach_the_transform_hook_on_retry(self):
@@ -492,9 +610,17 @@ class HookedRetry(Env):
         # Breaks if: CallIds(..., None, None) on retry, or tool_execution does not pass the new ids.
         seen = {}
         again = self.again()
-        with mock.patch("hermes_cli.lifecycle.invoke_hook", lambda n, **kw: seen.update(kw) or [None]):
-            ids = {"task_id": "t", "session_id": "s1", "tool_call_id": "c", "turn_id": "t1",
-                   "api_request_id": "api9", "conversation_id": "conv7"}
+        with mock.patch(
+            "hermes_cli.lifecycle.invoke_hook", lambda n, **kw: seen.update(kw) or [None]
+        ):
+            ids = {
+                "task_id": "t",
+                "session_id": "s1",
+                "tool_call_id": "c",
+                "turn_id": "t1",
+                "api_request_id": "api9",
+                "conversation_id": "conv7",
+            }
             held.hooked("search_files", ids)({"pattern": "API"})
         self.assertEqual({k: seen[k] for k in ids}, ids)
 
@@ -506,10 +632,28 @@ class HookedWithoutHermes(Env):
         # Covers: the middleware builds ids with api_request_id and conversation_id.
         # Breaks if: the two keys are removed from tool_execution's ids dict.
         with mock.patch.object(plugin.held, "hooked", return_value=None) as hooked:
-            plugin.tool_execution(tool_name="read_file", args={}, next_call=lambda a: block(), session_id="s",
-                                  turn_id="t", task_id="k", tool_call_id="c", api_request_id="a1", conversation_id="v1")
-        self.assertEqual(hooked.call_args[0][1], {"task_id": "k", "session_id": "s", "tool_call_id": "c",
-                                                   "turn_id": "t", "api_request_id": "a1", "conversation_id": "v1"})
+            plugin.tool_execution(
+                tool_name="read_file",
+                args={},
+                next_call=lambda a: block(),
+                session_id="s",
+                turn_id="t",
+                task_id="k",
+                tool_call_id="c",
+                api_request_id="a1",
+                conversation_id="v1",
+            )
+        self.assertEqual(
+            hooked.call_args[0][1],
+            {
+                "task_id": "k",
+                "session_id": "s",
+                "tool_call_id": "c",
+                "turn_id": "t",
+                "api_request_id": "a1",
+                "conversation_id": "v1",
+            },
+        )
 
     def test_a_transform_that_prefixes_text_does_not_end_the_hold(self):
         # Covers: a retry whose result comes with "[agent-mesh] ...\n\n" in front of the block keeps holding.
@@ -522,6 +666,17 @@ class HookedWithoutHermes(Env):
             return prefixed if len(seen) < 3 else good()
 
         clock = Clock()
-        out = held.run(block(), "exit code 255: x", {"path": "x"}, again, "s", "t", 1e9, fake_ask({}), Sleeper(clock), clock)
+        out = held.run(
+            block(),
+            "exit code 255: x",
+            {"path": "x"},
+            again,
+            "s",
+            "t",
+            1e9,
+            fake_ask({}),
+            Sleeper(clock),
+            clock,
+        )
         self.assertEqual(len(seen), 3)
         self.assertIn("reason: cleared", json.loads(out)["aegis"])

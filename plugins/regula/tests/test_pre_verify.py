@@ -34,9 +34,7 @@ def verify(hooks, final_response, changed_paths=(), attempt=0):
 
 
 @pytest.mark.parametrize("term,reply", TERMS.items())
-def test_reply_with_pending_term_and_no_ledger_continues_naming_the_term(
-    hooks, term, reply
-):
+def test_reply_with_pending_term_and_no_ledger_continues_naming_the_term(hooks, term, reply):
     got = verify(hooks, reply, ["src/x.py"])
     assert got and got["action"] == "continue" and term in got["message"]
 
@@ -54,7 +52,15 @@ def test_ledger_in_each_agent_dir_allows(hooks, d):
     assert verify(hooks, "Resta uma pendência.", [f"/repo/{d}/PENDENCIAS.md"]) is None
 
 
-@pytest.mark.parametrize("p", ["/repo/PENDENCIAS.md", "PENDENCIAS.md", "/repo/sub/PENDENCIAS.md", "/repo/.outro/PENDENCIAS.md"])
+@pytest.mark.parametrize(
+    "p",
+    [
+        "/repo/PENDENCIAS.md",
+        "PENDENCIAS.md",
+        "/repo/sub/PENDENCIAS.md",
+        "/repo/.outro/PENDENCIAS.md",
+    ],
+)
 def test_ledger_outside_agent_dir_does_not_count(hooks, p):
     got = verify(hooks, "Resta uma pendência.", [p])
     assert got and got["action"] == "continue"

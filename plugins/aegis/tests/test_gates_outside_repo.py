@@ -2,6 +2,7 @@
 
 Each test says what it covers and what breaks it.
 """
+
 from __future__ import annotations
 
 import json
@@ -33,8 +34,12 @@ def outside_any_repo(case):
         t = tempfile.TemporaryDirectory(dir=base, prefix=".aegis-out-")
         case.addCleanup(t.cleanup)
         d = os.path.realpath(t.name)
-        if subprocess.run(["git", "-C", d, "rev-parse", "--show-toplevel"],
-                          capture_output=True).returncode != 0:
+        if (
+            subprocess.run(
+                ["git", "-C", d, "rev-parse", "--show-toplevel"], capture_output=True
+            ).returncode
+            != 0
+        ):
             return Path(d)
     case.skipTest("no directory outside a git repo and outside scratch on this machine")
 
@@ -76,8 +81,10 @@ class OutsideRepo(Env):
         # Covers: write_file and patch on a .py without a git repo pass (neither CodeGraph nor search covers that).
         # Breaks: blocking every existing .py without evidence, even outside a repo.
         _, f = self.outside_file()
-        for tool, args in (("write_file", {"path": str(f), "content": "y"}),
-                           ("patch", {"path": str(f), "old_string": "x", "new_string": "y"})):
+        for tool, args in (
+            ("write_file", {"path": str(f), "content": "y"}),
+            ("patch", {"path": str(f), "old_string": "x", "new_string": "y"}),
+        ):
             with self.subTest(tool=tool):
                 self.assertIsNone(plugin.pre_tool_call(tool, args, "s", "t"))
 
@@ -106,8 +113,10 @@ class OutsideRepo(Env):
         # Breaks: the exemption turning into "allow everything" (e.g. ignoring the repos result).
         git_init(self.repo)
         f = self.repo / "m.py"
-        for tool, args in (("write_file", {"path": str(f), "content": "y"}),
-                           ("terminal", {"command": f"rm -f {f}", "workdir": str(self.repo)})):
+        for tool, args in (
+            ("write_file", {"path": str(f), "content": "y"}),
+            ("terminal", {"command": f"rm -f {f}", "workdir": str(self.repo)}),
+        ):
             with self.subTest(tool=tool):
                 v = self.check(tool, args)
                 self.assertFalse(v.allow)
@@ -135,9 +144,17 @@ class BlindTarget(Env):
 
     def test_an_unresolvable_recursive_rm_mv_or_cp_blocks_outside_a_repo(self):
         P = self.repo
-        for cmd in ("cd $UNSET; rm -rf tree", "cd `pwd`; rm -rf tree", f"cd {P}; cd $UNSET; rm -rf tree",
-                    "rm -rf $X", 'rm -r "$(ls)"', "mv a $DEST", "cp -r a $DEST", "mv $SRC b",
-                    "bash -c 'rm -rf $X'"):
+        for cmd in (
+            "cd $UNSET; rm -rf tree",
+            "cd `pwd`; rm -rf tree",
+            f"cd {P}; cd $UNSET; rm -rf tree",
+            "rm -rf $X",
+            'rm -r "$(ls)"',
+            "mv a $DEST",
+            "cp -r a $DEST",
+            "mv $SRC b",
+            "bash -c 'rm -rf $X'",
+        ):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
                 self.assertFalse(v.allow)
@@ -150,8 +167,17 @@ class BlindTarget(Env):
         self.assertEqual(v.reason, "uncovered")
 
     def test_unresolved_writes_that_cannot_reach_a_tree_keep_passing_outside_a_repo(self):
-        for cmd in ("rm -f $X", "echo hi > $OUT", "touch $X", "rm -rf sc", f"rm -rf {self.out / 'sc'}",
-                    "cp a b", "ls $X", "ln -s a $L", "rsync -a a/ $DEST"):
+        for cmd in (
+            "rm -f $X",
+            "echo hi > $OUT",
+            "touch $X",
+            "rm -rf sc",
+            f"rm -rf {self.out / 'sc'}",
+            "cp a b",
+            "ls $X",
+            "ln -s a $L",
+            "rsync -a a/ $DEST",
+        ):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.verdict(cmd).allow)
 
@@ -165,34 +191,61 @@ class BlindTarget(Env):
         tmp = self.out / "tmp"
         tmp.mkdir(exist_ok=True)
         with mock.patch.dict(os.environ, {"TMPDIR": str(tmp)}):
-            return gate._check_shell({"command": command, "workdir": str(workdir or self.out)}, set())
+            return gate._check_shell(
+                {"command": command, "workdir": str(workdir or self.out)}, set()
+            )
 
     def test_find_xargs_and_rsync_delete_with_an_unknown_target_block(self):
-        for cmd in ("cd $U && find . -name tree -exec rm -rf {} +", "cd $U && echo tree | xargs rm -rf",
-                    "cd $U && find tree -delete", "find $X -delete", "echo a | xargs mv -t /x",
-                    "rsync -a --delete sc/ $D/", 'rm -rf "$TMPDIR"/../x', 'rm -rf "$TMPDIR$X"',
-                    'TMP=$(mktemp -d); TMP=$Y; rm -rf "$TMP"', 'cd $U; rm -rf "$PWD/build"',
-                    "cp -at $D a", "cd $U; xargs rm -rf < list", "echo a | xargs -I% cp % $D",
-                    "echo a | xargs cp /tmp/x"):
+        for cmd in (
+            "cd $U && find . -name tree -exec rm -rf {} +",
+            "cd $U && echo tree | xargs rm -rf",
+            "cd $U && find tree -delete",
+            "find $X -delete",
+            "echo a | xargs mv -t /x",
+            "rsync -a --delete sc/ $D/",
+            'rm -rf "$TMPDIR"/../x',
+            'rm -rf "$TMPDIR$X"',
+            'TMP=$(mktemp -d); TMP=$Y; rm -rf "$TMP"',
+            'cd $U; rm -rf "$PWD/build"',
+            "cp -at $D a",
+            "cd $U; xargs rm -rf < list",
+            "echo a | xargs -I% cp % $D",
+            "echo a | xargs cp /tmp/x",
+        ):
             with self.subTest(cmd=cmd):
                 v = self.shell(cmd)
                 self.assertFalse(v.allow)
                 self.assertEqual(v.reason, "unresolved")
-                self.assertTrue(v.message.startswith(
-                    "A recursive delete (rm -r, mv, cp, find -delete or -exec, xargs, rsync --delete)"))
+                self.assertTrue(
+                    v.message.startswith(
+                        "A recursive delete (rm -r, mv, cp, find -delete or -exec, xargs, rsync --delete)"
+                    )
+                )
                 self.assertIn("literal absolute path", v.message)
 
     def test_find_xargs_and_rsync_that_resolve_pass(self):
-        for cmd in ("find . -name '*.pyc' -delete", "find sc -delete", "find . -name '*.pyc' -exec rm -f {} +",
-                    "echo a | xargs rm -f", "rsync -a --delete sc/ Q2/", "rsync -a sc/ $D/",
-                    "echo a | xargs -I{} cp {} /tmp/x", "echo a | xargs -i cp {} /tmp/x",
-                    "echo a | xargs cp -t /tmp/x"):
+        for cmd in (
+            "find . -name '*.pyc' -delete",
+            "find sc -delete",
+            "find . -name '*.pyc' -exec rm -f {} +",
+            "echo a | xargs rm -f",
+            "rsync -a --delete sc/ Q2/",
+            "rsync -a sc/ $D/",
+            "echo a | xargs -I{} cp {} /tmp/x",
+            "echo a | xargs -i cp {} /tmp/x",
+            "echo a | xargs cp -t /tmp/x",
+        ):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.shell(cmd).allow)
 
     def test_pwd_tmpdir_and_mktemp_as_a_delete_path_block(self):
-        for cmd in ('rm -rf -- "$PWD/sc"', 'TMP=$(mktemp -d); rm -rf "$TMP"', 'rm -rf "$TMPDIR"/x',
-                    'rm -rf "$(mktemp -d)"', 'find "$TMPDIR" -name x -delete'):
+        for cmd in (
+            'rm -rf -- "$PWD/sc"',
+            'TMP=$(mktemp -d); rm -rf "$TMP"',
+            'rm -rf "$TMPDIR"/x',
+            'rm -rf "$(mktemp -d)"',
+            'find "$TMPDIR" -name x -delete',
+        ):
             with self.subTest(cmd=cmd):
                 v = self.shell(cmd)
                 self.assertFalse(v.allow)
@@ -203,18 +256,27 @@ class BlindTarget(Env):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.shell(cmd).allow)
 
-    def test_a_recursive_delete_through_a_reassigned_pwd_tmpdir_or_mktemp_var_or_a_nested_shell_blocks(self):
-        for cmd in ('T=$(mktemp -d); read T; rm -rf "$T"', 'T=$(mktemp -d); unset T; rm -rf "$T/tree"',
-                    'T=$(mktemp -d); T+=/../../@P; rm -rf "$T"',
-                    'T=$(mktemp -d); for T in @P; do :; done; rm -rf "$T/tree"',
-                    'T=$(mktemp -d); printf -v T %s @P; rm -rf "$T/tree"',
-                    'T=$(mktemp -d); mapfile T < f; rm -rf "$T/tree"',
-                    'TMPDIR=$(echo @P); rm -rf "$TMPDIR/tree"', 'read TMPDIR; rm -rf "$TMPDIR/tree"',
-                    'PWD=$(echo @P); rm -rf "$PWD/tree"', 'export PWD=$X; rm -rf "$PWD/tree"',
-                    'read PWD; rm -rf "$PWD/tree"', 'cd /tmp; PWD=$(echo @P); rm -rf "$PWD/tree"',
-                    'f() { rm -rf "$PWD/tree"; }; cd @P; f',
-                    "find \"$X\" -exec sh -c 'rm -rf \"$1\"' _ {} \\;", 'find "$X" -exec bash -c "rm -rf {}" \\;',
-                    'rsync -a --remove-source-files "$X"/ Q2/'):
+    def test_a_recursive_delete_through_a_reassigned_pwd_tmpdir_or_mktemp_var_or_a_nested_shell_blocks(
+        self,
+    ):
+        for cmd in (
+            'T=$(mktemp -d); read T; rm -rf "$T"',
+            'T=$(mktemp -d); unset T; rm -rf "$T/tree"',
+            'T=$(mktemp -d); T+=/../../@P; rm -rf "$T"',
+            'T=$(mktemp -d); for T in @P; do :; done; rm -rf "$T/tree"',
+            'T=$(mktemp -d); printf -v T %s @P; rm -rf "$T/tree"',
+            'T=$(mktemp -d); mapfile T < f; rm -rf "$T/tree"',
+            'TMPDIR=$(echo @P); rm -rf "$TMPDIR/tree"',
+            'read TMPDIR; rm -rf "$TMPDIR/tree"',
+            'PWD=$(echo @P); rm -rf "$PWD/tree"',
+            'export PWD=$X; rm -rf "$PWD/tree"',
+            'read PWD; rm -rf "$PWD/tree"',
+            'cd /tmp; PWD=$(echo @P); rm -rf "$PWD/tree"',
+            'f() { rm -rf "$PWD/tree"; }; cd @P; f',
+            'find "$X" -exec sh -c \'rm -rf "$1"\' _ {} \\;',
+            'find "$X" -exec bash -c "rm -rf {}" \\;',
+            'rsync -a --remove-source-files "$X"/ Q2/',
+        ):
             cmd = cmd.replace("@P", str(self.repo))
             with self.subTest(cmd=cmd):
                 v = self.shell(cmd)
@@ -222,9 +284,14 @@ class BlindTarget(Env):
                 self.assertEqual(v.reason, "unresolved")
 
     def test_sourcing_evaluating_or_defaulting_drops_trust_in_pwd_tmpdir_and_mktemp_vars(self):
-        for cmd in ('T=$(mktemp -d); source ./env.sh; rm -rf "$T"', 'T=$(mktemp -d); . ./env.sh; rm -rf "$T"',
-                    'T=$(mktemp -d); eval "$CMD"; rm -rf "$T"', 'source ./env.sh; rm -rf "$TMPDIR/tree"',
-                    ': ${TMPDIR:=@P}; rm -rf "$TMPDIR/tree"', 'T=$(mktemp -d); IFS= read -r T; rm -rf "$T"'):
+        for cmd in (
+            'T=$(mktemp -d); source ./env.sh; rm -rf "$T"',
+            'T=$(mktemp -d); . ./env.sh; rm -rf "$T"',
+            'T=$(mktemp -d); eval "$CMD"; rm -rf "$T"',
+            'source ./env.sh; rm -rf "$TMPDIR/tree"',
+            ': ${TMPDIR:=@P}; rm -rf "$TMPDIR/tree"',
+            'T=$(mktemp -d); IFS= read -r T; rm -rf "$T"',
+        ):
             cmd = cmd.replace("@P", str(self.repo))
             with self.subTest(cmd=cmd):
                 v = self.shell(cmd)
@@ -250,7 +317,7 @@ class BlindTarget(Env):
         'T=$(mktemp -d); until IFS= read T; do :; done < f; rm -rf "$T"',
         'T=$(mktemp -d); \\read T < f; rm -rf "$T"',
         'T=$(mktemp -d); "read" T < f; rm -rf "$T"',
-        'T=$(mktemp -d); \'read\' T < f; rm -rf "$T"',
+        "T=$(mktemp -d); 'read' T < f; rm -rf \"$T\"",
         'T=$(mktemp -d); r\\ead T < f; rm -rf "$T"',
         'T=$(mktemp -d); exec {T}<f; rm -rf "$T/tree"',
         'T=$(mktemp -d); (( T = 1 )); rm -rf "$T/tree"',
@@ -279,8 +346,14 @@ class BlindTarget(Env):
                 self.assertEqual(v.reason, "unresolved")
 
     def test_a_name_built_by_a_parameter_expansion_or_glob_in_read_blocks(self):
-        rm_td, rm_pwd = 'TD=$(mktemp -d); %s; rm -rf "$TD"/tree', 'read %s <<< @P; rm -rf "$PWD"/tree'
-        cmds = [rm_td % f"read {w} <<< @P" for w in ("${X-TD}", "${X:-TD}", '"${X-TD}"', "T?", "T*", "T[D]")]
+        rm_td, rm_pwd = (
+            'TD=$(mktemp -d); %s; rm -rf "$TD"/tree',
+            'read %s <<< @P; rm -rf "$PWD"/tree',
+        )
+        cmds = [
+            rm_td % f"read {w} <<< @P"
+            for w in ("${X-TD}", "${X:-TD}", '"${X-TD}"', "T?", "T*", "T[D]")
+        ]
         cmds += [rm_pwd % w for w in ("${X-PWD}", "${X:-PWD}")]
         for cmd in cmds:
             cmd = cmd.replace("@P", str(self.repo))
@@ -293,7 +366,7 @@ class BlindTarget(Env):
         cmds = (
             'HOME=@P; c\\\nd; rm -rf "$PWD"/tree',
             'HOME=@P; pu\\\nshd ~; rm -rf "$PWD"/tree',
-            'TD=$(mktemp -d); printf \'\\124\\104\' > n; read R < n; de\\\nclare -n R; read R <<< @P; rm -rf "$TD"/tree',
+            "TD=$(mktemp -d); printf '\\124\\104' > n; read R < n; de\\\nclare -n R; read R <<< @P; rm -rf \"$TD\"/tree",
             'TD=$(mktemp -d); read T\\\nD <<< @P; rm -rf "$TD"/tree',
             'read PW\\\nD <<< @P; rm -rf "$PWD"/tree',
         )
@@ -305,8 +378,12 @@ class BlindTarget(Env):
                 self.assertEqual(v.reason, "unresolved")
 
     def test_pwd_and_mktemp_var_used_plainly_block(self):
-        for cmd in ('rm -rf "$PWD/x"', 'T=$(mktemp -d); rm -rf "$T"', 'T=$(mktemp -d); cp a "$T"/; rm -rf "$T"',
-                    'export T=$(mktemp -d); rm -rf "$T"'):
+        for cmd in (
+            'rm -rf "$PWD/x"',
+            'T=$(mktemp -d); rm -rf "$T"',
+            'T=$(mktemp -d); cp a "$T"/; rm -rf "$T"',
+            'export T=$(mktemp -d); rm -rf "$T"',
+        ):
             with self.subTest(cmd=cmd):
                 v = self.shell(cmd)
                 self.assertFalse(v.allow)
@@ -316,7 +393,10 @@ class BlindTarget(Env):
         self.assertTrue(self.shell('find . -name x -exec sh -c "echo {}" \\;').allow)
 
     def test_pwd_inside_a_protected_repo_blocks_as_unresolved(self):
-        for cmd, wd in (('rm -rf "$PWD/tree"', self.repo), (f'cd {self.repo}; rm -rf "$PWD/tree"', self.out)):
+        for cmd, wd in (
+            ('rm -rf "$PWD/tree"', self.repo),
+            (f'cd {self.repo}; rm -rf "$PWD/tree"', self.out),
+        ):
             with self.subTest(cmd=cmd):
                 v = self.shell(cmd, wd)
                 self.assertFalse(v.allow)
@@ -324,25 +404,36 @@ class BlindTarget(Env):
 
     def test_find_delete_and_rsync_delete_with_a_literal_root_in_a_protected_repo_block(self):
         P = self.repo
-        for cmd in (f"cd {P} && find . -delete", f"cd {P} && find tree -delete", f"find {P}/tree -delete",
-                    f"rsync -a --delete src/ {P}/tree/", f"cd {P} && find . -name '*.pyc' -delete"):
+        for cmd in (
+            f"cd {P} && find . -delete",
+            f"cd {P} && find tree -delete",
+            f"find {P}/tree -delete",
+            f"rsync -a --delete src/ {P}/tree/",
+            f"cd {P} && find . -name '*.pyc' -delete",
+        ):
             with self.subTest(cmd=cmd):
                 v = self.shell(cmd)
                 self.assertFalse(v.allow)
                 self.assertEqual(v.reason, "uncovered")
 
     def test_find_delete_and_rsync_delete_with_a_literal_root_outside_a_repo_pass(self):
-        for cmd in ("find . -name '*.pyc' -delete", "find sc -delete", "rsync -a --delete src/ sc/",
-                    "find . -name '*.pyc' -exec rm -f {} +"):
+        for cmd in (
+            "find . -name '*.pyc' -delete",
+            "find sc -delete",
+            "rsync -a --delete src/ sc/",
+            "find . -name '*.pyc' -exec rm -f {} +",
+        ):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.shell(cmd).allow)
 
     def test_cp_into_a_mktemp_dir_blocks_outside_and_inside_a_repo(self):
         for wd in (self.out, self.repo):
-            for cmd in ('T=$(mktemp -d); cp sc/notes.txt "$T"; rm -rf "$T"',
-                        'T=$(mktemp -d); command cp sc/notes.txt "$T"; rm -rf "$T"',
-                        'T=$(mktemp -d); for f in sc/*; do cp "$f" "$T"/; done; rm -rf "$T"',
-                        'T=$(mktemp -d); cp a "$T/" && cat "$T/a"'):
+            for cmd in (
+                'T=$(mktemp -d); cp sc/notes.txt "$T"; rm -rf "$T"',
+                'T=$(mktemp -d); command cp sc/notes.txt "$T"; rm -rf "$T"',
+                'T=$(mktemp -d); for f in sc/*; do cp "$f" "$T"/; done; rm -rf "$T"',
+                'T=$(mktemp -d); cp a "$T/" && cat "$T/a"',
+            ):
                 with self.subTest(cmd=cmd, wd=str(wd)):
                     v = self.shell(cmd, wd)
                     self.assertFalse(v.allow)
@@ -350,8 +441,12 @@ class BlindTarget(Env):
 
     def test_cp_or_rm_through_a_rebound_or_unknown_dest_still_blocks(self):
         for wd in (self.out, self.repo):
-            for cmd in ('T=$(mktemp -d); read T < f; cp a "$T"', 'cp a "$X"',
-                        'T=$(mktemp -d); T=$Y; rm -rf "$T"', 'T=$(mktemp -d); cp a "$T/../x"'):
+            for cmd in (
+                'T=$(mktemp -d); read T < f; cp a "$T"',
+                'cp a "$X"',
+                'T=$(mktemp -d); T=$Y; rm -rf "$T"',
+                'T=$(mktemp -d); cp a "$T/../x"',
+            ):
                 with self.subTest(cmd=cmd, wd=str(wd)):
                     self.assertFalse(self.shell(cmd, wd).allow)
 
@@ -434,13 +529,16 @@ class ReadFileCoversOnlyThatFile(Env):
             (self.repo / name).write_text(body)
 
     def patch_of(self, name):
-        return plugin.pre_tool_call("patch", {"path": str(self.repo / name), "old_string": "1",
-                                              "new_string": "2"}, "s", "t")
+        return plugin.pre_tool_call(
+            "patch", {"path": str(self.repo / name), "old_string": "1", "new_string": "2"}, "s", "t"
+        )
 
     def test_read_file_in_an_indexed_repo_covers_only_the_file_read(self):
         # Covers: read_file of m.py in a repo with .codegraph/ releases the patch of m.py and only of it.
         # Breaks: without the "read" branch (patch on m.py blocked) or covering the root (other.py would pass).
-        plugin.post_tool_call("read_file", {"path": str(self.repo / "m.py")}, "s", "t", "ok", result="x = 1\n")
+        plugin.post_tool_call(
+            "read_file", {"path": str(self.repo / "m.py")}, "s", "t", "ok", result="x = 1\n"
+        )
         self.assertIsNone(self.patch_of("m.py"))
         blocked = self.patch_of("other.py")
         self.assertEqual(blocked["action"], "block")
@@ -457,16 +555,27 @@ class UnindexedRefusal(Env):
         return evidence.covers(evidence.seen("s", "t"), "codegraph", str(self.repo / "m.py"))
 
     def explore(self, result):
-        plugin.post_tool_call("mcp__codegraph__codegraph_explore",
-                              {"projectPath": str(self.repo), "query": "m"}, "s", "t", "ok", result=result)
+        plugin.post_tool_call(
+            "mcp__codegraph__codegraph_explore",
+            {"projectPath": str(self.repo), "query": "m"},
+            "s",
+            "t",
+            "ok",
+            result=result,
+        )
 
     def test_the_refusal_in_any_wrapper_is_not_evidence(self):
         # Covers: the refusal as a string, {"result"}, MCP blocks {"content":[{"type":"text"}]} and a JSON list.
         # Breaks: the matcher missing a wrapper (the refusal would become evidence and release the edit).
         refusal = UNINDEXED.format(path=self.repo)
         block = {"type": "text", "text": refusal}
-        for result in (refusal, json.dumps({"result": refusal}), json.dumps({"content": [block]}),
-                       json.dumps([block]), {"content": [block]}):
+        for result in (
+            refusal,
+            json.dumps({"result": refusal}),
+            json.dumps({"content": [block]}),
+            json.dumps([block]),
+            {"content": [block]},
+        ):
             with self.subTest(result=str(result)[:30]):
                 evidence.forget_all()
                 self.assertTrue(plugin._unindexed(result))
@@ -476,10 +585,18 @@ class UnindexedRefusal(Env):
     def test_code_that_only_quotes_the_refusal_is_evidence(self):
         # Covers: a result with code that QUOTES the phrase after the "**Exploration" header (this plugin's source).
         # Breaks: going back to `"isn't indexed" in text` or accepting the quote at any position.
-        quoting = EXPLORED + "    pass\n" * 30 + "# The project at /x isn't indexed with codegraph (sample)\n"
+        quoting = (
+            EXPLORED
+            + "    pass\n" * 30
+            + "# The project at /x isn't indexed with codegraph (sample)\n"
+        )
         block = {"type": "text", "text": quoting}
-        for result in (quoting, json.dumps({"result": quoting}), json.dumps({"content": [block]}),
-                       json.dumps([block])):
+        for result in (
+            quoting,
+            json.dumps({"result": quoting}),
+            json.dumps({"content": [block]}),
+            json.dumps([block]),
+        ):
             with self.subTest(result=str(result)[:30]):
                 evidence.forget_all()
                 self.assertFalse(plugin._unindexed(result))
@@ -504,8 +621,14 @@ class BlindMoveOutsideRepo(Env):
     def test_recursive_rm_mv_cp_with_an_unresolved_path_outside_a_repo_is_blocked(self):
         # Covers: cd/arg that only the shell resolves can land in a repo; with no repo in the workdir the gate refuses (unresolved).
         # Breaks if: _blind_move is removed from _check_shell (the `if not top` branch would return ALLOW).
-        for cmd in ("cd $UNSET; rm -rf tree", "cd `pwd`; rm -rf tree", f"cd {self.p}; cd $UNSET; rm -rf tree",
-                    "cd $U; mv a b", "cd $U; cp a b", "rm -rf $X"):
+        for cmd in (
+            "cd $UNSET; rm -rf tree",
+            "cd `pwd`; rm -rf tree",
+            f"cd {self.p}; cd $UNSET; rm -rf tree",
+            "cd $U; mv a b",
+            "cd $U; cp a b",
+            "rm -rf $X",
+        ):
             with self.subTest(cmd=cmd):
                 v = self.run_in_q(cmd)
                 self.assertEqual((v.allow, v.reason), (False, "unresolved"))
@@ -513,10 +636,17 @@ class BlindMoveOutsideRepo(Env):
     def test_xargs_rm_r_and_unresolved_target_directory_are_blocked_but_literal_forms_allowed(self):
         # Covers: rm -r without a path (xargs stdin) and cp/mv -t/--target-directory with a blind destination block; -S value and rm -f pass.
         # Breaks if: `not paths` leaves the True return; -t/--target-directory leaves the _path check; -S/--suffix leaves the options-with-value set.
-        blocked = ("echo tree | xargs rm -rf", "cd $U; xargs rm -rf < list",
-                   "cp --target-directory=$D a", "mv --target-directory=$D a")
-        allowed = (f"cp --target-directory={self.q}/d a", f"echo hi > $Y; cp -S $SUF {self.q}/a /tmp/b",
-                   "echo tree | xargs rm -f")
+        blocked = (
+            "echo tree | xargs rm -rf",
+            "cd $U; xargs rm -rf < list",
+            "cp --target-directory=$D a",
+            "mv --target-directory=$D a",
+        )
+        allowed = (
+            f"cp --target-directory={self.q}/d a",
+            f"echo hi > $Y; cp -S $SUF {self.q}/a /tmp/b",
+            "echo tree | xargs rm -f",
+        )
         for cmd in blocked:
             with self.subTest(cmd=cmd):
                 v = self.run_in_q(cmd)
@@ -528,13 +658,27 @@ class BlindMoveOutsideRepo(Env):
     def test_grouped_short_options_and_xargs_replace_are_blocked_but_literal_forms_allowed(self):
         # Covers: grouped -t (-rt/-vt/-ft/-t$D) and xargs -I/-i/--replace[=X]/-0I with a blind destination block; literal -vt, rsync -t, echo and rm -f pass.
         # Breaks if: _short_group/_options(grouped) leaves _copy/_blind_move; _xargs_replace leaves the gate; --replace returns to _WRAPPERS.
-        blocked = ("cp -rt $D a", "cp -vt $D a", "cp -ft $D a", "cp -t$D a", "mv -ft $D a",
-                   "echo $P/tree | xargs -I{} rm -rf {}", "cat list | xargs -I % rm -rf %",
-                   "cat l | xargs -i rm -rf {}", "cat l | xargs --replace=X rm -rf X",
-                   "cat l | xargs --replace rm -rf {}", "cat l | xargs -0I {} rm -rf {}",
-                   "cat l | xargs -I{} mv {} /tmp/x")
-        allowed = (f"cp -vt {self.q}/d a", "rsync -avt a b", "cat l | xargs -I{} echo {}",
-                   "cat l | xargs -I{} rm -f {}", "cp -avS .bak a /tmp/b")
+        blocked = (
+            "cp -rt $D a",
+            "cp -vt $D a",
+            "cp -ft $D a",
+            "cp -t$D a",
+            "mv -ft $D a",
+            "echo $P/tree | xargs -I{} rm -rf {}",
+            "cat list | xargs -I % rm -rf %",
+            "cat l | xargs -i rm -rf {}",
+            "cat l | xargs --replace=X rm -rf X",
+            "cat l | xargs --replace rm -rf {}",
+            "cat l | xargs -0I {} rm -rf {}",
+            "cat l | xargs -I{} mv {} /tmp/x",
+        )
+        allowed = (
+            f"cp -vt {self.q}/d a",
+            "rsync -avt a b",
+            "cat l | xargs -I{} echo {}",
+            "cat l | xargs -I{} rm -f {}",
+            "cp -avS .bak a /tmp/b",
+        )
         for cmd in blocked:
             with self.subTest(cmd=cmd):
                 v = self.run_in_q(cmd)
@@ -549,15 +693,28 @@ class BlindMoveOutsideRepo(Env):
         S = self.q.parent / "scr"
         S.mkdir()
         s = str(S)
-        blocked = ("xargs -I{} cp a {}", "xargs -I{} cp -t {} a", "xargs -I{} mv {} /tmp/x",
-                   "xargs -I{} rm -rf {}", "xargs -I% cp a %",
-                   f"D=$(mktemp -d -p {s} ../x.XXX); rm -rf $D", f"D=$(mktemp -d -p {s} -t x.XXX); rm -rf $D",
-                   "D=$(mktemp -d -p $U); rm -rf $D", "D=$(mktemp -d -p rel); rm -rf $D",
-                   f"D=$(mktemp -d -p {s} -p /etc); rm -rf $D", "rm -rf $X", f"rm -rf {s}/x/$U",
-                   f"D=$(mktemp -d -p {s}); rm -rf $D", f'D=$(mktemp -d --tmpdir={s} x.XXXX); rm -rf "$D"')
-        allowed = ("cat l | xargs -I{} cp {} /tmp/lit", "find . -name '*.o' | xargs -I{} cp {} ./out/",
-                   "xargs -I{} cp -t out {}", "xargs -iX cp X /tmp/o",
-                   )
+        blocked = (
+            "xargs -I{} cp a {}",
+            "xargs -I{} cp -t {} a",
+            "xargs -I{} mv {} /tmp/x",
+            "xargs -I{} rm -rf {}",
+            "xargs -I% cp a %",
+            f"D=$(mktemp -d -p {s} ../x.XXX); rm -rf $D",
+            f"D=$(mktemp -d -p {s} -t x.XXX); rm -rf $D",
+            "D=$(mktemp -d -p $U); rm -rf $D",
+            "D=$(mktemp -d -p rel); rm -rf $D",
+            f"D=$(mktemp -d -p {s} -p /etc); rm -rf $D",
+            "rm -rf $X",
+            f"rm -rf {s}/x/$U",
+            f"D=$(mktemp -d -p {s}); rm -rf $D",
+            f'D=$(mktemp -d --tmpdir={s} x.XXXX); rm -rf "$D"',
+        )
+        allowed = (
+            "cat l | xargs -I{} cp {} /tmp/lit",
+            "find . -name '*.o' | xargs -I{} cp {} ./out/",
+            "xargs -I{} cp -t out {}",
+            "xargs -iX cp X /tmp/o",
+        )
         with mock.patch.object(gate, "SCRATCH_DIRS", (s,)):
             for cmd in blocked:
                 with self.subTest(cmd=cmd):
@@ -574,13 +731,21 @@ class BlindMoveOutsideRepo(Env):
         S.mkdir()
         s = str(S)
         mk = f"D=$(mktemp -d -p {s}); "
-        blocked = (f"D=$(mktemp -d -p {s}/nope); rm -rf \"$D\"/home/x",
-                   f"D=$(mktemp -d -p {s} x.XX); rm -rf \"$D\"/*",
-                   mk + "rm -rf $D/x", mk + 'rm -rf "$D"/x',
-                   mk + "cd $D; rm -rf code-repos", mk + 'cd "$D"; rm -rf code-repos', mk + "pushd $D; rm -rf code-repos",
-                   f"D=$(mktemp -d -p {s}/nope); cd $D; rm -rf code-repos",
-                   mk + "cp a $D", mk + "cp -t $D a", mk + "mv $D /tmp/x",
-                   mk + "rm -rf $D", mk + 'rm -rf "$D"')
+        blocked = (
+            f'D=$(mktemp -d -p {s}/nope); rm -rf "$D"/home/x',
+            f'D=$(mktemp -d -p {s} x.XX); rm -rf "$D"/*',
+            mk + "rm -rf $D/x",
+            mk + 'rm -rf "$D"/x',
+            mk + "cd $D; rm -rf code-repos",
+            mk + 'cd "$D"; rm -rf code-repos',
+            mk + "pushd $D; rm -rf code-repos",
+            f"D=$(mktemp -d -p {s}/nope); cd $D; rm -rf code-repos",
+            mk + "cp a $D",
+            mk + "cp -t $D a",
+            mk + "mv $D /tmp/x",
+            mk + "rm -rf $D",
+            mk + 'rm -rf "$D"',
+        )
         allowed = ()
         with mock.patch.object(gate, "SCRATCH_DIRS", (s,)):
             for cmd in blocked:
@@ -594,8 +759,13 @@ class BlindMoveOutsideRepo(Env):
     def test_non_recursive_rm_literal_paths_and_non_move_writes_stay_allowed(self):
         # Covers: only rm -r/mv/cp with a blind path block; plain rm, redirect, sed -i and a literal path pass.
         # Breaks if: every unresolved path outside a repo is blocked (or rm without -r).
-        for cmd in ("cd $U; rm a", "echo hi > $X", "cd $U; sed -i s/a/b/ f", "cd $U; rm -rf /tmp/abs",
-                    f"rm -rf {self.q}/zz"):
+        for cmd in (
+            "cd $U; rm a",
+            "echo hi > $X",
+            "cd $U; sed -i s/a/b/ f",
+            "cd $U; rm -rf /tmp/abs",
+            f"rm -rf {self.q}/zz",
+        ):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.run_in_q(cmd).allow)
 
@@ -626,9 +796,11 @@ class FindRsyncRoots(Env):
         # Covers: ungrouped `xargs -0I {}` / `-0 -I{}` and `find -exec cp` (copy, not delete) with a destination in scratch.
         # Breaks if: -0I is treated as an opaque flag (blind destination) or find -exec cp is counted as a delete of O.
         sc, o = self.sc, self.o
-        for cmd in (f"find {sc} -print0 | xargs -0I {{}} cp {{}} {sc}/",
-                    f"find {sc} -print0 | xargs -0 -I{{}} cp {{}} {sc}/",
-                    f"find {o} -name '*.x' -exec cp {{}} {sc}/ \\;"):
+        for cmd in (
+            f"find {sc} -print0 | xargs -0I {{}} cp {{}} {sc}/",
+            f"find {sc} -print0 | xargs -0 -I{{}} cp {{}} {sc}/",
+            f"find {o} -name '*.x' -exec cp {{}} {sc}/ \\;",
+        ):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
                 self.assertTrue(v.allow, v)
@@ -637,7 +809,11 @@ class FindRsyncRoots(Env):
         # Covers: a literal root outside a repo (with .py inside) allows find -delete, find -name -delete and rsync --delete.
         # Breaks if: delete_root is empty/ignored (root with .py blocked as uncovered).
         sc, o = self.sc, self.o
-        for cmd in (f"find {o} -delete", f"rsync -a --delete {sc}/ {o}/", f"find {o} -name '*.pyc' -delete"):
+        for cmd in (
+            f"find {o} -delete",
+            f"rsync -a --delete {sc}/ {o}/",
+            f"find {o} -name '*.pyc' -delete",
+        ):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
                 self.assertTrue(v.allow, v)
@@ -652,8 +828,14 @@ class FindRsyncRoots(Env):
                 v = self.verdict(cmd)
                 self.assertEqual((v.allow, v.reason), (False, "uncovered"))
         (self.repo / ".codegraph").mkdir()
-        plugin.post_tool_call("mcp__codegraph__codegraph_explore",
-                              {"projectPath": str(self.repo), "query": "b"}, "s", "t", "ok", result=EXPLORED)
+        plugin.post_tool_call(
+            "mcp__codegraph__codegraph_explore",
+            {"projectPath": str(self.repo), "query": "b"},
+            "s",
+            "t",
+            "ok",
+            result=EXPLORED,
+        )
         for cmd in cmds:
             with self.subTest(cmd=cmd, evidence=True):
                 v = self.verdict(cmd)
@@ -662,8 +844,10 @@ class FindRsyncRoots(Env):
     def test_find_exec_mv_and_rm_r_through_a_variable_still_block(self):
         # Covers: -exec mv over a root inside a repo without evidence (uncovered) and rm -r $X (unresolved) still block.
         # Breaks if: exec is loosened to allow everything that is not rm.
-        for cmd, reason in ((f"find {self.repo / 'plugins'} -exec mv {{}} {self.sc}/ \\;", "uncovered"),
-                            ("rm -r $X", "unresolved")):
+        for cmd, reason in (
+            (f"find {self.repo / 'plugins'} -exec mv {{}} {self.sc}/ \\;", "uncovered"),
+            ("rm -r $X", "unresolved"),
+        ):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
                 self.assertEqual((v.allow, v.reason), (False, reason))
@@ -672,11 +856,17 @@ class FindRsyncRoots(Env):
         # Covers: a repo destination without evidence is blocked with grouped flags (-at, -aS), an option with a value after the destination, an unknown option and a remote source.
         # Breaks if: the rsync parser loses the destination (-T/--timeout/--zl/--nosuch) or treats a host:/rsync:// source as a root.
         sc, pl = self.sc, self.repo / "plugins"
-        for cmd in (f"rsync -at --delete {sc}/ {pl}/", f"rsync -aS --delete {sc}/ {pl}/",
-                    f"rsync -a --delete {sc}/ {pl}/ --timeout 5", f"rsync -a --delete {sc}/ {pl}/ -T /tmp",
-                    f"rsync -a --delete {sc}/ {pl}/ --zl 1", f"rsync -a --delete {sc}/ {pl}/ --nosuch v",
-                    f"rsync -a --delete host:x/ {pl}/", f"rsync -a --delete user@host:x/ {pl}/",
-                    f"rsync -a --delete rsync://h/m/ {pl}/"):
+        for cmd in (
+            f"rsync -at --delete {sc}/ {pl}/",
+            f"rsync -aS --delete {sc}/ {pl}/",
+            f"rsync -a --delete {sc}/ {pl}/ --timeout 5",
+            f"rsync -a --delete {sc}/ {pl}/ -T /tmp",
+            f"rsync -a --delete {sc}/ {pl}/ --zl 1",
+            f"rsync -a --delete {sc}/ {pl}/ --nosuch v",
+            f"rsync -a --delete host:x/ {pl}/",
+            f"rsync -a --delete user@host:x/ {pl}/",
+            f"rsync -a --delete rsync://h/m/ {pl}/",
+        ):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
                 self.assertEqual((v.allow, v.reason), (False, "uncovered"))
@@ -685,9 +875,14 @@ class FindRsyncRoots(Env):
         # Covers: --delay-updates is not --delete; unknown option or remote source with a destination outside a repo; repo source -> scratch/remote; remote without delete.
         # Breaks if: a --de* prefix is treated as delete, or a wrong root (source/remote) is counted as the delete destination.
         sc, o, pl = self.sc, self.o, self.repo / "plugins"
-        for cmd in (f"rsync -a --delay-updates {sc}/ {pl}/", f"rsync -a --delete {sc}/ {o}/ --nosuch v",
-                    f"rsync -a --delete host:x/ {o}/", f"rsync -a --delete {pl}/ host:x/",
-                    f"rsync -a host:x/ {pl}/", f"rsync -at --delete {pl}/ {sc}/x/"):
+        for cmd in (
+            f"rsync -a --delay-updates {sc}/ {pl}/",
+            f"rsync -a --delete {sc}/ {o}/ --nosuch v",
+            f"rsync -a --delete host:x/ {o}/",
+            f"rsync -a --delete {pl}/ host:x/",
+            f"rsync -a host:x/ {pl}/",
+            f"rsync -at --delete {pl}/ {sc}/x/",
+        ):
             with self.subTest(cmd=cmd):
                 v = self.verdict(cmd)
                 self.assertTrue(v.allow, v)

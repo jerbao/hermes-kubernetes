@@ -3,6 +3,7 @@
 ``redact`` masks what looks like a secret or a contact detail. ``is_sensitive`` says do
 not send this at all; the caller then takes its fallback.
 """
+
 from __future__ import annotations
 
 import re
@@ -24,7 +25,9 @@ _TOKENS = re.compile(
     r"AIza[0-9A-Za-z_-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,})\b"
 )
 _EMAIL = re.compile(r"\b[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
-_PHONE = re.compile(r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)")
+_PHONE = re.compile(
+    r"(?<!\d)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}(?!\d)"
+)
 _INTL_PHONE = re.compile(r"(?<![\d+])\+\d{1,3}[\s.-]?(?:\d[\s.-]?){7,13}\d(?!\d)")
 _CARD = re.compile(r"(?<![\d.-])(?:\d[ -]?){12,18}\d(?![\d.-])")
 _HEX = re.compile(r"\b[a-fA-F0-9]{32,}\b")
@@ -59,7 +62,11 @@ def _card(match: "re.Match[str]") -> str:
 
 def _long(match: "re.Match[str]") -> str:
     run = match.group(0)
-    mixed = any(c.isupper() for c in run) and any(c.islower() for c in run) and any(c.isdigit() for c in run)
+    mixed = (
+        any(c.isupper() for c in run)
+        and any(c.islower() for c in run)
+        and any(c.isdigit() for c in run)
+    )
     return "[secret]" if mixed else run
 
 
@@ -73,10 +80,12 @@ def redact(text: str, limit: int = 4000) -> str:
 
     out = _TRACKING.sub(hold, normalize(text))
     out = _TOKENS.sub("[secret]", out)
-    out = _ASSIGNED.sub(lambda m: re.split(r"[:=]", m.group(0), maxsplit=1)[0].rstrip() + "=[secret]", out)
-    out = _HEX.sub("[hex]", out)           # before _LONG, so a digest stays a digest
+    out = _ASSIGNED.sub(
+        lambda m: re.split(r"[:=]", m.group(0), maxsplit=1)[0].rstrip() + "=[secret]", out
+    )
+    out = _HEX.sub("[hex]", out)  # before _LONG, so a digest stays a digest
     out = _LONG.sub(_long, out)
-    out = _CARD.sub(_card, out)            # before the phone rules, or a spaced card is shredded
+    out = _CARD.sub(_card, out)  # before the phone rules, or a spaced card is shredded
     out = _EMAIL.sub("[email]", out)
     out = _PHONE.sub("[phone]", out)
     out = _INTL_PHONE.sub("[phone]", out)

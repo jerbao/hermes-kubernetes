@@ -37,7 +37,11 @@ def repo(home, files):
 
 
 def test_refs_ignores_java_annotations_inline_code_and_trailing_punctuation():
-    assert project.refs("@Override @Test see @README.md. and @docs/x, `@code/y.md` @a/b.") == ["README.md", "docs/x", "a/b"]
+    assert project.refs("@Override @Test see @README.md. and @docs/x, `@code/y.md` @a/b.") == [
+        "README.md",
+        "docs/x",
+        "a/b",
+    ]
 
 
 def test_refs_has_no_duplicates():
@@ -76,7 +80,15 @@ def test_load_follows_imports_up_to_5_hops(home):
 
 
 def test_load_does_not_follow_symlinked_import_even_inside_repo(home):
-    root = repo(home, {"AGENTS.md": "@notes.md @linkdir/x.md @ok.md", ".env.md": "SECRET", "real/x.md": "RX", "ok.md": "OK"})
+    root = repo(
+        home,
+        {
+            "AGENTS.md": "@notes.md @linkdir/x.md @ok.md",
+            ".env.md": "SECRET",
+            "real/x.md": "RX",
+            "ok.md": "OK",
+        },
+    )
     os.symlink(root / ".env.md", root / "notes.md")
     os.symlink(root / "real", root / "linkdir")
     assert project.load(run, str(root)).imports == {"ok.md": "OK"}
@@ -84,10 +96,14 @@ def test_load_does_not_follow_symlinked_import_even_inside_repo(home):
 
 def test_build_reports_symlinked_import_as_not_found(home):
     import context
+
     root = repo(home, {"AGENTS.md": "@notes.md", ".env.md": "SECRET"})
     os.symlink(root / ".env.md", root / "notes.md")
     out = context.build(project.load(run, str(root)), set())
-    assert "[import not found: notes.md]" in out and "SECRET" not in out.split("AGENTS.md", 1)[1].split("@notes.md", 1)[1]
+    assert (
+        "[import not found: notes.md]" in out
+        and "SECRET" not in out.split("AGENTS.md", 1)[1].split("@notes.md", 1)[1]
+    )
 
 
 def test_load_does_not_read_import_inside_dot_git_even_with_text_extension(home):

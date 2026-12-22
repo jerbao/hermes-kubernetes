@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import functools
 import inspect
 import json
@@ -8,6 +9,7 @@ import logging
 import os
 import posixpath
 import re
+import secrets
 import shlex
 import subprocess
 import threading
@@ -16,7 +18,12 @@ from pathlib import Path
 from typing import Any
 
 from . import board_notify, context, gate, hooks, mcp_servers, permissions, project
-from .fundamentum import audit
+from .fundamentum import audit, config
+
+try:
+    from .fundamentum import shell
+except ImportError:
+    from fundamentum import shell
 
 log = logging.getLogger(__name__)
 
@@ -38,8 +45,16 @@ _DEADLINE = 25  # under Hermes' 30 s hook limit (hermes_cli/plugins_dispatch.py:
 NOTES_FLOOR = 4000
 _GLOB_TIMEOUT = 10
 _RESOLVED: dict[tuple[str, str], str] = {}
-# shortcut: matches the path text only (`cd <store> && touch OFF` passes), the same limit the trust store has; needs an OS sandbox to close
-_SWITCH_FILE = re.compile(r"regula[/\\]+(OFF|SHADOW)\b")
+_STATE_FILES = ("OFF", "SHADOW", "trust.json")
+_META_CMDS = {"chmod", "chown", "chgrp", "chattr", "setfacl", "ln", "link", "mkfifo", "mknod"}
+_POD_HOME = (
+    "/opt/data"  # root of `runtime exec|put --scope state` (hermes_kubernetes/operations/server.py)
+)
+_NO_CWD = "/.unknown-cwd"  # relative paths still resolve, so the by-name check sees them
+_SSH_VALUED = set("BbcDEeFIiJLlmOoPpQRSWw")
+_CODE_WRITE = re.compile(
+    r"""['"][wax]b?\+?['"]|\.write_(?:text|bytes)\(|\b(?:touch|unlink|remove|rename|replace|rmtree|mkdir|makedirs|truncate)\("""
+)
 _INFRA = (
     "regula: project permissions could not be loaded",
     "regula: project hooks failed",
@@ -61,18 +76,53 @@ _GH_MUTATION = re.compile(
     r"\b(?:createRepository|updateRepository|cloneTemplateRepository|transferRepository)\b"
 )
 _SKILLS = (
-    ("brainstorming", "Turn an idea into an approved design before any code; spec goes to the project docs root."),
-    ("writing-plans", "Write a step-by-step implementation plan from an approved spec, before touching code."),
-    ("grilling", "Stress-test a plan or idea in rounds of clarify questions until no decision is left open."),
+    (
+        "brainstorming",
+        "Turn an idea into an approved design before any code; spec goes to the project docs root.",
+    ),
+    (
+        "writing-plans",
+        "Write a step-by-step implementation plan from an approved spec, before touching code.",
+    ),
+    (
+        "grilling",
+        "Stress-test a plan or idea in rounds of clarify questions until no decision is left open.",
+    ),
 )
 # options that take a value, per launcher: (short letters, long names)
 _LAUNCHERS = {
-    "sudo": ("ughpCDRrtTU", {"--user", "--group", "--host", "--prompt", "--chdir", "--chroot", "--role", "--type",
-                            "--other-user", "--close-from", "--command-timeout"}),
+    "sudo": (
+        "ughpCDRrtTU",
+        {
+            "--user",
+            "--group",
+            "--host",
+            "--prompt",
+            "--chdir",
+            "--chroot",
+            "--role",
+            "--type",
+            "--other-user",
+            "--close-from",
+            "--command-timeout",
+        },
+    ),
     "doas": ("uC", set()),
     "env": ("uCS", {"--unset", "--chdir", "--split-string"}),
-    "xargs": ("adEILnPs", {"--arg-file", "--delimiter", "--eof", "--replace", "--max-lines", "--max-args",
-                           "--max-procs", "--max-chars", "--process-slot-var"}),
+    "xargs": (
+        "adEILnPs",
+        {
+            "--arg-file",
+            "--delimiter",
+            "--eof",
+            "--replace",
+            "--max-lines",
+            "--max-args",
+            "--max-procs",
+            "--max-chars",
+            "--process-slot-var",
+        },
+    ),
 }
 _FORGES = {"gh", "glab"}
 # subcommands that post or edit text; `gh pr create` stays with the review chain (gate._pr)
@@ -80,10 +130,24 @@ _POSTS = {
     "gh": {"issue": {"create", "comment", "edit"}, "pr": {"comment", "review", "edit"}},
     "glab": {"issue": {"create", "note", "update"}, "mr": {"note", "update"}},
 }
-_CONTENT = {"issues", "pulls", "comments", "reviews", "discussions", "notes", "merge_requests", "events", "replies"}
-_CONTENT_MUTATION = re.compile(r"\b(?:add|create|update)\w*(?:Comment|Issue|Review|Discussion|PullRequest|Note)\w*\b")
+_CONTENT = {
+    "issues",
+    "pulls",
+    "comments",
+    "reviews",
+    "discussions",
+    "notes",
+    "merge_requests",
+    "events",
+    "replies",
+}
+_CONTENT_MUTATION = re.compile(
+    r"\b(?:add|create|update)\w*(?:Comment|Issue|Review|Discussion|PullRequest|Note)\w*\b"
+)
 _MCP_WRITE = re.compile(r"(?:^|_)(?:create|add|update|edit|post|reply|write|submit|publish)(?:_|$)")
-_MCP_CONTENT = re.compile(r"(?:^|_)(?:issue|note|comment|discussion|review|thread)s?(?:_|$)|^update_(?:pull|merge)_request$")
+_MCP_CONTENT = re.compile(
+    r"(?:^|_)(?:issue|note|comment|discussion|review|thread)s?(?:_|$)|^update_(?:pull|merge)_request$"
+)
 _REPO_MSG = "Creating or publishing a repository needs the user: "
 _POST_MSG = "Posting or editing text on a forge needs the user: "
 
@@ -111,7 +175,12 @@ def _launched(words: list[str]) -> list[str]:
                     if value is None:
                         value, rest = (rest[0], rest[1:]) if rest else ("", rest)
                     flag = flag[: at + 1]
-            if value is not None and (flag == "--split-string" or posixpath.basename(words[0]) == "env" and flag[-1:] == "S" and not flag.startswith("--")):
+            if value is not None and (
+                flag == "--split-string"
+                or posixpath.basename(words[0]) == "env"
+                and flag[-1:] == "S"
+                and not flag.startswith("--")
+            ):
                 split = permissions._lex(value, False)
         words = permissions._strip(split + rest)
     return words
@@ -128,7 +197,11 @@ def _gh_args(words: list[str]) -> list[str] | None:
 
 def _api(w: list[str]) -> tuple[bool, str, list[str], bool, str | None]:
     fields = [v for k, v in zip(w[1:], w[2:]) if k.startswith(_GH_WRITE_FLAGS)]
-    fields += [x.split("=", 1)[1] for x in w[1:] if x.startswith(tuple(f + "=" for f in _GH_WRITE_FLAGS if f.startswith("--")))]
+    fields += [
+        x.split("=", 1)[1]
+        for x in w[1:]
+        if x.startswith(tuple(f + "=" for f in _GH_WRITE_FLAGS if f.startswith("--")))
+    ]
     fields += [x[2:] for x in w[1:] if re.match(r"-[fF].", x)]
     unseen = any(x.startswith("--input") for x in w)
     found = re.search(r"(?:-X|--method)[\s=]*([A-Za-z]+)", " ".join(w))
@@ -174,7 +247,11 @@ def _publication(tool_name: str, args: Any) -> str | None:
     # shortcut: reads the literal command only (a variable, alias or execute_code subprocess passes); needs an OS sandbox to close
     if tool_name.startswith("mcp__"):
         action = tool_name.rsplit("__", 1)[-1].lower()
-        return _POST_MSG + tool_name if _MCP_WRITE.search(action) and _MCP_CONTENT.search(action) else None
+        return (
+            _POST_MSG + tool_name
+            if _MCP_WRITE.search(action) and _MCP_CONTENT.search(action)
+            else None
+        )
     if tool_name != "terminal" or not isinstance(args, dict):
         return None
     parts, current = [], []
@@ -260,11 +337,13 @@ def _bounded(run: project.Runner, deadline: float | None) -> project.Runner:
 def _without_file_sync(ops=None):
     try:
         from terminal_backends.file_sync import without_file_sync
+
         return without_file_sync()
     except ImportError:
         pass
     try:
         from tools.environments.file_sync import without_file_sync
+
         return without_file_sync()
     except ImportError:
         pass
@@ -301,14 +380,16 @@ def _runner(task_id: str, cwd: str | None) -> project.Runner:
                 ["sh", "-c", command], capture_output=True, text=True, timeout=timeout, cwd=cwd
             )
             return done.returncode, done.stdout
-        with _without_file_sync(ops):  # only reads the repo, no need to sync ~/.hermes first
+        with _without_file_sync(ops):  # only reads the repo, no need to sync the data folder first
             # without cwd Hermes runs `cd <env.cwd> || exit 126`, blocking every tool once that dir is gone
             kw = {} if cwd is None else {"cwd": "/"}
             prev = getattr(ops.env, "cwd", None)
             try:
                 result = ops._exec(command, timeout=timeout, **kw)
             finally:
-                if kw:  # the cwd marker would move the session's env.cwd to wherever this read ended
+                if (
+                    kw
+                ):  # the cwd marker would move the session's env.cwd to wherever this read ended
                     ops.env.cwd = prev
         return result.exit_code, result.stdout
 
@@ -346,7 +427,9 @@ def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None
 
 
 def _load(run: project.Runner, cwd: str) -> project.Project | None:
-    code, out = run(_STAMP.format(cwd=shlex.quote(cwd), dirs=" ".join(project.agent_dirs())), project.TIMEOUT)
+    code, out = run(
+        _STAMP.format(cwd=shlex.quote(cwd), dirs=" ".join(project.agent_dirs())), project.TIMEOUT
+    )
     stamp = out.strip() if code == 0 else ""
     with _LOCK:
         hit = _CACHE.get(cwd)
@@ -517,7 +600,7 @@ def _rules(
         with _LOCK:
             last = _FAILED.get((task_id, raw))
             if last and time.monotonic() - last[0] > last[2] + _FAIL_TTL:
-                last = None                      # an old failure is not a repeat
+                last = None  # an old failure is not a repeat
             window = min(_FAIL_TTL, max(2 * cost, 2 * last[2] if last else 0))
             _FAILED[(task_id, raw)] = (time.monotonic(), str(exc), window)
         raise project.ProjectError(f"{exc}; retry in {int(window) + 1}s") from exc
@@ -582,11 +665,12 @@ def on_session_finalize(session_id: str = "", task_id: str = "", **_: Any) -> No
     _observe("SessionEnd", task_id, session_id, reason="other")
 
 
-
-
 def _ledgers() -> tuple[str, ...]:
-    return (tuple(f"/{d}/pending.md" for d in project.doc_roots()) + tuple(f"/{d}/PENDENCIAS.md" for d in project.agent_dirs())
-            + ("/docs/MEMORIA.md",))
+    return (
+        tuple(f"/{d}/pending.md" for d in project.doc_roots())
+        + tuple(f"/{d}/PENDENCIAS.md" for d in project.agent_dirs())
+        + ("/docs/MEMORIA.md",)
+    )
 
 
 # the core shows the reply written after this nudge in place of the one above it
@@ -596,7 +680,9 @@ REWRITE_WHOLE_REPLY = (
 )
 
 
-def pre_verify(final_response: Any = "", changed_paths: Any = (), attempt: int = 0, **_: Any) -> dict[str, str] | None:
+def pre_verify(
+    final_response: Any = "", changed_paths: Any = (), attempt: int = 0, **_: Any
+) -> dict[str, str] | None:
     # one nudge per turn: a reply that only mentions the words in passing is not trapped
     if attempt or not isinstance(final_response, str):
         return None
@@ -628,18 +714,27 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
     found_kinds = gate.code_kinds(text) if tool_name == "execute_code" else gate.kinds(text)
     if not found_kinds:
         return None
-    if "status" in found_kinds and (gate.signed(text) if tool_name == "execute_code" else gate.check("status", text, None, None)):
+    if "status" in found_kinds and (
+        gate.signed(text) if tool_name == "execute_code" else gate.check("status", text, None, None)
+    ):
         return {"action": "block", "message": gate.sign_message()}
     if found_kinds == ["status"]:
         return None
     if not _live(task_id):
         # opening the remote terminal here can outlast the 30 s hook limit
-        return {"action": "block", "message": "regula: the terminal is not open yet; run `pwd` first, then repeat the command"}
+        return {
+            "action": "block",
+            "message": "regula: the terminal is not open yet; run `pwd` first, then repeat the command",
+        }
     try:
         raw = (a.get("workdir") if tool_name == "terminal" else None) or _cwd(task_id) or "."
         base = _abs(task_id, raw, _live(task_id), deadline)
         for k in (k for k in found_kinds if k != "status"):
-            where = _abs(task_id, gate.where(text, base, k), True, deadline) if tool_name == "terminal" else base
+            where = (
+                _abs(task_id, gate.where(text, base, k), True, deadline)
+                if tool_name == "terminal"
+                else base
+            )
             run = _bounded(_runner(task_id, where), deadline)
             found = project.load(run, where, _COLD_TIMEOUT)
             if found is None:
@@ -657,8 +752,6 @@ def pre_tool_call(
 ) -> dict[str, str] | None:
     deadline = time.monotonic() + _DEADLINE
     gated = tool_name in _GATED
-    if gated and hooks.touches_store(args):
-        return {"action": "block", "message": "regula: the hook trust store is user-only"}
     blocked = _gate(tool_name, args, task_id, deadline)
     if blocked:
         return blocked
@@ -779,12 +872,57 @@ def transform_tool_result(
         return None
 
 
+_MODE_PIN: dict[Path, tuple[bool, bool]] = {}
+_MODE_NOTED: set[tuple[Path, tuple[bool, bool]]] = set()
+_MODE_LOCK = threading.Lock()
+
+
+def _disk(base: Path) -> tuple[bool, bool]:
+    return (base / "OFF").exists(), (base / "SHADOW").exists()
+
+
+def _label(state: tuple[bool, bool]) -> str:
+    return "off" if state[0] else "shadow" if state[1] else "on"
+
+
 def mode() -> str:
-    # files, not config: `ls` proves the state and `rm` undoes it without a restart
+    # files, not config: `ls` proves the state and `/regula` changes it; the first read pins it, like hooks._read
     base = hooks._store_path().parent
-    if (base / "OFF").exists():
-        return "off"
-    return "shadow" if (base / "SHADOW").exists() else "on"
+    disk = _disk(base)
+    with _MODE_LOCK:
+        pinned = _MODE_PIN.setdefault(base, disk)
+        first = disk != pinned and (base, disk) not in _MODE_NOTED
+        if first:
+            _MODE_NOTED.add((base, disk))
+    if first:
+        log.warning(
+            "regula: OFF/SHADOW changed outside /regula; ignored until /regula off|shadow|on"
+        )
+        audit.refusal(
+            "regula",
+            "denied",
+            "OFF" if disk[0] != pinned[0] else "SHADOW",
+            "outside_change",
+            mode=_label(pinned),
+        )
+    return _label(pinned)
+
+
+def _set_mode(new: str) -> None:
+    base = hooks._store_path().parent
+    base.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for name, want in (("OFF", new == "off"), ("SHADOW", new == "shadow")):
+        path = base / name
+        if want:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
+        elif new != "off" or name == "OFF":
+            path.unlink(missing_ok=True)
+    with _MODE_LOCK:
+        _MODE_PIN[base] = _disk(base)
 
 
 _REASONS = (
@@ -822,12 +960,21 @@ def _reason(message: str) -> tuple[str, str]:
 
 def _refused(ev: str, got: Any, kwargs: dict[str, Any], current: str) -> None:
     reason, detail = _reason(str(got.get("message", "")))
-    audit.refusal("regula", ev, kwargs.get("tool_name", ""), reason, mode=current,
-                  session=kwargs.get("session_id", ""), call=kwargs.get("tool_call_id", ""), detail=detail)
+    audit.refusal(
+        "regula",
+        ev,
+        kwargs.get("tool_name", ""),
+        reason,
+        mode=current,
+        session=kwargs.get("session_id", ""),
+        call=kwargs.get("tool_call_id", ""),
+        detail=detail,
+    )
 
 
 def _audited(name: str, run: Any) -> Any:
     if name == "post_tool_call":
+
         @functools.wraps(run)
         def post(*args: Any, **kwargs: Any) -> Any:
             # before the mode check: an approval asked in OFF (publication) can still be denied
@@ -836,8 +983,15 @@ def _audited(name: str, run: Any) -> Any:
                 asked = bool(call) and call in _APPROVED
                 _APPROVED.pop(call, None)
             if asked and kwargs.get("status") == "blocked":
-                audit.refusal("regula", "denied", kwargs.get("tool_name", ""), "approval", mode=mode(),
-                              session=kwargs.get("session_id", ""), call=call)
+                audit.refusal(
+                    "regula",
+                    "denied",
+                    kwargs.get("tool_name", ""),
+                    "approval",
+                    mode=mode(),
+                    session=kwargs.get("session_id", ""),
+                    call=call,
+                )
             return run(*args, **kwargs)
 
         return post
@@ -851,8 +1005,15 @@ def _audited(name: str, run: Any) -> Any:
         def slow() -> None:
             try:
                 if time.monotonic() - start >= audit.HOOK_LIMIT:
-                    audit.refusal("regula", "slow", kwargs.get("tool_name", ""), "over_hook_limit", mode=mode(),
-                                  session=kwargs.get("session_id", ""), call=kwargs.get("tool_call_id", ""))
+                    audit.refusal(
+                        "regula",
+                        "slow",
+                        kwargs.get("tool_name", ""),
+                        "over_hook_limit",
+                        mode=mode(),
+                        session=kwargs.get("session_id", ""),
+                        call=kwargs.get("tool_call_id", ""),
+                    )
             except Exception as exc:
                 log.debug("regula: audit skipped: %s", exc)
 
@@ -878,16 +1039,218 @@ def _audited(name: str, run: Any) -> Any:
     return pre
 
 
+def _roots() -> set[str]:
+    from hermes_constants import get_hermes_home
+
+    home = posixpath.normpath(str(get_hermes_home()))
+    roots = {home, posixpath.normpath(os.path.expanduser("~/.hermes")), _POD_HOME}
+    if posixpath.basename(posixpath.dirname(home)) == "profiles":
+        roots.add(posixpath.dirname(posixpath.dirname(home)))
+    return roots
+
+
+def _hits(target: str, roots: set[str]) -> bool:
+    t = posixpath.normpath(os.path.expanduser(target))
+    # by name too: a cwd we could not learn or the home of an ssh host still ends in regula/<file>
+    if any(
+        fnmatch.fnmatchcase(t, f"*/regula/{f}") or fnmatch.fnmatchcase(f"/x/regula/{f}", t)
+        for f in _STATE_FILES
+    ):
+        return True
+    for root in roots:
+        state = f"{root}/regula"
+        if t == state or t.startswith(state + "/"):
+            return True
+        if shell._glob(t) and any(
+            fnmatch.fnmatchcase(n, t) for n in (state, *(f"{state}/{f}" for f in _STATE_FILES))
+        ):
+            return True
+        parts = t[len(root) + 1 :].split("/") if t.startswith(root + "/") else []
+        if len(parts) > 2 and parts[0] == "profiles" and parts[2] == "regula":
+            return True
+    return False
+
+
+def _contains_state(target: str, roots: set[str]) -> bool:
+    t = posixpath.normpath(os.path.expanduser(target))
+    t = t.rstrip("/")
+    return any(
+        f"{root}/regula".startswith(t + "/")
+        or t == f"{root}/profiles"
+        or posixpath.dirname(t) == f"{root}/profiles"
+        for root in roots
+    )
+
+
+def _plan_hit(plan: Any, text: str, roots: set[str]) -> str | None:
+    targets = plan.files + [p for a in plan.args for p in a.paths] + [d for d, _ in plan.copies]
+    hit = next((t for t in targets if _hits(t, roots)), None)
+    # a tree written into a folder that holds the state folder can create the switch or trust files
+    trees = plan.trees + [p for a in plan.args if a.recursive for p in a.paths]
+    hit = hit or next((t for t in trees if _hits(t, roots) or _contains_state(t, roots)), None)
+    # a write whose target only the shell knows is refused only when the text names the folder
+    return hit or (text if plan.unresolved and "regula" in text else None)
+
+
+def _option_value(args: list[str], i: int, valued: set[str]) -> tuple[dict[str, str], int]:
+    opts: dict[str, str] = {}
+    while i < len(args) and args[i].startswith("-") and args[i] != "--":
+        name, eq, value = args[i].partition("=")
+        if not eq and name in valued and i + 1 < len(args):
+            value, i = args[i + 1], i + 1
+        opts[name] = value
+        i += 1
+    return opts, i
+
+
+def _remote(cmd: str, args: list[str]) -> tuple[str, str | None] | None:
+    """(inner command or put target, cwd on the other side), or None when nothing runs elsewhere."""
+    # copied from aegis/gates/effects.py `_remote`, widened to `hermes.py` by basename, `runtime put`, and the pod cwd
+    if cmd == "ssh":
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            i += 2 if len(args[i]) == 2 and args[i][1] in _SSH_VALUED else 1
+        return (" ".join(args[i + 1 :]), _NO_CWD) if i + 1 < len(args) else None
+    if cmd.startswith("python"):
+        while args and args[0].startswith("-"):
+            args = args[1:]
+        cmd, args = (posixpath.basename(args[0]), args[1:]) if args else ("", [])
+    if cmd != "hermes.py" or args[:1] != ["runtime"]:
+        return None
+    _, i = _option_value(args, 1, {"--socket", "--transfer-timeout"})
+    op = args[i] if i < len(args) else ""
+    opts, i = _option_value(args, i + 1, {"--timeout", "--scope", "--cwd", "--input", "--expected"})
+    root = _POD_HOME if opts.get("--scope", "state") == "state" else _NO_CWD
+    rest = args[i + 1 :] if args[i : i + 1] == ["--"] else args[i:]
+    if op == "put" and rest:
+        return "put", posixpath.join(root, rest[0])
+    if op == "exec":
+        return shlex.join(rest), posixpath.normpath(posixpath.join(root, opts.get("--cwd", ".")))
+    return None
+
+
+def _command_hit(command: str, cwd: str, roots: set[str], depth: int = 0) -> str | None:
+    if depth > shell.MAX_DEPTH:
+        return command if "regula" in command else None
+    hit = _plan_hit(shell.parse(command, cwd), command, roots)
+    if hit:
+        return hit
+    try:
+        tokens, subs = shell.tokenize(shell._strip_heredocs(command)[0])
+    except ValueError:
+        return None  # parse already counted it as unresolved
+    for sub in subs:
+        if hit := _command_hit(sub, cwd, roots, depth + 1):
+            return hit
+    words: list[str] = []
+    for i, tok in enumerate(tokens + [shell.Tok("\n", True)]):
+        if not tok.op:
+            if i == 0 or not tokens[i - 1].op or tokens[i - 1].text in shell._SEPARATORS:
+                words.append(tok.text)  # an operand of a redirect is not an argument
+            continue
+        if tok.text not in shell._SEPARATORS:
+            continue
+        rest, _ = shell._skip_wrappers(words)
+        words = []
+        if not rest:
+            continue
+        cmd, args = shell._name(rest[0]), rest[1:]
+        if cmd == "cd" and args and not args[0].startswith("-"):
+            cwd = posixpath.normpath(posixpath.join(cwd, posixpath.expanduser(args[0])))
+            continue
+        # the shell parse models writes, not metadata: chmod/chown open a file to later writes, a link to one aims a write at it
+        if cmd in _META_CMDS:
+            targets = [a for a in args if not a.startswith("-")]
+            # a variable hides the path from this check, so naming regula is enough, as in _plan_hit
+            if any("$" in a for a in targets) and "regula" in command:
+                return command
+            hit = next(
+                (a for a in targets if _hits(posixpath.join(cwd, posixpath.expanduser(a)), roots)),
+                None,
+            )
+            if hit:
+                return hit
+        inner = shell._shell_script(args) if cmd in shell._SHELLS else None
+        if inner is not None:
+            hit = _command_hit(inner, cwd, roots, depth + 1)
+        elif (remote := _remote(cmd, args)) is None:
+            continue
+        elif remote[0] == "put":
+            hit = remote[1] if _hits(remote[1], roots) else None
+        else:
+            hit = _command_hit(remote[0], remote[1], roots, depth + 1)
+        if hit:
+            return hit
+    return None
+
+
+# shortcut: reads the command line only; execute_code with computed paths, script files and interpreters stay open; pins (_mode_pin, hooks._read) are what holds them
+def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
+    """The first write the call makes into regula's state folder, else None."""
+    if not isinstance(args, dict):
+        return None
+    try:
+        cwd = args.get("workdir") if tool_name == "terminal" else None
+        cwd = cwd or _cwd(task_id)
+    except Exception:
+        cwd = None
+    cwd = cwd if isinstance(cwd, str) and posixpath.isabs(cwd) else _NO_CWD
+    roots = _roots()
+    if tool_name in ("write_file", "patch"):
+        plan = shell.Plan()
+        paths = [args.get("path")]
+        if tool_name == "patch" and isinstance(args.get("patch"), str):
+            paths += permissions._v4a_paths(args["patch"])
+        for p in paths:
+            if isinstance(p, str) and p.strip():
+                plan.file(p.strip(), cwd)
+        return _plan_hit(plan, json.dumps(paths, default=str), roots)
+    if tool_name == "terminal" or (
+        tool_name == "process_manage" and args.get("action") in ("write", "submit")
+    ):
+        text = args.get("command" if tool_name == "terminal" else "data")
+        return _command_hit(text, cwd, roots) if isinstance(text, str) else None
+    if tool_name == "execute_code" and isinstance(args.get("code"), str):
+        code = args["code"]
+        hit = _plan_hit(shell.parse_code(code, cwd), code, roots)
+        if hit:
+            return hit
+        try:
+            import ast
+
+            literals = [
+                n.value
+                for n in ast.walk(ast.parse(code))
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            ]
+        except (SyntaxError, ValueError):
+            literals = []
+        # a path joined from literals (`os.path.join(root, "regula", "OFF")`) with a write call next to it
+        parts = [p for s in literals for p in s.split("/") if p]
+        if any(
+            a == "regula" and b in _STATE_FILES for a, b in zip(parts, parts[1:])
+        ) and _CODE_WRITE.search(code):
+            return code
+        return next((h for s in literals if (h := _command_hit(s, cwd, roots, 1))), None)
+    return None
+
+
 def _switched(name: str, fn: Any) -> Any:
     def run(*args: Any, **kwargs: Any) -> Any:
         # checked before the mode: OFF must not lift the guard that keeps the model off the switch files
-        if name == "pre_tool_call" and kwargs.get("tool_name") in _GATED and (
-            hooks.touches_store(kwargs.get("args")) or _SWITCH_FILE.search(json.dumps(kwargs.get("args"), default=str))
+        if (
+            name == "pre_tool_call"
+            and kwargs.get("tool_name") in _GATED
+            and _store_targets(
+                kwargs.get("tool_name", ""), kwargs.get("args"), kwargs.get("task_id", "")
+            )
         ):
             return {"action": "block", "message": "regula: the hook trust store is user-only"}
         current = mode()
         if current == "off":
-            published = name == "pre_tool_call" and _publication(kwargs.get("tool_name", ""), kwargs.get("args"))
+            published = name == "pre_tool_call" and _publication(
+                kwargs.get("tool_name", ""), kwargs.get("args")
+            )
             # OFF lifts project rules and hooks, not the user's say on what gets published
             return {"action": "approve", "message": published} if published else None
         got = fn(*args, **kwargs)
@@ -896,24 +1259,127 @@ def _switched(name: str, fn: Any) -> Any:
         # shadow lifts only load failures (the 2026-12-04 class); rules, hooks and unprovable paths stay enforced
         if got.get("action") != "block" or not str(got.get("message", "")).startswith(_INFRA):
             return got
-        log.warning("regula: shadow would %s %s: %s", got.get("action"), kwargs.get("tool_name"), got.get("message"))
+        log.warning(
+            "regula: shadow would %s %s: %s",
+            got.get("action"),
+            kwargs.get("tool_name"),
+            got.get("message"),
+        )
         _refused("would_block", got, kwargs, current)
         return None
 
     return run
 
 
-for _name in ("pre_llm_call", "post_tool_call", "pre_tool_call", "transform_tool_result", "post_llm_call", "on_session_finalize", "pre_verify"):
+for _name in (
+    "pre_llm_call",
+    "post_tool_call",
+    "pre_tool_call",
+    "transform_tool_result",
+    "post_llm_call",
+    "on_session_finalize",
+    "pre_verify",
+):
     globals()[_name] = _audited(_name, _switched(_name, globals()[_name]))
 
 
+_CONFIRM_TTL = (
+    600  # chosen, not measured: long enough to open a chat, short enough that a leaked code dies
+)
+_CONFIRM_MAX = 8
+_CODES: dict[str, tuple[str, float]] = {}
+_CTX: Any = None
+_RISK = (
+    "regula: this install lets the agent's OS user reach the gateway (local backend or runtime exec); "
+    "/regula approvals hold only through a messaging chat. An isolated terminal backend closes this "
+    '(Hermes security guide, "Container Isolation").'
+)
+_USAGE = "Usage: /regula list | trust <id> | revoke <id> | off | shadow | on | confirm <code>"
+
+
+def _confirm_where() -> str:
+    return "local" if config.setting("REGULA_CONFIRM", "messaging") == "local" else "messaging"
+
+
+def _exposed() -> bool:
+    try:
+        local = _local()
+    except Exception:
+        local = False
+    k8s = bool(os.environ.get("KUBERNETES_SERVICE_HOST"))  # process env
+    return local or k8s or _confirm_where() == "local"
+
+
+def _messaging() -> bool:
+    from gateway.session_context import NON_MESSAGING_SESSION_SURFACES
+
+    # acp is a local client the core's set does not list
+    return _CTX.session_surface() not in NON_MESSAGING_SESSION_SURFACES | {"acp"}
+
+
+def _apply(action: str) -> str:
+    if action in ("off", "shadow", "on"):
+        _set_mode(action)
+        return f"regula: {action}"
+    return hooks.command(action)
+
+
+def _asked(action: str) -> str:
+    if _CTX.ask_choice(f"regula: {action}?", ["apply", "cancel"]) == "apply":
+        return _apply(action)
+    return "regula: cancelled"
+
+
+def _approve(action: str) -> str:
+    if _messaging() or _confirm_where() == "local":
+        return _asked(action)
+    code = f"{secrets.randbelow(10**6):06d}"
+    with _MODE_LOCK:
+        _CODES[code] = (action, time.monotonic() + _CONFIRM_TTL)
+        while len(_CODES) > _CONFIRM_MAX:
+            del _CODES[next(iter(_CODES))]
+    return f"regula: confirm from your messaging chat: /regula confirm {code} (expires in {_CONFIRM_TTL // 60} min)"
+
+
+def _confirm(args: list[str]) -> str:
+    if not _messaging():
+        return "regula: /regula confirm works only from a messaging chat"
+    with _MODE_LOCK:
+        entry = _CODES.pop(args[0], None) if len(args) == 1 else None
+    if entry is None or time.monotonic() > entry[1]:
+        audit.refusal("regula", "denied", "regula", "confirm_failed", mode=mode())
+        return "regula: unknown or expired code"
+    return _asked(entry[0])
+
+
+def _command(raw_args: str = "") -> str:
+    argv = raw_args.split()
+    if not argv or argv == ["list"]:
+        return "\n".join([hooks.command(raw_args)] + ([_RISK] if _exposed() else []))
+    if argv[0] == "confirm":
+        return _confirm(argv[1:])
+    if argv in (["off"], ["shadow"], ["on"]) or (len(argv) == 2 and argv[0] in ("trust", "revoke")):
+        return _approve(" ".join(argv))
+    return _USAGE
+
+
 def register(ctx: Any) -> None:
+    global _CTX
+    _CTX = ctx
+    if _exposed():
+        log.warning(_RISK)
+    try:
+        from agent.file_safety import register_protected_subpath
+
+        register_protected_subpath("regula")
+    except ImportError:  # stock Hermes without patch 0042
+        log.warning("regula: state folder not protected from write_file/patch")
     if hasattr(ctx, "register_command"):  # older Hermes hosts lack it; hooks then stay untrusted
         ctx.register_command(
             "regula",
-            hooks.command,
-            "List or trust project hooks",
-            "list | trust <id> | revoke <id>",
+            _command,
+            "List or trust project hooks, switch regula",
+            "list | trust <id> | revoke <id> | off | shadow | on | confirm <code>",
         )
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("post_tool_call", post_tool_call)

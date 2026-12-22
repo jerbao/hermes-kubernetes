@@ -12,21 +12,49 @@ def term(r, command, **extra):
     return r.decide("terminal", {"command": command, **extra})
 
 
-@pytest.mark.parametrize("command", [
-    "cat .env", "cat ./.env", "cat .env;", "cat .env|head", "(cat .env)", "cat<.env", "tr a b<.env",
-    "echo x>.env", "echo x >.env", "cat 2>.env", "bash -c 'cat .env'", 'sh -c "cat .env"', "bash -lc 'cat .env'",
-    "eval 'cat .env'", "{ cat .env; }", "if true; then cat .env; fi", "timeout 5 cat .env", "nice -n 5 cat .env",
-    "`cat .env`",
-])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat .env",
+        "cat ./.env",
+        "cat .env;",
+        "cat .env|head",
+        "(cat .env)",
+        "cat<.env",
+        "tr a b<.env",
+        "echo x>.env",
+        "echo x >.env",
+        "cat 2>.env",
+        "bash -c 'cat .env'",
+        'sh -c "cat .env"',
+        "bash -lc 'cat .env'",
+        "eval 'cat .env'",
+        "{ cat .env; }",
+        "if true; then cat .env; fi",
+        "timeout 5 cat .env",
+        "nice -n 5 cat .env",
+        "`cat .env`",
+    ],
+)
 def test_command_touching_denied_file_is_blocked(command):
     out = term(rules(DENY_ENV), command)
     assert out and out[0] == "block", command
 
 
-@pytest.mark.parametrize("command", [
-    "cat src/app.py", "git log --oneline", "grep -r TODO src", 'echo "a;b" > notes.txt', "make test 2>&1 | tail",
-    "cat .envrc", "cat a.env", "echo `date`", "xargs cat < list",
-])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat src/app.py",
+        "git log --oneline",
+        "grep -r TODO src",
+        'echo "a;b" > notes.txt',
+        "make test 2>&1 | tail",
+        "cat .envrc",
+        "cat a.env",
+        "echo `date`",
+        "xargs cat < list",
+    ],
+)
 def test_command_without_denied_file_passes(command):
     assert term(rules(DENY_ENV), command) is None, command
 
@@ -59,8 +87,21 @@ def test_internal_error_fails_closed(monkeypatch):
     assert out and out[0] == "block" and "could not evaluate" in out[1]
 
 
-@pytest.mark.parametrize("args", [None, [], 3, "x", {"command": None}, {"command": 3}, {"command": ["a"]},
-                                  {"command": "cat .env\0", "workdir": 3}, {"command": "\0"}, {"workdir": None}])
+@pytest.mark.parametrize(
+    "args",
+    [
+        None,
+        [],
+        3,
+        "x",
+        {"command": None},
+        {"command": 3},
+        {"command": ["a"]},
+        {"command": "cat .env\0", "workdir": 3},
+        {"command": "\0"},
+        {"workdir": None},
+    ],
+)
 def test_decide_terminal_never_raises_on_odd_inputs(args):
     out = rules(DENY_ENV).decide("terminal", args)
     assert out is None or out[0] in ("block", "approve")
@@ -71,11 +112,30 @@ def test_nul_in_command_does_not_hide_denied_file():
     assert term(rules(DENY_ENV), "cat \0.env")[0] == "block"
 
 
-@pytest.mark.parametrize("command", [
-    "ls;rm x", "ls&&rm x", "ls|rm x", "(rm x)", "timeout 5 rm x", "timeout --foreground 5 rm x", "nice -n 5 rm x", "nice -5 rm x", "nice rm x",
-    "{ rm x; }", "if true; then rm x; fi", "! rm x", "FOO=1 rm x", "nohup rm x", "xargs rm x", "bash -c 'rm x'", "eval 'rm x'",
-    "echo `rm x`", "sh -c \"bash -c 'rm x'\"",
-])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls;rm x",
+        "ls&&rm x",
+        "ls|rm x",
+        "(rm x)",
+        "timeout 5 rm x",
+        "timeout --foreground 5 rm x",
+        "nice -n 5 rm x",
+        "nice -5 rm x",
+        "nice rm x",
+        "{ rm x; }",
+        "if true; then rm x; fi",
+        "! rm x",
+        "FOO=1 rm x",
+        "nohup rm x",
+        "xargs rm x",
+        "bash -c 'rm x'",
+        "eval 'rm x'",
+        "echo `rm x`",
+        "sh -c \"bash -c 'rm x'\"",
+    ],
+)
 def test_bash_deny_sees_command_behind_operators_and_wrappers(command):
     out = term(rules({"deny": ["Bash(rm *)"]}), command)
     assert out and out[0] == "block", command

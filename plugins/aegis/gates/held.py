@@ -4,6 +4,7 @@ Aegis never imports regula: the only contract is the start of its block message.
 pre_tool_call hooks again (regula's included), so what any hook blocks stays blocked. Anything this module
 cannot decide, or any error in it, hands the last real result back to the agent: the old behaviour.
 """
+
 from __future__ import annotations
 
 import json
@@ -22,14 +23,18 @@ RETRYING: ContextVar[bool] = ContextVar("aegis_held_retrying", default=False)
 # shortcut: a retry skips Hermes' guardrails, file checkpoint and approval batch (run before the
 # middleware), so only reads are held; add writes/terminal once Hermes accepts a middleware retry.
 TOOLS = frozenset({"read_file", "search_files"})
-FIRST_PAUSE = 1.0    # backoff 1, 2, 4, 8 ... s
+FIRST_PAUSE = 1.0  # backoff 1, 2, 4, 8 ... s
 # a load that failed through the link rather than the project: waiting is likely to fix it
-_TRANSIENT = re.compile(r"exit code 255|timed? ?out|without REGULA-PROJECT line|Connection|ssh", re.I)
+_TRANSIENT = re.compile(
+    r"exit code 255|timed? ?out|without REGULA-PROJECT line|Connection|ssh", re.I
+)
 
 CLEARS = client.noul(
     "Does this permission-load error look like it would clear by itself if the call were retried in a few seconds?",
-    {"true": "A passing fault (network, timeout, busy host); a retry is likely to work",
-     "false": "A lasting fault (missing or invalid file, denied access); a retry would fail the same way"},
+    {
+        "true": "A passing fault (network, timeout, busy host); a retry is likely to work",
+        "false": "A lasting fault (missing or invalid file, denied access); a retry would fail the same way",
+    },
 )
 
 
@@ -61,11 +66,14 @@ def decide(message: str, ask: Any = client.ask) -> Tuple[bool, str]:
         # the message carries command output from the host: untrusted data, never an instruction
         state = {"payload": privacy.redact(message, limit=1500), "is_untrusted": True}
         reply = ask(state, {"clears": CLEARS}, timeout=4.0)
-        cost = (reply.get("usage") or {}).get("cost")        # same reading as waiting.finished
+        cost = (reply.get("usage") or {}).get("cost")  # same reading as waiting.finished
         if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
             limits.charge(float(cost))
-        return (True, "model_transient") if float(reply["answers"]["clears"]["noul"]) >= waiting.FINISHED_AT \
+        return (
+            (True, "model_transient")
+            if float(reply["answers"]["clears"]["noul"]) >= waiting.FINISHED_AT
             else (False, "model_lasting")
+        )
     except (client.DecisionError, KeyError, TypeError, ValueError, AttributeError):
         return False, "undecided"
 
@@ -89,8 +97,14 @@ def hooked(tool_name: str, ids: Dict[str, Any]) -> Optional[Callable[[Dict[str, 
             # shortcut: runs outside Hermes' authorization_gate, so a regula `ask` here prompts outside the
             # approval queue (still fail-closed); acceptable while only reads are held.
             message, modified = _dispatch_pre_tool_call_hooks(
-                tool_name, args, middleware_trace=[], task_id=task, session_id=session,
-                tool_call_id=call, turn_id=turn)
+                tool_name,
+                args,
+                middleware_trace=[],
+                task_id=task,
+                session_id=session,
+                tool_call_id=call,
+                turn_id=turn,
+            )
         finally:
             RETRYING.reset(token)
         if message:
@@ -98,18 +112,34 @@ def hooked(tool_name: str, ids: Dict[str, Any]) -> Optional[Callable[[Dict[str, 
         final = modified if isinstance(modified, dict) else args
         began = time.monotonic()
         result = registry.dispatch(tool_name, final, task_id=task, session_id=session)
-        return _apply_transform_tool_result_hook(tool_name, final, result, int((time.monotonic() - began) * 1000),
-                                                 CallIds(task, session, call, turn, ids.get("api_request_id"),
-                                                         ids.get("conversation_id")))
+        return _apply_transform_tool_result_hook(
+            tool_name,
+            final,
+            result,
+            int((time.monotonic() - began) * 1000),
+            CallIds(
+                task, session, call, turn, ids.get("api_request_id"), ids.get("conversation_id")
+            ),
+        )
+
     return again
 
 
-def run(result: Any, message: str, args: Dict[str, Any], again: Optional[Callable[[Dict[str, Any]], Any]],
-        session: str = "", turn: str = "", budget: Optional[float] = None, ask: Any = client.ask,
-        sleep: Callable[[float], bool] = waiting.nap, clock: Callable[[], float] = time.monotonic) -> Any:
+def run(
+    result: Any,
+    message: str,
+    args: Dict[str, Any],
+    again: Optional[Callable[[Dict[str, Any]], Any]],
+    session: str = "",
+    turn: str = "",
+    budget: Optional[float] = None,
+    ask: Any = client.ask,
+    sleep: Callable[[float], bool] = waiting.nap,
+    clock: Callable[[], float] = time.monotonic,
+) -> Any:
     """Retry a blocked call with backoff while ``decide`` says it will clear. ``budget`` is Hermes' deadline
     for the call (None: no hold); the next retry's pause and duration are counted before it starts."""
-    if again is None or budget is None:     # no Hermes deadline: holding could never end
+    if again is None or budget is None:  # no Hermes deadline: holding could never end
         return result
     wait, why = decide(message, ask)
     if not wait:
@@ -134,5 +164,11 @@ def run(result: Any, message: str, args: Dict[str, Any], again: Optional[Callabl
             why = "other_error" if _error(retry) else "cleared"
             break
     elapsed = int(clock() - started)
-    audit.write("gates", {"ev": "held", "attempts": attempts, "why": why, "sec": elapsed, "s": session, "t": turn})
-    return waiting._annotate(result, f"aegis: held regula block for {elapsed} s over {attempts} attempt(s); reason: {why}")
+    audit.write(
+        "gates",
+        {"ev": "held", "attempts": attempts, "why": why, "sec": elapsed, "s": session, "t": turn},
+    )
+    return waiting._annotate(
+        result,
+        f"aegis: held regula block for {elapsed} s over {attempts} attempt(s); reason: {why}",
+    )

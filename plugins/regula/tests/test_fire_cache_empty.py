@@ -18,19 +18,24 @@ class Spy:
         sys_fo._get_file_ops = get_file_ops
         hooks.state.cwd = None  # get_session_cwd -> None forces the _get_file_ops path
         monkeypatch.setattr(hooks, "_cwd", self._cwd(hooks))
-        monkeypatch.setattr(hooks.hooks, "run", lambda *a, **k: self.run.append(a) or {"action": "x"})
+        monkeypatch.setattr(
+            hooks.hooks, "run", lambda *a, **k: self.run.append(a) or {"action": "x"}
+        )
 
     def _cwd(self, hooks):
         def cwd(task_id):
             self.cwd.append(task_id)
             raise AssertionError("_cwd called with an empty _CACHE")
+
         return cwd
 
 
 CALLS = {
     "on_session_finalize": lambda h: h.on_session_finalize(session_id="s", task_id="t"),
     "post_llm_call": lambda h: h.post_llm_call(session_id="s", task_id="t"),
-    "post_tool_call": lambda h: h.post_tool_call(tool_name="terminal", args={"command": "ls"}, task_id="t", status="ok", session_id="s"),
+    "post_tool_call": lambda h: h.post_tool_call(
+        tool_name="terminal", args={"command": "ls"}, task_id="t", status="ok", session_id="s"
+    ),
 }
 
 
@@ -49,11 +54,22 @@ def test_fire_empty_cache_returns_none(hooks, monkeypatch):
     assert spy.cwd == [] and spy.run == []
 
 
-@pytest.mark.parametrize("name,event", [("on_session_finalize", "SessionEnd"), ("post_llm_call", "Stop"), ("post_tool_call", "PostToolUse")])
+@pytest.mark.parametrize(
+    "name,event",
+    [
+        ("on_session_finalize", "SessionEnd"),
+        ("post_llm_call", "Stop"),
+        ("post_tool_call", "PostToolUse"),
+    ],
+)
 def test_cache_with_project_resolves_cwd_and_calls_hooks_run(hooks, monkeypatch, name, event):
     setup(hooks, Fake((0, "")))
     seen = []
-    monkeypatch.setattr(hooks.hooks, "run", lambda ev, payload, proj, runner, deadline: seen.append((ev, payload)) or None)
+    monkeypatch.setattr(
+        hooks.hooks,
+        "run",
+        lambda ev, payload, proj, runner, deadline: seen.append((ev, payload)) or None,
+    )
     CALLS[name](hooks)
     assert [e for e, _ in seen] == [event]
     assert seen[0][1]["cwd"] == "/repo" and seen[0][1]["session_id"] == "s"
@@ -68,7 +84,9 @@ def test_pretooluse_gated_with_empty_cache_neither_blocks_nor_raises(hooks, monk
 
 
 def _touch(hooks, tool):
-    return hooks.post_tool_call(tool_name=tool, args={"path": "a.txt"}, task_id="t", status="ok", session_id="s")
+    return hooks.post_tool_call(
+        tool_name=tool, args={"path": "a.txt"}, task_id="t", status="ok", session_id="s"
+    )
 
 
 @pytest.mark.parametrize("tool", ["read_file", "write_file", "patch"])

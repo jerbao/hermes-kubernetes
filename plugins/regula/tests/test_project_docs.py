@@ -14,51 +14,70 @@ from test_gate_ledger import check, stage  # noqa: E402
 from test_gate_pr import CODE, feature, git, mkrepo, pr, statuses, write  # noqa: E402
 from test_project import home, put, repo, run  # noqa: E402,F401  (home is an autouse fixture)
 
-SHORT = {"a.py": "x = 1  # short" "cut: x, y\n"}
+SHORT = {"a.py": "x = 1  # shortcut: x, y\n"}
 LINE = "- [ ] 2026-12-08 a.py:1: x, y\n"
 
 
 def owners(monkeypatch, value):
     real = project.setting
-    monkeypatch.setattr(project, "setting", lambda name, default=None: value if name == "REGULA_OWNERS" else real(name, default))
+    monkeypatch.setattr(
+        project,
+        "setting",
+        lambda name, default=None: value if name == "REGULA_OWNERS" else real(name, default),
+    )
 
 
-@pytest.mark.parametrize("origin", [
-    "git@github.com:jerbao/r.git", "https://github.com/jerbao/r.git", "https://github.com/jerbao/r",
-    "ssh://git@github.com/jerbao/r.git", "ssh://git@github.com:22/jerbao/r.git",
-])
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "git@github.com:jerbao/r.git",
+        "https://github.com/jerbao/r.git",
+        "https://github.com/jerbao/r",
+        "ssh://git@github.com/jerbao/r.git",
+        "ssh://git@github.com:22/jerbao/r.git",
+    ],
+)
 def test_ownership_without_list_github_is_personal(monkeypatch, origin):
     owners(monkeypatch, "")
     assert project.ownership(origin) == "personal"
 
 
-@pytest.mark.parametrize("origin", [
-    "git@gitlab.x.com:team/r.git", "https://gitlab.x.com/team/r.git", "ssh://git@gitlab.x.com/team/r.git",
-])
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "git@gitlab.x.com:team/r.git",
+        "https://gitlab.x.com/team/r.git",
+        "ssh://git@gitlab.x.com/team/r.git",
+    ],
+)
 def test_ownership_without_list_other_host_is_work(monkeypatch, origin):
     owners(monkeypatch, "")
     assert project.ownership(origin) == "work"
 
 
-@pytest.mark.parametrize("origin,want", [
-    ("git@github.com:jerbao/r.git", "personal"),
-    ("https://github.com/jerbao/r", "personal"),
-    ("ssh://git@github.com/jerbao/r.git", "personal"),
-    ("git@gitlab.x.com:t/r.git", "work"),
-    ("https://gitlab.x.com/t/r.git", "work"),
-    ("ssh://git@gitlab.x.com/t/r.git", "work"),
-    ("git@github.com:outro/r.git", "third-party"),
-    ("https://github.com/outro/r", "third-party"),
-    ("ssh://git@github.com/outro/r.git", "third-party"),
-    ("git@github.com:jerbao2/r.git", "third-party"),  # prefix per segment, not per text
-    ("git@gitlab.y.com:t/r.git", "third-party"),
-])
+@pytest.mark.parametrize(
+    "origin,want",
+    [
+        ("git@github.com:jerbao/r.git", "personal"),
+        ("https://github.com/jerbao/r", "personal"),
+        ("ssh://git@github.com/jerbao/r.git", "personal"),
+        ("git@gitlab.x.com:t/r.git", "work"),
+        ("https://gitlab.x.com/t/r.git", "work"),
+        ("ssh://git@gitlab.x.com/t/r.git", "work"),
+        ("git@github.com:outro/r.git", "third-party"),
+        ("https://github.com/outro/r", "third-party"),
+        ("ssh://git@github.com/outro/r.git", "third-party"),
+        ("git@github.com:jerbao2/r.git", "third-party"),  # prefix per segment, not per text
+        ("git@gitlab.y.com:t/r.git", "third-party"),
+    ],
+)
 def test_ownership_with_list_decides_by_host_and_owner(monkeypatch, origin, want):
     owners(monkeypatch, "github.com/jerbao gitlab.x.com")
     assert project.ownership(origin) == want
 
 
 # ---- gate without ledger and without agent folder, by type ----
+
 
 def no_ledger(tmp_path, url):
     root = mkrepo(tmp_path, bare=False, url=url)
@@ -70,14 +89,24 @@ def test_gate_third_party_says_create_in_own_folder_and_exclude_in_git(tmp_path,
     owners(monkeypatch, "github.com/jerbao")
     root = no_ledger(tmp_path, "git@github.com:outro/x.git")
     msg = check(root, "commit", agent_dir=None)
-    assert msg and ".nyra/pending.md" in msg and ".git/info/exclude" in msg and "never .gitignore" in msg
+    assert (
+        msg
+        and ".nyra/pending.md" in msg
+        and ".git/info/exclude" in msg
+        and "never .gitignore" in msg
+    )
 
 
 def test_gate_personal_asks_once_docs_or_own_folder(tmp_path, monkeypatch):
     owners(monkeypatch, "github.com/jerbao")
     root = no_ledger(tmp_path, "git@github.com:jerbao/x.git")
     msg = check(root, "commit", agent_dir=None)
-    assert msg and "ask the user once" in msg and "docs/pending.md" in msg and ".nyra/pending.md" in msg
+    assert (
+        msg
+        and "ask the user once" in msg
+        and "docs/pending.md" in msg
+        and ".nyra/pending.md" in msg
+    )
     assert "never .gitignore" not in msg
 
 
@@ -99,12 +128,19 @@ def test_gate_third_party_uses_the_configured_own_folder(tmp_path, monkeypatch):
 
 # ---- order of the existing ledgers ----
 
-@pytest.mark.parametrize("books,first", [
-    (["docs/pending.md", ".nyra/pending.md", "docs/MEMORIA.md", ".claude/PENDENCIAS.md"], "docs/pending.md"),
-    ([".nyra/pending.md", "docs/MEMORIA.md", ".claude/PENDENCIAS.md"], ".nyra/pending.md"),
-    (["docs/MEMORIA.md", ".claude/PENDENCIAS.md"], "docs/MEMORIA.md"),
-    ([".claude/PENDENCIAS.md"], ".claude/PENDENCIAS.md"),
-])
+
+@pytest.mark.parametrize(
+    "books,first",
+    [
+        (
+            ["docs/pending.md", ".nyra/pending.md", "docs/MEMORIA.md", ".claude/PENDENCIAS.md"],
+            "docs/pending.md",
+        ),
+        ([".nyra/pending.md", "docs/MEMORIA.md", ".claude/PENDENCIAS.md"], ".nyra/pending.md"),
+        (["docs/MEMORIA.md", ".claude/PENDENCIAS.md"], "docs/MEMORIA.md"),
+        ([".claude/PENDENCIAS.md"], ".claude/PENDENCIAS.md"),
+    ],
+)
 def test_existing_ledger_counts_in_order_docs_own_memory_pending(tmp_path, books, first):
     root = mkrepo(tmp_path, {b: "# livro\n" for b in books})
     stage(root, SHORT)
@@ -120,6 +156,7 @@ def test_agent_folder_without_ledger_expects_pending_md_in_it(tmp_path):
 
 
 # ---- excluded ledger (<own>/ in .git/info/exclude) ----
+
 
 def exclude(root, entry=".nyra/"):
     with open(Path(root) / ".git" / "info" / "exclude", "a") as fh:
@@ -165,6 +202,7 @@ def test_pr_with_known_limit_and_excluded_ledger_without_line_blocks(tmp_path):
 
 
 # ---- context resolution (project.load) ----
+
 
 def test_docs_index_wins_over_the_agent_folder(home):
     r = repo(home)
@@ -219,4 +257,7 @@ def test_file_without_own_cap_is_cut_at_cap_and_not_omitted(home):
     r = repo(home)
     put(r / "AGENTS.md", "a" * (context.CAP + 5000))
     out = context.build(project.load(run, str(r)), set())
-    assert f"[AGENTS.md cut at {context.CAP} of {context.CAP + 5000}+ chars;" in out and "a" * context.CAP in out
+    assert (
+        f"[AGENTS.md cut at {context.CAP} of {context.CAP + 5000}+ chars;" in out
+        and "a" * context.CAP in out
+    )

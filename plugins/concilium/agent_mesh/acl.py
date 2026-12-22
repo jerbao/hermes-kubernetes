@@ -22,7 +22,11 @@ def normalize(settings: Mapping[str, Any] | None) -> dict[str, Any]:
         rule = str(rule).strip().lower()
         if sender.strip() and recipient.strip() and rule in ("allow", "deny"):
             peers[f"{sender.strip()}->{recipient.strip()}"] = rule
-    return {"members": [m for m in members if m not in isolated], "isolated": isolated, "peers": peers}
+    return {
+        "members": [m for m in members if m not in isolated],
+        "isolated": isolated,
+        "peers": peers,
+    }
 
 
 def spawn_error(acl: Mapping[str, Any], bot: str) -> str | None:

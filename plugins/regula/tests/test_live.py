@@ -21,7 +21,11 @@ def backend(monkeypatch, env_type, active, lifecycle=True):
         monkeypatch.setitem(sys.modules, "tools.terminal_tool_lifecycle", mod)
         return asked
     # without get_active_env the `from ... import` raises ImportError; a None in sys.modules would break the skeleton's rebind_loaded_modules
-    monkeypatch.setitem(sys.modules, "tools.terminal_tool_lifecycle", types.ModuleType("tools.terminal_tool_lifecycle"))
+    monkeypatch.setitem(
+        sys.modules,
+        "tools.terminal_tool_lifecycle",
+        types.ModuleType("tools.terminal_tool_lifecycle"),
+    )
 
 
 def spy_file_ops(hooks, monkeypatch, ops=None):
@@ -43,11 +47,15 @@ class ShOps:
     env = types.SimpleNamespace(cwd=None)
 
     def _exec(self, command, timeout=None, cwd=None):
-        done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, timeout=timeout
+        )
         return types.SimpleNamespace(exit_code=done.returncode, stdout=done.stdout)
 
 
-def test_ssh_without_active_terminal_pre_llm_call_returns_none_without_touching_terminal(hooks, monkeypatch):
+def test_ssh_without_active_terminal_pre_llm_call_returns_none_without_touching_terminal(
+    hooks, monkeypatch
+):
     asked = backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
     hooks.state.cwd = "/repo"
@@ -64,7 +72,9 @@ def test_ssh_without_active_terminal_empty_task_id_asks_for_default(hooks, monke
 
 
 @pytest.mark.parametrize("name", CALLS)
-def test_ssh_without_active_terminal_hooks_with_populated_cache_do_not_touch_terminal(hooks, monkeypatch, name):
+def test_ssh_without_active_terminal_hooks_with_populated_cache_do_not_touch_terminal(
+    hooks, monkeypatch, name
+):
     backend(monkeypatch, "ssh", None)
     setup(hooks, Fake((0, "")))  # _CACHE populado
     seen = spy_file_ops(hooks, monkeypatch)
@@ -112,8 +122,12 @@ def test_without_lifecycle_module_fire_proceeds_to_hooks_run(hooks, monkeypatch)
     assert seen == ["Stop"]
 
 
-@pytest.mark.parametrize("tool,args", [("read_file", {"path": ".env"}), ("terminal", {"command": "cat .env"})])
-def test_ssh_without_active_terminal_pre_tool_call_still_evaluates_deny_rules(hooks, monkeypatch, tool, args):
+@pytest.mark.parametrize(
+    "tool,args", [("read_file", {"path": ".env"}), ("terminal", {"command": "cat .env"})]
+)
+def test_ssh_without_active_terminal_pre_tool_call_still_evaluates_deny_rules(
+    hooks, monkeypatch, tool, args
+):
     backend(monkeypatch, "ssh", None)
     setup(hooks)
     out = pre(hooks, tool, **args)

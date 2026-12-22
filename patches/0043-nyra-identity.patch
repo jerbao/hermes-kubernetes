@@ -29,28 +29,6 @@ index 1af521eb..dde864db 100644
              try:
                  # Comparing the guard path must not probe the real auth store.
                  if os.path.normcase(os.path.abspath(global_path)) == os.path.normcase(os.path.abspath(real_root)):
-diff --git a/agent/file_safety.py b/agent/file_safety.py
-index 2f7289d7..95cd368e 100644
---- a/agent/file_safety.py
-+++ b/agent/file_safety.py
-@@ -36,7 +36,7 @@ def _constants_path(getter_name: str) -> Path:
- 
-         return getattr(hermes_constants, getter_name)()
-     except Exception:
--        return Path(os.path.expanduser("~/.hermes"))
-+        return Path(os.path.expanduser("~/.nyra"))
- 
- 
- def _hermes_home_path() -> Path:
-@@ -681,7 +681,7 @@ def classify_sandbox_mirror_target(path: str) -> Optional[dict]:
-     # Need at least: sandboxes / <backend> / <task> / home / .hermes / <thing>; inner_idx = the .hermes part.
-     inner_idx = next(
-         (i + 4 for i, part in enumerate(parts)
--         if part == "sandboxes" and i + 5 < len(parts) and parts[i + 3] == "home" and parts[i + 4] == ".hermes"),
-+         if part == "sandboxes" and i + 5 < len(parts) and parts[i + 3] == "home" and parts[i + 4] in (".hermes", ".nyra")),
-         None,
-     )
-     if inner_idx is None:
 diff --git a/agent/nous_rate_guard.py b/agent/nous_rate_guard.py
 index 32c1cc15..5bd4d939 100644
 --- a/agent/nous_rate_guard.py

@@ -39,34 +39,108 @@ BARE = re.compile(r"^\[t_[0-9a-f]{8}\]\s*(?:\*/)?\s*$")
 # Wording that announces a pending item, in the Hermes UI locales; a PR body or a reply with it
 # must come with a ledger line. Phrases, not single words, so ordinary descriptions do not match.
 _BODY_TERMS = {
-    "en": [r"known (?:limit\w*|issues?)", r"follow[- ]ups?", r"out of scope", r"deferred to (?:later|a later \w+|a follow[- ]?up)", r"left for later"],
-    "pt": [r"pend[êe]ncias?", r"ainda pendente", r"fica(?:m|r)? para depois", r"limita[çc][õo]es conhecidas",
-           r"problemas conhecidos", r"fora do escopo"],
-    "es": [r"limitaciones conocidas", r"problemas conocidos", r"fuera de(?:l)? (?:alcance|ámbito)",
-           r"queda(?:n)? pendientes?", r"tareas pendientes", r"para más adelante"],
-    "fr": [r"limitations connues", r"probl[èe]mes connus", r"hors (?:p[ée]rim[èe]tre|du champ)", r"reste [àa] faire",
-           r"en suspens"],
-    "de": [r"bekannte (?:einschr[äa]nkungen|probleme)", r"au(?:ß|ss)erhalb des umfangs", r"offene punkte", r"noch offen"],
-    "it": [r"limitazioni note", r"problemi noti", r"fuori (?:ambito|perimetro)", r"ancora in sospeso", r"da fare in seguito"],
-    "ru": [r"известные (?:ограничения|проблемы)", r"вне рамок", r"осталось сделать", r"отложено на потом"],
-    "uk": [r"відомі (?:обмеження|проблеми)", r"поза межами", r"залишилося зробити", r"відкладено на потім"],
-    "tr": [r"bilinen (?:sınırlamalar|kısıtlamalar|sorunlar)", r"kapsam dışı", r"sonraya bırakıldı", r"kalan işler"],
-    "hu": [r"ismert (?:korlátozások|korlátok|hibák|problémák)", r"hatókörön kívül", r"későbbre halasztva"],
+    "en": [
+        r"known (?:limit\w*|issues?)",
+        r"follow[- ]ups?",
+        r"out of scope",
+        r"deferred to (?:later|a later \w+|a follow[- ]?up)",
+        r"left for later",
+    ],
+    "pt": [
+        r"pend[êe]ncias?",
+        r"ainda pendente",
+        r"fica(?:m|r)? para depois",
+        r"limita[çc][õo]es conhecidas",
+        r"problemas conhecidos",
+        r"fora do escopo",
+    ],
+    "es": [
+        r"limitaciones conocidas",
+        r"problemas conocidos",
+        r"fuera de(?:l)? (?:alcance|ámbito)",
+        r"queda(?:n)? pendientes?",
+        r"tareas pendientes",
+        r"para más adelante",
+    ],
+    "fr": [
+        r"limitations connues",
+        r"probl[èe]mes connus",
+        r"hors (?:p[ée]rim[èe]tre|du champ)",
+        r"reste [àa] faire",
+        r"en suspens",
+    ],
+    "de": [
+        r"bekannte (?:einschr[äa]nkungen|probleme)",
+        r"au(?:ß|ss)erhalb des umfangs",
+        r"offene punkte",
+        r"noch offen",
+    ],
+    "it": [
+        r"limitazioni note",
+        r"problemi noti",
+        r"fuori (?:ambito|perimetro)",
+        r"ancora in sospeso",
+        r"da fare in seguito",
+    ],
+    "ru": [
+        r"известные (?:ограничения|проблемы)",
+        r"вне рамок",
+        r"осталось сделать",
+        r"отложено на потом",
+    ],
+    "uk": [
+        r"відомі (?:обмеження|проблеми)",
+        r"поза межами",
+        r"залишилося зробити",
+        r"відкладено на потім",
+    ],
+    "tr": [
+        r"bilinen (?:sınırlamalar|kısıtlamalar|sorunlar)",
+        r"kapsam dışı",
+        r"sonraya bırakıldı",
+        r"kalan işler",
+    ],
+    "hu": [
+        r"ismert (?:korlátozások|korlátok|hibák|problémák)",
+        r"hatókörön kívül",
+        r"későbbre halasztva",
+    ],
     "af": [r"bekende (?:beperkings|probleme)", r"buite (?:die )?omvang", r"nog hangende"],
     "ga": [r"teorainneacha aitheanta", r"fadhbanna aitheanta", r"lasmuigh den raon"],
     # Arabic attaches the article and some prepositions to the word, so \b alone misses "القيود" or "بخطر"
-    "ar": [r"(?:ال)?قيود (?:ال)?معروفة", r"(?:ال)?مشكلات (?:ال)?معروفة", r"(?:ال)?مشاكل (?:ال)?معروفة", r"خارج النطاق", r"مؤجل(?:ة)? لاحق(?:ا|اً)", r"أعمال متبقية"],
+    "ar": [
+        r"(?:ال)?قيود (?:ال)?معروفة",
+        r"(?:ال)?مشكلات (?:ال)?معروفة",
+        r"(?:ال)?مشاكل (?:ال)?معروفة",
+        r"خارج النطاق",
+        r"مؤجل(?:ة)? لاحق(?:ا|اً)",
+        r"أعمال متبقية",
+    ],
 }
 # CJK has no word boundaries, so these match as plain substrings
 _BODY_CJK = {
     "ja": ["既知の制限", "既知の問題", "対象外", "未対応", "今後の課題", "保留中"],
     "ko": ["알려진 제한", "알려진 문제", "범위 밖", "범위 외", "미해결", "추후 작업", "보류 중"],
     "zh": ["已知限制", "已知问题", "不在范围内", "超出范围", "待办事项", "遗留问题", "后续工作"],
-    "zh-hant": ["已知限制", "已知問題", "不在範圍內", "超出範圍", "待辦事項", "遺留問題", "後續工作"],
+    "zh-hant": [
+        "已知限制",
+        "已知問題",
+        "不在範圍內",
+        "超出範圍",
+        "待辦事項",
+        "遺留問題",
+        "後續工作",
+    ],
 }
 _REPLY_TERMS = {
     "en": [r"not (?:yet )?verified", r"unverified", r"caveats?", r"risks?"],
-    "pt": [r"fica(?:m|r)? para", r"ficou para", r"n[ãa]o[- ]verificad[oa]s?", r"riscos?", r"ressalvas?"],
+    "pt": [
+        r"fica(?:m|r)? para",
+        r"ficou para",
+        r"n[ãa]o[- ]verificad[oa]s?",
+        r"riscos?",
+        r"ressalvas?",
+    ],
     "es": [r"no verificad[oa]s?", r"riesgos?", r"salvedad(?:es)?"],
     "fr": [r"non v[ée]rifi[ée]e?s?", r"risques?", r"r[ée]serves?"],
     "de": [r"nicht (?:gepr[üu]ft|verifiziert)", r"unverifiziert", r"risik(?:o|en)", r"vorbehalte?"],
@@ -77,7 +151,13 @@ _REPLY_TERMS = {
     "hu": [r"nem ellenőrzött", r"ellenőrizetlen", r"kockázat\w*", r"fenntartás\w*"],
     "af": [r"nie geverifieer nie", r"risiko'?s?", r"voorbehoud"],
     "ga": [r"gan fíorú", r"riosca\w*"],
-    "ar": [r"لم يتم التحقق", r"غير متحقق", r"(?:ال|ب|و|ل)?مخاطر", r"(?:ال|ب|و|ل)?خطر", r"(?:ال|ب|و|ل)?تحفظ(?:ات)?"],
+    "ar": [
+        r"لم يتم التحقق",
+        r"غير متحقق",
+        r"(?:ال|ب|و|ل)?مخاطر",
+        r"(?:ال|ب|و|ل)?خطر",
+        r"(?:ال|ب|و|ل)?تحفظ(?:ات)?",
+    ],
 }
 _REPLY_CJK = {
     "ja": ["未検証", "未確認", "リスク", "注意点"],
@@ -100,12 +180,62 @@ PENDING_BODY = re.compile(
     r"|\bTODO\b|\bFIXME\b|" + _alt(_BODY_TERMS, _BODY_CJK)
 )
 LEDGER_LINE = "`- [ ] YYYY-MM-DD <file>:<line>: <pending>. limit: … trigger: … origin: … card: t_x`"
-PENDING_REPLY = re.compile(r"\bshortcut\b|" + _alt(_BODY_TERMS, _BODY_CJK) + "|" + _alt(_REPLY_TERMS, _REPLY_CJK))
-_PREFIX = {"sudo", "env", "command", "exec", "time", "nohup", "xargs", "nice", "ionice", "timeout", "stdbuf", "doas",
-           "then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"}
+PENDING_REPLY = re.compile(
+    r"\bshortcut\b|" + _alt(_BODY_TERMS, _BODY_CJK) + "|" + _alt(_REPLY_TERMS, _REPLY_CJK)
+)
+_PREFIX = {
+    "sudo",
+    "env",
+    "command",
+    "exec",
+    "time",
+    "nohup",
+    "xargs",
+    "nice",
+    "ionice",
+    "timeout",
+    "stdbuf",
+    "doas",
+    "then",
+    "do",
+    "else",
+    "elif",
+    "if",
+    "while",
+    "until",
+    "!",
+    "{",
+    "}",
+}
 # options of those prefixes that take a value (`sudo -u x`, `timeout -s KILL`, `nice -n 5`, `xargs -n1` needs none)
-_PREFIX_ARG = {"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-s", "-k", "-n", "-c", "-I", "-L", "-P", "-d", "-E", "-a",
-               "-i", "-o", "-e", "--user", "--group", "--signal", "--kill-after", "--adjustment", "--max-args"}
+_PREFIX_ARG = {
+    "-u",
+    "-g",
+    "-C",
+    "-h",
+    "-p",
+    "-r",
+    "-t",
+    "-s",
+    "-k",
+    "-n",
+    "-c",
+    "-I",
+    "-L",
+    "-P",
+    "-d",
+    "-E",
+    "-a",
+    "-i",
+    "-o",
+    "-e",
+    "--user",
+    "--group",
+    "--signal",
+    "--kill-after",
+    "--adjustment",
+    "--max-args",
+}
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 _REPO = ("-R", "--repo")
 _GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
@@ -360,7 +490,12 @@ def _segments(command: str) -> list[list[str]]:
         bare = _strip(s)
         if bare[:1] == ["eval"]:
             out += _segments(" ".join(bare[1:]))
-        elif bare[:1] and posixpath.basename(bare[0]) in _SHELLS and len(bare) > 2 and re.match(r"^-\w*c\w*$", bare[1]):
+        elif (
+            bare[:1]
+            and posixpath.basename(bare[0]) in _SHELLS
+            and len(bare) > 2
+            and re.match(r"^-\w*c\w*$", bare[1])
+        ):
             out += _segments(bare[2])
         elif s:
             out.append(s)
@@ -369,7 +504,8 @@ def _segments(command: str) -> list[list[str]]:
 
 def _writes(seg: list[str]) -> bool:
     return any(
-        t in ("-f", "-F", "--field", "--raw-field", "--input") or re.match(r"^-[fF]\S", t)
+        t in ("-f", "-F", "--field", "--raw-field", "--input")
+        or re.match(r"^-[fF]\S", t)
         or t.startswith(("--field=", "--raw-field=", "--input="))
         or (t in ("-X", "--method") and i + 1 < len(seg) and seg[i + 1].upper() != "GET")
         or re.match(r"^(?:-X|--method=)(?!GET$)\w+$", t)
@@ -395,7 +531,18 @@ def _gh(seg: list[str]) -> tuple[list[str], str]:
 def _strip(seg: list[str]) -> list[str]:
     while seg and (seg[0] in _PREFIX or re.match(r"^\w+=", seg[0])):
         head, seg = seg[0], seg[1:]
-        if head not in _PREFIX or head in ("then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"):
+        if head not in _PREFIX or head in (
+            "then",
+            "do",
+            "else",
+            "elif",
+            "if",
+            "while",
+            "until",
+            "!",
+            "{",
+            "}",
+        ):
             continue
         while seg and seg[0].startswith("-") and seg[0] != "--":
             flag, seg = seg[0], seg[1:]
@@ -453,8 +600,10 @@ def code_kinds(code: str) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             texts.append(node.value)
-        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts and all(
-            isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts
+        elif (
+            isinstance(node, (ast.List, ast.Tuple))
+            and node.elts
+            and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts)
         ):
             texts.append(shlex.join(e.value for e in node.elts))
     out: list[str] = []
@@ -486,7 +635,9 @@ def where(command: str, cwd: str, kind: str) -> str:
 
 def _join(here: str, path: str) -> str:
     # `~` is the terminal home, not a folder under `here`; the caller resolves it on the terminal
-    return posixpath.normpath(path if path == "~" or path.startswith("~/") else posixpath.join(here, path))
+    return posixpath.normpath(
+        path if path == "~" or path.startswith("~/") else posixpath.join(here, path)
+    )
 
 
 def signed(text: Any) -> str | None:
@@ -524,18 +675,56 @@ def _pr_args(command: str) -> dict[str, Any]:
                 template = t.split("=", 1)[1]
             elif t in ("--fill", "-f", "--fill-first", "--fill-verbose"):
                 fill = True
-            elif not number and not t.startswith("-") and (i == 0 or not rest[i - 1].startswith("-")):
+            elif (
+                not number and not t.startswith("-") and (i == 0 or not rest[i - 1].startswith("-"))
+            ):
                 number = t
         if seg[2] == "merge":  # the merge commit body is not where a PR announces its pending items
             body, body_file, template, fill = None, None, None, False
-        return {"merge": seg[2] == "merge", "base": base, "head": head, "number": number, "repo": repo,
-                "body": body, "body_file": body_file, "template": template, "fill": fill}
-    return {"merge": "merge" in command, "base": "", "head": "", "number": "", "repo": "", "body": None, "body_file": None,
-            "template": None, "fill": False}
+        return {
+            "merge": seg[2] == "merge",
+            "base": base,
+            "head": head,
+            "number": number,
+            "repo": repo,
+            "body": body,
+            "body_file": body_file,
+            "template": template,
+            "fill": fill,
+        }
+    return {
+        "merge": "merge" in command,
+        "base": "",
+        "head": "",
+        "number": "",
+        "repo": "",
+        "body": None,
+        "body_file": None,
+        "template": None,
+        "fill": False,
+    }
 
 
-_VALUED = {"-m", "-F", "-C", "-c", "-t", "--message", "--file", "--author", "--date", "--template", "--fixup",
-           "--squash", "--cleanup", "--trailer", "--reuse-message", "--reedit-message", "-S", "--gpg-sign"}
+_VALUED = {
+    "-m",
+    "-F",
+    "-C",
+    "-c",
+    "-t",
+    "--message",
+    "--file",
+    "--author",
+    "--date",
+    "--template",
+    "--fixup",
+    "--squash",
+    "--cleanup",
+    "--trailer",
+    "--reuse-message",
+    "--reedit-message",
+    "-S",
+    "--gpg-sign",
+}
 
 
 def _wide(command: str) -> str:
@@ -545,21 +734,40 @@ def _wide(command: str) -> str:
         if seg[:1] == ["git"] and "add" in seg:
             return "add"
         if _one(seg) == "commit":
-            rest = seg[next(i for i, t in enumerate(seg) if t in ("commit", "hermes-commit")) + 1:]
+            rest = seg[next(i for i, t in enumerate(seg) if t in ("commit", "hermes-commit")) + 1 :]
             if any(t in ("-a", "--all") or re.match(r"^-[a-zA-Z]*a[a-zA-Z]*$", t) for t in rest):
                 return "all"
             # a pathspec commits those files from the working tree, staged or not
-            return "all" if any(
-                t == "--" or (not t.startswith("-") and (i == 0 or rest[i - 1] not in _VALUED))
-                for i, t in enumerate(rest)
-            ) else ""
+            return (
+                "all"
+                if any(
+                    t == "--" or (not t.startswith("-") and (i == 0 or rest[i - 1] not in _VALUED))
+                    for i, t in enumerate(rest)
+                )
+                else ""
+            )
     return ""
 
 
-def _remote(run: project.Runner, found: project.Project, mode: str, command: str, cwd: str | None = None) -> dict[str, Any]:
-    extra = _pr_args(command) if mode == "pr" else {"wide": _wide(command)} if mode == "commit" else {}
-    args = {"root": found.root, "mode": mode, "agent": found.agent_dir, "cwd": cwd or found.root, "signers": list(signers()), **extra}
-    program = base64.b64encode((f"AGENTS = {list(project.agent_dirs())!r}\nOWN = {project.own_dir()!r}\n" + _REMOTE).encode()).decode()
+def _remote(
+    run: project.Runner, found: project.Project, mode: str, command: str, cwd: str | None = None
+) -> dict[str, Any]:
+    extra = (
+        _pr_args(command) if mode == "pr" else {"wide": _wide(command)} if mode == "commit" else {}
+    )
+    args = {
+        "root": found.root,
+        "mode": mode,
+        "agent": found.agent_dir,
+        "cwd": cwd or found.root,
+        "signers": list(signers()),
+        **extra,
+    }
+    program = base64.b64encode(
+        (
+            f"AGENTS = {list(project.agent_dirs())!r}\nOWN = {project.own_dir()!r}\n" + _REMOTE
+        ).encode()
+    ).decode()
     code, out = run(
         f"cd {shlex.quote(found.root)} && python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(json.dumps(args))}",
@@ -568,7 +776,7 @@ def _remote(run: project.Runner, found: project.Project, mode: str, command: str
     if code:
         raise project.ProjectError(f"exit code {code}: {(out or '').strip()[:200]}")
     line = next(l for l in (out or "").splitlines() if l.startswith("REGULA-GATE "))
-    return json.loads(line[len("REGULA-GATE "):])
+    return json.loads(line[len("REGULA-GATE ") :])
 
 
 def _doc(path: str) -> bool:
@@ -576,7 +784,11 @@ def _doc(path: str) -> bool:
 
 
 def _globs(text: str | None) -> list[str]:
-    return [g for m in re.finditer(r"(?m)^\s*`?gate:\s*(.+?)`?\s*$", text or "") for g in m.group(1).split()]
+    return [
+        g
+        for m in re.finditer(r"(?m)^\s*`?gate:\s*(.+?)`?\s*$", text or "")
+        for g in m.group(1).split()
+    ]
 
 
 def _pr(data: dict[str, Any]) -> str | None:
@@ -599,7 +811,10 @@ def _pr(data: dict[str, Any]) -> str | None:
     if not missing:
         return None
     old = data.get("inherited")
-    if old and all(seen.get(c) == "success" or (c not in seen and old["statuses"].get(c) == "success") for c in need):
+    if old and all(
+        seen.get(c) == "success" or (c not in seen and old["statuses"].get(c) == "success")
+        for c in need
+    ):
         if any(MARK.search(l) for l in old["added"]):
             return (
                 f"regula: PR blocked: commit {sha[:7]} adds a `shortcut:` comment after the verdicts on "
@@ -632,37 +847,63 @@ def _added(diff: str) -> dict[str, list[str]]:
 def _ledger(mode: str, data: dict[str, Any]) -> str | None:
     added = _added(data["diff"])
     ledger = data.get("ledger")
-    marks = [(f, m.group(1)) for f, lines in added.items() if f != ledger for l in lines if (m := MARK.search(l))]
+    marks = [
+        (f, m.group(1))
+        for f, lines in added.items()
+        if f != ledger
+        for l in lines
+        if (m := MARK.search(l))
+    ]
     if not marks:
         return None
     if ledger is None:
         own = project.own_dir()
         kind = project.ownership(data["origin"])
         if kind == "third-party":
-            return (f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; create "
-                    f"{own}/pending.md with the line and add {own}/ to .git/info/exclude (never .gitignore)")
+            return (
+                f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; create "
+                f"{own}/pending.md with the line and add {own}/ to .git/info/exclude (never .gitignore)"
+            )
         if kind == "personal":
-            return (f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; ask the user "
-                    f"once whether docs/pending.md or {own}/pending.md, then create it with the line")
-        return (f"regula: {mode} blocked: a shortcut needs a ledger line and this work repo has no ledger; "
-                "ask the user before creating docs/pending.md")
+            return (
+                f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; ask the user "
+                f"once whether docs/pending.md or {own}/pending.md, then create it with the line"
+            )
+        return (
+            f"regula: {mode} blocked: a shortcut needs a ledger line and this work repo has no ledger; "
+            "ask the user before creating docs/pending.md"
+        )
     text = data.get("ledger_text")
     lines = text.splitlines() if text is not None else added.get(ledger, [])
-    loose = sorted({f for f, _ in marks if not any(re.search(rf"(?<![\w/.]){re.escape(f)}:", l) for l in lines)})
+    loose = sorted(
+        {
+            f
+            for f, _ in marks
+            if not any(re.search(rf"(?<![\w/.]){re.escape(f)}:", l) for l in lines)
+        }
+    )
     if loose:
-        return (f"regula: {mode} blocked: shortcut in {', '.join(loose)} has no line in {ledger}; add "
-                f"{LEDGER_LINE} in the same commit")
+        return (
+            f"regula: {mode} blocked: shortcut in {', '.join(loose)} has no line in {ledger}; add "
+            f"{LEDGER_LINE} in the same commit"
+        )
     bare = sorted({f for f, text in marks if BARE.match(text.strip())})
     if mode == "push" and bare:
-        return (f"regula: push blocked: {', '.join(bare)} has only `shortcut: [t_…]`; write "
-                "`shortcut: <limit>, <trigger>` before pushing")
+        return (
+            f"regula: push blocked: {', '.join(bare)} has only `shortcut: [t_…]`; write "
+            "`shortcut: <limit>, <trigger>` before pushing"
+        )
     return None
 
 
-def check(kind: str, command: str, run: project.Runner, found: project.Project, cwd: str | None = None) -> str | None:
+def check(
+    kind: str, command: str, run: project.Runner, found: project.Project, cwd: str | None = None
+) -> str | None:
     if kind == "status":
         # a context read from a file (--input, -F context=@f) cannot be checked here
-        unread = re.search(r"--input\b|\bcontext=['\"]?[@$`]", command) or not re.search(r"context=", command)
+        unread = re.search(r"--input\b|\bcontext=['\"]?[@$`]", command) or not re.search(
+            r"context=", command
+        )
         return sign_message() if unread or _signed_rx(r"context=['\"]?").search(command) else None
     try:
         data = _remote(run, found, kind, command, cwd)

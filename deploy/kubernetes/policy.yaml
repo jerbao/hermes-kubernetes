@@ -1,6 +1,6 @@
 terminal:
   backend: ssh
-  cwd: ~/.hermes
+  cwd: ~/.nyra
   timeout: 3600
 model:
   key_env: CLI_PROXY_API_KEY

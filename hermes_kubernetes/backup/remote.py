@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from hermes_kubernetes.operations.protocol import Client, file_hash
+from hermes_kubernetes.state.home import data_home
 
 from hermes_kubernetes.backup.archive import verify_archive, retain_backups
 
@@ -24,7 +25,7 @@ def backup(socket_path, directory, keep=6):
     if keep < 1:
         raise ValueError("Retain at least one verified backup")
     directory = Path(directory).absolute()
-    workspace = Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes"))).resolve()
+    workspace = Path(os.environ.get("HERMES_HOME", str(data_home()))).resolve()
     if directory.resolve().is_relative_to(workspace):
         raise ValueError("Backup directory must be outside HERMES_HOME")
     if any(p.is_symlink() for p in [directory, *directory.parents]):
@@ -67,7 +68,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--socket",
         type=Path,
-        default=Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
+        default=Path(os.environ.get("HERMES_HOME", str(data_home())))
         / ".local/runtime/control.sock",
     )
     parser.add_argument("--keep", type=int, default=6)

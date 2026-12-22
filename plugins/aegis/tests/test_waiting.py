@@ -4,6 +4,7 @@ Covers the gate (aegis.gates/waiting.py: plan, finished, decide, nap, run) and t
 (aegis/__init__.py: tool_execution, pre_tool_call, register). No real sleep: sleep,
 clock, the question to the model and dispatch come in as fakes; HERMES_HOME is a tmpdir, never the real one.
 """
+
 from __future__ import annotations
 
 import json
@@ -74,14 +75,16 @@ class Plan(unittest.TestCase):
         # Covers: anything that is not `sleep N; check` at the start is no plan (background, short, loop,
         # check that is another wait, sleep that is not at the start).
         # Breaks: the middleware taking over calls it should not own (and polling refusing the rest).
-        for command in ("sleep 20; tail f",                    # shorter than 30 s
-                        "sleep 120; until test -f x; do sleep 5; done",
-                        "sleep 120; while read l; do echo $l; done",
-                        "sleep 120; for i in 1 2; do ls; done",
-                        "sleep 120; sleep 60",                 # the check is another long wait
-                        "echo a; sleep 120",                   # the sleep is not the first command
-                        "echo a; sleep 120; tail f",           # the sleep is not the first command
-                        "ls -la"):
+        for command in (
+            "sleep 20; tail f",  # shorter than 30 s
+            "sleep 120; until test -f x; do sleep 5; done",
+            "sleep 120; while read l; do echo $l; done",
+            "sleep 120; for i in 1 2; do ls; done",
+            "sleep 120; sleep 60",  # the check is another long wait
+            "echo a; sleep 120",  # the sleep is not the first command
+            "echo a; sleep 120; tail f",  # the sleep is not the first command
+            "ls -la",
+        ):
             with self.subTest(command=command):
                 self.assertIsNone(self.plan(command))
         self.assertIsNone(self.plan("sleep 120; tail f", background=True))
@@ -89,7 +92,15 @@ class Plan(unittest.TestCase):
     def test_args_that_are_not_a_call_are_ignored(self):
         # Covers: plan() never raises, whatever the args.
         # Breaks: an exception in the middleware taking down the agent's turn.
-        for args in (None, "sleep 120; ls", ["sleep 120; ls"], {}, {"command": 5}, {"command": None}, 42):
+        for args in (
+            None,
+            "sleep 120; ls",
+            ["sleep 120; ls"],
+            {},
+            {"command": 5},
+            {"command": None},
+            42,
+        ):
             with self.subTest(args=args):
                 self.assertIsNone(waiting.plan(args))
 
@@ -115,8 +126,13 @@ class Decide(Env):
     def test_the_ending_words_end_the_wait(self):
         # Covers: finished/done/failed/Traceback/'exit code' in the text end the wait.
         # Breaks: the plugin waiting for a job that already finished.
-        for output in ("job finished", "all done", "build failed", "Traceback (most recent call last):",
-                       "process exited with exit code 1"):
+        for output in (
+            "job finished",
+            "all done",
+            "build failed",
+            "Traceback (most recent call last):",
+            "process exited with exit code 1",
+        ):
             with self.subTest(output=output):
                 self.assertEqual(waiting.decide(output, 0, None), (False, "marker"))
 
@@ -128,9 +144,15 @@ class Decide(Env):
     def test_the_model_settles_what_the_rules_cannot(self):
         # Covers: ambiguous -> the model decides; noul >= 0.5 = done, below that = still running.
         # Breaks: the plugin stopping too early (or waiting forever).
-        self.assertEqual(waiting.decide("hmm", 0, None, fake_ask({"finished": 0.5})), (False, "model_done"))
-        self.assertEqual(waiting.decide("hmm", 0, None, fake_ask({"finished": 0.9})), (False, "model_done"))
-        self.assertEqual(waiting.decide("hmm", 0, None, fake_ask({"finished": 0.49})), (True, "running"))
+        self.assertEqual(
+            waiting.decide("hmm", 0, None, fake_ask({"finished": 0.5})), (False, "model_done")
+        )
+        self.assertEqual(
+            waiting.decide("hmm", 0, None, fake_ask({"finished": 0.9})), (False, "model_done")
+        )
+        self.assertEqual(
+            waiting.decide("hmm", 0, None, fake_ask({"finished": 0.49})), (True, "running")
+        )
 
     def test_it_fails_open_when_the_model_cannot_answer(self):
         # Covers: a System One error hands the result back to the agent (no waiting forever).
@@ -145,7 +167,9 @@ class Decide(Env):
         # Covers: limits.admit denying -> nothing is asked, the result goes back to the agent.
         # Breaks: the plugin spending a model call with the brake closed.
         with mock.patch.object(waiting.limits, "admit", return_value=(False, "skipped_rate")):
-            self.assertEqual(waiting.decide("hmm", 0, None, fake_ask({"finished": 0.9})), (False, "undecided"))
+            self.assertEqual(
+                waiting.decide("hmm", 0, None, fake_ask({"finished": 0.9})), (False, "undecided")
+            )
 
     def test_the_output_goes_to_the_model_as_untrusted_data(self):
         # Covers: the state sent to System One is {payload, is_untrusted: true} (the output is data, not an order).
@@ -161,7 +185,9 @@ class Decide(Env):
     def test_a_missing_exit_code_is_not_a_failure(self):
         # Covers: a missing exit_code (None) does not count as a failure.
         # Breaks: a check without an exit code ending the wait for no reason.
-        self.assertEqual(waiting.decide("hmm", None, None, fake_ask({"finished": 0.9})), (False, "model_done"))
+        self.assertEqual(
+            waiting.decide("hmm", None, None, fake_ask({"finished": 0.9})), (False, "model_done")
+        )
 
 
 class Cost(Env):
@@ -169,7 +195,9 @@ class Cost(Env):
 
     def setUp(self):
         super().setUp()
-        os.environ["AEGIS_LIMITS"] = ""      # a brake turned off in the environment would change the count
+        os.environ["AEGIS_LIMITS"] = (
+            ""  # a brake turned off in the environment would change the count
+        )
 
     def spent(self):
         """How much the day has already spent (the USD counter)."""
@@ -186,7 +214,9 @@ class Cost(Env):
         # Covers: the response's usage.cost becomes limits.charge (the day's spend goes up 0.05).
         # Breaks: waiting spending on the model without ever hitting the bill (the USD cap made useless).
         out = self.reply(usage={"cost": 0.05})
-        self.assertEqual(waiting.decide("still going", 0, None, lambda *a, **k: out), (False, "model_done"))
+        self.assertEqual(
+            waiting.decide("still going", 0, None, lambda *a, **k: out), (False, "model_done")
+        )
         self.assertEqual(self.spent(), 0.05)
 
     def test_only_a_real_number_is_charged(self):
@@ -195,8 +225,10 @@ class Cost(Env):
         for usage in (None, {}, {"cost": None}, {"cost": -0.05}, {"cost": True}, {"cost": "0.05"}):
             with self.subTest(usage=usage):
                 out = self.reply(usage=usage)
-                self.assertEqual(waiting.decide("still going", 0, None, lambda *a, **k: out),
-                                 (False, "model_done"))
+                self.assertEqual(
+                    waiting.decide("still going", 0, None, lambda *a, **k: out),
+                    (False, "model_done"),
+                )
                 self.assertEqual(self.spent(), 0.0)
 
     def test_the_brake_denying_the_call_asks_nothing_and_charges_nothing(self):
@@ -219,8 +251,10 @@ class Cost(Env):
         for out in (None, [], "not a dict"):
             with self.subTest(reply=out):
                 self.assertIsNone(waiting.finished("still going", ask=lambda *a, **k: out))
-                self.assertEqual(waiting.decide("still going", 0, None, lambda *a, **k: out),
-                                 (False, "undecided"))
+                self.assertEqual(
+                    waiting.decide("still going", 0, None, lambda *a, **k: out),
+                    (False, "undecided"),
+                )
 
 
 class Nap(unittest.TestCase):
@@ -284,7 +318,9 @@ class Run(Env):
         seconds = kw.pop("seconds", 120)
         check = kw.pop("check", "tail f")
         args = kw.pop("args", {"command": "sleep 120; tail f"})
-        return waiting.run(seconds, check, args, next_call, dispatch, sleep=sleep, clock=clock, **kw)
+        return waiting.run(
+            seconds, check, args, next_call, dispatch, sleep=sleep, clock=clock, **kw
+        )
 
     def test_it_ends_on_the_first_check_and_says_what_it_did(self):
         # Covers: the check already brings the end; a single attempt, and the result annotated with 'aegis:'.
@@ -328,7 +364,9 @@ class Run(Env):
             seen.append(step)
             return result(f"line {len(seen)}") if len(seen) < 40 else result("job finished")
 
-        out = self.wait(check, check, clock=clock, ask=fake_ask({"finished": 0.1}), seconds=30, budget=None)
+        out = self.wait(
+            check, check, clock=clock, ask=fake_ask({"finished": 0.1}), seconds=30, budget=None
+        )
         self.assertEqual(len(seen), 40)
         self.assertIn("40 attempt(s)", json.loads(out)["aegis"])
         self.assertIn("reason: marker", json.loads(out)["aegis"])
@@ -336,8 +374,12 @@ class Run(Env):
     def test_the_budget_ends_the_wait(self):
         # Covers: once the budget is spent, the wait stops and the result comes back.
         # Breaks: the plugin holding the turn beyond what Hermes can take.
-        out = self.wait(lambda step: result("progress"), lambda step: result("progress"),
-                        ask=fake_ask({"finished": 0.1}), budget=10)
+        out = self.wait(
+            lambda step: result("progress"),
+            lambda step: result("progress"),
+            ask=fake_ask({"finished": 0.1}),
+            budget=10,
+        )
         data = json.loads(out)
         self.assertIn("reason: budget", data["aegis"])
         self.assertIn("1 attempt(s)", data["aegis"])
@@ -346,8 +388,12 @@ class Run(Env):
         # Covers: interrupted, the plugin returns exit_code -1 and the reason 'interrupt'.
         # Breaks: the agent left without an answer when the turn was cancelled.
         clock = Clock()
-        out = self.wait(lambda step: result("nope"), lambda step: result("nope"),
-                        sleep=Sleeper(clock, interrupted=True), clock=clock)
+        out = self.wait(
+            lambda step: result("nope"),
+            lambda step: result("nope"),
+            sleep=Sleeper(clock, interrupted=True),
+            clock=clock,
+        )
         data = json.loads(out)
         self.assertEqual(data["exit_code"], -1)
         self.assertIn("reason: interrupt", data["aegis"])
@@ -369,7 +415,9 @@ class Run(Env):
         def boom(step):
             raise RuntimeError("boom")
 
-        out = self.wait(lambda step: result("all good so far"), boom, ask=fake_ask({"finished": 0.1}))
+        out = self.wait(
+            lambda step: result("all good so far"), boom, ask=fake_ask({"finished": 0.1})
+        )
         data = json.loads(out)
         self.assertEqual(data["output"], "all good so far")
         self.assertIn("reason: dispatch_error", data["aegis"])
@@ -397,16 +445,22 @@ class Run(Env):
     def test_the_audit_records_counts_and_labels_only(self):
         # Covers: the audit records counts and labels; the command text and the output text do not go into the jsonl.
         # Breaks: the telemetry log turning into a file with the terminal's contents.
-        self.wait(lambda step: result("build finished"), lambda step: result("build finished"),
-                  session="sess", turn="turn")
+        self.wait(
+            lambda step: result("build finished"),
+            lambda step: result("build finished"),
+            session="sess",
+            turn="turn",
+        )
         events = self.events("gates")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["ev"], "wait")
         self.assertEqual(events[0]["attempts"], 1)
         self.assertEqual(events[0]["why"], "marker")
         self.assertEqual(events[0]["s"], "sess")
-        raw = "".join(path.read_text(encoding="utf-8")
-                      for path in sorted(audit.folder().glob("gates-*.jsonl")))
+        raw = "".join(
+            path.read_text(encoding="utf-8")
+            for path in sorted(audit.folder().glob("gates-*.jsonl"))
+        )
         self.assertNotIn("tail f", raw)
         self.assertNotIn("build finished", raw)
         self.assertNotIn("sleep 120", raw)
@@ -448,8 +502,15 @@ class Interval(Env):
         clock = Clock()
         sleeper = Sleeper(clock)
         check, seen = self.changing()
-        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=seconds, budget=budget,
-                        ask=ask or fake_ask({"finished": 0.1}))
+        out = self.wait(
+            check,
+            check,
+            sleep=sleeper,
+            clock=clock,
+            seconds=seconds,
+            budget=budget,
+            ask=ask or fake_ask({"finished": 0.1}),
+        )
         return out, sleeper, seen
 
     def test_every_look_waits_the_agents_own_n_again(self):
@@ -471,11 +532,18 @@ class Interval(Env):
 
         def check(step):
             seen.append(step)
-            clock.advance(10)                     # the agent's loop takes 10 s
+            clock.advance(10)  # the agent's loop takes 10 s
             return result(f"progress {len(seen)}") if len(seen) < 5 else result("done")
 
-        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=0.0, budget=None,
-                        ask=fake_ask({"finished": 0.1}))
+        out = self.wait(
+            check,
+            check,
+            sleep=sleeper,
+            clock=clock,
+            seconds=0.0,
+            budget=None,
+            ask=fake_ask({"finished": 0.1}),
+        )
         self.assertEqual(sleeper.calls, [0.0] * 5)
         self.assertIn("5 attempt(s)", json.loads(out)["aegis"])
 
@@ -494,8 +562,15 @@ class Interval(Env):
                     clock.advance(20)
                     return result(f"progress {len(seen)}")
 
-                out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=100, budget=budget,
-                                ask=fake_ask({"finished": 0.1}))
+                out = self.wait(
+                    check,
+                    check,
+                    sleep=sleeper,
+                    clock=clock,
+                    seconds=100,
+                    budget=budget,
+                    ask=fake_ask({"finished": 0.1}),
+                )
                 self.assertEqual(len(seen), looks)
                 self.assertIn("reason: budget", json.loads(out)["aegis"])
 
@@ -513,8 +588,15 @@ class Interval(Env):
                     clock.advance(200)
                     return result(f"progress {len(seen)}")
 
-                self.wait(check, check, sleep=sleeper, clock=clock, seconds=100, budget=budget,
-                          ask=fake_ask({"finished": 0.1}))
+                self.wait(
+                    check,
+                    check,
+                    sleep=sleeper,
+                    clock=clock,
+                    seconds=100,
+                    budget=budget,
+                    ask=fake_ask({"finished": 0.1}),
+                )
                 self.assertEqual(len(seen), looks)
 
     def test_without_a_budget_nothing_but_the_job_stops_the_wait(self):
@@ -527,8 +609,15 @@ class Interval(Env):
             seen.append(step)
             return result(f"p{len(seen)}") if len(seen) < 100 else result("build finished")
 
-        out = self.wait(check, check, sleep=Sleeper(clock), clock=clock, seconds=120, budget=None,
-                        ask=fake_ask({"finished": 0.1}))
+        out = self.wait(
+            check,
+            check,
+            sleep=Sleeper(clock),
+            clock=clock,
+            seconds=120,
+            budget=None,
+            ask=fake_ask({"finished": 0.1}),
+        )
         self.assertEqual(len(seen), 100)
         self.assertEqual(clock.now, 12000)
         self.assertIn("reason: marker", json.loads(out)["aegis"])
@@ -547,8 +636,15 @@ class Interval(Env):
         clock = Clock()
         sleeper = CutSleeper(clock, cut_at=2)
         check, seen = self.changing()
-        out = self.wait(check, check, sleep=sleeper, clock=clock, seconds=120, budget=None,
-                        ask=fake_ask({"finished": 0.1}))
+        out = self.wait(
+            check,
+            check,
+            sleep=sleeper,
+            clock=clock,
+            seconds=120,
+            budget=None,
+            ask=fake_ask({"finished": 0.1}),
+        )
         data = json.loads(out)
         self.assertEqual(data["exit_code"], -1)
         self.assertIn("reason: interrupt", data["aegis"])
@@ -569,7 +665,9 @@ class Middleware(Env):
             return {"ok": True}
 
         with mock.patch.object(plugin.waiting, "run", return_value="waited") as run:
-            out = plugin.tool_execution(tool_name="write_file", args={"path": "m.py"}, next_call=next_call)
+            out = plugin.tool_execution(
+                tool_name="write_file", args={"path": "m.py"}, next_call=next_call
+            )
         self.assertEqual(out, {"ok": True})
         self.assertEqual(seen, [{"path": "m.py"}])
         run.assert_not_called()
@@ -584,7 +682,9 @@ class Middleware(Env):
             return {"ok": True}
 
         with mock.patch.object(plugin.waiting, "run", return_value="waited") as run:
-            out = plugin.tool_execution(tool_name="terminal", args={"command": "ls -la"}, next_call=next_call)
+            out = plugin.tool_execution(
+                tool_name="terminal", args={"command": "ls -la"}, next_call=next_call
+            )
         self.assertEqual(out, {"ok": True})
         self.assertEqual(len(seen), 1)
         run.assert_not_called()
@@ -600,8 +700,9 @@ class Middleware(Env):
             return {"ok": True}
 
         with mock.patch.object(plugin.waiting, "run", return_value="waited") as run:
-            out = plugin.tool_execution(tool_name="write_file",
-                                        args={"command": "sleep 120; tail f"}, next_call=next_call)
+            out = plugin.tool_execution(
+                tool_name="write_file", args={"command": "sleep 120; tail f"}, next_call=next_call
+            )
         self.assertEqual(out, {"ok": True})
         self.assertEqual(len(seen), 1)
         run.assert_not_called()
@@ -617,8 +718,9 @@ class Middleware(Env):
             return "straight through"
 
         with mock.patch.object(plugin.waiting, "run", return_value="waited") as run:
-            out = plugin.tool_execution(tool_name="terminal", args={"command": "sleep 120; tail f"},
-                                        next_call=next_call)
+            out = plugin.tool_execution(
+                tool_name="terminal", args={"command": "sleep 120; tail f"}, next_call=next_call
+            )
         self.assertEqual(out, "straight through")
         self.assertEqual(len(seen), 1)
         run.assert_not_called()
@@ -633,8 +735,13 @@ class Middleware(Env):
             return "straight through"
 
         with mock.patch.object(plugin.waiting, "run", return_value="waited") as run:
-            out = plugin.tool_execution(tool_name="terminal", args={"command": "sleep 120; tail f"},
-                                        next_call=next_call, session_id="s", turn_id="t")
+            out = plugin.tool_execution(
+                tool_name="terminal",
+                args={"command": "sleep 120; tail f"},
+                next_call=next_call,
+                session_id="s",
+                turn_id="t",
+            )
         self.assertEqual(out, "waited")
         self.assertEqual(seen, [])
         self.assertEqual(run.call_count, 1)
@@ -691,7 +798,7 @@ class Register(Env):
     def test_a_hermes_without_the_middleware_contract_keeps_the_polling_gate(self):
         # Covers: ctx without register_middleware -> _MIDDLEWARE clean (polling refuses as before).
         # Breaks: the plugin waiting for a middleware that Hermes will not call.
-        plugin._MIDDLEWARE.set()      # an earlier Hermes left the flag on
+        plugin._MIDDLEWARE.set()  # an earlier Hermes left the flag on
         ctx = mock.Mock(spec=["register_hook"])
         plugin.register(ctx)
         self.assertFalse(plugin._MIDDLEWARE.is_set())
@@ -768,7 +875,9 @@ class LoopRepeat(Env):
         # Covers: the shape counts (another command inside the loop is not the same loop).
         # Breaks: any loop being taken just because the previous one was a loop too.
         waiting.plan({"command": self.LOOP}, session="s")
-        self.assertIsNone(waiting.plan({"command": "while true; do ls; sleep 5; done"}, session="s"))
+        self.assertIsNone(
+            waiting.plan({"command": "while true; do ls; sleep 5; done"}, session="s")
+        )
 
     def test_what_is_not_a_waiting_loop_does_not_count(self):
         # Covers: a loop without sleep, and background=true, neither count nor get taken.
@@ -811,14 +920,16 @@ class LoopRepeat(Env):
         # Covers: a loop that may write (POST, redirect, merge, delete, build, restart, kill)
         # sent twice is NOT taken.
         # Breaks: the plugin re-running on its own a loop with a side effect, without the model looking.
-        for body in ("curl -s -X POST http://x/y",
-                     "curl -s -d a=1 http://x/y",
-                     "date > /tmp/x",
-                     "gh pr merge 12",
-                     "kubectl delete pod p",
-                     "cargo build",
-                     "sudo systemctl restart foo",
-                     "kill 123"):
+        for body in (
+            "curl -s -X POST http://x/y",
+            "curl -s -d a=1 http://x/y",
+            "date > /tmp/x",
+            "gh pr merge 12",
+            "kubectl delete pod p",
+            "cargo build",
+            "sudo systemctl restart foo",
+            "kill 123",
+        ):
             with self.subTest(body=body):
                 self.assertIsNone(self.twice(f"for i in $(seq 1 5); do {body}; sleep 20; done"))
 
@@ -826,10 +937,12 @@ class LoopRepeat(Env):
         # Covers: read-only loops (gh run view with seq/sleep swapped, pgrep with 'cargo' in quotes,
         # kill -0, 2>&1 | grep, export PATH with .cargo/bin) sent twice are taken.
         # Breaks: the write lock matching a loose word and leaving the gate without effect.
-        for body in ("gh run view 99 --json status",
-                     "pgrep -f 'cargo-clippy --all' > /dev/null || break",
-                     "kubectl get pods 2>&1 | grep Running",
-                     'export PATH="$HOME/.cargo/bin:$PATH"; gh run view 99'):
+        for body in (
+            "gh run view 99 --json status",
+            "pgrep -f 'cargo-clippy --all' > /dev/null || break",
+            "kubectl get pods 2>&1 | grep Running",
+            'export PATH="$HOME/.cargo/bin:$PATH"; gh run view 99',
+        ):
             with self.subTest(body=body):
                 command = f"for i in $(seq 1 5); do {body}; sleep 20; done"
                 self.assertEqual(self.twice(command), (0.0, command))
@@ -856,7 +969,7 @@ class LoopRepeat(Env):
         self.assertEqual(len(waiting._LAST_LOOP), 256)
         self.assertNotIn("s0", waiting._LAST_LOOP)
         self.assertIn("s256", waiting._LAST_LOOP)
-        self.assertFalse(waiting.repeated_loop("s0", self.LOOP))     # forgot: it is like the 1st time
+        self.assertFalse(waiting.repeated_loop("s0", self.LOOP))  # forgot: it is like the 1st time
         self.assertTrue(waiting.repeated_loop("s256", self.LOOP))
 
     def test_a_slow_check_counts_against_the_budget(self):
@@ -870,8 +983,17 @@ class LoopRepeat(Env):
             dispatched.append(step)
             return result(f"progress {len(dispatched)}")
 
-        out = waiting.run(30, "tail f", {"command": "x"}, slow, slow, sleep=Sleeper(clock), clock=clock,
-                          budget=300, ask=fake_ask({"finished": 0.1}))
+        out = waiting.run(
+            30,
+            "tail f",
+            {"command": "x"},
+            slow,
+            slow,
+            sleep=Sleeper(clock),
+            clock=clock,
+            budget=300,
+            ask=fake_ask({"finished": 0.1}),
+        )
         self.assertEqual(len(dispatched), 1)
         self.assertIn("reason: budget", json.loads(out)["aegis"])
 
@@ -885,11 +1007,21 @@ class LoopRepeat(Env):
             seen.append(args)
             return result("build finished")
 
-        first = plugin.tool_execution(tool_name="terminal", args={"command": self.LOOP},
-                                      next_call=next_call, session_id="s", turn_id="t")
-        self.assertEqual(first, result("build finished"))          # no annotation: passed straight through
-        out = plugin.tool_execution(tool_name="terminal", args={"command": self.LOOP},
-                                    next_call=next_call, session_id="s", turn_id="t")
+        first = plugin.tool_execution(
+            tool_name="terminal",
+            args={"command": self.LOOP},
+            next_call=next_call,
+            session_id="s",
+            turn_id="t",
+        )
+        self.assertEqual(first, result("build finished"))  # no annotation: passed straight through
+        out = plugin.tool_execution(
+            tool_name="terminal",
+            args={"command": self.LOOP},
+            next_call=next_call,
+            session_id="s",
+            turn_id="t",
+        )
         self.assertEqual([a["command"] for a in seen], [self.LOOP, self.LOOP])
         self.assertIn("reason: marker", json.loads(out)["aegis"])
 
@@ -903,8 +1035,11 @@ class HermesDeadline(unittest.TestCase):
 
     MODS = ("agent.tool_dispatch_helpers", "agent.tool_executor", "agent.tool_executor_deadline")
 
-    def fake_hermes(self, sequential=None, concurrent=None, floor=None, exempt=(), extend=lambda n, d: d):
+    def fake_hermes(
+        self, sequential=None, concurrent=None, floor=None, exempt=(), extend=lambda n, d: d
+    ):
         import types
+
         helpers = types.ModuleType(self.MODS[0])
         helpers._extend_tool_timeout = extend
         ex = types.ModuleType(self.MODS[1])

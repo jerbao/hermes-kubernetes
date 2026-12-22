@@ -38,9 +38,9 @@ WRITES = [
     "gh api --method=POST repos/a/b/issues -f title=t",
     "glab api projects/1/issues/2/notes -X POST -f body=x",
     "glab api projects/1/merge_requests/2/notes -F body=x",
-    "gh api graphql -f query='mutation{addComment(input:{subjectId:\"i\",body:\"b\"}){clientMutationId}}'",
-    "gh api graphql -f query='mutation{createIssue(input:{repositoryId:\"i\",title:\"t\"}){clientMutationId}}'",
-    "gh api graphql -f query='mutation{updateIssueComment(input:{id:\"i\",body:\"b\"}){clientMutationId}}'",
+    'gh api graphql -f query=\'mutation{addComment(input:{subjectId:"i",body:"b"}){clientMutationId}}\'',
+    'gh api graphql -f query=\'mutation{createIssue(input:{repositoryId:"i",title:"t"}){clientMutationId}}\'',
+    'gh api graphql -f query=\'mutation{updateIssueComment(input:{id:"i",body:"b"}){clientMutationId}}\'',
     "gh api graphql -f query='mutation{addPullRequestReview(input:{pullRequestId:\"i\"}){clientMutationId}}'",
     "gh api graphql -f query='mutation{createDiscussion(input:{repositoryId:\"i\"}){clientMutationId}}'",
     "gh api graphql -f query='mutation{updatePullRequest(input:{pullRequestId:\"i\"}){clientMutationId}}'",
@@ -70,7 +70,7 @@ NO_ASK = [
     "gh api repos/a/b/pulls/1/reviews",
     "gh api -X DELETE repos/a/b/issues/1/labels/x",
     "gh api repos/a/b/issues/1/labels -X POST -f labels[]=x",
-    "gh api graphql -f query='{repository(owner:\"a\",name:\"b\"){issues(first:1){nodes{title}}}}'",
+    'gh api graphql -f query=\'{repository(owner:"a",name:"b"){issues(first:1){nodes{title}}}}\'',
     "gh api graphql -f query='mutation{addStar(input:{starrableId:\"i\"}){clientMutationId}}'",
     "glab api projects/1/issues/2/notes",
     "rg 'gh issue comment 1'",
@@ -137,7 +137,10 @@ def test_chained_command_brings_only_the_snippet_that_posts(hooks, sep):
 
 
 def test_repo_keeps_the_repo_message(hooks):
-    assert hooks._publication("terminal", {"command": "gh repo create x"}) == "Creating or publishing a repository needs the user: gh repo create x"
+    assert (
+        hooks._publication("terminal", {"command": "gh repo create x"})
+        == "Creating or publishing a repository needs the user: gh repo create x"
+    )
 
 
 @pytest.mark.parametrize("tool", MCP_ASKS)
@@ -156,7 +159,10 @@ def test_mcp_asks_through_the_hook(hooks):
     assert out["action"] == "approve" and out["message"] == MSG + "mcp__forgex__add_issue_comment"
 
 
-@pytest.mark.parametrize("tool,args", [("terminal", {"command": "gh issue comment 1 -b x"}), ("mcp__forgex__create_issue", {})])
+@pytest.mark.parametrize(
+    "tool,args",
+    [("terminal", {"command": "gh issue comment 1 -b x"}), ("mcp__forgex__create_issue", {})],
+)
 def test_modo_off_continua_pedindo(hooks, tmp_path, monkeypatch, tool, args):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "regula").mkdir()
@@ -166,4 +172,3 @@ def test_modo_off_continua_pedindo(hooks, tmp_path, monkeypatch, tool, args):
     out = pre(hooks, tool, **args)
     assert out["action"] == "approve" and out["message"].startswith(MSG)
     assert pre(hooks, "mcp__forgex__get_issue") is None
-

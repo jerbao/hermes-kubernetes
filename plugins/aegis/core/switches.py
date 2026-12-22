@@ -10,6 +10,7 @@ From strongest to weakest:
      over with ``configure``: modes kept in Git with the rest of the profile;
   4. ``off``.
 """
+
 from __future__ import annotations
 
 import json
@@ -19,8 +20,12 @@ from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
 DEFAULT_MODES: Tuple[str, ...] = ("off", "shadow", "on")
 # a feature that needs other modes registers them here; anything else takes DEFAULT_MODES
-MODES: Dict[str, Tuple[str, ...]] = {"polling": ("off", "on"), "waiting": ("off", "on"), "held": ("off", "on"),
-                                     "handoff": ("off", "shadow")}   # no "on" until the shadow log sets the cut
+MODES: Dict[str, Tuple[str, ...]] = {
+    "polling": ("off", "on"),
+    "waiting": ("off", "on"),
+    "held": ("off", "on"),
+    "handoff": ("off", "shadow"),
+}  # no "on" until the shadow log sets the cut
 # features that act when neither a command nor the profile config says anything (the kill switch still wins)
 DEFAULT_ON: Tuple[str, ...] = ("polling", "waiting", "held")
 _CONFIGURED: Optional[Callable[[], Any]] = None
@@ -35,7 +40,7 @@ def configure(provider: Optional[Callable[[], Any]]) -> None:
 def _configured() -> Dict[str, Any]:
     try:
         data = _CONFIGURED() if _CONFIGURED else None
-    except Exception:          # a broken config reads as no config, never as a crash in a hook
+    except Exception:  # a broken config reads as no config, never as a crash in a hook
         return {}
     return dict(data) if isinstance(data, Mapping) else {}
 
@@ -87,7 +92,7 @@ def _resolve(feature: str) -> Tuple[str, str]:
         value, source = configured[feature], "config"
     else:
         return ("on" if feature in DEFAULT_ON else "off"), "default"
-    if isinstance(value, bool):    # YAML 1.1 reads an unquoted `on` / `off` as true / false
+    if isinstance(value, bool):  # YAML 1.1 reads an unquoted `on` / `off` as true / false
         value = "on" if value else "off"
     value = str(value or "off").lower()
     return (value, source) if value in allowed(feature) else ("off", source)

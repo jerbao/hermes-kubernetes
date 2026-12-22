@@ -14,8 +14,13 @@ def row(resource, role, component="c", kind="path", what="", notes="", line=1):
 
 
 def scan(comp="c", env=(), path=(), disposable=()):
-    return {comp: {"env": {n: "f.py:1" for n in env}, "path": {n: "f.py:1" for n in path},
-                   "disposable": {n: "f.py:1" for n in disposable}}}
+    return {
+        comp: {
+            "env": {n: "f.py:1" for n in env},
+            "path": {n: "f.py:1" for n in path},
+            "disposable": {n: "f.py:1" for n in disposable},
+        }
+    }
 
 
 class DisposableTests(unittest.TestCase):
@@ -23,22 +28,44 @@ class DisposableTests(unittest.TestCase):
 
     def test_parent_cleaner_covers_child(self):
         child = row(BANCADA + "/x", "generates-disposable", "sysone", what="any")
-        self.assertEqual(rules.disposable_needs_cleaner([child, row("~/mesh-worktrees", "cleans", what="any")], {}), [])
+        self.assertEqual(
+            rules.disposable_needs_cleaner(
+                [child, row("~/mesh-worktrees", "cleans", what="any")], {}
+            ),
+            [],
+        )
 
     def test_build_output_does_not_cover_any(self):
-        got = rules.disposable_needs_cleaner([self.gen, row("~/mesh-worktrees", "cleans", what="build-output")], {})
+        got = rules.disposable_needs_cleaner(
+            [self.gen, row("~/mesh-worktrees", "cleans", what="build-output")], {}
+        )
         self.assertEqual([v.message for v in got], [f"no cleaner for {BANCADA} (any)"])
 
     def test_via_env_needs_scan_to_show_the_read(self):
-        clean = row(BANCADA, "cleans", "disk-guard", what="any, idle > 3 days", notes="via SYSONE_SCRATCH_DIRS")
-        self.assertEqual(len(rules.disposable_needs_cleaner([self.gen, clean], scan("disk-guard"))), 1)
-        self.assertEqual(rules.disposable_needs_cleaner([self.gen, clean], scan("disk-guard", env=["SYSONE_SCRATCH_DIRS"])), [])
+        clean = row(
+            BANCADA,
+            "cleans",
+            "disk-guard",
+            what="any, idle > 3 days",
+            notes="via SYSONE_SCRATCH_DIRS",
+        )
+        self.assertEqual(
+            len(rules.disposable_needs_cleaner([self.gen, clean], scan("disk-guard"))), 1
+        )
+        self.assertEqual(
+            rules.disposable_needs_cleaner(
+                [self.gen, clean], scan("disk-guard", env=["SYSONE_SCRATCH_DIRS"])
+            ),
+            [],
+        )
 
     def test_unread_via(self):
         clean = row(BANCADA, "cleans", "disk-guard", notes="via SYSONE_SCRATCH_DIRS")
         got = rules.unread_via([clean], scan("disk-guard"))
-        self.assertEqual([v.message for v in got],
-                         ["disk-guard does not read SYSONE_SCRATCH_DIRS; this row cleans nothing"])
+        self.assertEqual(
+            [v.message for v in got],
+            ["disk-guard does not read SYSONE_SCRATCH_DIRS; this row cleans nothing"],
+        )
 
 
 class StaleUndocumentedTests(unittest.TestCase):
@@ -60,8 +87,12 @@ class StaleUndocumentedTests(unittest.TestCase):
 
 
 def git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                          check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
 
 
 class DocumentsTests(unittest.TestCase):
@@ -88,7 +119,9 @@ class DocumentsTests(unittest.TestCase):
         self.assertEqual(rules.documents(self.rows, self.repo), [])
 
     def test_reviewed_newer_commit_passes(self):
-        (self.repo / "page.md").write_text(f"reviewed: {git(self.repo, 'rev-parse', 'HEAD')}\npage\n")
+        (self.repo / "page.md").write_text(
+            f"reviewed: {git(self.repo, 'rev-parse', 'HEAD')}\npage\n"
+        )
         self.assertEqual(rules.documents(self.rows, self.repo), [])
 
 

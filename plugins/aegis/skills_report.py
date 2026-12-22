@@ -5,6 +5,7 @@ Columns: turns, q=intent/q=fallback, ms p50/p95, turns with a skill_view, hits (
 Cost is not here: the host records the intent call as auxiliary usage of the session, task "aegis_skill_intent"
 (tokens + estimated_cost_usd); query that task in the session usage for the same days.
 """
+
 import json
 import sys
 from collections import defaultdict
@@ -31,7 +32,9 @@ def report(folder):
                 continue
             if isinstance(ev, dict):
                 rows.append((day, ev))
-    days = defaultdict(lambda: {"turns": 0, "intent": 0, "fallback": 0, "ms": [], "loaded": 0, "hits": 0})
+    days = defaultdict(
+        lambda: {"turns": 0, "intent": 0, "fallback": 0, "ms": [], "loaded": 0, "hits": 0}
+    )
     top = {}
     loaded = {}
     for day, ev in rows:
@@ -52,18 +55,28 @@ def report(folder):
         d["hits"] += bool(names & suggested)
     out = {}
     for day, d in sorted(days.items()):
-        out[day] = {"turns": d["turns"], "intent": d["intent"], "fallback": d["fallback"],
-                    "p50": _pct(d["ms"], 0.5), "p95": _pct(d["ms"], 0.95), "loaded": d["loaded"], "hits": d["hits"]}
+        out[day] = {
+            "turns": d["turns"],
+            "intent": d["intent"],
+            "fallback": d["fallback"],
+            "p50": _pct(d["ms"], 0.5),
+            "p95": _pct(d["ms"], 0.95),
+            "loaded": d["loaded"],
+            "hits": d["hits"],
+        }
     return out
 
 
 def main(folder=None):
     if folder is None:
         from .gates import audit
+
         folder = audit.folder()
     print("day       turns intent fallback p50ms p95ms loaded hits")
     for day, r in report(folder).items():
-        print(f"{day} {r['turns']:5} {r['intent']:6} {r['fallback']:8} {r['p50']:5} {r['p95']:5} {r['loaded']:6} {r['hits']:4}")
+        print(
+            f"{day} {r['turns']:5} {r['intent']:6} {r['fallback']:8} {r['p50']:5} {r['p95']:5} {r['loaded']:6} {r['hits']:4}"
+        )
 
 
 if __name__ == "__main__":

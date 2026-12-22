@@ -3,6 +3,7 @@
 Ported from the private instance repo's ``scripts/checks/couplings.py`` (2f1f3e46). Files come from ``git ls-files``,
 never a disk walk. Not seen: env names or paths built at run time, ports and URLs.
 """
+
 from __future__ import annotations
 
 import ast
@@ -16,7 +17,13 @@ STD_ENV = {"HOME", "PATH", "USER", "PWD", "TMPDIR", "LANG", "TERM", "SHELL"}
 IGNORED = ("/tmp", "/dev", "/proc", "/usr", "/bin", "/etc")
 DEEP = {"opt", "var", "mnt", "srv"}
 SKIP_DIRS = {"tests", "__pycache__", ".venv", "node_modules", "fundamentum"}
-ENV_READS = ("os.getenv", "os.environ.get", "environ.get", "os.environ.setdefault", "environ.setdefault")
+ENV_READS = (
+    "os.getenv",
+    "os.environ.get",
+    "environ.get",
+    "os.environ.setdefault",
+    "environ.setdefault",
+)
 ENVIRON = ("os.environ", "environ")
 ENV_RE = re.compile(r"[A-Z][A-Z0-9]*_[A-Z0-9_]+")
 PATH_RE = re.compile(r"^(?:/|~/)[\w.@%+=:,/-]+$")
@@ -53,13 +60,21 @@ def _env_name(node: ast.AST) -> Optional[str]:
     if isinstance(node, ast.Call) and node.args:
         first = node.args[0]
         # any helper whose first argument looks like an env name reads it: setting("X"), _paths("X", "")
-        named = isinstance(first, ast.Constant) and isinstance(first.value, str) and ENV_RE.fullmatch(first.value)
+        named = (
+            isinstance(first, ast.Constant)
+            and isinstance(first.value, str)
+            and ENV_RE.fullmatch(first.value)
+        )
         if ast.unparse(node.func) in ENV_READS or named:
             arg = first
     elif isinstance(node, ast.Subscript) and ast.unparse(node.value) in ENVIRON:
         arg = node.slice
-    elif (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.In, ast.NotIn))
-          and ast.unparse(node.comparators[0]) in ENVIRON):
+    elif (
+        isinstance(node, ast.Compare)
+        and len(node.ops) == 1
+        and isinstance(node.ops[0], (ast.In, ast.NotIn))
+        and ast.unparse(node.comparators[0]) in ENVIRON
+    ):
         arg = node.left
     if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
         return arg.value
@@ -74,7 +89,11 @@ def scan_py(text: str, where: str, deeper: Iterable[str], out: Dict[str, Dict[st
     for node in ast.walk(tree):
         if (name := _env_name(node)) and name not in STD_ENV:
             out["env"].setdefault(name, f"{where}:{node.lineno}")
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and PATH_RE.match(node.value):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and PATH_RE.match(node.value)
+        ):
             if p := norm(node.value, deeper):
                 out["path"].setdefault(p, f"{where}:{node.lineno}")
                 if DISPOSABLE.search(node.value):
@@ -103,8 +122,12 @@ def coded(name: str) -> bool:
 
 
 def files(repo: Path) -> list:
-    out = subprocess.run(["git", "-C", str(repo), "ls-files", "-z", "--", "*.py", "*.md"],
-                         capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(
+        ["git", "-C", str(repo), "ls-files", "-z", "--", "*.py", "*.md"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     return [f for f in out.split("\0") if f]
 
 

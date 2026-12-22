@@ -105,7 +105,7 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 
 ## File Structure
 
-- Core, via patch: `agent/file_safety.py`; core test `tests/agent/test_file_safety_plugin_subpaths.py`; `patches/0039-plugin-protected-subpaths.patch`, `patches/series.json`, `patches/README.md`, `upstream.lock.json`.
+- Core, via patch: `agent/file_safety.py`; core test `tests/agent/test_file_safety_plugin_subpaths.py`; `patches/0042-plugin-protected-subpaths.patch`, `patches/series.json`, `patches/README.md`, `upstream.lock.json`.
 - `fundamentum/shell.py` (root) + six copies by `--sync`.
 - `plugins/regula/__init__.py`: `register`, `_switched`, `mode`, new `_store_targets`, `_command`.
 - `plugins/regula/hooks.py`: `touches_store` goes away (replaced by `_store_targets`); `command` keeps `list|trust|revoke` and is called from the new `_command`.
@@ -121,7 +121,7 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 **Files:**
 - Modify: `hermes-agent/agent/file_safety.py` (registry after the imports; loop at `:432-433` in v1.0.0, inside `_classify_resolved_write_denial` at `:415`)
 - Test: `hermes-agent/tests/agent/test_file_safety_plugin_subpaths.py` (testador card)
-- Modify: `patches/series.json` (after `0038`), `patches/README.md`; generated: `patches/0039-plugin-protected-subpaths.patch`, `upstream.lock.json`
+- Modify: `patches/series.json` (after `0038`), `patches/README.md`; generated: `patches/0042-plugin-protected-subpaths.patch`, `upstream.lock.json`
 
 **Interfaces:**
 - Produces: `agent.file_safety.register_protected_subpath(sub: str) -> None`. `sub` is a POSIX path relative to a Hermes home (`"regula"`). Raises `ValueError` on empty, absolute, `..`-bearing or `//` input. Idempotent. Effect: `is_write_denied(<any profile home>/<sub>[/...])` is `True` and `get_write_denied_error(...)` gives the "protected system/credential file" message.
@@ -164,7 +164,7 @@ Shell forms layer 2 reads (from the probe of 2026-12-09, all 11 "PASSA" cases pl
 
   and in `_classify_resolved_write_denial`: `for sub in (*HERMES_PROTECTED_SUBPATHS, *_PLUGIN_PROTECTED_SUBPATHS):`.
 - [ ] **Step 4: GREEN.** Same pytest: all pass. Neighbours: `tests/agent/test_file_safety.py tests/agent/test_file_safety_credentials.py tests/agent/test_file_safety_cross_profile.py tests/tools/test_file_write_safety.py`. They must give the same pass count as the unpatched checkout; record both numbers.
-- [ ] **Step 5: Export.** `series.json` entry `patches/0039-plugin-protected-subpaths.patch`, `files` = the two files, `native_tests` = the new test + `test_file_safety_cross_profile.py`. `git -C hermes-agent add` the test, `python3 -m hermes_kubernetes.source.patches --source hermes-agent`, row `0039` in `patches/README.md`. `git diff --stat` touches only `patches/` and `upstream.lock.json`.
+- [ ] **Step 5: Export.** `series.json` entry `patches/0042-plugin-protected-subpaths.patch`, `files` = the two files, `native_tests` = the new test + `test_file_safety_cross_profile.py`. `git -C hermes-agent add` the test, `python3 -m hermes_kubernetes.source.patches --source hermes-agent`, row `0039` in `patches/README.md`. `git diff --stat` touches only `patches/` and `upstream.lock.json`.
 - [ ] **Step 6: Commit.** `git hermes-commit -m "feat(patches): let plugins protect a Hermes home subpath"`. The body says why this is a function and not a global: the old plugin wrote `_HERMES_PROTECTED_SUBPATHS`, the core renamed it, and the protection was off with only a log line, 332 times on 08–09/12.
 - [ ] **Step 7: regula registers it.** In `register()`, first lines: `from agent.file_safety import register_protected_subpath; register_protected_subpath("regula")`, with `except ImportError` logging `regula: state folder not protected from write_file/patch` (stock Hermes without 0039). testador case in `plugins/regula/tests/test_protected_state.py`: after `register(fake ctx)` with `HERMES_HOME` in `tmp_path`, `is_write_denied` is `True` for `S/OFF`, `S/SHADOW`, `S/trust.json` and `S/./trust.json`. This case may not skip or accept either result: it is the one that fails when the protection is off. Without the function, `register` does not raise and logs the warning. Commit `feat(regula): protect the state folder through core file safety`.
 

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from hermes_kubernetes.installation.files import credential, run
+from hermes_kubernetes.terminal.bootstrap import unit_exec_arg, unit_path
 
 
 def ssh_options(key, known_hosts, port=22):
@@ -166,9 +167,9 @@ def install(s):
 Description=Synchronize the private Hermes instance
 [Service]
 Type=oneshot
-WorkingDirectory={s["TERMINAL_WORKSPACE"]}
+WorkingDirectory={unit_path(s["TERMINAL_WORKSPACE"])}
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/usr/bin/python3 {s["TERMINAL_WORKSPACE"]}/hermes.py sync --publish
+ExecStart=/usr/bin/python3 {unit_exec_arg(s["TERMINAL_WORKSPACE"] + "/hermes.py")} sync --publish
 """
         timer = "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n[Install]\nWantedBy=timers.target\n"
         script = "import json,pathlib,sys; p=pathlib.Path.home()/'.config/systemd/user'; p.mkdir(parents=True,exist_ok=True); [(p/n).write_text(t) for n,t in json.load(sys.stdin).items()]"

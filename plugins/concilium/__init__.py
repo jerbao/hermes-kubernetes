@@ -33,15 +33,26 @@ SKILLS = {
 def acl_members(settings: dict[str, Any]) -> list[str]:
     return _normalize_acl(settings)["members"]
 
+
 logger = logging.getLogger(__name__)
 
 
 def _err(message: str) -> str:
     return json.dumps({"error": message}, ensure_ascii=False)
 
+
 TOOLSET = "mesh"
-SETTING_KEYS = ("members", "isolated", "peers", "budget", "loop_rounds", "loop_similarity", "park_minutes",
-                "worktree_root", "runner_host")
+SETTING_KEYS = (
+    "members",
+    "isolated",
+    "peers",
+    "budget",
+    "loop_rounds",
+    "loop_similarity",
+    "park_minutes",
+    "worktree_root",
+    "runner_host",
+)
 URGENT_POLL_S = 3.0
 WATCHER_IDLE_S = 600.0
 DISPATCH_POLL_S = 2.0
@@ -51,8 +62,10 @@ def review_command(target: str = "") -> str:
     bot = setting("CONCILIUM_REVIEW_BOT")
     if not bot:
         return "concilium: set CONCILIUM_REVIEW_BOT to the reviewer bot's profile name."
-    return (f"Review requested. Load the skill concilium:review and dispatch it to the bot '{bot}'.\n"
-            f"ALVO: {target.strip() or '(none given: ask the user for the target)'}")
+    return (
+        f"Review requested. Load the skill concilium:review and dispatch it to the bot '{bot}'.\n"
+        f"ALVO: {target.strip() or '(none given: ask the user for the target)'}"
+    )
 
 
 def _settings(ctx: Any) -> dict[str, Any]:
@@ -85,7 +98,9 @@ class _UrgentWatcher:
 
                 self.thread = spawn_context_thread(self._loop, name="agent-mesh-urgent")
             except ImportError:
-                self.thread = threading.Thread(target=self._loop, name="agent-mesh-urgent", daemon=True)
+                self.thread = threading.Thread(
+                    target=self._loop, name="agent-mesh-urgent", daemon=True
+                )
             self.thread.start()
 
     def _loop(self) -> None:
@@ -128,11 +143,18 @@ def register(ctx: Any) -> None:
         # In the isolated plugin host the terminal, process registry, session context and injection are the
         # host's own copies: agents would start detached from the conversation and never report back.
         raise RuntimeError("concilium needs plugins.isolation: in_process")
-    mesh = Mesh(host=Host(), settings=lambda: _settings(ctx),
-                inject=lambda text, session_key: ctx.inject_message(text, role="user", session_key=session_key))
+    mesh = Mesh(
+        host=Host(),
+        settings=lambda: _settings(ctx),
+        inject=lambda text, session_key: ctx.inject_message(
+            text, role="user", session_key=session_key
+        ),
+    )
 
     watcher = _UrgentWatcher(ctx, mesh)
-    threading.Thread(target=_dispatch_loop, args=(mesh, watcher), name="agent-mesh-dispatch", daemon=True).start()
+    threading.Thread(
+        target=_dispatch_loop, args=(mesh, watcher), name="agent-mesh-dispatch", daemon=True
+    ).start()
 
     def is_bot(session_id: str | None) -> bool:
         return mesh.bot_identity(session_id) is not None
@@ -146,27 +168,39 @@ def register(ctx: Any) -> None:
         return run
 
     def parent_only(name: str, handler):
-        def run(args: dict, task_id: str | None = None, session_id: str | None = None, **_: Any) -> str:
+        def run(
+            args: dict, task_id: str | None = None, session_id: str | None = None, **_: Any
+        ) -> str:
             if is_bot(session_id):
-                return _err(f"agent-mesh: {name} belongs to the main assistant; bots never start bots.")
+                return _err(
+                    f"agent-mesh: {name} belongs to the main assistant; bots never start bots."
+                )
             return handler(args, task_id=task_id, session_id=session_id)
 
         return run
 
-    def spawn(args: dict, task_id: str | None = None, session_id: str | None = None, **_: Any) -> str:
+    def spawn(
+        args: dict, task_id: str | None = None, session_id: str | None = None, **_: Any
+    ) -> str:
         result = mesh.spawn(args, task_id=task_id, session_id=session_id)
         watcher.ensure()
         return result
 
-    def send(args: dict, task_id: str | None = None, session_id: str | None = None, **_: Any) -> str:
+    def send(
+        args: dict, task_id: str | None = None, session_id: str | None = None, **_: Any
+    ) -> str:
         if is_bot(session_id):
             return mesh.bot_send(args, session_id=session_id)
         result = mesh.send(args, task_id=task_id, session_id=session_id)
         watcher.ensure()
         return result
 
-    def list_agents(args: dict | None = None, task_id: str | None = None,
-                    session_id: str | None = None, **_: Any) -> str:
+    def list_agents(
+        args: dict | None = None,
+        task_id: str | None = None,
+        session_id: str | None = None,
+        **_: Any,
+    ) -> str:
         if is_bot(session_id):
             return mesh.bot_list(args, session_id=session_id)
         return mesh.list_agents(args, task_id=task_id, session_id=session_id)
@@ -177,12 +211,23 @@ def register(ctx: Any) -> None:
         ("agent_wait", schemas.AGENT_WAIT, parent_only("agent_wait", mesh.wait), "⏳"),
         ("agent_list", schemas.AGENT_LIST, list_agents, "👥"),
         ("agent_close", schemas.AGENT_CLOSE, parent_only("agent_close", mesh.close), "🛑"),
-        ("agent_integrate", schemas.AGENT_INTEGRATE, parent_only("agent_integrate", mesh.integrate), "🔀"),
+        (
+            "agent_integrate",
+            schemas.AGENT_INTEGRATE,
+            parent_only("agent_integrate", mesh.integrate),
+            "🔀",
+        ),
         ("agent_inbox", schemas.AGENT_INBOX, bot_only("agent_inbox", mesh.bot_inbox), "📥"),
         ("agent_request", schemas.AGENT_REQUEST, bot_only("agent_request", mesh.bot_request), "🙋"),
     ):
-        ctx.register_tool(name=name, toolset=TOOLSET, schema=schema, handler=handler, emoji=emoji,
-                          description=schema["description"])
+        ctx.register_tool(
+            name=name,
+            toolset=TOOLSET,
+            schema=schema,
+            handler=handler,
+            emoji=emoji,
+            description=schema["description"],
+        )
 
     def pre_llm_call(session_id: str | None = None, **kwargs: Any) -> dict | None:
         if is_bot(session_id):
@@ -194,27 +239,51 @@ def register(ctx: Any) -> None:
             return mesh.bot_transform_tool_result(session_id=session_id, **kwargs)
         return None
 
-    tools = {"agent_spawn", "agent_send", "agent_wait", "agent_list", "agent_close", "agent_integrate",
-             "agent_inbox", "agent_request"}
+    tools = {
+        "agent_spawn",
+        "agent_send",
+        "agent_wait",
+        "agent_list",
+        "agent_close",
+        "agent_integrate",
+        "agent_inbox",
+        "agent_request",
+    }
 
-    def post_tool_call(tool_name: str = "", status: str | None = None, session_id: str = "",
-                       tool_call_id: str = "", **_: Any) -> None:
+    def post_tool_call(
+        tool_name: str = "",
+        status: str | None = None,
+        session_id: str = "",
+        tool_call_id: str = "",
+        **_: Any,
+    ) -> None:
         # the error text can carry git output, so it stays in state.db, never in the line
         if tool_name in tools and status == "error":
-            audit.refusal("concilium", "error", tool_name, "tool_error", session=session_id, call=tool_call_id)
+            audit.refusal(
+                "concilium", "error", tool_name, "tool_error", session=session_id, call=tool_call_id
+            )
 
     ctx.register_hook("pre_llm_call", pre_llm_call)
     ctx.register_hook("post_tool_call", post_tool_call)
     ctx.register_hook("transform_tool_result", transform_tool_result)
     ctx.register_hook("on_session_finalize", mesh.on_session_finalize)
     ctx.register_hook("on_session_reset", mesh.on_session_reset)
-    ctx.register_command("mesh", mesh.command, description="agent-mesh agents: status, cost and messages",
-                         args_hint="[stop <id>|all]")
-    ctx.register_command("concilium-review", review_command, description="Review a diff, PR or MR with the reviewer bot",
-                         args_hint="<mr|pr-url|repo base..head>")
+    ctx.register_command(
+        "mesh",
+        mesh.command,
+        description="agent-mesh agents: status, cost and messages",
+        args_hint="[stop <id>|all]",
+    )
+    ctx.register_command(
+        "concilium-review",
+        review_command,
+        description="Review a diff, PR or MR with the reviewer bot",
+        args_hint="<mr|pr-url|repo base..head>",
+    )
     for name, description in SKILLS.items():
         ctx.register_skill(name, SKILLS_DIR / name / "SKILL.md", description=description)
     ctx.register_system_prompt_section(
         "concilium.parent",
         lambda _info: parent_guidance(acl_members(_settings(ctx)), mesh.host.profile_description),
-        max_chars=PARENT_SECTION_MAX_CHARS)
+        max_chars=PARENT_SECTION_MAX_CHARS,
+    )

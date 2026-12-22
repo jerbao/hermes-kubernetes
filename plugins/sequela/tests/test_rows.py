@@ -16,13 +16,20 @@ def write(text: str) -> Path:
 
 class ParseTests(unittest.TestCase):
     def test_valid_table(self):
-        p = write(HEADER + "| `~/mesh-worktrees/bancada` | path | sysone | generates-disposable | any | n |\n"
-                  "| FOO_BAR | env | x | reads | | |\n")
+        p = write(
+            HEADER
+            + "| `~/mesh-worktrees/bancada` | path | sysone | generates-disposable | any | n |\n"
+            "| FOO_BAR | env | x | reads | | |\n"
+        )
         got, bad = rows.parse(p, "c.md")
         self.assertEqual(bad, [])
-        self.assertEqual([(r.resource, r.kind, r.component, r.role, r.what, r.line) for r in got],
-                         [("~/mesh-worktrees/bancada", "path", "sysone", "generates-disposable", "any", 3),
-                          ("FOO_BAR", "env", "x", "reads", "", 4)])
+        self.assertEqual(
+            [(r.resource, r.kind, r.component, r.role, r.what, r.line) for r in got],
+            [
+                ("~/mesh-worktrees/bancada", "path", "sysone", "generates-disposable", "any", 3),
+                ("FOO_BAR", "env", "x", "reads", "", 4),
+            ],
+        )
 
     def test_unknown_role(self):
         _, bad = rows.parse(write(HEADER + "| FOO_BAR | env | x | frobnicates | | |\n"), "c.md")
@@ -44,9 +51,13 @@ class LessonsTests(unittest.TestCase):
     def test_source_line_lists_each_path(self):
         p = write("# Lessons\nsource: plugins/a/x.py, `plugins/b/y.py:10`\n")
         got = rows.lessons(p, "docs/lessons.md")
-        self.assertEqual([(r.resource, r.component, r.role, r.line) for r in got],
-                         [("plugins/a/x.py", "docs/lessons.md", "documents", 2),
-                          ("plugins/b/y.py", "docs/lessons.md", "documents", 2)])
+        self.assertEqual(
+            [(r.resource, r.component, r.role, r.line) for r in got],
+            [
+                ("plugins/a/x.py", "docs/lessons.md", "documents", 2),
+                ("plugins/b/y.py", "docs/lessons.md", "documents", 2),
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -33,16 +33,28 @@ PUBLISH = [
 
 # None = the message ends with the command itself (shlex.join keeps it unchanged)
 NORMALIZE = [
-    ("gh api graphql -f query='mutation{createRepository(input:{name:\"x\"}){repository{id}}}'", None),
-    ("gh api graphql -f query='mutation{updateRepository(input:{repositoryId:\"i\",visibility:PUBLIC}){clientMutationId}}'", None),
+    (
+        "gh api graphql -f query='mutation{createRepository(input:{name:\"x\"}){repository{id}}}'",
+        None,
+    ),
+    (
+        "gh api graphql -f query='mutation{updateRepository(input:{repositoryId:\"i\",visibility:PUBLIC}){clientMutationId}}'",
+        None,
+    ),
     ("gh -R a/b repo edit --visibility public", None),
     ("gh -Ra/b repo edit --visibility public", None),
-    ("gh api graphql -f query='mutation{updateRepository(input:{repositoryId:\"i\",description:\"d\"}){clientMutationId}}'", None),
+    (
+        'gh api graphql -f query=\'mutation{updateRepository(input:{repositoryId:"i",description:"d"}){clientMutationId}}\'',
+        None,
+    ),
     ("gh --repo a/b repo edit --visibility=public", None),
     ("/usr/bin/gh repo create x", None),
     ("sh -c 'gh repo create x'", "gh repo create x"),
     ('bash -c "gh repo create x"', "gh repo create x"),
-    ("gh api -XPATCH repos/a/b -f 'visibility'=public", "gh api -XPATCH repos/a/b -f visibility=public"),
+    (
+        "gh api -XPATCH repos/a/b -f 'visibility'=public",
+        "gh api -XPATCH repos/a/b -f visibility=public",
+    ),
     ("gh api repos/a/b/transfer -f new_owner=org", None),
     ("gh repo rename novo -R a/b", None),
     ("timeout 30 gh repo create x", None),
@@ -73,7 +85,7 @@ READ_ONLY = [
     "rg 'gh repo fork'",
     "gh api -X DELETE repos/a/b/issues/1/labels/private",
     "gh api --method PUT repos/a/b/topics -f names[]=private",
-    "gh api graphql -f query='{repository(owner:\"a\",name:\"b\"){visibility}}'",
+    'gh api graphql -f query=\'{repository(owner:"a",name:"b"){visibility}}\'',
     "env FOO=1 ls",
     "sudo ls",
     "sudo -u nyra cat /x/gh",
@@ -98,7 +110,10 @@ def test_every_way_to_create_or_publish_asks_the_user(hooks, cmd):
 @pytest.mark.parametrize("sep", [" && ", "; ", " | ", "\n"])
 def test_chained_command_reports_only_the_gh_segment(hooks, sep):
     setup(hooks)
-    assert_asks_user(pre(hooks, "terminal", command=f"cd /r{sep}gh repo create x --private"), "gh repo create x --private")
+    assert_asks_user(
+        pre(hooks, "terminal", command=f"cd /r{sep}gh repo create x --private"),
+        "gh repo create x --private",
+    )
 
 
 @pytest.mark.parametrize("cmd", READ_ONLY)
@@ -109,7 +124,14 @@ def test_reads_pass_without_approval(hooks, cmd):
 
 def test_execute_code_with_same_text_is_not_handled_here(hooks):
     setup(hooks)
-    assert pre(hooks, "execute_code", code="import subprocess; subprocess.run('gh repo create x --private')") is None
+    assert (
+        pre(
+            hooks,
+            "execute_code",
+            code="import subprocess; subprocess.run('gh repo create x --private')",
+        )
+        is None
+    )
     assert hooks._publication("execute_code", {"command": "gh repo create x"}) is None
 
 
@@ -129,7 +151,9 @@ def test_non_blocking_project_hook_leaves_approve(hooks, monkeypatch):
 def test_applies_without_project_rules_loaded(hooks):
     hooks.state.cwd = None
     assert not hooks._CACHE
-    assert_asks_user(pre(hooks, "terminal", command="cd /r && gh repo fork a/b"), "gh repo fork a/b")
+    assert_asks_user(
+        pre(hooks, "terminal", command="cd /r && gh repo fork a/b"), "gh repo fork a/b"
+    )
     assert pre(hooks, "terminal", command="gh repo view a/b") is None
 
 
@@ -149,7 +173,10 @@ def test_project_deny_rule_beats_approve(hooks):
 
     setup(hooks)
     cfg = {"permissions": {"deny": ["Bash(gh repo create:*)"]}}
-    hooks._CACHE["/repo"] = ("", project.Project("/repo", ".claude", {".claude/settings.json": json.dumps(cfg)}, False))
+    hooks._CACHE["/repo"] = (
+        "",
+        project.Project("/repo", ".claude", {".claude/settings.json": json.dumps(cfg)}, False),
+    )
     out = pre(hooks, "terminal", command="gh repo create x")
     assert out["action"] == "block" and "gh repo create" in out["message"]
     assert pre(hooks, "terminal", command="gh repo fork a/b")["action"] == "approve"
@@ -167,4 +194,6 @@ def test_off_mode_still_asks_the_user_and_leaves_the_rest_alone(hooks, tmp_path,
 
 def test_commit_message_quoting_gh_is_not_publication(hooks):
     # call _publication directly: `git commit` goes through the PR gate (gate.py), which needs a simulated terminal
-    assert hooks._publication("terminal", {"command": "git commit -m 'doc: gh repo create x'"}) is None
+    assert (
+        hooks._publication("terminal", {"command": "git commit -m 'doc: gh repo create x'"}) is None
+    )

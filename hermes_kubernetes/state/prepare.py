@@ -14,6 +14,7 @@ import stat
 import tempfile
 
 from hermes_kubernetes.backup.state import HOME_ALIASES, retained
+from hermes_kubernetes.state.home import data_home
 
 
 def separate_env_files(home):
@@ -105,9 +106,9 @@ def plan(workspace, original_home):
     original_home = Path(original_home)
     if not original_home.is_absolute() or str(original_home) != os.path.normpath(original_home):
         raise ValueError("Provide the original absolute user home")
-    root = resolve_source(workspace / ".hermes", workspace, original_home)
+    root = resolve_source(data_home(workspace), workspace, original_home)
     if not root.is_dir():
-        raise ValueError("Recovered workspace must contain .hermes")
+        raise ValueError("Recovered workspace must contain .nyra or .hermes")
     entries = []
 
     def visit(path, name, ancestors):

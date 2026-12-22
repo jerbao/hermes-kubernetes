@@ -1,6 +1,6 @@
 # Plugins in the correct profile and runtime
 
-Run from `~/.hermes` on the SSH terminal. The operations bridge executes the
+Run from `~/.nyra` on the SSH terminal. The operations bridge executes the
 native CLI in the `operations` container with the Hermes user and active PVC.
 Always specify `--profile` before the command; otherwise another persisted
 profile selection may apply.
