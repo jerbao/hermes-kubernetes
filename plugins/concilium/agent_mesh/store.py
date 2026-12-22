@@ -145,20 +145,41 @@ class Team:
 
     # -- mailbox -------------------------------------------------------------------------------
 
-    def post(self, state: dict[str, Any], *, sender: str, to: str, body: str, kind: str = "message",
-             urgent: bool = False, hop: int = 0, **extra: Any) -> dict[str, Any]:
+    def post(
+        self,
+        state: dict[str, Any],
+        *,
+        sender: str,
+        to: str,
+        body: str,
+        kind: str = "message",
+        urgent: bool = False,
+        hop: int = 0,
+        **extra: Any,
+    ) -> dict[str, Any]:
         """Append one message; call inside ``update()`` so seq and file stay consistent."""
         seq = state["next_seq"]
         state["next_seq"] = seq + 1
-        message = {"seq": seq, "ts": time.time(), "from": sender, "to": to, "body": body, "kind": kind,
-                   "urgent": bool(urgent), "hop": hop, **extra}
+        message = {
+            "seq": seq,
+            "ts": time.time(),
+            "from": sender,
+            "to": to,
+            "body": body,
+            "kind": kind,
+            "urgent": bool(urgent),
+            "hop": hop,
+            **extra,
+        }
         with open(self.mailbox_file, "a", encoding="utf-8") as fh:
             fh.write(json.dumps(message, ensure_ascii=False) + "\n")
             fh.flush()
             os.fsync(fh.fileno())
         return message
 
-    def messages(self, *, to: str | None = None, after: int = 0, involving: str | None = None) -> list[dict]:
+    def messages(
+        self, *, to: str | None = None, after: int = 0, involving: str | None = None
+    ) -> list[dict]:
         try:
             lines = self.mailbox_file.read_text(encoding="utf-8").splitlines()
         except FileNotFoundError:
@@ -217,7 +238,9 @@ def team_by_id(team_id: str, root: Path | None = None) -> Team | None:
     prefix, sep, epoch = team_id.partition("-")
     if not sep or not prefix or not epoch:
         return None
-    matches = [p for p in (root or mesh_root()).glob(f"{prefix}*/{epoch}") if (p / "team.json").is_file()]
+    matches = [
+        p for p in (root or mesh_root()).glob(f"{prefix}*/{epoch}") if (p / "team.json").is_file()
+    ]
     return Team(matches[0]) if len(matches) == 1 else None
 
 
@@ -228,7 +251,9 @@ def iter_teams(root: Path | None = None) -> Iterator[Team]:
 
 def neutralize(text: str) -> str:
     """Bot text cannot close or open the wrapper that marks it as untrusted."""
-    return text.replace("<agent-result", "&lt;agent-result").replace("</agent-result", "&lt;/agent-result")
+    return text.replace("<agent-result", "&lt;agent-result").replace(
+        "</agent-result", "&lt;/agent-result"
+    )
 
 
 def format_messages(messages: list[dict]) -> str:
@@ -236,7 +261,9 @@ def format_messages(messages: list[dict]) -> str:
     lines = []
     for message in messages:
         tag = "" if message.get("kind", "message") == "message" else f" [{message['kind']}]"
-        lines.append(f"- from {message['from']}{tag}: {json.dumps(neutralize(message['body']), ensure_ascii=False)}")
+        lines.append(
+            f"- from {message['from']}{tag}: {json.dumps(neutralize(message['body']), ensure_ascii=False)}"
+        )
     return "\n".join(lines)
 
 
@@ -245,15 +272,40 @@ def wakes(message: dict, waiting_for: str | None) -> bool:
     return message["from"] in (waiting_for, PARENT) or message.get("kind") == "forward"
 
 
-def new_agent_record(*, agent_id: str, bot: str, task: str, budget: dict, workdir: str | None) -> dict:
+def new_agent_record(
+    *, agent_id: str, bot: str, task: str, budget: dict, workdir: str | None
+) -> dict:
     now = time.time()
     return {
-        "id": agent_id, "bot": bot, "task": task, "status": "starting", "created_at": now, "updated_at": now,
-        "started_at": None, "finished_at": None, "runs": 0, "sent": 0, "read_seq": 0, "budget": budget,
-        "workdir": workdir, "worktree": None, "session_title": None, "session_id": None, "pid": None,
-        "child_pid": None, "process_id": None, "waiting_for": None, "progress_tools": 0,
-        "cost_usd": 0.0, "input_tokens": 0, "output_tokens": 0, "api_calls": 0, "error": None,
-        "pause_reason": None, "result_delivered": False, "notice_sent": False,
+        "id": agent_id,
+        "bot": bot,
+        "task": task,
+        "status": "starting",
+        "created_at": now,
+        "updated_at": now,
+        "started_at": None,
+        "finished_at": None,
+        "runs": 0,
+        "sent": 0,
+        "read_seq": 0,
+        "budget": budget,
+        "workdir": workdir,
+        "worktree": None,
+        "session_title": None,
+        "session_id": None,
+        "pid": None,
+        "child_pid": None,
+        "process_id": None,
+        "waiting_for": None,
+        "progress_tools": 0,
+        "cost_usd": 0.0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "api_calls": 0,
+        "error": None,
+        "pause_reason": None,
+        "result_delivered": False,
+        "notice_sent": False,
     }
 
 

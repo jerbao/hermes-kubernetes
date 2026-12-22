@@ -2,6 +2,7 @@
 
 Nothing here touches the terminal host; ``__init__`` runs what these functions build.
 """
+
 from __future__ import annotations
 
 import ast
@@ -17,8 +18,10 @@ from typing import Any, Optional, Tuple
 
 HOST = Path(__file__).resolve().parent / "host"
 CELL = (Path(__file__).resolve().parent / "cell.py").read_text(encoding="utf-8")
-BACKGROUND_SECONDS = 24 * 3600   # the owner's default for background jobs; more only when the command asks
-SLACK_SECONDS = 60               # past the core's own timeout kill, so the core always acts first
+BACKGROUND_SECONDS = (
+    24 * 3600
+)  # the owner's default for background jobs; more only when the command asks
+SLACK_SECONDS = 60  # past the core's own timeout kill, so the core always acts first
 # the explicit request for a longer background deadline: `VIGILES_MAX_SEC=172800 ./serve`
 _MAX = re.compile(r"\A\s*VIGILES_MAX_SEC=(\d+)\s")
 
@@ -35,8 +38,9 @@ def cell_name() -> str:
     return f"hx-c-{secrets.token_hex(6)}"
 
 
-def plan(args: Any, mode: str, default_timeout: int, cap: int,
-         background_amp=lambda command: None) -> Optional[Tuple[str, int]]:
+def plan(
+    args: Any, mode: str, default_timeout: int, cap: int, background_amp=lambda command: None
+) -> Optional[Tuple[str, int]]:
     """("fg"|"bg", deadline seconds; 0 = none) for a terminal call, or None when it is not wrapped.
 
     The core picks background after the middleware runs (``_plan_execution``), so the same three
@@ -50,10 +54,16 @@ def plan(args: Any, mode: str, default_timeout: int, cap: int,
     if all(not ln.strip(" \t") or ln.lstrip(" \t").startswith("#") for ln in command.split("\n")):
         return None
     timeout = args.get("timeout")
-    timeout = timeout if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0 else default_timeout
+    timeout = (
+        timeout
+        if isinstance(timeout, int) and not isinstance(timeout, bool) and timeout > 0
+        else default_timeout
+    )
     amp = background_amp(command) is not None
     if mode != "on":
-        return ("bg" if args.get("background") or amp or timeout > cap else "fg"), 0   # shadow kills nothing
+        return (
+            "bg" if args.get("background") or amp or timeout > cap else "fg"
+        ), 0  # shadow kills nothing
     if not args.get("background") and not amp:
         # an over-cap foreground timeout runs in the background, but still asked for that bound
         return ("bg" if timeout > cap else "fg"), timeout + SLACK_SECONDS
@@ -64,7 +74,9 @@ def plan(args: Any, mode: str, default_timeout: int, cap: int,
 def prefix(home: str, name: str, seconds: int, mode: str, kind: str) -> str:
     # `&&`, not `;`: the core's trailing-`&` rewrite and its approval identity see one and-or list
     q = shlex.quote
-    return f". {q(home + '/v.sh')} {q(name)} {int(seconds)} {q(mode)} {kind} 2>/dev/null || true && "
+    return (
+        f". {q(home + '/v.sh')} {q(name)} {int(seconds)} {q(mode)} {kind} 2>/dev/null || true && "
+    )
 
 
 def bundle() -> str:
@@ -108,8 +120,12 @@ def inject(code: str, line: str) -> str:
         return line + code
     last = None
     for i, node in enumerate(body):
-        doc = i == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) \
+        doc = (
+            i == 0
+            and isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Constant)
             and isinstance(node.value.value, str)
+        )
         if not (doc or isinstance(node, ast.ImportFrom) and node.module == "__future__"):
             break
         last = node
@@ -117,6 +133,6 @@ def inject(code: str, line: str) -> str:
         return line + code
     # the breaks ast counts in end_lineno; str.splitlines also splits on \f, \x1c-\x1e, \x85, \u2028...
     lines = re.findall(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z", code)
-    cut = sum(len(text) for text in lines[:last.end_lineno - 1])
-    cut += len(lines[last.end_lineno - 1].encode()[:last.end_col_offset].decode())
+    cut = sum(len(text) for text in lines[: last.end_lineno - 1])
+    cut += len(lines[last.end_lineno - 1].encode()[: last.end_col_offset].decode())
     return code[:cut] + "\n" + line + code[cut:].lstrip(" \t;")

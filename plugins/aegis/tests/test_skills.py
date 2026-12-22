@@ -3,6 +3,7 @@
 Covers aegis.gates.skills (tokens, Index.load/top, catalog). Hermes' live catalog
 (tools.skills_tool) is replaced by a fake module in sys.modules; nothing touches HERMES_HOME.
 """
+
 from __future__ import annotations
 
 import json
@@ -37,7 +38,9 @@ class Tokens(unittest.TestCase):
     def test_lowercase_accents_stripped_and_short_runs_dropped(self):
         # Covers: lowercase, accents stripped, alphanumeric runs of 2+ characters.
         # Breaks if: "revisão" became "revis" + "o", or a lone "#" or "a" entered the index.
-        self.assertEqual(skills.tokens("Revisão de Código, PR #12"), ["revisao", "de", "codigo", "pr", "12"])
+        self.assertEqual(
+            skills.tokens("Revisão de Código, PR #12"), ["revisao", "de", "codigo", "pr", "12"]
+        )
         self.assertEqual(skills.tokens("a b c"), [])
 
 
@@ -130,7 +133,10 @@ class Cache(unittest.TestCase):
         # Covers: an mtime equal to the cached one skips reading the file (the path need not even exist).
         # Breaks if: re-reading and re-hashing every skill on each turn.
         self.load(THREE)
-        gone = [{"name": r["name"], "description": "", "path": "/nao/existe.md", "mtime": r["mtime"]} for r in THREE]
+        gone = [
+            {"name": r["name"], "description": "", "path": "/nao/existe.md", "mtime": r["mtime"]}
+            for r in THREE
+        ]
         idx, n = self.load(gone)
         self.assertEqual(n, 0)
         self.assertEqual(idx.top("whisper")[0][0], "speech")
@@ -191,9 +197,15 @@ class Catalog(unittest.TestCase):
     def test_plain_and_plugin_qualified_are_one_entry_and_qualified_wins(self):
         # Covers: `x` and `plugin:x` become one entry, named with the prefix, in any listing order.
         # Breaks if: two rows for the same skill, or the unprefixed name winning.
-        for listed in (["brainstorming", "superpowers:brainstorming", "outra"],
-                       ["superpowers:brainstorming", "brainstorming", "outra"]):
-            with self.subTest(listed=listed), tempfile.TemporaryDirectory() as tmp, self.fake_hermes(listed, tmp):
+        for listed in (
+            ["brainstorming", "superpowers:brainstorming", "outra"],
+            ["superpowers:brainstorming", "brainstorming", "outra"],
+        ):
+            with (
+                self.subTest(listed=listed),
+                tempfile.TemporaryDirectory() as tmp,
+                self.fake_hermes(listed, tmp),
+            ):
                 names = sorted(r["name"] for r in skills.catalog())
                 self.assertEqual(names, ["outra", "superpowers:brainstorming"])
 
@@ -290,7 +302,9 @@ REVIEWS = [
     row("lint", "code lint style review"),
     row("speech", "audio transcription whisper microphone"),
 ]
-REQUEST = "SEGREDOXYZ whisper microphone"      # matches only `speech`; the text must not leak into the audit
+REQUEST = (
+    "SEGREDOXYZ whisper microphone"  # matches only `speech`; the text must not leak into the audit
+)
 INTENT = "code review pull request"
 
 
@@ -326,8 +340,10 @@ class Turn(unittest.TestCase):
         scope.get_secret = lambda name, default=None: os.environ.get(name, default)
         agent = types.ModuleType("agent")
         agent.secret_scope = scope
-        mods = mock.patch.dict(sys.modules, {"hermes_constants": constants, "agent": agent,
-                                             "agent.secret_scope": scope})
+        mods = mock.patch.dict(
+            sys.modules,
+            {"hermes_constants": constants, "agent": agent, "agent.secret_scope": scope},
+        )
         mods.start()
         self.addCleanup(mods.stop)
         switches.configure(None)
@@ -339,7 +355,9 @@ class Turn(unittest.TestCase):
         self.catalog_mock = self.catalog.start()
         self.addCleanup(self.catalog.stop)
         self.release = threading.Event()
-        self.addCleanup(self.release.set)     # releases a sleeping llm.complete so no worker is left over
+        self.addCleanup(
+            self.release.set
+        )  # releases a sleeping llm.complete so no worker is left over
 
     def events(self):
         return list(audit.read("skills"))
@@ -355,7 +373,9 @@ class Intent(Turn):
     def test_returns_the_first_line_stripped_and_empty_when_there_is_no_text(self):
         # Covers: one line of keywords; a model that explains or answers does not leak into the query.
         # Breaks if: the whole out.text becoming the query, or [0] on empty text (IndexError).
-        self.assertEqual(skills.intent("x", [], FakeLLM("code review\nI will answer the request")), "code review")
+        self.assertEqual(
+            skills.intent("x", [], FakeLLM("code review\nI will answer the request")), "code review"
+        )
         self.assertEqual(skills.intent("x", [], FakeLLM("")), "")
         self.assertEqual(skills.intent("x", [], FakeLLM(None)), "")
 
@@ -369,10 +389,15 @@ class Intent(Turn):
         # Breaks if: blocks swapped or in another format, wrong role, temperature missing, provider/model pinned.
         llm = FakeLLM()
         skills.intent("PEDIDO", [("user", "U1"), ("agent", "A1"), ("user", "U2")], llm)
-        (messages, kw), = llm.calls
+        ((messages, kw),) = llm.calls
         self.assertEqual(messages[0]["role"], "system")
-        self.assertEqual(messages[-1], {"role": "user", "content":
-                         "<history>\n<user>U1</user>\n<agent>A1</agent>\n<user>U2</user>\n</history>\n<text>PEDIDO</text>"})
+        self.assertEqual(
+            messages[-1],
+            {
+                "role": "user",
+                "content": "<history>\n<user>U1</user>\n<agent>A1</agent>\n<user>U2</user>\n</history>\n<text>PEDIDO</text>",
+            },
+        )
         self.assertEqual(kw["task"], "aegis_skill_intent")
         self.assertEqual(kw["max_tokens"], 120)
         self.assertEqual(kw["temperature"], 0)
@@ -392,7 +417,7 @@ class Intent(Turn):
         self.assertEqual(skills.CONTEXT_CHARS, 12000)
         self.assertIn("<text>" + "A" * 5000 + "</text>", self.sent("A" * 5000, []))
         user = self.sent("HEAD" + "A" * 12000 + "TAIL", [])
-        body = user.split("<text>")[1][:-len("</text>")]
+        body = user.split("<text>")[1][: -len("</text>")]
         self.assertEqual(len(body), 12000)
         self.assertTrue(body.endswith("TAIL"))
         self.assertNotIn("HEAD", user)
@@ -412,8 +437,10 @@ class Intent(Turn):
         full = "T" * skills.CONTEXT_CHARS
         hist = [("user", "U1"), ("agent", "A1")]
         self.assertEqual(self.sent(full, hist), "<history>\n</history>\n<text>" + full + "</text>")
-        self.assertEqual(self.sent("X" + full, hist), "<history>\n</history>\n<text>" + full + "</text>")
-        one = self.sent(full[:-1], hist)     # 1 char left over: not even the empty tag fits
+        self.assertEqual(
+            self.sent("X" + full, hist), "<history>\n</history>\n<text>" + full + "</text>"
+        )
+        one = self.sent(full[:-1], hist)  # 1 char left over: not even the empty tag fits
         self.assertEqual(one.split("<history>\n")[1].split("</history>")[0], "")
 
     def past(self, room, history):
@@ -423,6 +450,7 @@ class Intent(Turn):
     def test_a_cut_never_splits_a_tag_and_the_oldest_kept_ends_with_its_body_end(self):
         # Breaks if: per-character cut on the built history (broken tag), losing the end of the body instead of the start, cap exceeded.
         import re
+
         hist = [("user", "x" * 300), ("agent", "b" * 5000 + "END"), ("user", "N" * 10)]
         past = self.past(100, hist)
         msgs = re.findall(r"<(user|agent)>(.*?)</\1>\n", past)
@@ -432,7 +460,9 @@ class Intent(Turn):
         self.assertEqual(msgs[1][1], "N" * 10)
         self.assertEqual(len(past), 100)
 
-    def test_an_empty_body_is_skipped_and_a_room_below_the_empty_tag_drops_that_message_and_older(self):
+    def test_an_empty_body_is_skipped_and_a_room_below_the_empty_tag_drops_that_message_and_older(
+        self,
+    ):
         # Breaks if: an empty message becoming an empty tag, a bodiless tag that exceeds the cap, an older message left over after one that did not fit.
         hist = [("user", "U"), ("agent", "A"), ("user", "")]
         self.assertEqual(self.past(500, hist), "<user>U</user>\n<agent>A</agent>\n")
@@ -458,7 +488,10 @@ class Suggest(Turn):
         # Breaks if: suggest passing [] or the text instead of the history to intent.
         llm = FakeLLM()
         self.suggest(llm, history=[("user", "U1"), ("agent", "A1")])
-        self.assertIn("<history>\n<user>U1</user>\n<agent>A1</agent>\n</history>", llm.calls[0][0][-1]["content"])
+        self.assertIn(
+            "<history>\n<user>U1</user>\n<agent>A1</agent>\n</history>",
+            llm.calls[0][0][-1]["content"],
+        )
 
     def test_intent_decides_the_query_not_the_request(self):
         # Covers: with intent, the query is the model's line; the context names the best skill and says to use skill_view.
@@ -527,7 +560,7 @@ class Fallback(Turn):
         self.assertLess(time.monotonic() - start, 4.5)
         (ev,) = self.events()
         self.assertEqual(ev["q"], "fallback")
-        self.assertEqual([n for n, _ in ev["top"]], ["deploy"])      # BM25 over the request as written
+        self.assertEqual([n for n, _ in ev["top"]], ["deploy"])  # BM25 over the request as written
         self.assertIn("deploy", out)
 
     def setUp(self):
@@ -580,8 +613,9 @@ class Fallback(Turn):
 
 class PreLlmCall(Turn):
     def call(self, text=REQUEST, session="s", history=None):
-        return plugin.pre_llm_call(user_message=text, session_id=session, turn_id="t",
-                                   conversation_history=history)
+        return plugin.pre_llm_call(
+            user_message=text, session_id=session, turn_id="t", conversation_history=history
+        )
 
     def setUp(self):
         super().setUp()
@@ -664,56 +698,121 @@ class PreLlmCall(Turn):
 
     def test_history_is_the_last_two_exchanges_oldest_first_and_reads_content_blocks(self):
         # Breaks if: taking only the last answer, more than 2 exchanges, reversed order, block content becoming "".
-        h = [{"role": "user", "content": "U0"}, {"role": "assistant", "content": "A0"},
-             {"role": "user", "content": "U1"}, {"role": "assistant", "content": [{"type": "text", "text": "A1"}]},
-             {"role": "user", "content": "U2"}, {"role": "assistant", "content": "A2"},
-             {"role": "user", "content": "ATUAL"}]
-        self.assertEqual(self.history_sent(h), "<user>U1</user>\n<agent>A1</agent>\n<user>U2</user>\n<agent>A2</agent>\n")
+        h = [
+            {"role": "user", "content": "U0"},
+            {"role": "assistant", "content": "A0"},
+            {"role": "user", "content": "U1"},
+            {"role": "assistant", "content": [{"type": "text", "text": "A1"}]},
+            {"role": "user", "content": "U2"},
+            {"role": "assistant", "content": "A2"},
+            {"role": "user", "content": "ATUAL"},
+        ]
+        self.assertEqual(
+            self.history_sent(h),
+            "<user>U1</user>\n<agent>A1</agent>\n<user>U2</user>\n<agent>A2</agent>\n",
+        )
 
     def test_the_current_request_is_dropped_only_when_it_is_the_last_user_message(self):
         # Breaks if: current request repeated in the history; dropping the last message even when it is the assistant's.
-        self.assertEqual(self.history_sent([{"role": "user", "content": "U1"}, {"role": "assistant", "content": "A1"},
-                                            {"role": "user", "content": REQUEST}]),
-                         "<user>U1</user>\n<agent>A1</agent>\n")
-        self.assertEqual(self.history_sent([{"role": "user", "content": "U1"}, {"role": "assistant", "content": "A1"}],
-                                           session="h2"), "<user>U1</user>\n<agent>A1</agent>\n")
+        self.assertEqual(
+            self.history_sent(
+                [
+                    {"role": "user", "content": "U1"},
+                    {"role": "assistant", "content": "A1"},
+                    {"role": "user", "content": REQUEST},
+                ]
+            ),
+            "<user>U1</user>\n<agent>A1</agent>\n",
+        )
+        self.assertEqual(
+            self.history_sent(
+                [{"role": "user", "content": "U1"}, {"role": "assistant", "content": "A1"}],
+                session="h2",
+            ),
+            "<user>U1</user>\n<agent>A1</agent>\n",
+        )
 
     def test_tool_turns_empty_assistant_and_runtime_notices_are_skipped(self):
         # Breaks if: role tool in the history, an assistant with only tool_calls, a runtime notice counted as an exchange.
-        h = [{"role": "user", "content": "U1"},
-             {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
-             {"role": "tool", "content": "TOOLOUT"},
-             {"role": "assistant", "content": "A1"},
-             {"role": "user", "content": "[agent-mesh] bot done after 3m"},
-             {"role": "user", "content": "[IMPORTANT: background process finished]"},
-             {"role": "user", "content": "ATUAL"}]
+        h = [
+            {"role": "user", "content": "U1"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
+            {"role": "tool", "content": "TOOLOUT"},
+            {"role": "assistant", "content": "A1"},
+            {"role": "user", "content": "[agent-mesh] bot done after 3m"},
+            {"role": "user", "content": "[IMPORTANT: background process finished]"},
+            {"role": "user", "content": "ATUAL"},
+        ]
         self.assertEqual(self.history_sent(h), "<user>U1</user>\n<agent>A1</agent>\n")
-        h = [{"role": "user", "content": "U1"}, {"role": "assistant", "content": "A1"},
-             {"role": "user", "content": "U2"}, {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
-             {"role": "tool", "content": "TOOLOUT"}, {"role": "user", "content": "ATUAL"}]
-        self.assertEqual(self.history_sent(h, session="h2"), "<user>U1</user>\n<agent>A1</agent>\n<user>U2</user>\n")
-        h = [{"role": "user", "content": "U1"}, {"role": "assistant", "content": "FINAL"},
-             {"role": "assistant", "content": None, "tool_calls": [{"id": "1"}]}, {"role": "user", "content": "ATUAL"}]
-        self.assertEqual(self.history_sent(h, session="h3"), "<user>U1</user>\n<agent>FINAL</agent>\n")
+        h = [
+            {"role": "user", "content": "U1"},
+            {"role": "assistant", "content": "A1"},
+            {"role": "user", "content": "U2"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "1"}]},
+            {"role": "tool", "content": "TOOLOUT"},
+            {"role": "user", "content": "ATUAL"},
+        ]
+        self.assertEqual(
+            self.history_sent(h, session="h2"),
+            "<user>U1</user>\n<agent>A1</agent>\n<user>U2</user>\n",
+        )
+        h = [
+            {"role": "user", "content": "U1"},
+            {"role": "assistant", "content": "FINAL"},
+            {"role": "assistant", "content": None, "tool_calls": [{"id": "1"}]},
+            {"role": "user", "content": "ATUAL"},
+        ]
+        self.assertEqual(
+            self.history_sent(h, session="h3"), "<user>U1</user>\n<agent>FINAL</agent>\n"
+        )
 
     def test_the_reply_to_a_runtime_notice_leaves_with_it(self):
         # Breaks if: "resp aviso" in place of "final A"; a notice without a reply erasing the previous final answer.
         m = lambda r, c: {"role": r, "content": c}
-        h = [m("user", "pede A"), m("assistant", "final A"), m("user", "[System: aviso]"),
-             m("assistant", "resp aviso"), m("user", "pede B"), m("assistant", "final B"), m("user", "ATUAL")]
-        self.assertEqual(self.history_sent(h), "<user>pede A</user>\n<agent>final A</agent>\n"
-                                               "<user>pede B</user>\n<agent>final B</agent>\n")
-        h = [m("user", "pede A"), m("assistant", "final A"), m("user", "[System: aviso]"), m("user", "ATUAL")]
-        self.assertEqual(self.history_sent(h, session="h2"), "<user>pede A</user>\n<agent>final A</agent>\n")
-        h = [m("user", "pede A"), m("assistant", "final A"), m("user", "[System: aviso]"),
-             m("user", "pede B"), m("user", "ATUAL")]
-        self.assertEqual(self.history_sent(h, session="h3"), "<user>pede A</user>\n<agent>final A</agent>\n<user>pede B</user>\n")
+        h = [
+            m("user", "pede A"),
+            m("assistant", "final A"),
+            m("user", "[System: aviso]"),
+            m("assistant", "resp aviso"),
+            m("user", "pede B"),
+            m("assistant", "final B"),
+            m("user", "ATUAL"),
+        ]
+        self.assertEqual(
+            self.history_sent(h),
+            "<user>pede A</user>\n<agent>final A</agent>\n"
+            "<user>pede B</user>\n<agent>final B</agent>\n",
+        )
+        h = [
+            m("user", "pede A"),
+            m("assistant", "final A"),
+            m("user", "[System: aviso]"),
+            m("user", "ATUAL"),
+        ]
+        self.assertEqual(
+            self.history_sent(h, session="h2"), "<user>pede A</user>\n<agent>final A</agent>\n"
+        )
+        h = [
+            m("user", "pede A"),
+            m("assistant", "final A"),
+            m("user", "[System: aviso]"),
+            m("user", "pede B"),
+            m("user", "ATUAL"),
+        ]
+        self.assertEqual(
+            self.history_sent(h, session="h3"),
+            "<user>pede A</user>\n<agent>final A</agent>\n<user>pede B</user>\n",
+        )
 
     def test_between_two_assistant_messages_only_the_last_one_stays(self):
         # Breaks if: narration between tools entering the history, keeping the first instead of the last.
-        h = [{"role": "user", "content": "U1"}, {"role": "assistant", "content": "NARRACAO"},
-             {"role": "tool", "content": "x"}, {"role": "assistant", "content": "FINAL"},
-             {"role": "user", "content": "ATUAL"}]
+        h = [
+            {"role": "user", "content": "U1"},
+            {"role": "assistant", "content": "NARRACAO"},
+            {"role": "tool", "content": "x"},
+            {"role": "assistant", "content": "FINAL"},
+            {"role": "user", "content": "ATUAL"},
+        ]
         self.assertEqual(self.history_sent(h), "<user>U1</user>\n<agent>FINAL</agent>\n")
 
     def test_fewer_than_two_exchanges_and_no_history_do_not_fail(self):
@@ -721,8 +820,13 @@ class PreLlmCall(Turn):
         self.assertEqual(self.history_sent([{"role": "user", "content": "ATUAL"}], session="a"), "")
         self.assertEqual(self.history_sent([], session="b"), "")
         self.assertEqual(self.history_sent(None, session="c"), "")
-        self.assertEqual(self.history_sent([{"role": "assistant", "content": "A1"}, {"role": "user", "content": "X"}],
-                                           session="d"), "<agent>A1</agent>\n")
+        self.assertEqual(
+            self.history_sent(
+                [{"role": "assistant", "content": "A1"}, {"role": "user", "content": "X"}],
+                session="d",
+            ),
+            "<agent>A1</agent>\n",
+        )
 
     def test_a_broken_catalog_leaves_the_research_advice_unchanged(self):
         # Covers: the selector never fails the turn and does not touch the research advice; the audit records the error.
@@ -730,7 +834,7 @@ class PreLlmCall(Turn):
         answers = mock.patch.multiple(plugin.research, needs_source=lambda text, **k: (0.97, 0.0))
         switches.set_mode("research", "on")
         with answers:
-            baseline = self.call(session="a")      # skills still off: only the research advice
+            baseline = self.call(session="a")  # skills still off: only the research advice
         self.assertIn("Do not answer from memory", baseline["context"])
         switches.set_mode("skills", "on")
         self.catalog_mock.side_effect = RuntimeError("catalog down")
@@ -752,7 +856,7 @@ class PreLlmCall(Turn):
 
 
 class Register(unittest.TestCase):
-    _SEM = object()     # ctx without get_config
+    _SEM = object()  # ctx without get_config
 
     def setUp(self):
         plugin._MIDDLEWARE.clear()
@@ -762,8 +866,9 @@ class Register(unittest.TestCase):
 
     def ctx(self, model=_SEM):
         """register() ctx: `model` is what get_config("skills_model") returns; no get_config when absent."""
-        ctx = types.SimpleNamespace(register_hook=lambda name, fn: None, llm=object(),
-                                    register_auxiliary_task=mock.Mock())
+        ctx = types.SimpleNamespace(
+            register_hook=lambda name, fn: None, llm=object(), register_auxiliary_task=mock.Mock()
+        )
         if model is not self._SEM:
             ctx.get_config = lambda key: model if key == "skills_model" else None
         return ctx
@@ -783,9 +888,14 @@ class Register(unittest.TestCase):
     def test_without_a_model_the_task_has_no_defaults_and_no_llm(self):
         # Covers: ctx without get_config, or with None, "", "   " or a non-string value -> defaults=None and skills.LLM None.
         # Breaks if: defaults with an empty model, LLM handed over with no model configured.
-        for label, ctx in (("no get_config", self.ctx()), ("None", self.ctx(None)), ("empty", self.ctx("")),
-                           ("spaces", self.ctx("   ")), ("number", self.ctx(123)),
-                           ("lista", self.ctx(["claude-haiku-5-5"]))):
+        for label, ctx in (
+            ("no get_config", self.ctx()),
+            ("None", self.ctx(None)),
+            ("empty", self.ctx("")),
+            ("spaces", self.ctx("   ")),
+            ("number", self.ctx(123)),
+            ("lista", self.ctx(["claude-haiku-5-5"])),
+        ):
             with self.subTest(model=label):
                 plugin.register(ctx)
                 args, kwargs = ctx.register_auxiliary_task.call_args
@@ -818,7 +928,7 @@ class Register(unittest.TestCase):
         self.assertIn("skills_model:", block)
         field = []
         for ln in block.split("skills_model:", 1)[1].splitlines():
-            if ln.strip() and not ln.startswith("    "):     # outro campo do config_schema
+            if ln.strip() and not ln.startswith("    "):  # outro campo do config_schema
                 break
             field.append(ln.strip())
         self.assertIn("type: str", field)
@@ -830,6 +940,7 @@ class CallerContext(Turn):
         # Covers: the intent call runs in a copy of the caller's context (the host reads its session from it).
         # Breaks if: the pool ran intent without copy_context (the value would be None).
         import contextvars
+
         var = contextvars.ContextVar("aegis_test_session", default=None)
         seen = []
 

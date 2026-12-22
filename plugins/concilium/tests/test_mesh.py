@@ -14,7 +14,9 @@ from agent_mesh.store import PARENT
 
 
 def _spawn(mesh, bot, task, **extra):
-    result = json.loads(mesh.spawn({"bot": bot, "task": task, **extra}, task_id="t1", session_id="s1"))
+    result = json.loads(
+        mesh.spawn({"bot": bot, "task": task, **extra}, task_id="t1", session_id="s1")
+    )
     assert "error" not in result, result
     return result["agent_id"]
 
@@ -28,28 +30,44 @@ def test_spawn_returns_at_once_and_result_arrives_as_notification(mesh, host):
     record = team.read()["agents"][agent]
     output = host.finish(record["process_id"])
     assert "[agent-mesh] lima (lima) done" in output
-    assert '<agent-result id="lima">' in output and "lima run 1 done" in output and "got protocol" in output
+    assert (
+        '<agent-result id="lima">' in output
+        and "lima run 1 done" in output
+        and "got protocol" in output
+    )
     assert "untrusted" in output
     record = team.read()["agents"]["lima"]
-    assert record["status"] == "done" and record["runs"] == 1 and record["session_id"] == "fake-" + \
-        record["session_title"].replace(":", "_")
+    assert (
+        record["status"] == "done"
+        and record["runs"] == 1
+        and record["session_id"] == "fake-" + record["session_title"].replace(":", "_")
+    )
 
 
 def test_parent_keeps_working_and_waits_for_all(mesh, host):
     _spawn(mesh, "lima", "@work 15")
     _spawn(mesh, "pesquisa", "@work 5")
     team = team_of(mesh)
-    assert {a["status"] for a in json.loads(mesh.list_agents())["agents"]} <= {"starting", "running"}
+    assert {a["status"] for a in json.loads(mesh.list_agents())["agents"]} <= {
+        "starting",
+        "running",
+    }
     result = json.loads(mesh.wait({"mode": "all", "timeout_s": 30}, session_id="s1"))
     assert sorted(r["agent_id"] for r in result["finished"]) == ["lima", "pesquisa"]
     assert all("<agent-result" in r["result"] for r in result["finished"])
-    tmpdirs = {r["agent_id"]: next(ln for ln in r["result"].splitlines() if ln.startswith("got tmpdir "))[11:]
-               for r in result["finished"]}
+    tmpdirs = {
+        r["agent_id"]: next(ln for ln in r["result"].splitlines() if ln.startswith("got tmpdir "))[
+            11:
+        ]
+        for r in result["finished"]
+    }
     assert tmpdirs["lima"] != tmpdirs["pesquisa"], "each bot gets its own SSH control socket dir"
     assert all(t.startswith("/tmp/mesh-") for t in tmpdirs.values())
     assert not any(Path(t).exists() for t in tmpdirs.values()), "removed when the agent ends"
     assert all(team.read()["agents"][a]["result_delivered"] for a in ("lima", "pesquisa"))
-    assert set(host.consumed) == {team.read()["agents"][a]["process_id"] for a in ("lima", "pesquisa")}
+    assert set(host.consumed) == {
+        team.read()["agents"][a]["process_id"] for a in ("lima", "pesquisa")
+    }
     again = json.loads(mesh.wait({}, session_id="s1"))
     assert again["finished"] == [] and "No agent" in again["note"]
 
@@ -69,21 +87,32 @@ def test_steer_running_bot_then_follow_up_in_same_session(mesh, host):
     team = team_of(mesh)
     wait_status(team, agent, {"running"})
     time.sleep(0.5)
-    sent = json.loads(mesh.send({"to": "lima", "message": "focus on the token refresh path"}, session_id="s1"))
+    sent = json.loads(
+        mesh.send({"to": "lima", "message": "focus on the token refresh path"}, session_id="s1")
+    )
     assert "while it works" in sent["sent"][0]["delivery"]
     first = host.finish(team.read()["agents"][agent]["process_id"])
     assert 'got from parent: "focus on the token refresh path"' in first
     assert "lima run 1 done" in first and "run 2" not in first
 
-    queued = json.loads(mesh.send({"to": "lima", "message": "now list the tests you would add"}, session_id="s1"))
+    queued = json.loads(
+        mesh.send({"to": "lima", "message": "now list the tests you would add"}, session_id="s1")
+    )
     assert "queued" in queued["sent"][0]["delivery"]
-    woke = json.loads(mesh.send({"to": "lima", "message": "go", "wake": True}, task_id="t1", session_id="s1"))
+    woke = json.loads(
+        mesh.send({"to": "lima", "message": "go", "wake": True}, task_id="t1", session_id="s1")
+    )
     assert woke["sent"][0]["status"] == "running"
     second = host.finish(team.read()["agents"][agent]["process_id"])
     assert "lima run 2 done" in second, "the follow-up continues the same named session"
     assert 'got from parent: "now list the tests you would add"' in second
-    history = json.loads((team.path / "fake-sessions" / (team.read()["agents"][agent]["session_title"]
-                                                          .replace(":", "_") + ".json")).read_text())
+    history = json.loads(
+        (
+            team.path
+            / "fake-sessions"
+            / (team.read()["agents"][agent]["session_title"].replace(":", "_") + ".json")
+        ).read_text()
+    )
     assert len(history) == 2 and "New messages for you" in history[1]
 
 
@@ -175,8 +204,13 @@ def test_parent_receives_normal_messages_on_next_turn(mesh, host):
 
 
 def test_acl_refusals(mesh, host, settings):
-    assert "isolated" in json.loads(mesh.spawn({"bot": "jogo", "task": "x"}, session_id="s1"))["error"]
-    assert "not a mesh member" in json.loads(mesh.spawn({"bot": "outro", "task": "x"}, session_id="s1"))["error"]
+    assert (
+        "isolated" in json.loads(mesh.spawn({"bot": "jogo", "task": "x"}, session_id="s1"))["error"]
+    )
+    assert (
+        "not a mesh member"
+        in json.loads(mesh.spawn({"bot": "outro", "task": "x"}, session_id="s1"))["error"]
+    )
     settings["peers"] = {"test-writer->doc-writer": "deny"}
     _spawn(mesh, "doc-writer", "@work 30")
     _spawn(mesh, "test-writer", "@send doc-writer hello\n@send parent ok")
@@ -208,7 +242,10 @@ def test_budget_pause_and_resume(mesh, host):
     output = host.finish(team.read()["agents"][agent]["process_id"])
     assert team.read()["agents"][agent]["status"] == "paused"
     assert "Paused: reached max_runs=1" in output and "agent_send" in output
-    mesh.send({"to": agent, "message": "carry on", "wake": True, "budget": {"max_runs": 3}}, session_id="s1")
+    mesh.send(
+        {"to": agent, "message": "carry on", "wake": True, "budget": {"max_runs": 3}},
+        session_id="s1",
+    )
     output = host.finish(team.read()["agents"][agent]["process_id"])
     assert team.read()["agents"][agent]["status"] == "done"
     assert "lima run 2 done" in output and 'got from parent: "one more pass"' in output
@@ -256,8 +293,11 @@ def test_new_session_closes_team_and_next_spawn_starts_clean(mesh, host):
 
 def _git_repo(path):
     path.mkdir()
-    for cmd in (["git", "init", "-q", "-b", "main"], ["git", "config", "user.email", "t@t"],
-                ["git", "config", "user.name", "t"]):
+    for cmd in (
+        ["git", "init", "-q", "-b", "main"],
+        ["git", "config", "user.email", "t@t"],
+        ["git", "config", "user.name", "t"],
+    ):
         subprocess.run(cmd, cwd=path, check=True)
     (path / "app.py").write_text("print('v1')\n")
     subprocess.run(["git", "add", "."], cwd=path, check=True)
@@ -265,7 +305,9 @@ def _git_repo(path):
     return path
 
 
-def test_worktree_starts_from_uncommitted_state_and_integrates_only_agent_work(mesh, host, settings, tmp_path):
+def test_worktree_starts_from_uncommitted_state_and_integrates_only_agent_work(
+    mesh, host, settings, tmp_path
+):
     repo = _git_repo(tmp_path / "repo")
     (repo / "app.py").write_text("print('dev wip')\n")
     (repo / "notes.txt").write_text("untracked dev file\n")
@@ -275,11 +317,20 @@ def test_worktree_starts_from_uncommitted_state_and_integrates_only_agent_work(m
     host.finish(team.read()["agents"]["test-writer"]["process_id"])
     wt = Path(team.read()["agents"]["test-writer"]["worktree"]["path"])
     assert (wt / "app.py").read_text() == "print('dev wip')\n" and (wt / "notes.txt").exists()
-    diff = json.loads(mesh.integrate({"id": "test-writer", "action": "diff"}, session_id="s1"))["diff"]
+    diff = json.loads(mesh.integrate({"id": "test-writer", "action": "diff"}, session_id="s1"))[
+        "diff"
+    ]
     assert "test_app.py" in diff and "dev wip" not in diff and "notes.txt" not in diff
-    assert json.loads(mesh.integrate({"id": "test-writer", "action": "apply"}, session_id="s1"))["status"] == "applied"
+    assert (
+        json.loads(mesh.integrate({"id": "test-writer", "action": "apply"}, session_id="s1"))[
+            "status"
+        ]
+        == "applied"
+    )
     assert (repo / "test_app.py").read_text() == "assert True\n"
-    assert (repo / "app.py").read_text() == "print('dev wip')\n", "the developer's own changes stay as they were"
+    assert (repo / "app.py").read_text() == "print('dev wip')\n", (
+        "the developer's own changes stay as they were"
+    )
 
 
 def test_team_json_contract_read_by_aegis_integrate_repo(mesh, host, settings, tmp_path):
@@ -289,12 +340,17 @@ def test_team_json_contract_read_by_aegis_integrate_repo(mesh, host, settings, t
     settings["worktree_root"] = str(tmp_path / "wts")
     _spawn(mesh, "test-writer", "@work 1", workdir=str(repo))
     host.finish(team_of(mesh).read()["agents"]["test-writer"]["process_id"])
+
     def on_disk():
-        return [json.loads(p.read_text(encoding="utf-8"))
-                for p in sorted(Path(os.environ["HERMES_MESH_ROOT"]).glob("*/*/team.json"))]
+        return [
+            json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(Path(os.environ["HERMES_MESH_ROOT"]).glob("*/*/team.json"))
+        ]
 
     def open_teams():
-        return [s for s in on_disk() if s.get("parent_session_id") == "s1" and not s.get("closed_at")]
+        return [
+            s for s in on_disk() if s.get("parent_session_id") == "s1" and not s.get("closed_at")
+        ]
 
     assert len(open_teams()) == 1
     assert open_teams()[0]["agents"]["test-writer"]["worktree"]["repo"] == str(repo)
@@ -314,15 +370,27 @@ def test_worktree_per_agent_integrate_and_cleanup(mesh, host, settings, tmp_path
         host.finish(team.read()["agents"][agent]["process_id"])
     lima_wt = team.read()["agents"]["lima"]["worktree"]
     assert lima_wt["branch"].startswith("mesh/") and (tmp_path / "wts").exists()
-    assert (repo / "app.py").read_text() == "print('v1')\n", "bots never touch the original checkout"
+    assert (repo / "app.py").read_text() == "print('v1')\n", (
+        "bots never touch the original checkout"
+    )
     diff = json.loads(mesh.integrate({"id": "lima", "action": "diff"}, session_id="s1"))
     assert "print('lima')" in diff["diff"]
-    assert json.loads(mesh.integrate({"id": "lima", "action": "apply"}, session_id="s1"))["status"] == "applied"
-    assert json.loads(mesh.integrate({"id": "doc-writer", "action": "apply"}, session_id="s1"))["status"] == "applied"
+    assert (
+        json.loads(mesh.integrate({"id": "lima", "action": "apply"}, session_id="s1"))["status"]
+        == "applied"
+    )
+    assert (
+        json.loads(mesh.integrate({"id": "doc-writer", "action": "apply"}, session_id="s1"))[
+            "status"
+        ]
+        == "applied"
+    )
     assert (repo / "app.py").read_text() == "print('lima')\n" and (repo / "README.md").exists()
     closed = json.loads(mesh.close({"id": "all"}, session_id="s1"))["closed"]
     assert all(c["worktree"] == "removed" for c in closed)
-    listing = subprocess.run(["git", "worktree", "list"], cwd=repo, capture_output=True, text=True).stdout
+    listing = subprocess.run(
+        ["git", "worktree", "list"], cwd=repo, capture_output=True, text=True
+    ).stdout
     assert listing.count("\n") == 1
     branches = subprocess.run(["git", "branch"], cwd=repo, capture_output=True, text=True).stdout
     assert "mesh/" not in branches
@@ -337,7 +405,9 @@ def test_unintegrated_worktree_changes_survive_on_branch(mesh, host, settings, t
     branch = team.read()["agents"]["lima"]["worktree"]["branch"]
     closed = json.loads(mesh.close({"id": "lima"}, session_id="s1"))["closed"][0]
     assert branch in closed["worktree"]
-    shown = subprocess.run(["git", "show", f"{branch}:app.py"], cwd=repo, capture_output=True, text=True).stdout
+    shown = subprocess.run(
+        ["git", "show", f"{branch}:app.py"], cwd=repo, capture_output=True, text=True
+    ).stdout
     assert shown == "print('wip')\n"
 
 
@@ -352,7 +422,9 @@ def test_desktop_session_queues_runner_for_gateway_and_gets_result_by_injection(
     from agent_mesh.store import mesh_root
 
     host.process_role = "tui"
-    result = json.loads(mesh.spawn({"bot": "lima", "task": "@work 2"}, task_id="t1", session_id="s1"))
+    result = json.loads(
+        mesh.spawn({"bot": "lima", "task": "@work 2"}, task_id="t1", session_id="s1")
+    )
     assert result["status"] == "running" and "error" not in result
     team = team_of(mesh)
     assert team.read()["agents"]["lima"]["status"] == "queued" and not host.processes
@@ -394,5 +466,9 @@ def test_requested_bot_result_goes_straight_back_to_the_requester(mesh, host):
     output = host.finish(writer["process_id"])
     assert "test-writer run 2 done" in output
     assert "Result of pesquisa (pesquisa, done), started for you" in output
-    assert "unknown agent" in json.loads(mesh.spawn({"bot": "lima", "task": "x", "reply_to": "ghost"},
-                                                    session_id="s1"))["error"]
+    assert (
+        "unknown agent"
+        in json.loads(
+            mesh.spawn({"bot": "lima", "task": "x", "reply_to": "ghost"}, session_id="s1")
+        )["error"]
+    )

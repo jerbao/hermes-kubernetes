@@ -1,4 +1,5 @@
 """aegis.core, offline. Every reply is faked through ``transport``; every file is in a temp dir."""
+
 from __future__ import annotations
 
 import json
@@ -35,8 +36,10 @@ class Isolated(unittest.TestCase):
         scope.get_secret = lambda name, default=None: os.environ.get(name, default)
         agent = types.ModuleType("agent")
         agent.secret_scope = scope
-        mods = mock.patch.dict(sys.modules, {"hermes_constants": constants, "agent": agent,
-                                             "agent.secret_scope": scope})
+        mods = mock.patch.dict(
+            sys.modules,
+            {"hermes_constants": constants, "agent": agent, "agent.secret_scope": scope},
+        )
         mods.start()
         self.addCleanup(mods.stop)
 
@@ -67,16 +70,28 @@ OK = reply({"risky": {"type": "noul", "noul": 0.5}})
 
 
 def ask(questions, transport, **kw):
-    return client.ask("state", questions, api_key=KEY, transport=transport, timeout=kw.pop("timeout", 2), **kw)
+    return client.ask(
+        "state", questions, api_key=KEY, transport=transport, timeout=kw.pop("timeout", 2), **kw
+    )
 
 
 class Replies(Isolated):
     def test_metadata_comes_back(self):
-        out = ask(NOUL, Scripted(reply({"risky": {"type": "noul", "noul": 0.25}},
-                                       model="jev-1.13.0", usage={"input_tokens": 12})))
+        out = ask(
+            NOUL,
+            Scripted(
+                reply(
+                    {"risky": {"type": "noul", "noul": 0.25}},
+                    model="jev-1.13.0",
+                    usage={"input_tokens": 12},
+                )
+            ),
+        )
         self.assertEqual(out["answers"]["risky"], {"type": "noul", "noul": 0.25})
-        self.assertEqual((out["answered_by"], out["input_tokens"], out["provider"]),
-                         ("jev-1.13.0", 12, "openrouter"))
+        self.assertEqual(
+            (out["answered_by"], out["input_tokens"], out["provider"]),
+            ("jev-1.13.0", 12, "openrouter"),
+        )
 
     def test_missing_metadata_is_none(self):
         out = ask(NOUL, Scripted(OK))
@@ -84,38 +99,87 @@ class Replies(Isolated):
         self.assertIsNone(out["input_tokens"])
 
     def test_one_request_carries_every_question_and_the_bearer_key(self):
-        t = Scripted(reply({"risky": {"type": "noul", "noul": 0.1},
-                            "pick": {"type": "choice", "choice": "a",
-                                     "probabilities": {"a": 0.9, "b": 0.1}, "confidence": 0.9}}))
+        t = Scripted(
+            reply(
+                {
+                    "risky": {"type": "noul", "noul": 0.1},
+                    "pick": {
+                        "type": "choice",
+                        "choice": "a",
+                        "probabilities": {"a": 0.9, "b": 0.1},
+                        "confidence": 0.9,
+                    },
+                }
+            )
+        )
         ask({**NOUL, **CHOICE}, t)
         self.assertEqual(len(t.bodies), 1)
         self.assertEqual(set(json.loads(t.bodies[0])["questions"]), {"risky", "pick"})
         self.assertEqual(t.headers[0]["Authorization"], f"Bearer {KEY}")
 
     def test_choice_below_the_top_option_is_refused(self):
-        t = Scripted(reply({"pick": {"type": "choice", "choice": "b",
-                                     "probabilities": {"a": 0.9, "b": 0.1}, "confidence": 0.9}}))
+        t = Scripted(
+            reply(
+                {
+                    "pick": {
+                        "type": "choice",
+                        "choice": "b",
+                        "probabilities": {"a": 0.9, "b": 0.1},
+                        "confidence": 0.9,
+                    }
+                }
+            )
+        )
         with self.assertRaises(client.DecisionError) as cm:
             ask(CHOICE, t)
         self.assertEqual(cm.exception.invariant, "choice_is_argmax")
 
     def test_choice_outside_the_options_is_malformed(self):
-        t = Scripted(reply({"pick": {"type": "choice", "choice": "z",
-                                     "probabilities": {"a": 0.5, "b": 0.5}, "confidence": 0.5}}))
+        t = Scripted(
+            reply(
+                {
+                    "pick": {
+                        "type": "choice",
+                        "choice": "z",
+                        "probabilities": {"a": 0.5, "b": 0.5},
+                        "confidence": 0.5,
+                    }
+                }
+            )
+        )
         with self.assertRaises(client.DecisionError) as cm:
             ask(CHOICE, t)
         self.assertEqual(cm.exception.code, "malformed")
 
     def test_probabilities_that_do_not_add_up_are_refused(self):
-        t = Scripted(reply({"pick": {"type": "choice", "choice": "a",
-                                     "probabilities": {"a": 0.9, "b": 0.5}, "confidence": 0.9}}))
+        t = Scripted(
+            reply(
+                {
+                    "pick": {
+                        "type": "choice",
+                        "choice": "a",
+                        "probabilities": {"a": 0.9, "b": 0.5},
+                        "confidence": 0.9,
+                    }
+                }
+            )
+        )
         with self.assertRaises(client.DecisionError) as cm:
             ask(CHOICE, t)
         self.assertEqual(cm.exception.invariant, "choice_probability_key_set")
 
     def test_score_that_contradicts_its_spread_is_refused(self):
-        t = Scripted(reply({"hard": {"type": "score", "score": 2.0,
-                                     "probabilities": {"0": 1 / 3, "1": 1 / 3, "2": 1 / 3}}}))
+        t = Scripted(
+            reply(
+                {
+                    "hard": {
+                        "type": "score",
+                        "score": 2.0,
+                        "probabilities": {"0": 1 / 3, "1": 1 / 3, "2": 1 / 3},
+                    }
+                }
+            )
+        )
         with self.assertRaises(client.DecisionError) as cm:
             ask(SCORE, t)
         self.assertEqual(cm.exception.invariant, "score_matches_its_distribution")
@@ -129,7 +193,11 @@ class Replies(Isolated):
             ask(SCORE, Scripted(reply({"hard": {"type": "score", "score": 9}})))
 
     def test_wrong_answer_type_and_non_json_are_malformed(self):
-        for raw in (reply({"risky": {"type": "choice", "choice": "a"}}), b"<html>502</html>", b'{"x": 1}'):
+        for raw in (
+            reply({"risky": {"type": "choice", "choice": "a"}}),
+            b"<html>502</html>",
+            b'{"x": 1}',
+        ):
             with self.subTest(raw=raw[:20]), self.assertRaises(client.DecisionError) as cm:
                 ask(NOUL, Scripted(raw))
             self.assertEqual(cm.exception.code, "malformed")
@@ -156,14 +224,24 @@ class Boundaries(Isolated):
         with self.assertRaises(ValueError):
             ask({}, Scripted())
         with self.assertRaises(client.DecisionError) as cm:
-            client.ask("x" * (client.MAX_STATE_CHARS + 1), NOUL, api_key=KEY, transport=Scripted(), timeout=2)
+            client.ask(
+                "x" * (client.MAX_STATE_CHARS + 1),
+                NOUL,
+                api_key=KEY,
+                transport=Scripted(),
+                timeout=2,
+            )
         self.assertEqual(cm.exception.code, "state_too_large")
 
     def test_a_bad_question_never_reaches_the_wire(self):
         t = Scripted()
-        bad = ({"type": "noul"}, {"type": "wat", "instructions": "x"}, "not a dict",
-               {"type": "choice", "instructions": "Which?", "criteria": {"only": "one"}},
-               {"type": "score", "instructions": "How?", "criteria": ["a", ""]})
+        bad = (
+            {"type": "noul"},
+            {"type": "wat", "instructions": "x"},
+            "not a dict",
+            {"type": "choice", "instructions": "Which?", "criteria": {"only": "one"}},
+            {"type": "score", "instructions": "How?", "criteria": ["a", ""]},
+        )
         for q in bad:
             with self.subTest(q=q), self.assertRaises(ValueError):
                 ask({"q": q}, t)
@@ -176,17 +254,29 @@ class Boundaries(Isolated):
     def test_option_and_level_limits(self):
         many = {f"o{i}": "x" for i in range(client.MAX_CHOICE_OPTIONS + 1)}
         with self.assertRaises(ValueError):
-            client.check_question("q", {"type": "choice", "instructions": "Which?", "criteria": many})
+            client.check_question(
+                "q", {"type": "choice", "instructions": "Which?", "criteria": many}
+            )
         levels = [str(i) for i in range(client.MAX_SCORE_LEVELS + 1)]
         with self.assertRaises(ValueError):
-            client.check_question("q", {"type": "score", "instructions": "How?", "criteria": levels})
+            client.check_question(
+                "q", {"type": "score", "instructions": "How?", "criteria": levels}
+            )
 
     def test_noul_criteria_are_true_false_or_nothing(self):
         for bad in (["yes", "no"], {"yes": "a"}, {}, {"true": ""}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                client.check_question("q", {"type": "noul", "instructions": "Is it late?", "criteria": bad})
-        ok = client.check_question("q", {"type": "noul", "instructions": "Is it late?",
-                                         "criteria": {"true": "after the deadline"}})
+                client.check_question(
+                    "q", {"type": "noul", "instructions": "Is it late?", "criteria": bad}
+                )
+        ok = client.check_question(
+            "q",
+            {
+                "type": "noul",
+                "instructions": "Is it late?",
+                "criteria": {"true": "after the deadline"},
+            },
+        )
         self.assertEqual(ok["criteria"], {"true": "after the deadline"})
 
     def test_builders_need_two_options(self):
@@ -218,8 +308,15 @@ class Retry(Isolated):
     def test_only_a_patient_caller_waits_out_retry_after(self):
         slept = []
         with mock.patch.object(client.time, "sleep", slept.append):
-            ask(NOUL, Scripted(client.DecisionError("rate_limited", retry_after=1.5), OK), timeout=5, patient=True)
-            ask(NOUL, Scripted(client.DecisionError("rate_limited", retry_after=1.5), OK), timeout=5)
+            ask(
+                NOUL,
+                Scripted(client.DecisionError("rate_limited", retry_after=1.5), OK),
+                timeout=5,
+                patient=True,
+            )
+            ask(
+                NOUL, Scripted(client.DecisionError("rate_limited", retry_after=1.5), OK), timeout=5
+            )
         self.assertEqual(slept, [1.5, 0.25])
 
     def test_a_retry_after_past_the_budget_stops_at_once(self):
@@ -260,8 +357,13 @@ class Privacy(unittest.TestCase):
         self.assertEqual(privacy.redact("head tail", limit=0), "\n[…]\n")
 
     def test_is_sensitive(self):
-        for text in ("my password is x", "Authorization: Bearer abcdefgh12345", "AWS_SECRET_ACCESS_KEY=abc",
-                     "token ghp_" + "a" * 24, "-----BEGIN RSA " + "PRIVATE KEY-----"):
+        for text in (
+            "my password is x",
+            "Authorization: Bearer abcdefgh12345",
+            "AWS_SECRET_ACCESS_KEY=abc",
+            "token ghp_" + "a" * 24,
+            "-----BEGIN RSA " + "PRIVATE KEY-----",
+        ):
             with self.subTest(text=text):
                 self.assertTrue(privacy.is_sensitive(text))
         self.assertFalse(privacy.is_sensitive("rename the helper and add a docstring"))
@@ -327,7 +429,10 @@ class Switches(Isolated):
         home = Path(tempfile.mkdtemp(dir=self.tmp))
         for d in dirs:
             (home / d).mkdir()
-        with mock.patch.dict(os.environ, {"HOME": str(home)}), mock.patch.dict(sys.modules, {"hermes_constants": None}):
+        with (
+            mock.patch.dict(os.environ, {"HOME": str(home)}),
+            mock.patch.dict(sys.modules, {"hermes_constants": None}),
+        ):
             return switches.home(), home
 
     def test_home_outside_hermes_uses_nyra_when_only_nyra_exists(self):
@@ -364,8 +469,10 @@ class Switches(Isolated):
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
         self.assertEqual(switches.mode("routing"), "off")
-        self.assertEqual(switches.describe("routing"),
-                         {"routing": {"mode": "off", "source": "kill_switch", "kill_switch": True}})
+        self.assertEqual(
+            switches.describe("routing"),
+            {"routing": {"mode": "off", "source": "kill_switch", "kill_switch": True}},
+        )
 
     def test_a_feature_can_register_its_own_modes(self):
         with mock.patch.dict(switches.MODES, {"gate": ("off", "ask", "block")}):
@@ -381,7 +488,10 @@ class Switches(Isolated):
         self.assertEqual(switches.mode("waiting"), "off")
         self.assertEqual(switches.describe("gates")["gates"]["source"], "config")
         switches.set_mode("gates", "shadow")
-        self.assertEqual(switches.describe("gates")["gates"], {"mode": "shadow", "source": "state", "kill_switch": False})
+        self.assertEqual(
+            switches.describe("gates")["gates"],
+            {"mode": "shadow", "source": "state", "kill_switch": False},
+        )
         switches.reset()
         self.assertEqual(switches.mode("gates"), "on")
 
@@ -466,6 +576,7 @@ class RealHttp(Isolated):
         super().setUp()
         import http.server
         import threading
+
         seen = self.seen = {"conns": set(), "bodies": [], "status": [200]}
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -538,7 +649,6 @@ class RealHttp(Isolated):
         self.assertEqual(json.loads(self.seen["bodies"][0])["questions"]["risky"]["type"], "noul")
 
 
-
 class PrimaryAndBackupFallback(Isolated):
     def test_primary_model_is_sent_by_default(self):
         t = Scripted(reply({"risky": {"type": "noul", "noul": 0.5}}, model="decision-1"))
@@ -551,9 +661,11 @@ class PrimaryAndBackupFallback(Isolated):
         # Step 1: primary fails with 503
         # Step 2: primary retry fails with 503
         # Step 3: backup model is called and succeeds!
-        t = Scripted(client.DecisionError("http_503"),
-                     client.DecisionError("http_503"),
-                     reply({"risky": {"type": "noul", "noul": 0.7}}, model="jev-1.13"))
+        t = Scripted(
+            client.DecisionError("http_503"),
+            client.DecisionError("http_503"),
+            reply({"risky": {"type": "noul", "noul": 0.7}}, model="jev-1.13"),
+        )
         with mock.patch.object(client.time, "sleep"):
             out = client.ask("s", NOUL, api_key=KEY, transport=t, timeout=5, retries=1)
         self.assertEqual(len(t.bodies), 3)
@@ -561,17 +673,21 @@ class PrimaryAndBackupFallback(Isolated):
         self.assertEqual(json.loads(t.bodies[2])["model"], client.BACKUP_MODEL)
         self.assertEqual(out["answered_by"], "jev-1.13")
         self.assertEqual(out["answers"]["risky"]["noul"], 0.7)
+
     def test_backup_model_is_attempted_when_primary_times_out(self):
         # Step 1: primary times out
         # Step 2: backup model runs and succeeds with remaining budget
-        t = Scripted(client.DecisionError("timeout"),
-                     reply({"risky": {"type": "noul", "noul": 0.3}}, model="jev-1.13"))
+        t = Scripted(
+            client.DecisionError("timeout"),
+            reply({"risky": {"type": "noul", "noul": 0.3}}, model="jev-1.13"),
+        )
         with mock.patch.object(client.time, "sleep"):
             out = client.ask("s", NOUL, api_key=KEY, transport=t, timeout=5.0, retries=0)
         self.assertEqual(len(t.bodies), 2)
         self.assertEqual(json.loads(t.bodies[0])["model"], client.PRIMARY_MODEL)
         self.assertEqual(json.loads(t.bodies[1])["model"], client.BACKUP_MODEL)
         self.assertEqual(out["answered_by"], "jev-1.13")
+
 
 if __name__ == "__main__":
     unittest.main()

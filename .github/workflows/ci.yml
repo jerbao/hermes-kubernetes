@@ -35,8 +35,8 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install -r requirements-dev.txt -r dependencies/mcp/requirements.txt
-      - run: ruff check hermes_kubernetes tests examples/instance/hermes.py
-      - run: ruff format --check hermes_kubernetes tests examples/instance/hermes.py
+      - run: ruff check hermes_kubernetes tests examples/instance/hermes.py plugins fundamentum
+      - run: ruff format --check hermes_kubernetes tests examples/instance/hermes.py plugins fundamentum
       - run: python hermes_kubernetes/checks/publication.py
       - run: |
           python hermes_kubernetes/backup/tools.py --lock config/rclone.lock.json --destination "$RUNNER_TEMP/backup-tools/rclone"

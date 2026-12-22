@@ -1,4 +1,5 @@
 """``python3 -m sequela check [--repo DIR]``: exit 1 on any violation in one repository."""
+
 from __future__ import annotations
 
 import argparse
@@ -37,8 +38,15 @@ def index(repos: List[str]) -> dict:
             continue
         rows, _ = parse(path / COUPLINGS, COUPLINGS)
         out["cleaners"] += [r.resource for r in rows if r.role == "cleans"]
-        out["violations"] += [{"repo": repo, "resource": v.resource, "message": v.message, "where": f"{v.file}:{v.line}"}
-                              for v in check(path)]
+        out["violations"] += [
+            {
+                "repo": repo,
+                "resource": v.resource,
+                "message": v.message,
+                "where": f"{v.file}:{v.line}",
+            }
+            for v in check(path)
+        ]
     return out
 
 

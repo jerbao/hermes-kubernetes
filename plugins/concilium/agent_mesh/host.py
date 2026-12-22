@@ -64,19 +64,25 @@ class Host:
         try:
             from hermes_constants import get_hermes_home
 
-            conn = sqlite3.connect(f"file:{get_hermes_home() / 'state.db'}?mode=ro", uri=True, timeout=5)
+            conn = sqlite3.connect(
+                f"file:{get_hermes_home() / 'state.db'}?mode=ro", uri=True, timeout=5
+            )
         except Exception:
             return True
         try:
             current = new
             for _ in range(200):
-                row = conn.execute("SELECT parent_session_id FROM sessions WHERE id = ?", (current,)).fetchone()
+                row = conn.execute(
+                    "SELECT parent_session_id FROM sessions WHERE id = ?", (current,)
+                ).fetchone()
                 if row is None:
                     return True
                 parent = row[0]
                 if not parent:
                     return False
-                ended = conn.execute("SELECT end_reason FROM sessions WHERE id = ?", (parent,)).fetchone()
+                ended = conn.execute(
+                    "SELECT end_reason FROM sessions WHERE id = ?", (parent,)
+                ).fetchone()
                 if ended is not None and ended[0] not in (None, "compression"):
                     return False
                 if parent == old:
@@ -131,11 +137,24 @@ class Host:
             return "tui"
         return "cli"
 
-    def runner_argv(self, *, team_dir: Path, agent_id: str, profile_home: Path | None,
-                    park_minutes: float) -> list[str]:
-        argv = [sys.executable, "-m", "agent_mesh.runner", "--team", str(team_dir), "--agent", agent_id,
-                "--hermes-cli", self.hermes_cli(), "--hermes-src", self.hermes_src(),
-                "--park-minutes", str(park_minutes)]
+    def runner_argv(
+        self, *, team_dir: Path, agent_id: str, profile_home: Path | None, park_minutes: float
+    ) -> list[str]:
+        argv = [
+            sys.executable,
+            "-m",
+            "agent_mesh.runner",
+            "--team",
+            str(team_dir),
+            "--agent",
+            agent_id,
+            "--hermes-cli",
+            self.hermes_cli(),
+            "--hermes-src",
+            self.hermes_src(),
+            "--park-minutes",
+            str(park_minutes),
+        ]
         if profile_home is not None:
             argv += ["--profile-home", str(profile_home)]
         return argv
@@ -154,11 +173,22 @@ class Host:
         from tools.terminal_tool import terminal_tool
 
         # an agent's reply must wake the parent even with no viewer; older Hermes lacks the flag
-        wake = ({"_wake_when_unviewed": True}
-                if "_wake_when_unviewed" in inspect.signature(terminal_tool).parameters else {})
-        raw = terminal_tool(command, background=True, notify_on_complete=True, task_id=task_id,
-                            workdir=str(PLUGIN_ROOT), _host_local=True, _completion_output_chars=result_chars,
-                            persist_on_release=True, **wake)
+        wake = (
+            {"_wake_when_unviewed": True}
+            if "_wake_when_unviewed" in inspect.signature(terminal_tool).parameters
+            else {}
+        )
+        raw = terminal_tool(
+            command,
+            background=True,
+            notify_on_complete=True,
+            task_id=task_id,
+            workdir=str(PLUGIN_ROOT),
+            _host_local=True,
+            _completion_output_chars=result_chars,
+            persist_on_release=True,
+            **wake,
+        )
         try:
             parsed = json.loads(raw)
         except (TypeError, ValueError):
@@ -166,7 +196,9 @@ class Host:
         if parsed.get("error"):
             return {"error": parsed["error"]}
         if parsed.get("status") == "pending_approval":
-            return {"error": "the runner command needs terminal approval that nobody in this turn can grant"}
+            return {
+                "error": "the runner command needs terminal approval that nobody in this turn can grant"
+            }
         process_id = parsed.get("session_id")
         if not process_id:
             return {"error": "no process id returned"}
@@ -216,5 +248,7 @@ class Host:
             parsed = json.loads(raw)
         except (TypeError, ValueError):
             return {"exit_code": -1, "output": str(raw)}
-        return {"exit_code": parsed.get("exit_code", -1 if parsed.get("error") else 0),
-                "output": parsed.get("output") or parsed.get("error") or ""}
+        return {
+            "exit_code": parsed.get("exit_code", -1 if parsed.get("error") else 0),
+            "output": parsed.get("output") or parsed.get("error") or "",
+        }

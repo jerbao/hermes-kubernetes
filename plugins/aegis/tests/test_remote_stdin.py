@@ -1,4 +1,5 @@
 """The remote probe request travels over stdin, so 1000+ modified files neither grow argv nor lose the snapshot."""
+
 from __future__ import annotations
 
 import subprocess
@@ -29,12 +30,22 @@ class RemoteStdin(unittest.TestCase):
         def run(command, timeout, stdin=None):
             self.commands.append(command)
             self.stdins.append(stdin)
-            done = subprocess.run(["bash", "-c", command], capture_output=True, text=True, timeout=timeout, input=stdin)
+            done = subprocess.run(
+                ["bash", "-c", command],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                input=stdin,
+            )
             return done.returncode, done.stdout
+
         self.ws = workspace.RemoteWorkspace(str(self.r), run)
 
     def names(self, before):
-        return [Path(p).name for p in verify.changed(before, verify.snapshot(str(self.r), self.ws, track=before))]
+        return [
+            Path(p).name
+            for p in verify.changed(before, verify.snapshot(str(self.r), self.ws, track=before))
+        ]
 
     def test_1000_modified_files_snapshot_edit_and_commit(self):
         before = verify.snapshot(str(self.r), self.ws)
@@ -43,7 +54,9 @@ class RemoteStdin(unittest.TestCase):
         (self.r / "f0.py").write_text("x=3\n")
         self.assertEqual(self.names(before), ["f0.py"])
         before = verify.snapshot(str(self.r), self.ws, track=before)
-        subprocess.run(GIT + ["-C", str(self.r), "commit", "-qam", "c"], check=True, capture_output=True)
+        subprocess.run(
+            GIT + ["-C", str(self.r), "commit", "-qam", "c"], check=True, capture_output=True
+        )
         self.assertEqual(self.names(before), [])
 
     def test_the_command_does_not_grow_with_the_request(self):

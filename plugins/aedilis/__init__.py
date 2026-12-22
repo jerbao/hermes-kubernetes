@@ -5,6 +5,7 @@ terminal host's. After a turn this plugin asks the terminal, through Hermes' own
 that disk is; above the threshold it starts ``sweep.py`` there in the background and reports the result on
 the next turn.
 """
+
 from __future__ import annotations
 
 import base64
@@ -21,16 +22,18 @@ from .fundamentum.config import setting
 
 logger = logging.getLogger(__name__)
 
-CHECK_EVERY_S = 600        # guess: one df over ssh per 10 minutes is free; a turn-by-turn check is not
+CHECK_EVERY_S = 600  # guess: one df over ssh per 10 minutes is free; a turn-by-turn check is not
 STATE = "~/.cache/aedilis"
 _SWEEP = (Path(__file__).resolve().parent / "sweep.py").read_text(encoding="utf-8")
 _lock = threading.Lock()
 _last_check = 0.0
 _last_look = 0.0
-_launched = 0.0                # wall clock of our last launch: only a result started after it is announced
-_pending = threading.Event()   # a sweep was started: the next turns look for its result
-LOOK_EVERY_S = 60              # while a sweep runs, one `cat last.json` per minute at most, not per turn
-CLOCK_SLACK_S = 120            # guess: gateway and terminal host clocks agree within this (both NTP on the LAN)
+_launched = 0.0  # wall clock of our last launch: only a result started after it is announced
+_pending = threading.Event()  # a sweep was started: the next turns look for its result
+LOOK_EVERY_S = 60  # while a sweep runs, one `cat last.json` per minute at most, not per turn
+CLOCK_SLACK_S = (
+    120  # guess: gateway and terminal host clocks agree within this (both NTP on the LAN)
+)
 
 
 def _paths(name: str, default: str) -> list[str]:
@@ -59,9 +62,17 @@ def _scratch() -> list[str]:
 
 
 def _request(force: bool = False) -> dict:
-    return {"root": "~", "threshold": _threshold(), "max_age_days": _max_age_days(),
-            "roots": _paths("AEDILIS_ROOTS", "~"), "uv": True,
-            "scratch": _scratch(), "apply": True, "force": force, "budget_seconds": 1200}
+    return {
+        "root": "~",
+        "threshold": _threshold(),
+        "max_age_days": _max_age_days(),
+        "roots": _paths("AEDILIS_ROOTS", "~"),
+        "uv": True,
+        "scratch": _scratch(),
+        "apply": True,
+        "force": force,
+        "budget_seconds": 1200,
+    }
 
 
 def _launch_command(force: bool) -> str:
@@ -71,28 +82,45 @@ def _launch_command(force: bool) -> str:
     state = STATE.replace("~", "$HOME", 1)
     benches = " ".join(shlex.quote(d) for d in _scratch())
     # a workbench entry with nothing changed in its whole tree for the limit starts a sweep at any usage
-    fresh = shlex.quote(f'[ -z "$(find "$1" -mmin -{_max_age_days() * 1440} -print -quit 2>/dev/null)" ]')
-    stale = (f"[ -n \"$(find {benches} -mindepth 1 -maxdepth 1 ! -type l ! -name '*.aedilis-trash*' "
-             f"-exec sh -c {fresh} _ {{}} \\; -print -quit 2>/dev/null)\" ] || " if benches else "")
-    check = "" if force else (
-        f"used=$(df -P \"$HOME\" | awk 'NR==2{{sub(/%/,\"\",$5); print $5}}'); "
-        f"{stale}[ \"${{used:-0}}\" -ge {_threshold()} ] || {{ echo AEDILIS-OK $used; exit 0; }}; ")
+    fresh = shlex.quote(
+        f'[ -z "$(find "$1" -mmin -{_max_age_days() * 1440} -print -quit 2>/dev/null)" ]'
+    )
+    stale = (
+        f"[ -n \"$(find {benches} -mindepth 1 -maxdepth 1 ! -type l ! -name '*.aedilis-trash*' "
+        f'-exec sh -c {fresh} _ {{}} \\; -print -quit 2>/dev/null)" ] || '
+        if benches
+        else ""
+    )
+    check = (
+        ""
+        if force
+        else (
+            f'used=$(df -P "$HOME" | awk \'NR==2{{sub(/%/,"",$5); print $5}}\'); '
+            f'{stale}[ "${{used:-0}}" -ge {_threshold()} ] || {{ echo AEDILIS-OK $used; exit 0; }}; '
+        )
+    )
     # flock -n: one sweep at a time across turns and profiles (a running one is reported as busy, so the
     # caller does not wait for a result it did not start); setsid: it outlives this short command. The braces
     # keep `&` on the sweep alone: without them the busy check itself went to the background
-    return (f"mkdir -p {state}; {check}cd \"$HOME\" && "
-            f"{{ flock -n {state}/lock true || {{ echo AEDILIS-BUSY; exit 0; }}; }} && "
-            f"{{ setsid flock -n {state}/lock sh -c "
-            + shlex.quote(f"{sweep} > {state}/last.tmp 2>&1 && mv {state}/last.tmp {state}/last.json")
-            + " </dev/null >/dev/null 2>&1 & echo AEDILIS-STARTED; }")
+    return (
+        f'mkdir -p {state}; {check}cd "$HOME" && '
+        f"{{ flock -n {state}/lock true || {{ echo AEDILIS-BUSY; exit 0; }}; }} && "
+        f"{{ setsid flock -n {state}/lock sh -c "
+        + shlex.quote(f"{sweep} > {state}/last.tmp 2>&1 && mv {state}/last.tmp {state}/last.json")
+        + " </dev/null >/dev/null 2>&1 & echo AEDILIS-STARTED; }"
+    )
 
 
 def _run(command: str, task_id: str, timeout: int = 30) -> tuple[int, str]:
     from tools.file_tools import _get_file_ops
     from tools.terminal_tool import _get_env_config
+
     if (_get_env_config().get("env_type") or "local") == "local":
         import subprocess
-        done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+
+        done = subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, timeout=timeout
+        )
         return done.returncode, done.stdout
     result = _get_file_ops(task_id or "default")._exec(command, timeout=timeout)
     return result.exit_code, result.stdout
@@ -114,7 +142,7 @@ def _last(task_id: str) -> Optional[dict]:
     for line in reversed((out or "").splitlines()):
         if line.startswith("AEDILIS "):
             try:
-                return json.loads(line[len("AEDILIS "):])
+                return json.loads(line[len("AEDILIS ") :])
             except ValueError:
                 return None
     return None
@@ -127,10 +155,14 @@ def _gib(n: Any) -> str:
 def _describe(result: dict) -> str:
     if result.get("error"):
         return f"aedilis: the sweep failed: {result['error']}"
-    parts = [f"aedilis: disco {result.get('usage_before')}% → {result.get('usage_after')}%, "
-             f"freed {_gib(result.get('freed'))} in {len(result.get('removed') or [])} item(s)"]
+    parts = [
+        f"aedilis: disco {result.get('usage_before')}% → {result.get('usage_after')}%, "
+        f"freed {_gib(result.get('freed'))} in {len(result.get('removed') or [])} item(s)"
+    ]
     if result.get("usage_after", 0) >= result.get("threshold", _threshold()):
-        parts.append(f"still above the threshold: no build output left that is {_max_age_days()} days unused")
+        parts.append(
+            f"still above the threshold: no build output left that is {_max_age_days()} days unused"
+        )
     return "; ".join(parts) + "."
 
 
@@ -171,19 +203,19 @@ def pre_llm_call(task_id: str = "", **_: Any) -> Optional[dict]:
     now = time.monotonic()
     with _lock:
         if not _pending.is_set() or now - _last_look < LOOK_EVERY_S:
-            return None            # no ssh round trip on the turns where nothing is running
+            return None  # no ssh round trip on the turns where nothing is running
     try:
         if not _live(task_id):
-            return None            # keep _pending: a later turn with a live terminal reads the result
+            return None  # keep _pending: a later turn with a live terminal reads the result
         with _lock:
             if not _pending.is_set() or now - _last_look < LOOK_EVERY_S:
-                return None        # another thread took this look while _live ran
+                return None  # another thread took this look while _live ran
             _last_look = now
         result = _last(task_id)
     except Exception:
         return None
     if not result or float(result.get("started") or 0) < _launched - CLOCK_SLACK_S:
-        return None                # still running: last.json is an older sweep's
+        return None  # still running: last.json is an older sweep's
     _pending.clear()
     if not (result.get("removed") or result.get("error")):
         return None
@@ -203,8 +235,10 @@ def _command(raw: str = "") -> str:
     if not result:
         return "aedilis: no sweep recorded yet."
     lines = [_describe(result)]
-    lines += [f"  {_gib(r['bytes'])}  {r['path']}" for r in sorted(result.get("removed") or [],
-                                                                  key=lambda r: -r["bytes"])[:15]]
+    lines += [
+        f"  {_gib(r['bytes'])}  {r['path']}"
+        for r in sorted(result.get("removed") or [], key=lambda r: -r["bytes"])[:15]
+    ]
     return "\n".join(lines)
 
 
@@ -212,5 +246,8 @@ def register(ctx) -> None:
     ctx.register_hook("on_session_end", on_session_end)
     ctx.register_hook("pre_llm_call", pre_llm_call)
     if hasattr(ctx, "register_command"):
-        ctx.register_command("aedilis", handler=_command,
-                             description="Disk cleanup on the terminal host: status, run.")
+        ctx.register_command(
+            "aedilis",
+            handler=_command,
+            description="Disk cleanup on the terminal host: status, run.",
+        )

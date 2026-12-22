@@ -3,6 +3,7 @@
 A multiplexed gateway serves several profiles from one process, so ``os.environ`` may hold another
 profile's value; ``agent.secret_scope.get_secret`` resolves the one this turn belongs to.
 """
+
 from typing import Optional
 
 

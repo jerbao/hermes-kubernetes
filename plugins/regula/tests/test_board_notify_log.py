@@ -50,7 +50,9 @@ def _setup(tmp_path, monkeypatch):
 def test_failing_child_output_goes_to_the_hermes_home_log(tmp_path, monkeypatch):
     mod, log = _setup(tmp_path, monkeypatch)
     mod.spawn_detached("qb", "t_1", "quadro")
-    text = _log_with(log, "CalledProcessError: ")  # the traceback is the last thing the child writes
+    text = _log_with(
+        log, "CalledProcessError: "
+    )  # the traceback is the last thing the child writes
     assert FAKE in text
     assert "board_notify qb t_1" in text  # _background logged the error with board and card
     assert "CalledProcessError: " in text  # re-raised: the child's traceback reaches the log

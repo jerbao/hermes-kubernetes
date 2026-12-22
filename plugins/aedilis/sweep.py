@@ -13,6 +13,7 @@ Request keys:
   apply         false: only report what would go
   max_depth     how deep build outputs are searched under each root
 """
+
 import json
 import os
 import shutil
@@ -44,8 +45,12 @@ def _tagged(path):
 
 def _git(cwd, *args):
     try:
-        run = subprocess.run(["git", "-c", "safe.directory=*", "-C", cwd, *args],
-                             capture_output=True, timeout=15, check=False)
+        run = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", cwd, *args],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return None
     return run
@@ -69,15 +74,19 @@ def _ignored(path):
 def _environment(path):
     """A virtualenv or node_modules: rebuilt by a sync, but in daily use without its mtime moving, so its age
     also counts reads (atime; relatime moves it at most once a day, a noatime mount would make it look old)."""
-    return os.path.basename(path) == "node_modules" or os.path.exists(os.path.join(path, "pyvenv.cfg"))
+    return os.path.basename(path) == "node_modules" or os.path.exists(
+        os.path.join(path, "pyvenv.cfg")
+    )
 
 
 def _newest(path, deadline, atime=False):
     """Most recent mtime (and atime, when asked) in the whole tree; None when it ran out of time (then the
     tree is kept)."""
+
     def stamp(p):
         st = os.lstat(p)
         return max(st.st_mtime, st.st_atime) if atime else st.st_mtime
+
     newest = stamp(path)
     for top, dirs, files in os.walk(path):
         if time.monotonic() > deadline:
@@ -93,7 +102,9 @@ def _newest(path, deadline, atime=False):
 def _size(path):
     """Disk used, from ``du`` (one C walk is far faster than os.walk on NFS); 0 when it cannot tell."""
     try:
-        run = subprocess.run(["du", "-sk", path], capture_output=True, text=True, timeout=300, check=False)
+        run = subprocess.run(
+            ["du", "-sk", path], capture_output=True, text=True, timeout=300, check=False
+        )
         return int(run.stdout.split()[0]) * 1024
     except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
         return 0
@@ -157,7 +168,9 @@ def run(request):
             if TRASH in name or os.path.islink(path):
                 continue
             # the whole tree: work going on deep inside keeps a workbench (the time budget bounds the walk)
-            newest = _newest(path, bench_deadline) if os.path.isdir(path) else os.lstat(path).st_mtime
+            newest = (
+                _newest(path, bench_deadline) if os.path.isdir(path) else os.lstat(path).st_mtime
+            )
             if newest is None:
                 out["skipped"].append({"path": path, "why": "time"})
                 break
@@ -175,6 +188,7 @@ def run(request):
     if before < threshold and not request.get("force"):
         out["usage_after"] = before
         return out
+
     # a manual run (force) clears old builds whatever the usage, but caches only go above the threshold
     def below():
         return apply and not request.get("force") and _usage(root) < threshold
@@ -183,9 +197,11 @@ def run(request):
         return _usage(root) >= threshold
 
     leftovers = []
-    builds = find_builds(request.get("roots") or ["~"], int(request.get("max_depth") or 6), leftovers)
+    builds = find_builds(
+        request.get("roots") or ["~"], int(request.get("max_depth") or 6), leftovers
+    )
     if apply:
-        for path in leftovers:      # an earlier run was cut off mid-rmtree: finish it
+        for path in leftovers:  # an earlier run was cut off mid-rmtree: finish it
             shutil.rmtree(path, ignore_errors=True)
     for path in builds:
         newest = _newest(path, deadline, atime=_environment(path))
@@ -216,14 +232,24 @@ def run(request):
         out["freed"] += size
     if request.get("uv") and full():
         uv = shutil.which("uv") or os.path.expanduser("~/.local/bin/uv")
-        cache = subprocess.run([uv, "cache", "dir"], capture_output=True, text=True, timeout=30).stdout.strip() \
-            if os.path.exists(uv) else ""
+        cache = (
+            subprocess.run(
+                [uv, "cache", "dir"], capture_output=True, text=True, timeout=30
+            ).stdout.strip()
+            if os.path.exists(uv)
+            else ""
+        )
         if cache and os.path.isdir(cache):
             size = _size(cache)
             ok = True
             if apply:
                 # no --force: a running uv keeps its cache and the cleanup waits for the next turn
-                ok = subprocess.run([uv, "cache", "clean"], capture_output=True, timeout=600).returncode == 0
+                ok = (
+                    subprocess.run(
+                        [uv, "cache", "clean"], capture_output=True, timeout=600
+                    ).returncode
+                    == 0
+                )
             if ok:
                 out["removed"].append({"path": cache, "bytes": size})
                 out["freed"] += size
@@ -235,15 +261,18 @@ def run(request):
 
 def main(encoded):
     import base64
+
     request = json.loads(base64.b64decode(encoded).decode("utf-8"))
     started = time.time()
     try:
         result = run(request)
     except Exception as exc:
         result = {"error": f"{type(exc).__name__}: {exc}"[:300]}
-    result["started"] = started     # the plugin announces only a result newer than its own launch
+    result["started"] = started  # the plugin announces only a result newer than its own launch
     print(MARKER + json.dumps(result))
 
 
-if __name__ == "__main__" and len(sys.argv) > 1:   # under `python3 -c` the plugin calls main() itself
+if (
+    __name__ == "__main__" and len(sys.argv) > 1
+):  # under `python3 -c` the plugin calls main() itself
     main(sys.argv[1])

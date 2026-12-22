@@ -49,7 +49,9 @@ _OUTSIDE: set[Path] = set()
 _NOTED: set[Path] = set()
 _PIN_LOCK = threading.Lock()
 _RMW_LOCK = threading.Lock()
-_OUTSIDE_NOTE = "trust.json changed outside /regula; ignored until the user runs /regula trust or revoke again"
+_OUTSIDE_NOTE = (
+    "trust.json changed outside /regula; ignored until the user runs /regula trust or revoke again"
+)
 _ON_REVOKE: dict[str, Callable[[dict[str, Any]], str]] = {}
 Runner = Callable[[str, int], tuple[int, str]]
 
@@ -353,7 +355,9 @@ def run(
                 if code == _RESERVED and it.get("scripts"):
                     bad = stderr.split(": FAILED")[0].strip().splitlines()[-1:] or ["?"]
                     STALE.add(it["root"])
-                    fail = f"not run: script changed since trust: {bad[0]}; review with /regula list"
+                    fail = (
+                        f"not run: script changed since trust: {bad[0]}; review with /regula list"
+                    )
             except Exception as exc:
                 fail = f"could not run ({exc})"
         if fail:

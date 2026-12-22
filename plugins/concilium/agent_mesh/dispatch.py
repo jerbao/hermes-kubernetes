@@ -23,7 +23,9 @@ def enqueue(root: Path, *, argv: list[str], team_dir: Path, agent_id: str) -> Pa
     queue.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = queue / f"{time.time_ns()}-{team_dir.name[:8]}-{agent_id}.json"
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"argv": argv, "team": str(team_dir), "agent": agent_id}), encoding="utf-8")
+    tmp.write_text(
+        json.dumps({"argv": argv, "team": str(team_dir), "agent": agent_id}), encoding="utf-8"
+    )
     os.replace(tmp, path)
     return path
 
@@ -40,8 +42,11 @@ def drop(root: Path, *, team_dir: Path, agent_id: str) -> bool:
     return removed
 
 
-def claim_and_start(root: Path, *, popen: Callable[..., subprocess.Popen] = subprocess.Popen,
-                    ) -> list[subprocess.Popen]:
+def claim_and_start(
+    root: Path,
+    *,
+    popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+) -> list[subprocess.Popen]:
     """Start every queued runner once. The rename is the claim, so several dispatchers (one per profile
     in a multiplexed gateway) never start the same request twice. The caller polls the returned
     processes so they are reaped."""
@@ -60,8 +65,16 @@ def claim_and_start(root: Path, *, popen: Callable[..., subprocess.Popen] = subp
             logs = Path(request["team"]) / "logs"
             logs.mkdir(parents=True, exist_ok=True, mode=0o700)
             with open(logs / f"{request['agent']}.log", "ab") as out:
-                started.append(popen(request["argv"], cwd=str(PLUGIN_ROOT), stdin=subprocess.DEVNULL, stdout=out,
-                                     stderr=subprocess.STDOUT, start_new_session=True))
+                started.append(
+                    popen(
+                        request["argv"],
+                        cwd=str(PLUGIN_ROOT),
+                        stdin=subprocess.DEVNULL,
+                        stdout=out,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                )
         finally:
             claimed.unlink(missing_ok=True)
     return started

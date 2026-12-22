@@ -26,7 +26,13 @@ def check(root, kind, **kw):
 
 def test_commit_with_shortcut_and_ledger_line_allows(tmp_path):
     root = mkrepo(tmp_path, BASE)
-    stage(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n"})
+    stage(
+        root,
+        {
+            "a.py": "x = 1  # shortcut: x, y\n",
+            LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n",
+        },
+    )
     assert check(root, "commit") is None
 
 
@@ -61,7 +67,13 @@ def test_repo_with_docs_memory_uses_that_ledger(tmp_path):
 def test_shortcut_with_card_id_passes_on_commit_and_blocks_on_push(tmp_path):
     root = mkrepo(tmp_path, BASE)
     git(root, "checkout", "-q", "-b", "feat")
-    stage(root, {"a.py": "x = 1  # shortcut: [t_aaaaaaaa]\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: [t_aaaaaaaa]\n"})
+    stage(
+        root,
+        {
+            "a.py": "x = 1  # shortcut: [t_aaaaaaaa]\n",
+            LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: [t_aaaaaaaa]\n",
+        },
+    )
     assert check(root, "commit") is None
     git(root, "commit", "-qm", "c")
     assert check(root, "push")
@@ -70,7 +82,13 @@ def test_shortcut_with_card_id_passes_on_commit_and_blocks_on_push(tmp_path):
 def test_shortcut_with_full_text_passes_on_push(tmp_path):
     root = mkrepo(tmp_path, BASE)
     git(root, "checkout", "-q", "-b", "feat")
-    commit(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n"})
+    commit(
+        root,
+        {
+            "a.py": "x = 1  # shortcut: x, y\n",
+            LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n",
+        },
+    )
     assert check(root, "push") is None
 
 
@@ -93,19 +111,31 @@ def test_no_agent_folder_and_no_memory_asks_once_when_origin_is_github(tmp_path)
     root = mkrepo(tmp_path, bare=False, url="git@github.com:jerbao/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
-    assert msg and "ask the user once" in msg and "docs/pending.md" in msg and ".nyra/pending.md" in msg
+    assert (
+        msg
+        and "ask the user once" in msg
+        and "docs/pending.md" in msg
+        and ".nyra/pending.md" in msg
+    )
 
 
 def test_no_agent_folder_and_no_memory_asks_the_user_when_origin_is_another_host(tmp_path):
     root = mkrepo(tmp_path, bare=False, url="git@gitlab.example.com:team/x.git")
     stage(root, {"a.py": "x = 1  # shortcut: x, y\n"})
     msg = check(root, "commit")
-    assert msg and "ask the user before creating docs/pending.md" in msg and ".nyra/pending.md" not in msg
+    assert (
+        msg
+        and "ask the user before creating docs/pending.md" in msg
+        and ".nyra/pending.md" not in msg
+    )
 
 
 def test_slash_slash_and_slash_star_comments_also_count(tmp_path):
     root = mkrepo(tmp_path, BASE)
-    for name, line in (("a.go", "x := 1 // shortcut: x, y\n"), ("b.c", "int x; /* shortcut: x, y */\n")):
+    for name, line in (
+        ("a.go", "x := 1 // shortcut: x, y\n"),
+        ("b.c", "int x; /* shortcut: x, y */\n"),
+    ):
         stage(root, {name: line})
         msg = check(root, "commit")
         assert msg and LEDGER in msg, name
@@ -128,12 +158,24 @@ def test_commit_with_pathspec_takes_the_working_tree_and_blocks_shortcut_without
 
 def test_ledger_line_for_another_file_does_not_cover_the_shortcut(tmp_path):
     root = mkrepo(tmp_path, BASE)
-    stage(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 data.py:3: x, y\n"})
+    stage(
+        root,
+        {
+            "a.py": "x = 1  # shortcut: x, y\n",
+            LEDGER: "# Pendencias\n- [ ] 2026-12-06 data.py:3: x, y\n",
+        },
+    )
     msg = check(root, "commit")
     assert msg and "a.py" in msg and LEDGER in msg
 
 
 def test_ledger_line_in_file_line_format_covers_the_shortcut(tmp_path):
     root = mkrepo(tmp_path, BASE)
-    stage(root, {"a.py": "x = 1  # shortcut: x, y\n", LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n"})
+    stage(
+        root,
+        {
+            "a.py": "x = 1  # shortcut: x, y\n",
+            LEDGER: "# Pendencias\n- [ ] 2026-12-06 a.py:1: x, y\n",
+        },
+    )
     assert check(root, "commit") is None

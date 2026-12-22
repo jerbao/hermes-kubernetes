@@ -4,7 +4,9 @@ import importlib.util
 import inspect
 import unittest
 
-HERMES = importlib.util.find_spec("tools") is not None and importlib.util.find_spec("agent") is not None
+HERMES = (
+    importlib.util.find_spec("tools") is not None and importlib.util.find_spec("agent") is not None
+)
 
 
 def params(fn):
@@ -35,9 +37,13 @@ class HermesContractTest(unittest.TestCase):
     def test_checkpoint_manager(self):
         from tools.checkpoint_manager import CheckpointManager as M
 
-        self.assertEqual([p.name for p in params(M.unsupported_backend_reason)][:2], ["self", "task_id"])
+        self.assertEqual(
+            [p.name for p in params(M.unsupported_backend_reason)][:2], ["self", "task_id"]
+        )
         self.assertEqual([p.name for p in params(M.list_all_checkpoints)], ["self"])
-        self.assertEqual([p.name for p in params(M.diff)][:3], ["self", "working_dir", "commit_hash"])
+        self.assertEqual(
+            [p.name for p in params(M.diff)][:3], ["self", "working_dir", "commit_hash"]
+        )
         restore = {p.name: p for p in params(M.restore)}
         self.assertEqual(list(restore)[:3], ["self", "working_dir", "commit_hash"])
         for kw in ("safe", "strict"):

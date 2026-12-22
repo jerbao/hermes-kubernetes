@@ -4,6 +4,7 @@ Covers the gate (aegis.gates/polling.py, pure regex, no I/O) and the wiring in t
 with polling on (it turns itself on, with no config), the terminal call is refused;
 the kill switch and the ``off`` mode let it through.
 """
+
 from __future__ import annotations
 
 import sys
@@ -26,7 +27,12 @@ class PollingGate(unittest.TestCase):
     def test_a_foreground_wait_is_refused(self):
         # Covers: `sleep N; <check>` in the foreground is refused, with the reason and the alternative path.
         # Breaks: the gate accepting the wait and the model spending a turn just to sleep.
-        for command in ("sleep 120; tail f", "sleep 120", "cd x && sleep 2m && ls", "echo a\nsleep 45\ncat f"):
+        for command in (
+            "sleep 120; tail f",
+            "sleep 120",
+            "cd x && sleep 2m && ls",
+            "echo a\nsleep 45\ncat f",
+        ):
             with self.subTest(command=command):
                 message = self.refusal(command)
                 self.assertIsNotNone(message)
@@ -60,10 +66,14 @@ class PollingGate(unittest.TestCase):
         # Covers: while/until/for resolve the wait inside one call, which is the right form.
         # Breaks: the gate refusing the command that in fact does not spend a model turn.
         # In the last three the `sleep` comes after `;`: without the loop exemption, the gate would refuse them.
-        for command in ("until test -f done; do sleep 60; done", "while true; do sleep 120; done",
-                        "for i in 1 2; do sleep 30; done",
-                        "while true; sleep 120; done", "until test -f x; sleep 60",
-                        "for i in 1; sleep 30; done"):
+        for command in (
+            "until test -f done; do sleep 60; done",
+            "while true; do sleep 120; done",
+            "for i in 1 2; do sleep 30; done",
+            "while true; sleep 120; done",
+            "until test -f x; sleep 60",
+            "for i in 1; sleep 30; done",
+        ):
             with self.subTest(command=command):
                 self.assertIsNone(self.refusal(command))
 
@@ -97,8 +107,10 @@ class PollingHook(Env):
         out = self.terminal("sleep 120; tail f")
         self.assertEqual(out["action"], "block")
         self.assertIn("sleep 120", out["message"])
-        self.assertEqual([(e["plugin"], e["ev"], e["reason"], e["mode"]) for e in self.refusals()],
-                         [("aegis", "block", "polling", "on")])
+        self.assertEqual(
+            [(e["plugin"], e["ev"], e["reason"], e["mode"]) for e in self.refusals()],
+            [("aegis", "block", "polling", "on")],
+        )
         self.assertEqual([e for e in self.events("gates") if e["ev"] == "block"], [])
 
     def test_the_kill_switch_wins(self):
@@ -127,7 +139,9 @@ class PollingHook(Env):
     def test_other_tools_and_a_terminal_without_sleep_pass(self):
         # Covers: only the terminal is looked at, and only when there is a foreground wait.
         # Breaks: the gate blocking a file read or a command that does not wait.
-        self.assertIsNone(plugin.pre_tool_call("write_file", {"path": "m.py", "content": "sleep 120"}, "s", "t"))
+        self.assertIsNone(
+            plugin.pre_tool_call("write_file", {"path": "m.py", "content": "sleep 120"}, "s", "t")
+        )
         self.assertIsNone(self.terminal("ls -la"))
         self.assertIsNone(self.terminal("tail -n 5 out.log"))
         self.assertEqual(self.events("gates"), [])
@@ -167,14 +181,18 @@ class PollingSwitch(Env):
         self.mode(polling="off")
         self.assertEqual(switches.mode("polling"), "off")
         self.assertEqual(switches.describe("polling")["polling"]["source"], "state")
-        self.assertIsNone(plugin.pre_tool_call("terminal", {"command": "sleep 120; tail f"}, "s", "t"))
+        self.assertIsNone(
+            plugin.pre_tool_call("terminal", {"command": "sleep 120; tail f"}, "s", "t")
+        )
 
     def test_a_configured_off_turns_the_gate_off(self):
         # Covers: modes.polling=off in the profile config turns the gate off.
         # Breaks: the profile config being read, but polling refusing anyway.
         switches.configure(lambda: {"polling": "off"})
         self.assertEqual(switches.mode("polling"), "off")
-        self.assertIsNone(plugin.pre_tool_call("terminal", {"command": "sleep 120; tail f"}, "s", "t"))
+        self.assertIsNone(
+            plugin.pre_tool_call("terminal", {"command": "sleep 120; tail f"}, "s", "t")
+        )
 
 
 if __name__ == "__main__":

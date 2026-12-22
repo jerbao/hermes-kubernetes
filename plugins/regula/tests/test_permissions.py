@@ -13,7 +13,8 @@ import project  # noqa: E402
 
 def mk(files, root="/repo"):
     return permissions.Rules.from_project(
-        project.Project(root=root, agent_dir=".claude", files=files, agent_dir_ignored=False))
+        project.Project(root=root, agent_dir=".claude", files=files, agent_dir_ignored=False)
+    )
 
 
 def rules(settings=None, local=None, ignore=None, root="/repo"):
@@ -106,7 +107,7 @@ def test_read_deny_also_blocks_write_and_patch_on_same_path():
     r = rules({"deny": ["Read(.env)"]})
     for tool in ("write_file", "patch"):
         assert decide(r, tool, ".env")[0] == "block", tool
-        assert decide(r, tool, "ok")  is None
+        assert decide(r, tool, "ok") is None
 
 
 def test_read_ask_does_not_affect_write():
@@ -114,9 +115,19 @@ def test_read_ask_does_not_affect_write():
 
 
 def test_malformed_json_does_not_raise_and_other_sources_apply():
-    r = mk({".claude/settings.json": "{not json", ".claude/settings.local.json": "[1,2]", ".claudeignore": "x"})
+    r = mk(
+        {
+            ".claude/settings.json": "{not json",
+            ".claude/settings.local.json": "[1,2]",
+            ".claudeignore": "x",
+        }
+    )
     assert decide(r, "read_file", "x")[0] == "block"
-    for body in ('{"permissions": 3}', '{"permissions": {"deny": "Read(x)"}}', '{"permissions": {"deny": [1, null]}}'):
+    for body in (
+        '{"permissions": 3}',
+        '{"permissions": {"deny": "Read(x)"}}',
+        '{"permissions": {"deny": [1, null]}}',
+    ):
         mk({"settings.json": body})
 
 
@@ -127,8 +138,14 @@ def test_invalid_pattern_does_not_break_from_project_and_neighbors_apply():
 
 def test_patch_v4a_deny_on_any_path_blocks():
     r = rules({"deny": ["Edit(secret/**)"]})
-    for header in ("*** Update File: secret/a", "*** Add File: secret/a", "*** Delete File: secret/a",
-                   "*** Move File: ok -> secret/a", "*** Move File: secret/a -> ok", "***Delete File:  secret/a"):
+    for header in (
+        "*** Update File: secret/a",
+        "*** Add File: secret/a",
+        "*** Delete File: secret/a",
+        "*** Move File: ok -> secret/a",
+        "*** Move File: secret/a -> ok",
+        "***Delete File:  secret/a",
+    ):
         out = r.decide("patch", v4a("*** Update File: fine", header))
         assert out and out[0] == "block", header
     assert r.decide("patch", v4a("*** Update File: fine", "*** Add File: also/fine")) is None
@@ -136,8 +153,13 @@ def test_patch_v4a_deny_on_any_path_blocks():
 
 def test_patch_v4a_ask_on_any_path_asks_approval():
     r = rules({"ask": ["Edit(docs/**)"]})
-    for header in ("*** Update File: docs/a", "*** Add File: docs/a", "*** Delete File: docs/a",
-                   "*** Move File: ok -> docs/a", "*** Move File: docs/a -> ok"):
+    for header in (
+        "*** Update File: docs/a",
+        "*** Add File: docs/a",
+        "*** Delete File: docs/a",
+        "*** Move File: ok -> docs/a",
+        "*** Move File: docs/a -> ok",
+    ):
         out = r.decide("patch", v4a("*** Update File: fine", header))
         assert out == ("approve", "regula:Edit(docs/**)"), header
 

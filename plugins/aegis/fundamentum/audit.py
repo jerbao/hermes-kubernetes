@@ -5,6 +5,7 @@ profile's ``state.db`` under the line's ``call`` (``messages.tool_call_id``).
 
 Read by period: ``python3 -m fundamentum.audit [--since D] [--until D] [--plugin P] [--lines]``.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -19,7 +20,9 @@ from pathlib import Path
 from typing import Iterator, Optional
 
 KEEP_DAYS = 30
-HOOK_LIMIT = 30.0  # Hermes plugins.hook_callback_timeout default (hermes_cli/plugins_dispatch.py:183)
+HOOK_LIMIT = (
+    30.0  # Hermes plugins.hook_callback_timeout default (hermes_cli/plugins_dispatch.py:183)
+)
 EVENTS = ("block", "would_block", "slow", "error", "denied")
 PREFIX = "refusals-"
 _IDENT = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
@@ -58,8 +61,18 @@ def _ident(value: str, empty: bool = False) -> str:
     return value if _IDENT.match(value) else "invalid"
 
 
-def refusal(plugin: str, ev: str, tool: str, reason: str, *, mode: str = "on", session: str = "",
-            call: str = "", detail: str = "", now: Optional[float] = None) -> None:
+def refusal(
+    plugin: str,
+    ev: str,
+    tool: str,
+    reason: str,
+    *,
+    mode: str = "on",
+    session: str = "",
+    call: str = "",
+    detail: str = "",
+    now: Optional[float] = None,
+) -> None:
     """Append one refusal line and prune old files. Never raises."""
     try:
         now = time.time() if now is None else now
@@ -96,7 +109,7 @@ def refusal(plugin: str, ev: str, tool: str, reason: str, *, mode: str = "on", s
 
 def _day(path: Path) -> Optional[datetime.date]:
     try:
-        return datetime.datetime.strptime(path.name[len(PREFIX):-len(".jsonl")], "%Y%m%d").date()
+        return datetime.datetime.strptime(path.name[len(PREFIX) : -len(".jsonl")], "%Y%m%d").date()
     except ValueError:
         return None
 
@@ -125,9 +138,17 @@ def read(since: datetime.date, until: datetime.date) -> Iterator[dict]:
 
 
 def main(argv: Optional[list] = None) -> int:
-    p = argparse.ArgumentParser(prog="python3 -m fundamentum.audit", description=__doc__.splitlines()[0])
-    p.add_argument("--since", type=datetime.date.fromisoformat, help="first day, YYYY-MM-DD (default: 6 days ago)")
-    p.add_argument("--until", type=datetime.date.fromisoformat, help="last day, inclusive (default: today)")
+    p = argparse.ArgumentParser(
+        prog="python3 -m fundamentum.audit", description=__doc__.splitlines()[0]
+    )
+    p.add_argument(
+        "--since",
+        type=datetime.date.fromisoformat,
+        help="first day, YYYY-MM-DD (default: 6 days ago)",
+    )
+    p.add_argument(
+        "--until", type=datetime.date.fromisoformat, help="last day, inclusive (default: today)"
+    )
     p.add_argument("--plugin", help="only this plugin")
     p.add_argument("--lines", action="store_true", help="print the raw lines instead of counts")
     a = p.parse_args(argv)
@@ -140,7 +161,12 @@ def main(argv: Optional[list] = None) -> int:
         if a.lines:
             print(json.dumps(line, ensure_ascii=False, separators=(",", ":")))
         else:
-            counts[(str(line.get("ts", ""))[:10], *(str(line.get(k, "")) for k in ("plugin", "ev", "reason")))] += 1
+            counts[
+                (
+                    str(line.get("ts", ""))[:10],
+                    *(str(line.get(k, "")) for k in ("plugin", "ev", "reason")),
+                )
+            ] += 1
     for key, n in sorted(counts.items()):
         print(" ".join(key), n)
     return 0

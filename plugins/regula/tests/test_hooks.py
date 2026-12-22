@@ -31,9 +31,14 @@ def hooks(tmp_path, monkeypatch):
     fake("tools")
     fake("tools.approval", get_current_session_key=lambda default="": "sess")
     fake("tools.file_tools", _get_file_ops=lambda task_id: ops)
-    fake("tools.terminal_tool", get_session_cwd=lambda key: state.cwd, _get_env_config=lambda: {"env_type": "local"})
-    spec = importlib.util.spec_from_file_location("regula_pkg", PLUGIN / "__init__.py",
-                                                  submodule_search_locations=[str(PLUGIN)])
+    fake(
+        "tools.terminal_tool",
+        get_session_cwd=lambda key: state.cwd,
+        _get_env_config=lambda: {"env_type": "local"},
+    )
+    spec = importlib.util.spec_from_file_location(
+        "regula_pkg", PLUGIN / "__init__.py", submodule_search_locations=[str(PLUGIN)]
+    )
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "regula_pkg", mod)
     spec.loader.exec_module(mod)
@@ -91,27 +96,53 @@ def test_returns_again_after_deleting_a_file(tmp_path, hooks):
 
 
 def test_post_tool_call_with_cwd_relative_path_makes_paths_rule_appear(tmp_path, hooks):
-    root = make_repo(tmp_path, {"AGENTS.md": "A", ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE",
-                                "src/a/x.py": ""})
+    root = make_repo(
+        tmp_path,
+        {
+            "AGENTS.md": "A",
+            ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE",
+            "src/a/x.py": "",
+        },
+    )
     hooks.state.cwd = str(root / "src")
     first = call(hooks)
     assert "TS-RULE" not in first["context"]
-    hooks.post_tool_call(tool_name="read_file", args={"path": "a/x.py"}, task_id="t", session_id="s1", status="ok")
+    hooks.post_tool_call(
+        tool_name="read_file", args={"path": "a/x.py"}, task_id="t", session_id="s1", status="ok"
+    )
     again = call(hooks)
     assert again and "TS-RULE" in again["context"]
 
 
 def test_post_tool_call_ignores_tool_without_path_and_path_outside_the_root(tmp_path, hooks):
-    root = make_repo(tmp_path, {"AGENTS.md": "A", ".claude/rules/all.md": "---\npaths: ['**']\n---\nALL-RULE"})
+    root = make_repo(
+        tmp_path, {"AGENTS.md": "A", ".claude/rules/all.md": "---\npaths: ['**']\n---\nALL-RULE"}
+    )
     hooks.state.cwd = str(root)
     call(hooks)
-    hooks.post_tool_call(tool_name="read_file", args={"path": "../outside.txt"}, task_id="t", session_id="s1", status="ok")
-    hooks.post_tool_call(tool_name="read_file", args={"path": "/etc/passwd"}, task_id="t", session_id="s1", status="ok")
-    hooks.post_tool_call(tool_name="terminal", args={"path": "a.txt"}, task_id="t", session_id="s1", status="ok")
+    hooks.post_tool_call(
+        tool_name="read_file",
+        args={"path": "../outside.txt"},
+        task_id="t",
+        session_id="s1",
+        status="ok",
+    )
+    hooks.post_tool_call(
+        tool_name="read_file",
+        args={"path": "/etc/passwd"},
+        task_id="t",
+        session_id="s1",
+        status="ok",
+    )
+    hooks.post_tool_call(
+        tool_name="terminal", args={"path": "a.txt"}, task_id="t", session_id="s1", status="ok"
+    )
     hooks.post_tool_call(tool_name="read_file", args={}, task_id="t", session_id="s1")
     hooks.post_tool_call(tool_name="read_file", args=None, task_id="t", session_id="s1")
     assert call(hooks) is None
-    hooks.post_tool_call(tool_name="write_file", args={"path": "new.txt"}, task_id="t", session_id="s1", status="ok")
+    hooks.post_tool_call(
+        tool_name="write_file", args={"path": "new.txt"}, task_id="t", session_id="s1", status="ok"
+    )
     assert "ALL-RULE" in call(hooks)["context"]
 
 
@@ -130,12 +161,18 @@ def test_internal_error_does_not_raise(hooks, monkeypatch):
 
 
 def test_post_tool_call_with_error_status_does_not_mark_the_path(tmp_path, hooks):
-    root = make_repo(tmp_path, {"AGENTS.md": "A", ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE"})
+    root = make_repo(
+        tmp_path, {"AGENTS.md": "A", ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE"}
+    )
     hooks.state.cwd = str(root)
     call(hooks)
     for status in ("error", None):
         kw = {} if status is None else {"status": status}
-        hooks.post_tool_call(tool_name="read_file", args={"path": "src/a.py"}, task_id="t", session_id="s1", **kw)
+        hooks.post_tool_call(
+            tool_name="read_file", args={"path": "src/a.py"}, task_id="t", session_id="s1", **kw
+        )
     assert call(hooks) is None
-    hooks.post_tool_call(tool_name="read_file", args={"path": "src/a.py"}, task_id="t", session_id="s1", status="ok")
+    hooks.post_tool_call(
+        tool_name="read_file", args={"path": "src/a.py"}, task_id="t", session_id="s1", status="ok"
+    )
     assert "TS-RULE" in call(hooks)["context"]

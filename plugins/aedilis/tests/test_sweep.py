@@ -1,4 +1,5 @@
 """aedilis: sweep.run() against real git repos in a temp HOME, and the plugin end to end (local terminal)."""
+
 import base64
 import contextlib
 import importlib
@@ -79,8 +80,10 @@ class Home(unittest.TestCase):
     def setUp(self):
         self.home = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
-        env = mock.patch.dict(os.environ, {"HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull,
-                                           "GIT_CONFIG_NOSYSTEM": "1"})
+        env = mock.patch.dict(
+            os.environ,
+            {"HOME": str(self.home), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+        )
         env.start()
         self.addCleanup(env.stop)
 
@@ -88,7 +91,10 @@ class Home(unittest.TestCase):
         """A uv on PATH that logs its argv; `cache dir` answers a directory that exists. Returns the argv lines."""
         bin_dir, cache, logfile = self.home / "bin", self.home / "uvcache", self.home / "uv.log"
         put(cache / "blob")
-        put(bin_dir / "uv", f'#!/bin/sh\necho "$@" >> {logfile}\n[ "$1 $2" = "cache dir" ] && echo {cache}\nexit 0\n')
+        put(
+            bin_dir / "uv",
+            f'#!/bin/sh\necho "$@" >> {logfile}\n[ "$1 $2" = "cache dir" ] && echo {cache}\nexit 0\n',
+        )
         (bin_dir / "uv").chmod(0o755)
         path = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
         path.start()
@@ -171,7 +177,9 @@ class SweepTest(Home):
         age(tracked / "target")
         out = sweep.run(request(self.home))
         self.assertEqual(out["removed"], [])
-        self.assertTrue((plain / "target" / "a.o").exists() and (tracked / "target" / "keep.txt").exists())
+        self.assertTrue(
+            (plain / "target" / "a.o").exists() and (tracked / "target" / "keep.txt").exists()
+        )
 
     def test_sources_and_tests_never_touched(self):
         r = repo(self.home, "target/\n")
@@ -252,11 +260,16 @@ class ScratchSweepTest(Home):
         home, b = self.home, bench(self.home)
         out = sweep.run(request(home, force=False, threshold=101, scratch=[str(b)]))
         self.assertEqual(paths(out["removed"]), {real(b / "old_tree"), real(b / "old_file.txt")})
-        self.assertGreater({os.path.basename(r["path"]): r["bytes"] for r in out["removed"]}["old_tree"], 0)
+        self.assertGreater(
+            {os.path.basename(r["path"]): r["bytes"] for r in out["removed"]}["old_tree"], 0
+        )
         self.assertEqual(out["freed"], sum(r["bytes"] for r in out["removed"]))
         self.assertFalse((b / "old_tree").exists() or (b / "old_file.txt").exists())
-        self.assertTrue((b / "fresh_tree" / "a.o").exists() and (b / "link").is_symlink()
-                        and (b / "old.aedilis-trash-1").exists())
+        self.assertTrue(
+            (b / "fresh_tree" / "a.o").exists()
+            and (b / "link").is_symlink()
+            and (b / "old.aedilis-trash-1").exists()
+        )
         self.assertTrue(home.exists())
 
     def test_entry_is_as_new_as_its_newest_file(self):
@@ -292,7 +305,9 @@ class ScratchSweepTest(Home):
             with self.subTest(bad=bad):
                 out = sweep.run(request(home, force=False, threshold=101, scratch=[bad]))
                 self.assertEqual(out["removed"], [])
-                self.assertTrue((home / "old_dir" / "a.o").exists() and (home / "old_file.txt").exists())
+                self.assertTrue(
+                    (home / "old_dir" / "a.o").exists() and (home / "old_file.txt").exists()
+                )
 
     def test_entry_with_a_new_leaf_five_levels_down_stays_and_without_it_goes(self):
         b, deep = self.home / "bench", "l1/l2/l3/l4/l5"
@@ -309,7 +324,9 @@ class ScratchSweepTest(Home):
         # the home dir itself is old too, so only the ancestor check keeps it from being taken as an old entry
         put(self.home / "old_file.txt")
         age(self.home)
-        out = sweep.run(request(self.home, force=False, threshold=101, scratch=[str(self.home.parent)]))
+        out = sweep.run(
+            request(self.home, force=False, threshold=101, scratch=[str(self.home.parent)])
+        )
         self.assertEqual(out["removed"], [])
         self.assertTrue((self.home / "old_file.txt").exists())
 
@@ -323,8 +340,10 @@ class ScratchSweepTest(Home):
             return real_newest(path, deadline, atime)
 
         home = self.home
-        with mock.patch.object(sweep.time, "monotonic", lambda: clock[0]), \
-                mock.patch.object(sweep, "_newest", newest):
+        with (
+            mock.patch.object(sweep.time, "monotonic", lambda: clock[0]),
+            mock.patch.object(sweep, "_newest", newest),
+        ):
             b = home / "bench"
             put(b / "old_tree" / "a.o")
             age(b / "old_tree")
@@ -343,9 +362,13 @@ class PluginBase(Home):
 
     def setUp(self):
         super().setUp()
-        put(self.home / "bin" / "uv", "#!/bin/sh\nexit 0\n")  # the sweep runs with uv=True: never reach a real uv
+        put(
+            self.home / "bin" / "uv", "#!/bin/sh\nexit 0\n"
+        )  # the sweep runs with uv=True: never reach a real uv
         (self.home / "bin" / "uv").chmod(0o755)
-        path = mock.patch.dict(os.environ, {"PATH": f"{self.home / 'bin'}{os.pathsep}{os.environ['PATH']}"})
+        path = mock.patch.dict(
+            os.environ, {"PATH": f"{self.home / 'bin'}{os.pathsep}{os.environ['PATH']}"}
+        )
         path.start()
         self.addCleanup(path.stop)
 
@@ -358,13 +381,25 @@ class PluginBase(Home):
         ft, tt = types.ModuleType("tools.file_tools"), types.ModuleType("tools.terminal_tool")
         ft._get_file_ops = lambda task_id: self.fail("local terminal must not use the file ops")
         tt._get_env_config = lambda: {"env_type": self.env_type}
-        mods = mock.patch.dict(sys.modules, {"agent": agent, "agent.secret_scope": scope,
-                                             "tools": types.ModuleType("tools"),
-                                             "tools.file_tools": ft, "tools.terminal_tool": tt})
+        mods = mock.patch.dict(
+            sys.modules,
+            {
+                "agent": agent,
+                "agent.secret_scope": scope,
+                "tools": types.ModuleType("tools"),
+                "tools.file_tools": ft,
+                "tools.terminal_tool": tt,
+            },
+        )
         mods.start()
         self.addCleanup(mods.stop)
 
-        for name, value in (("_pending", None), ("_launched", 0.0), ("_last_look", 0.0), ("_last_check", 0.0)):
+        for name, value in (
+            ("_pending", None),
+            ("_launched", 0.0),
+            ("_last_look", 0.0),
+            ("_last_check", 0.0),
+        ):
             if value is None:
                 self.addCleanup(plug._pending.clear)
                 plug._pending.clear()
@@ -411,7 +446,9 @@ class PluginEndToEndTest(PluginBase):
             while subprocess.run(["flock", "-n", str(lock), "true"]).returncode == 0:
                 self.assertLess(time.monotonic(), deadline, "holder never took the lock")
                 time.sleep(0.05)
-            self.assertEqual(plug._command("run"), "aedilis: a sweep is already running on the terminal.")
+            self.assertEqual(
+                plug._command("run"), "aedilis: a sweep is already running on the terminal."
+            )
             self.assertFalse(plug._pending.is_set())
         finally:
             holder.kill()
@@ -422,7 +459,10 @@ class PluginEndToEndTest(PluginBase):
         plug._launched = 10_000.0
         reads = []
         answers = [
-            {"started": 10_000.0 - plug.CLOCK_SLACK_S - 1, "removed": [{"path": "old", "bytes": 1}]},
+            {
+                "started": 10_000.0 - plug.CLOCK_SLACK_S - 1,
+                "removed": [{"path": "old", "bytes": 1}],
+            },
             {"started": 10_000.0, "removed": [{"path": "new", "bytes": 1}], "usage_before": 90},
         ]
 
@@ -463,12 +503,15 @@ class PluginSshTest(PluginBase):
         mods = mock.patch.dict(sys.modules, {"tools.terminal_tool_lifecycle": life})
         mods.start()
         self.addCleanup(mods.stop)
-        waiting = "AEDILIS " + json.dumps({"started": 10_000.0, "removed": [{"path": "p", "bytes": 1}]})
+        waiting = "AEDILIS " + json.dumps(
+            {"started": 10_000.0, "removed": [{"path": "p", "bytes": 1}]}
+        )
 
         def file_ops(task_id):
             self.file_ops.append(task_id)
             return types.SimpleNamespace(
-                _exec=lambda command, timeout: types.SimpleNamespace(exit_code=0, stdout=waiting))
+                _exec=lambda command, timeout: types.SimpleNamespace(exit_code=0, stdout=waiting)
+            )
 
         sys.modules["tools.file_tools"]._get_file_ops = file_ops
         plug._pending.set()
@@ -495,19 +538,32 @@ class PluginSshTest(PluginBase):
 
     def test_local_backend_ignores_active_env(self):
         self.env_type = "local"
-        self.patch("_run", lambda command, task_id, timeout=30: (0, "AEDILIS " + json.dumps(
-            {"started": 10_000.0, "removed": [{"path": "p", "bytes": 1}]})))
+        self.patch(
+            "_run",
+            lambda command, task_id, timeout=30: (
+                0,
+                "AEDILIS "
+                + json.dumps({"started": 10_000.0, "removed": [{"path": "p", "bytes": 1}]}),
+            ),
+        )
         ctx = plug.pre_llm_call(task_id="t")
         self.assertTrue(ctx and "aedilis: disco" in ctx["context"])
         self.assertFalse(plug._pending.is_set())
         started = []
-        self.patch("_run", lambda command, task_id, timeout=30: (started.append(task_id), (0, "AEDILIS-STARTED"))[1])
+        self.patch(
+            "_run",
+            lambda command, task_id, timeout=30: (started.append(task_id), (0, "AEDILIS-STARTED"))[
+                1
+            ],
+        )
         plug._check("t")
         self.assertEqual(started, ["t"])
         self.assertTrue(plug._pending.is_set())
 
     def test_missing_lifecycle_module_keeps_old_behaviour(self):
-        with mock.patch.dict(sys.modules, {"tools.terminal_tool_lifecycle": None}):  # None: import raises ImportError
+        with mock.patch.dict(
+            sys.modules, {"tools.terminal_tool_lifecycle": None}
+        ):  # None: import raises ImportError
             ctx = plug.pre_llm_call(task_id="t")
             self.assertTrue(ctx)
             self.assertEqual(self.file_ops, ["t"])
@@ -518,15 +574,22 @@ class PluginSshTest(PluginBase):
 class SettingsTest(PluginBase):
     def test_defaults_without_settings(self):
         req = plug._request()
-        self.assertEqual((req["threshold"], req["max_age_days"], req["roots"], req["scratch"]),
-                         (80, 3, ["~"], []))
+        self.assertEqual(
+            (req["threshold"], req["max_age_days"], req["roots"], req["scratch"]),
+            (80, 3, ["~"], []),
+        )
 
     def test_threshold_roots_and_max_age_reach_the_request(self):
-        self.secrets.update(AEDILIS_THRESHOLD="90", AEDILIS_MAX_AGE_DAYS="7",
-                            AEDILIS_ROOTS=os.pathsep.join(["/srv/a", "/srv/b"]))
+        self.secrets.update(
+            AEDILIS_THRESHOLD="90",
+            AEDILIS_MAX_AGE_DAYS="7",
+            AEDILIS_ROOTS=os.pathsep.join(["/srv/a", "/srv/b"]),
+        )
         req = plug._request(force=True)
-        self.assertEqual((req["threshold"], req["max_age_days"], req["roots"], req["force"]),
-                         (90, 7, ["/srv/a", "/srv/b"], True))
+        self.assertEqual(
+            (req["threshold"], req["max_age_days"], req["roots"], req["force"]),
+            (90, 7, ["/srv/a", "/srv/b"], True),
+        )
 
     def test_non_numeric_values_fall_back_to_the_defaults(self):
         self.secrets.update(AEDILIS_THRESHOLD="alto", AEDILIS_MAX_AGE_DAYS="3d")
@@ -539,13 +602,15 @@ class SettingsTest(PluginBase):
         self.assertEqual(plug._request()["roots"], ["~"])
 
     def test_settings_reach_the_launch_command(self):
-        self.secrets.update(AEDILIS_THRESHOLD="90", AEDILIS_MAX_AGE_DAYS="7", AEGIS_SCRATCH_DIRS="/srv/a")
+        self.secrets.update(
+            AEDILIS_THRESHOLD="90", AEDILIS_MAX_AGE_DAYS="7", AEGIS_SCRATCH_DIRS="/srv/a"
+        )
         cmd = plug._launch_command(False)
-        self.assertIn('-ge 90 ]', cmd)
+        self.assertIn("-ge 90 ]", cmd)
         self.assertIn("find /srv/a -mindepth 1 -maxdepth 1", cmd)
         self.assertIn("-mmin -10080", cmd)
         self.secrets["AEDILIS_THRESHOLD"] = "alto"
-        self.assertIn('-ge 80 ]', plug._launch_command(False))
+        self.assertIn("-ge 80 ]", plug._launch_command(False))
 
     def test_request_scratch_comes_from_aegis_scratch_dirs(self):
         self.assertEqual(plug._request()["scratch"], [])
@@ -560,7 +625,9 @@ class SettingsTest(PluginBase):
         find = "find /srv/a -mindepth 1 -maxdepth 1"
         self.assertIn(find, cmd)
         self.assertIn("-mmin -4320", cmd)
-        self.assertLess(cmd.index(find), cmd.index("AEDILIS-OK"))  # a stale entry short-circuits the usage check
+        self.assertLess(
+            cmd.index(find), cmd.index("AEDILIS-OK")
+        )  # a stale entry short-circuits the usage check
 
     def test_roots_setting_decides_what_the_sweep_searches(self):
         r = repo(self.home, "target/\n", base="elsewhere")
@@ -570,7 +637,9 @@ class SettingsTest(PluginBase):
         (self.home / "other").mkdir()
         out = sweep.run({**plug._request(force=True), "root": str(self.home), "uv": False})
         self.assertEqual(out["removed"], [])
-        self.assertTrue((r / "target" / "a.o").exists())  # a root that does not hold the repo: not swept
+        self.assertTrue(
+            (r / "target" / "a.o").exists()
+        )  # a root that does not hold the repo: not swept
         self.secrets["AEDILIS_ROOTS"] = str(self.home / "elsewhere")
         out = sweep.run({**plug._request(force=True), "root": str(self.home), "uv": False})
         self.assertEqual(paths(out["removed"]), {real(r / "target")})

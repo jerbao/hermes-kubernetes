@@ -47,8 +47,9 @@ class Ctx:
 def plugin(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("HERMES_MESH_ROOT", str(tmp_path / "mesh"))
-    spec = importlib.util.spec_from_file_location("concilium_audit_under_test", ROOT / "__init__.py",
-                                                  submodule_search_locations=[str(ROOT)])
+    spec = importlib.util.spec_from_file_location(
+        "concilium_audit_under_test", ROOT / "__init__.py", submodule_search_locations=[str(ROOT)]
+    )
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -81,18 +82,31 @@ def emit(ctx, monkeypatch, tool, result, *, status=None, other=None, call="c1", 
         returned.extend(r for r in (fn(**kw) for fn in hooks) if r is not None)
 
     monkeypatch.setattr(lifecycle, "invoke_hook", invoke)
-    hermes_calls._emit_post_tool_call_hook(function_name=tool, function_args={}, result=result,
-                                           session_id=session, tool_call_id=call, status=status)
+    hermes_calls._emit_post_tool_call_hook(
+        function_name=tool,
+        function_args={},
+        result=result,
+        session_id=session,
+        tool_call_id=call,
+        status=status,
+    )
     return returned
 
 
-def test_an_unknown_agent_wait_through_the_real_handler_and_emitter_gives_one_line(ctx, plugin, monkeypatch):
+def test_an_unknown_agent_wait_through_the_real_handler_and_emitter_gives_one_line(
+    ctx, plugin, monkeypatch
+):
     result = ctx.tools["agent_wait"]({"ids": ["ghost"]}, session_id="plain")
     assert "error" in json.loads(result)
     emit(ctx, monkeypatch, "agent_wait", result)
     (line,) = refusals(plugin)
     assert (line["plugin"], line["ev"], line["tool"], line["reason"], line["mode"]) == (
-        "concilium", "error", "agent_wait", "tool_error", "on")
+        "concilium",
+        "error",
+        "agent_wait",
+        "tool_error",
+        "on",
+    )
     assert (line["s"], line["call"], line["detail"]) == ("s1", "c1", "")
 
 
@@ -122,8 +136,19 @@ def test_a_tool_that_only_looks_like_ours_writes_nothing(ctx, plugin, monkeypatc
     assert refusals(plugin) == []
 
 
-@pytest.mark.parametrize("tool", ["agent_spawn", "agent_send", "agent_wait", "agent_list", "agent_close",
-                                  "agent_integrate", "agent_inbox", "agent_request"])
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "agent_spawn",
+        "agent_send",
+        "agent_wait",
+        "agent_list",
+        "agent_close",
+        "agent_integrate",
+        "agent_inbox",
+        "agent_request",
+    ],
+)
 def test_every_registered_tool_is_covered(ctx, plugin, monkeypatch, tool):
     assert tool in ctx.tools
     emit(ctx, monkeypatch, tool, json.dumps({"error": "x"}))

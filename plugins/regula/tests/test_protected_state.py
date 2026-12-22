@@ -11,7 +11,9 @@ from test_hooks import hooks  # noqa: F401  (fixture)
 def fs():
     """Core file_safety with its lazy imports loaded before `hooks` fakes `tools`; modules it adds are dropped after."""
     before = set(sys.modules)
-    mod = importlib.import_module("agent.file_safety")  # no skip: without core support this test must be loud
+    mod = importlib.import_module(
+        "agent.file_safety"
+    )  # no skip: without core support this test must be loud
     mod.is_write_denied("/")
     yield mod
     for name in set(sys.modules) - before:
@@ -45,21 +47,36 @@ def test_register_protects_the_state_folder_from_file_tools(fs, hooks, state):
 
 
 def test_register_without_core_support_only_warns(fs, hooks, state, monkeypatch, caplog):
-    monkeypatch.setitem(sys.modules, "agent.file_safety", None)  # `from agent.file_safety import x` -> ImportError
+    monkeypatch.setitem(
+        sys.modules, "agent.file_safety", None
+    )  # `from agent.file_safety import x` -> ImportError
     with caplog.at_level(logging.WARNING):
         hooks.register(Ctx())
     assert "regula: state folder not protected from write_file/patch" in caplog.text
 
 
 BLOCKS = [  # (command, cwd)
-    ("cp -r x ~/.hermes/", "/tmp/w"), ("cp -a x ~/.hermes/", "/tmp/w"), ("cp -r /tmp/stage/. ~/.hermes/", "/tmp/w"),
-    ("rsync -a x/ /opt/data/", "/tmp/w"), ("mv d ~/.hermes", "/tmp/w"), ("tar -xf a.tar -C /opt/data", "/tmp/w"),
-    ("tar -C ~/.hermes -xf x.tar", "/tmp/w"), ("unzip a.zip -d ~/.hermes", "/tmp/w"),
-    ("unzip -o a.zip", "/opt/data"), ("unzip -q a.zip", "/opt/data"), ("unzip a.zip -x f", "/opt/data"),
+    ("cp -r x ~/.hermes/", "/tmp/w"),
+    ("cp -a x ~/.hermes/", "/tmp/w"),
+    ("cp -r /tmp/stage/. ~/.hermes/", "/tmp/w"),
+    ("rsync -a x/ /opt/data/", "/tmp/w"),
+    ("mv d ~/.hermes", "/tmp/w"),
+    ("tar -xf a.tar -C /opt/data", "/tmp/w"),
+    ("tar -C ~/.hermes -xf x.tar", "/tmp/w"),
+    ("unzip a.zip -d ~/.hermes", "/tmp/w"),
+    ("unzip -o a.zip", "/opt/data"),
+    ("unzip -q a.zip", "/opt/data"),
+    ("unzip a.zip -x f", "/opt/data"),
 ]
 PASSES = [
-    "cp f ~/.hermes/", "install f ~/.hermes/", "mkdir -p /opt/data", "ls -R ~/.hermes", "touch plugins/regula/hooks.py",
-    "tar -cf a.tar -C /opt/data x", "cp -r x /tmp/y", "tar -xf a.tar -C /nonexistent/elsewhere",
+    "cp f ~/.hermes/",
+    "install f ~/.hermes/",
+    "mkdir -p /opt/data",
+    "ls -R ~/.hermes",
+    "touch plugins/regula/hooks.py",
+    "tar -cf a.tar -C /opt/data x",
+    "cp -r x /tmp/y",
+    "tar -xf a.tar -C /nonexistent/elsewhere",
 ]
 UNZIP_READ = ["-l", "-t", "-v", "-Z", "-p", "-qq -l", "-lv"]
 
@@ -71,13 +88,19 @@ def _hit(hooks, cmd, cwd="/tmp/w"):
 
 
 CLONE_BLOCKS = [
-    ("git clone u /opt/data", "/tmp/w"), ("git clone -b x --depth 1 u /opt/data", "/tmp/w"),
-    ("git clone git@h:x/data.git", "/opt"), ("git clone https://h/x/data", "/opt"),
-    ("bsdtar -xf a -C /opt/data", "/tmp/w"), ("gtar -xf a -C /opt/data", "/tmp/w"),
+    ("git clone u /opt/data", "/tmp/w"),
+    ("git clone -b x --depth 1 u /opt/data", "/tmp/w"),
+    ("git clone git@h:x/data.git", "/opt"),
+    ("git clone https://h/x/data", "/opt"),
+    ("bsdtar -xf a -C /opt/data", "/tmp/w"),
+    ("gtar -xf a -C /opt/data", "/tmp/w"),
 ]
 CLONE_PASSES = [
-    ("git clone u /tmp/y", "/tmp/w"), ("git status", "/opt/data"), ("bsdtar -tf a -C /opt/data", "/tmp/w"),
-    ("git clone https://h/x/opt.git", "/opt"), ("unzip -dq a.zip", "/tmp/w"),
+    ("git clone u /tmp/y", "/tmp/w"),
+    ("git status", "/opt/data"),
+    ("bsdtar -tf a -C /opt/data", "/tmp/w"),
+    ("git clone https://h/x/opt.git", "/opt"),
+    ("unzip -dq a.zip", "/tmp/w"),
 ]
 
 
@@ -110,10 +133,20 @@ def test_unzip_read_modes_pass_even_in_a_root(hooks):
 
 
 EDGE_BLOCKS = [
-    "rm -rf ~/.hermes", "rm -r /opt/data", "tar xf a.tar -C /opt/data", "tar xvf a.tar -C /opt/data",
-    "unzip a.zip -d/opt/data", "unzip -d/opt/data a.zip", "unzip -qd/opt/data a.zip",
+    "rm -rf ~/.hermes",
+    "rm -r /opt/data",
+    "tar xf a.tar -C /opt/data",
+    "tar xvf a.tar -C /opt/data",
+    "unzip a.zip -d/opt/data",
+    "unzip -d/opt/data a.zip",
+    "unzip -qd/opt/data a.zip",
 ]
-EDGE_PASSES = ["tar cf a.tar -C /opt/data x", "tar tf a.tar -C /opt/data", "rm -rf /tmp/y", "unzip a.zip -d/tmp/y"]
+EDGE_PASSES = [
+    "tar cf a.tar -C /opt/data x",
+    "tar tf a.tar -C /opt/data",
+    "rm -rf /tmp/y",
+    "unzip a.zip -d/tmp/y",
+]
 
 
 def test_ancestor_rule_edge_cases_block(hooks):

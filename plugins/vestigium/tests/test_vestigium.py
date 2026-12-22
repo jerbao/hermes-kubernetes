@@ -117,7 +117,6 @@ class Fakes(unittest.TestCase):
 
 
 class VestigiumTest(Fakes):
-
     def test_off_or_absent_config_returns_error(self):
         for fn in TOOLS:
             for cfg in ({}, {"enabled": False}, False, None):
@@ -235,8 +234,10 @@ class VestigiumTest(Fakes):
     def test_register_adds_three_tools_in_checkpoint_toolset(self):
         seen = []
         hooks = []
-        ctx = types.SimpleNamespace(register_tool=lambda **kw: seen.append(kw),
-                                    register_hook=lambda name, fn: hooks.append((name, fn)))
+        ctx = types.SimpleNamespace(
+            register_tool=lambda **kw: seen.append(kw),
+            register_hook=lambda name, fn: hooks.append((name, fn)),
+        )
         self.plugin.register(ctx)
         self.assertEqual([k["name"] for k in seen], list(TOOLS))
         self.assertEqual({k["toolset"] for k in seen}, {"checkpoint"})
@@ -279,8 +280,9 @@ class AuditTest(Fakes):
 
     def load(self):
         # the way Hermes loads a plugin: a package, so `from .fundamentum import audit` resolves
-        spec = importlib.util.spec_from_file_location("vestigium_pkg", PLUGIN,
-                                                      submodule_search_locations=[str(PLUGIN.parent)])
+        spec = importlib.util.spec_from_file_location(
+            "vestigium_pkg", PLUGIN, submodule_search_locations=[str(PLUGIN.parent)]
+        )
         module = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = module
         self.addCleanup(sys.modules.pop, spec.name, None)
@@ -303,15 +305,19 @@ class AuditTest(Fakes):
     def post(self, tool, result, status=None, call="c1", session="s1"):
         if status is None:
             status = "error" if json.loads(result).get("error") else "ok"
-        return self.plugin.post_tool_call(tool_name=tool, status=status, session_id=session, tool_call_id=call)
+        return self.plugin.post_tool_call(
+            tool_name=tool, status=status, session_id=session, tool_call_id=call
+        )
 
     def test_a_restore_refusal_of_the_real_handler_gives_one_line(self):
         Mgr.rows = [row("/r", "a")]
         result = getattr(self.plugin, "checkpoint_restore")({"ref": "dead", "path": "/r"}, "tid")
         self.assertIsNone(self.post("checkpoint_restore", result))
         (line,) = self.lines()
-        self.assertEqual((line["plugin"], line["ev"], line["tool"], line["reason"], line["mode"]),
-                         ("vestigium", "error", "checkpoint_restore", "tool_error", "on"))
+        self.assertEqual(
+            (line["plugin"], line["ev"], line["tool"], line["reason"], line["mode"]),
+            ("vestigium", "error", "checkpoint_restore", "tool_error", "on"),
+        )
         self.assertEqual((line["s"], line["call"], line["detail"]), ("s1", "c1", ""))
         self.assertNotIn("dead", json.dumps(line))
 
@@ -329,7 +335,13 @@ class AuditTest(Fakes):
         self.assertEqual([x["tool"] for x in self.lines()], list(TOOLS))
 
     def test_an_error_of_another_tool_writes_nothing(self):
-        for tool in ("terminal", "checkpoint", "checkpoint_foo", "Checkpoint_list", "mcp__vestigium__checkpoint_list"):
+        for tool in (
+            "terminal",
+            "checkpoint",
+            "checkpoint_foo",
+            "Checkpoint_list",
+            "mcp__vestigium__checkpoint_list",
+        ):
             with self.subTest(tool=tool):
                 self.post(tool, json.dumps({"error": "boom"}))
         self.assertEqual(self.lines(), [])
@@ -339,7 +351,9 @@ class AuditTest(Fakes):
         self.assertEqual(self.lines(), [])
 
     def test_the_error_text_never_reaches_the_line(self):
-        self.post("checkpoint_diff", json.dumps({"error": "no snapshot for /home/nyra/segredo TOKEN"}))
+        self.post(
+            "checkpoint_diff", json.dumps({"error": "no snapshot for /home/nyra/segredo TOKEN"})
+        )
         raw = "".join(p.read_text() for p in (self.root / "audit").glob("*.jsonl"))
         self.assertNotIn("TOKEN", raw)
         self.assertNotIn("segredo", raw)

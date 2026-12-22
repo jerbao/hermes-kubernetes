@@ -1,4 +1,5 @@
 """The Hermes adapter: hooks registered, modes respected, nothing leaves the repo, nothing installed."""
+
 from __future__ import annotations
 
 import datetime
@@ -27,10 +28,14 @@ class Env(unittest.TestCase):
         t = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent, prefix=".gate-")
         self.addCleanup(t.cleanup)
         self.dir = Path(os.path.realpath(t.name))
-        plugin._drain_shadow()      # a shadow worker of the previous test must not write into this one's HERMES_HOME
-        env = {k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "OPENROUTER_API_KEY")}
+        plugin._drain_shadow()  # a shadow worker of the previous test must not write into this one's HERMES_HOME
+        env = {
+            k: v for k, v in os.environ.items() if k not in ("HERMES_HOME", "OPENROUTER_API_KEY")
+        }
         env["HERMES_HOME"] = str(self.dir / "hermes")
-        env["HOME"] = env["HERMES_HOME"]    # without hermes_constants, switches.home() is Path.home()/.hermes: the real kill switches
+        env["HOME"] = env[
+            "HERMES_HOME"
+        ]  # without hermes_constants, switches.home() is Path.home()/.hermes: the real kill switches
         p = mock.patch.dict(os.environ, env, clear=True)
         p.start()
         self.addCleanup(p.stop)
@@ -41,7 +46,7 @@ class Env(unittest.TestCase):
             self.addCleanup(p.stop)
         before = set(threading.enumerate())
 
-        def settle_workers():     # LIFO: runs before the env is restored
+        def settle_workers():  # LIFO: runs before the env is restored
             # a non-shadow worker (a deliberately slow model) is not in _SHADOW and writes its rec late
             plugin._drain_shadow()
             for worker in set(threading.enumerate()) - before:
@@ -57,7 +62,7 @@ class Env(unittest.TestCase):
         # _MIDDLEWARE is global: a test that calls register() on a Mock leaves it set for the next one
         plugin._MIDDLEWARE.clear()
         self.addCleanup(plugin._MIDDLEWARE.clear)
-        p = mock.patch.object(plugin, "_WORKSPACE", None)       # this machine, even if a test registered
+        p = mock.patch.object(plugin, "_WORKSPACE", None)  # this machine, even if a test registered
         p.start()
         self.addCleanup(p.stop)
         switches.configure(None)
@@ -78,7 +83,9 @@ class Env(unittest.TestCase):
         return list(shared.read(datetime.date.min, datetime.date.max))
 
     def edit(self):
-        return plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py"), "content": "y"}, "s", "t")
+        return plugin.pre_tool_call(
+            "write_file", {"path": str(self.repo / "m.py"), "content": "y"}, "s", "t"
+        )
 
 
 class Registration(unittest.TestCase):
@@ -92,12 +99,27 @@ class Registration(unittest.TestCase):
         seen = {}
         ctx = mock.Mock(register_hook=lambda name, fn: seen.__setitem__(name, fn))
         plugin.register(ctx)
-        self.assertEqual(sorted(seen), ["post_tool_call", "pre_llm_call", "pre_tool_call", "pre_verify",
-                                        "subagent_start", "transform_llm_output"])
+        self.assertEqual(
+            sorted(seen),
+            [
+                "post_tool_call",
+                "pre_llm_call",
+                "pre_tool_call",
+                "pre_verify",
+                "subagent_start",
+                "transform_llm_output",
+            ],
+        )
 
     def test_the_manifest_lists_the_same_hooks_and_a_real_entry_point(self):
         text = (ROOT / "plugin.yaml").read_text()
-        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start", "transform_llm_output"):
+        for hook in (
+            "pre_llm_call",
+            "pre_tool_call",
+            "post_tool_call",
+            "subagent_start",
+            "transform_llm_output",
+        ):
             self.assertIn(f"- {hook}", text)
 
     def test_nothing_in_the_repo_installs_itself(self):
@@ -108,9 +130,13 @@ class Registration(unittest.TestCase):
 
     def test_every_hook_name_exists_in_this_hermes_when_its_source_is_around(self):
         import importlib.util
+
         spec = importlib.util.find_spec("hermes_cli")
-        source = Path(spec.origin).parent / "plugins.py" if spec and spec.origin else \
-            Path.home() / ".hermes/.local/dev-source/hermes_cli/plugins.py"
+        source = (
+            Path(spec.origin).parent / "plugins.py"
+            if spec and spec.origin
+            else Path.home() / ".hermes/.local/dev-source/hermes_cli/plugins.py"
+        )
         if not source.exists():
             self.skipTest("hermes source not on this machine")
         text = source.read_text()
@@ -126,28 +152,55 @@ class Gates(Env):
         self.mode(gates="shadow")
         self.assertIsNone(self.edit())
         (line,) = self.refusals()
-        self.assertEqual((line["plugin"], line["ev"], line["mode"], line["reason"]),
-                         ("aegis", "would_block", "shadow", "uncovered"))
-        self.assertEqual([e for e in self.events("gates") if e["ev"] in ("block", "would_block")], [])
+        self.assertEqual(
+            (line["plugin"], line["ev"], line["mode"], line["reason"]),
+            ("aegis", "would_block", "shadow", "uncovered"),
+        )
+        self.assertEqual(
+            [e for e in self.events("gates") if e["ev"] in ("block", "would_block")], []
+        )
 
     def test_on_blocks_with_the_hook_shape_and_records_it(self):
         self.mode(gates="on")
-        out = plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py"), "content": "y"}, "s", "t",
-                                   tool_call_id="call-1")
+        out = plugin.pre_tool_call(
+            "write_file",
+            {"path": str(self.repo / "m.py"), "content": "y"},
+            "s",
+            "t",
+            tool_call_id="call-1",
+        )
         self.assertEqual(out["action"], "block")
         self.assertIn("CodeGraph", out["message"])
         (line,) = self.refusals()
-        self.assertEqual((line["plugin"], line["ev"], line["mode"], line["tool"], line["reason"]),
-                         ("aegis", "block", "on", "write_file", "uncovered"))
+        self.assertEqual(
+            (line["plugin"], line["ev"], line["mode"], line["tool"], line["reason"]),
+            ("aegis", "block", "on", "write_file", "uncovered"),
+        )
         self.assertEqual((line["s"], line["call"]), ("s", "call-1"))
-        self.assertEqual([e for e in self.events("gates") if e["ev"] in ("block", "would_block")], [])
+        self.assertEqual(
+            [e for e in self.events("gates") if e["ev"] in ("block", "would_block")], []
+        )
 
     def test_the_audit_line_holds_no_path_and_no_command(self):
         self.mode(gates="on")
         self.edit()
         (line,) = self.refusals()
-        self.assertEqual(set(line), {"ts", "profile", "plugin", "ev", "mode", "tool", "reason", "detail", "s", "call",
-                                     "card"})
+        self.assertEqual(
+            set(line),
+            {
+                "ts",
+                "profile",
+                "plugin",
+                "ev",
+                "mode",
+                "tool",
+                "reason",
+                "detail",
+                "s",
+                "call",
+                "card",
+            },
+        )
         self.assertNotIn(str(self.repo), json.dumps(line))
 
     def test_the_wrapper_registered_for_pre_tool_call_still_returns_the_block(self):
@@ -156,18 +209,27 @@ class Gates(Env):
         # the timed wrapper, not the bare hook: the slow line is only written by the one Hermes calls
         self.assertIs(seen["pre_tool_call"], plugin._timed)
         self.mode(gates="on")
-        out = seen["pre_tool_call"](tool_name="write_file", args={"path": str(self.repo / "m.py"), "content": "y"},
-                                    session_id="s", turn_id="t", tool_call_id="c")
+        out = seen["pre_tool_call"](
+            tool_name="write_file",
+            args={"path": str(self.repo / "m.py"), "content": "y"},
+            session_id="s",
+            turn_id="t",
+            tool_call_id="c",
+        )
         self.assertEqual(out["action"], "block")
         self.assertEqual([r["ev"] for r in self.refusals()], ["block"])
 
     def test_a_hook_that_takes_the_limit_leaves_a_slow_line(self):
         ticks = iter([100.0, 100.0 + shared.HOOK_LIMIT])
         with mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)):
-            self.assertIsNone(plugin._timed(tool_name="read_file", args={}, session_id="s", tool_call_id="c"))
+            self.assertIsNone(
+                plugin._timed(tool_name="read_file", args={}, session_id="s", tool_call_id="c")
+            )
         (line,) = self.refusals()
-        self.assertEqual((line["plugin"], line["ev"], line["reason"], line["tool"], line["call"]),
-                         ("aegis", "slow", "over_hook_limit", "read_file", "c"))
+        self.assertEqual(
+            (line["plugin"], line["ev"], line["reason"], line["tool"], line["call"]),
+            ("aegis", "slow", "over_hook_limit", "read_file", "c"),
+        )
 
     def test_a_hook_under_the_limit_leaves_nothing(self):
         ticks = iter([100.0, 100.0 + shared.HOOK_LIMIT - 0.1])
@@ -177,13 +239,17 @@ class Gates(Env):
 
     def test_a_slow_hook_that_raises_still_leaves_the_slow_line_and_the_error_surfaces(self):
         ticks = iter([100.0, 200.0])
-        with mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)), \
-                mock.patch.object(plugin, "pre_tool_call", side_effect=RuntimeError("x")):
+        with (
+            mock.patch.object(plugin.time, "monotonic", lambda: next(ticks)),
+            mock.patch.object(plugin, "pre_tool_call", side_effect=RuntimeError("x")),
+        ):
             with self.assertRaises(RuntimeError):
                 plugin._timed(tool_name="terminal", session_id="s")
         self.assertEqual([r["ev"] for r in self.refusals()], ["slow"])
 
-    def test_a_ctypes_spawn_refusal_logs_ctypes_spawn_with_the_command_and_answers_with_the_sentence(self):
+    def test_a_ctypes_spawn_refusal_logs_ctypes_spawn_with_the_command_and_answers_with_the_sentence(
+        self,
+    ):
         self.mode(gates="on")
         got, stricts = {}, []
 
@@ -195,46 +261,86 @@ class Gates(Env):
             plugin._spawn_gate({"session_id": "s", "tool_call_id": "c", "next_call": None})
         self.assertEqual(stricts, [True])
         (line,) = self.refusals()
-        self.assertEqual((line["ev"], line["reason"], line["detail"], line["tool"]),
-                         ("block", "ctypes_spawn", "ctypes system()", "execute_code.spawn"))
-        self.assertEqual(got, {"allow": False,
-                               "reason": "Aegis: ctypes system() through ctypes is blocked; use subprocess."})
+        self.assertEqual(
+            (line["ev"], line["reason"], line["detail"], line["tool"]),
+            ("block", "ctypes_spawn", "ctypes system()", "execute_code.spawn"),
+        )
+        self.assertEqual(
+            got,
+            {
+                "allow": False,
+                "reason": "Aegis: ctypes system() through ctypes is blocked; use subprocess.",
+            },
+        )
 
     def test_codegraph_evidence_persists_across_recent_turns_in_same_session(self):
         self.mode(gates="on")
         (self.repo / ".codegraph").mkdir()
-        plugin.post_tool_call("mcp__codegraph__codegraph_explore",
-                              {"projectPath": str(self.repo), "query": "m"}, "s", "t1", "ok")
+        plugin.post_tool_call(
+            "mcp__codegraph__codegraph_explore",
+            {"projectPath": str(self.repo), "query": "m"},
+            "s",
+            "t1",
+            "ok",
+        )
         # same turn
         self.assertIsNone(self.edit())
         # subsequent turn in same session retains coverage
-        self.assertIsNone(plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py")}, "s", "t2"))
+        self.assertIsNone(
+            plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py")}, "s", "t2")
+        )
         # a different session is still blocked
-        self.assertEqual(plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py")}, "s_other", "t1")["action"], "block")
+        self.assertEqual(
+            plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py")}, "s_other", "t1")[
+                "action"
+            ],
+            "block",
+        )
 
     def test_an_unindexed_root_does_not_count_until_search_files_covers_it(self):
         self.mode(gates="on")
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
-        plugin.post_tool_call("mcp__codegraph__codegraph_explore",
-                              {"projectPath": str(self.repo), "query": "m"}, "s", "t", "ok")
+        plugin.post_tool_call(
+            "mcp__codegraph__codegraph_explore",
+            {"projectPath": str(self.repo), "query": "m"},
+            "s",
+            "t",
+            "ok",
+        )
         self.assertEqual(self.edit()["action"], "block")
-        plugin.post_tool_call("search_files", {"path": str(self.repo), "pattern": "x"}, "s", "t", "ok")
+        plugin.post_tool_call(
+            "search_files", {"path": str(self.repo), "pattern": "x"}, "s", "t", "ok"
+        )
         self.assertIsNone(self.edit())
 
     def test_a_failed_tool_call_records_nothing(self):
         self.mode(gates="on")
         (self.repo / ".codegraph").mkdir()
-        plugin.post_tool_call("mcp__codegraph__codegraph_explore",
-                              {"projectPath": str(self.repo), "query": "m"}, "s", "t", "error")
+        plugin.post_tool_call(
+            "mcp__codegraph__codegraph_explore",
+            {"projectPath": str(self.repo), "query": "m"},
+            "s",
+            "t",
+            "error",
+        )
         self.assertEqual(self.edit()["action"], "block")
 
     def test_a_subagent_inherits_the_parent_turn(self):
         self.mode(gates="on")
         (self.repo / ".codegraph").mkdir()
-        plugin.post_tool_call("mcp__codegraph__codegraph_explore",
-                              {"projectPath": str(self.repo), "query": "m"}, "parent", "t1", "ok")
-        plugin.subagent_start(parent_session_id="parent", child_session_id="child", parent_turn_id="t1")
-        self.assertIsNone(plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py")}, "child", "x"))
+        plugin.post_tool_call(
+            "mcp__codegraph__codegraph_explore",
+            {"projectPath": str(self.repo), "query": "m"},
+            "parent",
+            "t1",
+            "ok",
+        )
+        plugin.subagent_start(
+            parent_session_id="parent", child_session_id="child", parent_turn_id="t1"
+        )
+        self.assertIsNone(
+            plugin.pre_tool_call("write_file", {"path": str(self.repo / "m.py")}, "child", "x")
+        )
 
     def test_the_kill_switch_wins_over_on(self):
         self.mode(gates="on")
@@ -269,11 +375,13 @@ class GateStall(Env):
 
         def stuck(*_a, **_k):
             entered.set()
-            release.wait(30)      # the check never ends: bounded, so a broken wait cannot hang the test
+            release.wait(30)  # the check never ends: bounded, so a broken wait cannot hang the test
             return plugin.gate.ALLOW
 
-        with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2), \
-                mock.patch.object(plugin.gate, "check", side_effect=stuck):
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin.gate, "check", side_effect=stuck),
+        ):
             started = time.monotonic()
             out = self.edit()
             elapsed = time.monotonic() - started
@@ -282,12 +390,14 @@ class GateStall(Env):
         self.assertIsNone(out)
         # The check was still running when the hook gave up: it did not wait for the verdict.
         self.assertTrue(workers and workers[0].is_alive(), "the hook waited for the stuck check")
-        self.assertLess(elapsed, 20.0)     # nowhere near the 30 s Hermes allows the hook
+        self.assertLess(elapsed, 20.0)  # nowhere near the 30 s Hermes allows the hook
         events = self.events("gates")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["ev"], "stalled")
         self.assertEqual(set(events[0]), {"ev", "tool", "s", "t"})
-        self.assertEqual((events[0]["tool"], events[0]["s"], events[0]["t"]), ("write_file", "s", "t"))
+        self.assertEqual(
+            (events[0]["tool"], events[0]["s"], events[0]["t"]), ("write_file", "s", "t")
+        )
 
     def test_a_normal_check_still_blocks_through_the_gate_worker(self):
         # Covers: the check that answers in time still blocks, now inside the new thread.
@@ -301,8 +411,10 @@ class GateStall(Env):
             where.append(threading.current_thread())
             return real(*a, **k)
 
-        with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 15.0), \
-                mock.patch.object(plugin.gate, "check", side_effect=spy):
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 15.0),
+            mock.patch.object(plugin.gate, "check", side_effect=spy),
+        ):
             out = self.edit()
         self.assertEqual(out["action"], "block")
         self.assertTrue(where)
@@ -312,8 +424,10 @@ class GateStall(Env):
         # Covers: an exception in the check keeps propagating as before, and does not become 'stalled'.
         # Breaks: the thread swallowing the exception and returning a silent block/None.
         self.mode(gates="on")
-        with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 10.0), \
-                mock.patch.object(plugin.gate, "check", side_effect=RuntimeError("boom")):
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 10.0),
+            mock.patch.object(plugin.gate, "check", side_effect=RuntimeError("boom")),
+        ):
             with self.assertRaises(RuntimeError):
                 self.edit()
         self.assertEqual(self.events("gates"), [])
@@ -336,8 +450,10 @@ class GateStall(Env):
 
         self.addCleanup(cleanup)
         plugin._GATE_WORKERS[:] = stuck
-        with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2), \
-                mock.patch.object(plugin.gate, "check") as check:
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin.gate, "check") as check,
+        ):
             out = self.edit()
         self.assertIsNone(out)
         check.assert_not_called()
@@ -372,7 +488,9 @@ class VerifyHook(Env):
         git_baseline(self.repo)
         self.mode(gates="on", verify="on")
         self.run_command("python3 fix.py", lambda: (self.repo / "m.py").write_text("x = 2\n"))
-        self.assertEqual([(e["ev"], e["n"]) for e in self.events("verify")], [("uncovered_change", 1)])
+        self.assertEqual(
+            [(e["ev"], e["n"]) for e in self.events("verify")], [("uncovered_change", 1)]
+        )
 
     def test_nothing_is_reported_when_the_file_was_covered(self):
         git_baseline(self.repo)
@@ -392,7 +510,9 @@ class VerifyHook(Env):
         self.mode(gates="on", verify="on")
         with mock.patch.object(plugin.verify, "snapshot", return_value={}):
             for i in range(300):
-                plugin.pre_tool_call("terminal", {"command": "ls", "workdir": str(self.repo)}, "s", str(i))
+                plugin.pre_tool_call(
+                    "terminal", {"command": "ls", "workdir": str(self.repo)}, "s", str(i)
+                )
         self.assertLessEqual(len(plugin._PENDING), 256)
 
 
@@ -404,8 +524,9 @@ class SlashCommands(Env):
             register_command=lambda name, fn, **kw: cmds.__setitem__(name, fn),
         )
         plugin.register(ctx)
-        self.assertEqual(sorted(cmds), ["aegis-reset", "aegis-shadow-off", "aegis-shadow-on",
-                                        "aegis-status"])
+        self.assertEqual(
+            sorted(cmds), ["aegis-reset", "aegis-shadow-off", "aegis-shadow-on", "aegis-status"]
+        )
 
     def test_cmd_status_outputs_features_and_limits(self):
         text = plugin.cmd_status()
@@ -426,6 +547,7 @@ class SlashCommands(Env):
         for f in plugin.FEATURES:
             self.assertEqual(switches.mode(f), "off")
 
+
 class Isolation(unittest.TestCase):
     def test_importing_the_plugin_touches_no_file_outside_the_repo(self):
         home = Path.home() / ".hermes" / "aegis"
@@ -442,13 +564,16 @@ class TerminalHost(Env):
             if seen is not None:
                 seen.append(task_id)
             return workspace.LocalWorkspace(str(self.repo))
+
         return make
 
     def test_the_gate_asks_the_workspace_of_the_calling_task(self):
         self.mode(gates="on")
         seen = []
         with mock.patch.object(plugin, "_WORKSPACE", self.factory(seen)):
-            out = plugin.pre_tool_call("write_file", {"path": "m.py", "content": "y"}, "s", "t", task_id="task-1")
+            out = plugin.pre_tool_call(
+                "write_file", {"path": "m.py", "content": "y"}, "s", "t", task_id="task-1"
+            )
         self.assertEqual(out["action"], "block")
         self.assertEqual(seen, ["task-1"])
 
@@ -463,13 +588,16 @@ class TerminalHost(Env):
         seen = []
         with mock.patch.object(plugin, "_WORKSPACE", self.factory(seen)):
             plugin.pre_tool_call("write_file", {"path": "m.py"}, "s", "t", task_id="x")
-            plugin.post_tool_call("search_files", {"path": ".", "pattern": "x"}, "s", "t", "ok", task_id="x")
+            plugin.post_tool_call(
+                "search_files", {"path": ".", "pattern": "x"}, "s", "t", "ok", task_id="x"
+            )
         self.assertEqual(seen, [])
 
     def test_register_points_the_hooks_at_hermes_only_inside_hermes(self):
         plugin.register(mock.Mock())
         try:
             import tools.file_tools  # noqa: F401  find_spec is not enough: a spec can exist and still fail to import
+
             inside = True
         except ImportError:
             inside = False
@@ -499,11 +627,15 @@ class RemoteRunSkipsFileSync(Env):
             "tools": mod("tools"),
             "tools.approval": mod("tools.approval", get_current_session_key=lambda default="": "s"),
             "tools.file_tools": mod("tools.file_tools", _get_file_ops=lambda task_id: Ops()),
-            "tools.terminal_tool": mod("tools.terminal_tool", get_session_cwd=lambda key: "/r",
-                                       _get_env_config=lambda: {"env_type": "ssh"}),
+            "tools.terminal_tool": mod(
+                "tools.terminal_tool",
+                get_session_cwd=lambda key: "/r",
+                _get_env_config=lambda: {"env_type": "ssh"},
+            ),
             "tools.environments": mod("tools.environments"),
         }
         if file_sync:
+
             @contextlib.contextmanager
             def without_file_sync():
                 log.append(("enter",))
@@ -511,12 +643,19 @@ class RemoteRunSkipsFileSync(Env):
                     yield
                 finally:
                     log.append(("exit",))
-            mods["tools.environments.file_sync"] = mod("tools.environments.file_sync",
-                                                       without_file_sync=without_file_sync)
+
+            mods["tools.environments.file_sync"] = mod(
+                "tools.environments.file_sync", without_file_sync=without_file_sync
+            )
         else:
-            mods["tools.environments.file_sync"] = None     # None in sys.modules makes the import raise ImportError
+            mods["tools.environments.file_sync"] = (
+                None  # None in sys.modules makes the import raise ImportError
+            )
         # run() imports file_sync when called, so the fake modules must outlive _terminal_workspace
-        with mock.patch.dict(sys.modules, mods), mock.patch.object(workspace, "RemoteWorkspace") as remote:
+        with (
+            mock.patch.dict(sys.modules, mods),
+            mock.patch.object(workspace, "RemoteWorkspace") as remote,
+        ):
             workspace.for_task("task-1")
             return remote.call_args.args[1]("ls", 7)
 
@@ -533,7 +672,9 @@ class RemoteRunSkipsFileSync(Env):
 
 class ProfileConfig(Env):
     def test_register_reads_the_modes_from_the_profile_config(self):
-        ctx = mock.Mock(get_config=lambda key, default=None: {"gates": "on"} if key == "modes" else default)
+        ctx = mock.Mock(
+            get_config=lambda key, default=None: {"gates": "on"} if key == "modes" else default
+        )
         plugin.register(ctx)
         # register() points _WORKSPACE at Hermes' terminal when Hermes is importable; that imports
         # tools.approval, whose threads keep writing HERMES_HOME/logs while the temp dir is removed.
@@ -547,17 +688,20 @@ class ProfileConfig(Env):
         self.assertIn("Aegis: modes set by command dropped", plugin.cmd_reset())
         self.assertEqual(self.edit()["action"], "block")
 
+
 class Snapshot(unittest.TestCase):
     """Hermes loads a plugin by path as a package of its own; a copy must run from its own files."""
 
-    PROBE = ("import importlib.util, sys\n"
-             "for name, path in zip(('copy_a', 'copy_b'), sys.argv[1:]):\n"
-             "    spec = importlib.util.spec_from_file_location(name, path + '/__init__.py',\n"
-             "                                                  submodule_search_locations=[path])\n"
-             "    module = importlib.util.module_from_spec(spec); sys.modules[name] = module\n"
-             "    spec.loader.exec_module(module)\n"
-             "    print(module.research.__file__.startswith(path), hasattr(module.research, 'UPDATED'),\n"
-             "          sys.modules[name + '.core.switches'].__file__.startswith(path))\n")
+    PROBE = (
+        "import importlib.util, sys\n"
+        "for name, path in zip(('copy_a', 'copy_b'), sys.argv[1:]):\n"
+        "    spec = importlib.util.spec_from_file_location(name, path + '/__init__.py',\n"
+        "                                                  submodule_search_locations=[path])\n"
+        "    module = importlib.util.module_from_spec(spec); sys.modules[name] = module\n"
+        "    spec.loader.exec_module(module)\n"
+        "    print(module.research.__file__.startswith(path), hasattr(module.research, 'UPDATED'),\n"
+        "          sys.modules[name + '.core.switches'].__file__.startswith(path))\n"
+    )
 
     def test_each_copy_uses_its_own_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -566,31 +710,59 @@ class Snapshot(unittest.TestCase):
                 shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "tests"))
             with (copies[1] / "gates" / "research.py").open("a") as research:
                 research.write("\nUPDATED = True\n")
-            out = subprocess.run([sys.executable, "-c", self.PROBE, *map(str, copies)], cwd=tmp,
-                                 capture_output=True, text=True, check=True,
-                                 env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}).stdout.split("\n")
+            out = subprocess.run(
+                [sys.executable, "-c", self.PROBE, *map(str, copies)],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=True,
+                env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+            ).stdout.split("\n")
         self.assertEqual(out[:2], ["True False True", "True True True"])
 
     def test_a_copy_without_tests_loads(self):
         with tempfile.TemporaryDirectory() as tmp:
             dest = Path(tmp) / "aegis"
             shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "tests"))
-            self.assertEqual(sorted(p.name for p in dest.iterdir()),
-                             ["__init__.py", "core", "eval_skills.py", "fundamentum", "gates", "plugin.yaml", "skills_report.py"])
-            out = subprocess.run([sys.executable, "-c", self.PROBE, str(dest), str(dest)], cwd=tmp,
-                                 capture_output=True, text=True, check=True,
-                                 env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}).stdout.split("\n")
+            self.assertEqual(
+                sorted(p.name for p in dest.iterdir()),
+                [
+                    "__init__.py",
+                    "core",
+                    "eval_skills.py",
+                    "fundamentum",
+                    "gates",
+                    "plugin.yaml",
+                    "skills_report.py",
+                ],
+            )
+            out = subprocess.run(
+                [sys.executable, "-c", self.PROBE, str(dest), str(dest)],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                check=True,
+                env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+            ).stdout.split("\n")
         self.assertEqual(out[0], "True False True")
 
 
 class SkillLoadedAudit(Env):
     def call(self, status, name="deploy"):
-        plugin.post_tool_call(tool_name="skill_view", args={"name": name}, status=status, session_id="s1", turn_id="t1")
+        plugin.post_tool_call(
+            tool_name="skill_view",
+            args={"name": name},
+            status=status,
+            session_id="s1",
+            turn_id="t1",
+        )
 
     def test_an_ok_skill_view_is_recorded(self):
         # Breaks if: the loaded event is not written, or lacks name/s/t.
         self.call("ok", "x:deploy")
-        self.assertEqual(self.events("skills"), [{"ev": "loaded", "name": "x:deploy", "s": "s1", "t": "t1"}])
+        self.assertEqual(
+            self.events("skills"), [{"ev": "loaded", "name": "x:deploy", "s": "s1", "t": "t1"}]
+        )
 
     def test_a_failed_skill_view_is_not_recorded(self):
         # Breaks if: the status check moved after the skills write.
@@ -610,40 +782,59 @@ class Research(Env):
 
     def test_off_by_default_asks_nothing_and_changes_nothing(self):
         with mock.patch.object(plugin.research, "needs_source") as needs:
-            self.assertIsNone(plugin.pre_llm_call(user_message="como uso o TaskGroup?", session_id="s", turn_id="t"))
+            self.assertIsNone(
+                plugin.pre_llm_call(
+                    user_message="como uso o TaskGroup?", session_id="s", turn_id="t"
+                )
+            )
         needs.assert_not_called()
 
     def test_on_reminds_when_the_request_depends_on_facts(self):
         self.mode(research="on")
         with self.answers(need=0.97):
-            out = plugin.pre_llm_call(user_message="como uso asyncio.TaskGroup no python 3.11?",
-                                      session_id="s", turn_id="t")
+            out = plugin.pre_llm_call(
+                user_message="como uso asyncio.TaskGroup no python 3.11?",
+                session_id="s",
+                turn_id="t",
+            )
         self.assertIn("Do not answer from memory", out["context"])
-        self.assertIn("agent_spawn(bot=\"research-bot\"", out["context"])
+        self.assertIn('agent_spawn(bot="research-bot"', out["context"])
         with self.answers(need=0.02):
-            self.assertIsNone(plugin.pre_llm_call(user_message="good morning", session_id="s", turn_id="t2"))
+            self.assertIsNone(
+                plugin.pre_llm_call(user_message="good morning", session_id="s", turn_id="t2")
+            )
 
     def test_runtime_notices_are_not_user_requests(self):
         # Covers: Hermes/mesh notices come in as a user message, but nobody asked anything.
         self.mode(research="on")
-        notices = ("[IMPORTANT: Background process proc_1 exited (exit code 0).]",
-                   "[agent-mesh] helper-bot (helper-bot-1) done after 3m, 1 run(s).",
-                   "[ASYNC DELEGATION RESULT] ok",
-                   "[System: The active model for this chat has changed to x]",
-                   "  [STILL IN PROGRESS] still running")
+        notices = (
+            "[IMPORTANT: Background process proc_1 exited (exit code 0).]",
+            "[agent-mesh] helper-bot (helper-bot-1) done after 3m, 1 run(s).",
+            "[ASYNC DELEGATION RESULT] ok",
+            "[System: The active model for this chat has changed to x]",
+            "  [STILL IN PROGRESS] still running",
+        )
         with mock.patch.object(plugin.research, "needs_source") as needs:
             for i, text in enumerate(notices):
                 with self.subTest(text=text):
-                    self.assertIsNone(plugin.pre_llm_call(user_message=text, session_id="s", turn_id=f"t{i}"))
+                    self.assertIsNone(
+                        plugin.pre_llm_call(user_message=text, session_id="s", turn_id=f"t{i}")
+                    )
         needs.assert_not_called()
 
     def test_the_reminder_is_not_repeated_on_consecutive_turns(self):
         # Covers: the same reminder every turn becomes noise; it comes back after a pause of turns.
         self.mode(research="on")
         with self.answers(need=0.97):
-            first = plugin.pre_llm_call(user_message="como uso o TaskGroup?", session_id="s", turn_id="t1")
-            second = plugin.pre_llm_call(user_message="e o timeout dele?", session_id="s", turn_id="t2")
-            other = plugin.pre_llm_call(user_message="e o timeout dele?", session_id="s2", turn_id="t1")
+            first = plugin.pre_llm_call(
+                user_message="como uso o TaskGroup?", session_id="s", turn_id="t1"
+            )
+            second = plugin.pre_llm_call(
+                user_message="e o timeout dele?", session_id="s", turn_id="t2"
+            )
+            other = plugin.pre_llm_call(
+                user_message="e o timeout dele?", session_id="s2", turn_id="t1"
+            )
         self.assertIn("Do not answer from memory", first["context"])
         self.assertIsNone(second)
         self.assertIn("Do not answer from memory", other["context"])
@@ -654,7 +845,9 @@ class Research(Env):
             for i in range(plugin.REMINDER_QUIET_TURNS):
                 plugin.pre_llm_call(user_message="ok", session_id="s", turn_id=f"z{i}")
         with self.answers(need=0.97):
-            again = plugin.pre_llm_call(user_message="e o cancelamento?", session_id="s", turn_id="t9")
+            again = plugin.pre_llm_call(
+                user_message="e o cancelamento?", session_id="s", turn_id="t9"
+            )
         self.assertIn("Do not answer from memory", again["context"])
 
     def test_the_reminder_speaks_to_who_is_asking(self):
@@ -662,9 +855,14 @@ class Research(Env):
         root = Path(os.environ["HERMES_HOME"])
         with mock.patch.dict(os.environ, {"HERMES_MESH_AGENT_ID": "helper-bot"}):
             self.assertEqual(plugin._role(), "bot")
-            self.assertIn("agent_request(bot=\"research-bot\"", research.guidance(plugin._role()))
-        with mock.patch.dict(os.environ, {"HERMES_HOME": str(root / "profiles" / "research-bot"),
-                                          "HERMES_MESH_AGENT_ID": "research-bot"}):
+            self.assertIn('agent_request(bot="research-bot"', research.guidance(plugin._role()))
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HERMES_HOME": str(root / "profiles" / "research-bot"),
+                "HERMES_MESH_AGENT_ID": "research-bot",
+            },
+        ):
             self.assertEqual(plugin._role(), "research")
             self.assertNotIn("agent_request", research.guidance(plugin._role()))
 
@@ -672,22 +870,34 @@ class Research(Env):
 class SearchLoopBreaker(Env):
     def test_search_files_is_blocked_after_threshold_in_same_turn(self):
         for i in range(plugin.MAX_SEARCHES_PER_TURN):
-            res = plugin.pre_tool_call("search_files", {"pattern": f"p{i}"}, session_id="s1", turn_id="t1")
+            res = plugin.pre_tool_call(
+                "search_files", {"pattern": f"p{i}"}, session_id="s1", turn_id="t1"
+            )
             self.assertIsNone(res)
         # 9th consecutive search in the same turn
-        blocked = plugin.pre_tool_call("search_files", {"pattern": "overflow"}, session_id="s1", turn_id="t1")
+        blocked = plugin.pre_tool_call(
+            "search_files", {"pattern": "overflow"}, session_id="s1", turn_id="t1"
+        )
         self.assertIsNotNone(blocked)
         self.assertEqual(blocked["action"], "block")
         self.assertIn("Aegis loop breaker", blocked["message"])
-        self.assertEqual([(e["plugin"], e["ev"], e["reason"], e["tool"]) for e in self.refusals()],
-                         [("aegis", "block", "search_loop", "search_files")])
+        self.assertEqual(
+            [(e["plugin"], e["ev"], e["reason"], e["tool"]) for e in self.refusals()],
+            [("aegis", "block", "search_loop", "search_files")],
+        )
         self.assertEqual([e for e in self.events("gates") if e["ev"] == "block"], [])
 
     def test_search_files_count_is_scoped_per_turn(self):
         for _ in range(plugin.MAX_SEARCHES_PER_TURN):
-            self.assertIsNone(plugin.pre_tool_call("search_files", {"pattern": "p"}, session_id="s1", turn_id="t1"))
+            self.assertIsNone(
+                plugin.pre_tool_call(
+                    "search_files", {"pattern": "p"}, session_id="s1", turn_id="t1"
+                )
+            )
         # Novo turno: contador independente
-        self.assertIsNone(plugin.pre_tool_call("search_files", {"pattern": "p"}, session_id="s1", turn_id="t2"))
+        self.assertIsNone(
+            plugin.pre_tool_call("search_files", {"pattern": "p"}, session_id="s1", turn_id="t2")
+        )
 
 
 class StaleTestClaim(Env):
@@ -705,7 +915,9 @@ class StaleTestClaim(Env):
         self.mode(verify="on")
         self.asked = mock.Mock(return_value=(0.95, 0.0))
         for target, new in ((plugin.limits, "admit"), (plugin.verify, "claims_checks_pass")):
-            p = mock.patch.object(target, new, (lambda shadow=False: (True, "ok")) if new == "admit" else self.asked)
+            p = mock.patch.object(
+                target, new, (lambda shadow=False: (True, "ok")) if new == "admit" else self.asked
+            )
             p.start()
             self.addCleanup(p.stop)
 
@@ -715,7 +927,9 @@ class StaleTestClaim(Env):
         plugin.post_tool_call("terminal", args, "s", "t", "ok")
 
     def write(self, name, repo=None):
-        plugin.post_tool_call("write_file", {"path": str((repo or self.repo) / name), "content": "y"}, "s", "t", "ok")
+        plugin.post_tool_call(
+            "write_file", {"path": str((repo or self.repo) / name), "content": "y"}, "s", "t", "ok"
+        )
 
     def answer(self):
         return plugin.transform_llm_output(response_text=self.ANSWER, session_id="s", turn_id="t9")
@@ -788,12 +1002,14 @@ class StaleTestClaim(Env):
     def test_verify_off_asks_nothing(self):
         self.term("pytest")
         self.write("m.py")
-        self.mode(verify="off")     # state is stale; only the switch keeps the answer clean
+        self.mode(verify="off")  # state is stale; only the switch keeps the answer clean
         self.assertIsNone(self.answer())
         self.asked.assert_not_called()
 
     def echoed(self):
-        return plugin.transform_llm_output(response_text=self.ANSWER + verify.FLAG, session_id="s", turn_id="t9")
+        return plugin.transform_llm_output(
+            response_text=self.ANSWER + verify.FLAG, session_id="s", turn_id="t9"
+        )
 
     def test_echoed_flag_on_a_flagged_turn_is_not_doubled(self):
         self.term("pytest")
@@ -814,11 +1030,16 @@ class StaleTestClaim(Env):
 
     def test_paraphrased_flag_line_is_stripped_and_the_answer_loses_the_trailing_blank(self):
         self.term("ls")
-        self.assertEqual(self.reply(self.ANSWER + "\n\n⚠️ Aegis: the code changed after the last test.\n"), self.ANSWER)
+        self.assertEqual(
+            self.reply(self.ANSWER + "\n\n⚠️ Aegis: the code changed after the last test.\n"),
+            self.ANSWER,
+        )
 
     def test_flag_line_without_the_variation_selector_is_stripped(self):
         self.term("ls")
-        self.assertEqual(self.reply(self.ANSWER + "\n\n⚠ Aegis: changed after the last run"), self.ANSWER)
+        self.assertEqual(
+            self.reply(self.ANSWER + "\n\n⚠ Aegis: changed after the last run"), self.ANSWER
+        )
 
     def test_an_answer_that_is_only_the_warning_gets_the_placeholder(self):
         self.term("ls")
@@ -846,7 +1067,9 @@ class StaleTestClaim(Env):
 
     def test_paraphrased_flag_wrapped_on_two_lines_is_stripped_whole(self):
         self.term("ls")
-        text = "Done.\n\n⚠️ Aegis: the code changed after the last test;\nrun it again before trusting"
+        text = (
+            "Done.\n\n⚠️ Aegis: the code changed after the last test;\nrun it again before trusting"
+        )
         self.assertEqual(self.reply(text), "Done.")
 
     def test_a_blank_line_ends_the_flag_copy(self):
@@ -873,7 +1096,9 @@ class StaleTestClaim(Env):
 
     def test_lowercase_line_after_a_finished_warning_survives(self):
         self.term("ls")
-        self.assertIn("real answer in lowercase", self.reply("⚠️ Aegis: notice.\nreal answer in lowercase"))
+        self.assertIn(
+            "real answer in lowercase", self.reply("⚠️ Aegis: notice.\nreal answer in lowercase")
+        )
 
     def test_a_lone_warning_line_before_the_real_answer_keeps_the_answer(self):
         self.term("ls")
@@ -923,12 +1148,29 @@ class StaleTestClaim(Env):
         self.assertEqual(out.count("Aegis:"), 1)
 
     def test_is_check_takes_runners_of_several_languages_and_refuses_a_grep(self):
-        for yes in ("pytest -q", "python -m pytest", "go test ./...", "cargo test", "cargo clippy",
-                    "npm test", "CI=1 npm test", "make test", "make check-all", "ruff check .",
-                    "cd hk-kody2 && for i in 1 2 3; do env -u PYTHONPATH python3 -m unittest tests.aegis.test_spawn_gate 2>&1 | tail -1; done",
-                    "uvx ruff@0.14.0 check hermes_kubernetes tests"):
+        for yes in (
+            "pytest -q",
+            "python -m pytest",
+            "go test ./...",
+            "cargo test",
+            "cargo clippy",
+            "npm test",
+            "CI=1 npm test",
+            "make test",
+            "make check-all",
+            "ruff check .",
+            "cd hk-kody2 && for i in 1 2 3; do env -u PYTHONPATH python3 -m unittest tests.aegis.test_spawn_gate 2>&1 | tail -1; done",
+            "uvx ruff@0.14.0 check hermes_kubernetes tests",
+        ):
             self.assertTrue(verify.is_check(yes), yes)
-        for no in ("bash run.sh", "grep pytest README", "echo pytest", "git commit -m test", "ls", "cat go.mod"):
+        for no in (
+            "bash run.sh",
+            "grep pytest README",
+            "echo pytest",
+            "git commit -m test",
+            "ls",
+            "cat go.mod",
+        ):
             self.assertFalse(verify.is_check(no), no)
 
     def test_check_run_from_a_non_repo_dir_with_cd_clears_the_repo_it_cd_into(self):
@@ -978,12 +1220,32 @@ class StaleTestClaim(Env):
         self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
 
     def test_is_check_refuses_help_plans_and_a_format_that_rewrites(self):
-        for yes in ("pytest -n 4", "uvx ruff@0.14.0 format --check x", "ruff check .", "timeout 5 pytest",
-                    "nohup pytest", "xargs pytest", "bash <<EOF\npytest\nEOF"):
+        for yes in (
+            "pytest -n 4",
+            "uvx ruff@0.14.0 format --check x",
+            "ruff check .",
+            "timeout 5 pytest",
+            "nohup pytest",
+            "xargs pytest",
+            "bash <<EOF\npytest\nEOF",
+        ):
             self.assertTrue(verify.is_check(yes), yes)
-        for no in ("pytest --help", "pytest -h", "pytest --version", "cargo test -V", "pytest --collect-only",
-                   "pytest --co", "go test --dry-run", "make -n test", "make --just-print test", "make --recon test",
-                   "ruff format .", "uvx ruff@0.14.0 format x", "pytest -V", "mvn --version"):
+        for no in (
+            "pytest --help",
+            "pytest -h",
+            "pytest --version",
+            "cargo test -V",
+            "pytest --collect-only",
+            "pytest --co",
+            "go test --dry-run",
+            "make -n test",
+            "make --just-print test",
+            "make --recon test",
+            "ruff format .",
+            "uvx ruff@0.14.0 format x",
+            "pytest -V",
+            "mvn --version",
+        ):
             self.assertFalse(verify.is_check(no), no)
 
     def test_maven_show_version_still_builds(self):
@@ -993,8 +1255,12 @@ class StaleTestClaim(Env):
 
 class ResearchBot(Env):
     def test_bot_for_reads_only_the_research_entry_of_aegis_bots(self):
-        for value, want in (("", None), ("reviewer=r-bot", None), ("reviewer=r-bot, research=res-bot", "res-bot"),
-                            ("research=", None)):
+        for value, want in (
+            ("", None),
+            ("reviewer=r-bot", None),
+            ("reviewer=r-bot, research=res-bot", "res-bot"),
+            ("research=", None),
+        ):
             with self.subTest(value=value), mock.patch.dict(os.environ, {"AEGIS_BOTS": value}):
                 self.assertEqual(research.bot_for(), want)
 

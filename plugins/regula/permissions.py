@@ -49,6 +49,8 @@ def _shell_match(name: str, pattern: str) -> bool:
 
 def _rule_files():
     return GitIgnoreSpec.from_lines(["/" + n for n in _rule_names()]) if GitIgnoreSpec else None
+
+
 _RULE = re.compile(r"^(Read|Edit|Bash)(?:\((.*)\))?$")
 # same headers and leniency as tools/file_tools.py:150-151 and tools/patch_parser.py:54-57
 _V4A = re.compile(
@@ -433,7 +435,9 @@ class Rules:
                 if glob and not deny:
                     # without a deny the glob is not expanded, so match the pattern against the rule files instead
                     ruled = ruled or any(
-                        _shell_match(f, r) for r in self._rels(piece, wd, home) for f in _rule_names()
+                        _shell_match(f, r)
+                        for r in self._rels(piece, wd, home)
+                        for f in _rule_names()
                     )
                     continue
                 if glob and deny:

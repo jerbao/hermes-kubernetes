@@ -21,14 +21,21 @@ from agent_mesh.store import PARENT, Team, mesh_root
 def test_close_keeps_branch_when_the_bot_committed(mesh, host, settings, tmp_path):
     repo = _git_repo(tmp_path / "repo")
     settings["worktree_root"] = str(tmp_path / "wts")
-    _spawn(mesh, "lima", "@write $WT/work.txt done\n@sh git -C $WT add -A && git -C $WT -c user.name=b "
-                         "-c user.email=b@b commit -qm bot", workdir=str(repo))
+    _spawn(
+        mesh,
+        "lima",
+        "@write $WT/work.txt done\n@sh git -C $WT add -A && git -C $WT -c user.name=b "
+        "-c user.email=b@b commit -qm bot",
+        workdir=str(repo),
+    )
     team = team_of(mesh)
     host.finish(team.read()["agents"]["lima"]["process_id"])
     branch = team.read()["agents"]["lima"]["worktree"]["branch"]
     closed = json.loads(mesh.close({"id": "lima"}, session_id="s1"))["closed"][0]
     assert branch in closed["worktree"]
-    shown = subprocess.run(["git", "show", f"{branch}:work.txt"], cwd=repo, capture_output=True, text=True)
+    shown = subprocess.run(
+        ["git", "show", f"{branch}:work.txt"], cwd=repo, capture_output=True, text=True
+    )
     assert shown.stdout == "done\n"
 
 
@@ -38,7 +45,10 @@ def test_edits_after_an_apply_and_a_wake_survive_close(mesh, host, settings, tmp
     agent = _spawn(mesh, "lima", "@write $WT/a.txt one", workdir=str(repo))
     team = team_of(mesh)
     host.finish(team.read()["agents"][agent]["process_id"])
-    assert json.loads(mesh.integrate({"id": agent, "action": "apply"}, session_id="s1"))["status"] == "applied"
+    assert (
+        json.loads(mesh.integrate({"id": agent, "action": "apply"}, session_id="s1"))["status"]
+        == "applied"
+    )
     mesh.send({"to": agent, "message": "one more file", "wake": True}, session_id="s1")
     assert not team.read()["agents"][agent]["worktree"]["integrated"]
     host.finish(team.read()["agents"][agent]["process_id"])
@@ -111,7 +121,10 @@ def test_wait_for_one_agent_keeps_another_agents_mailbox_result(mesh, host):
     team = team_of(mesh)
     wait_status(team, "lima", {"done"})
     deadline = time.monotonic() + 10
-    while not [m for m in team.messages(to=PARENT) if m["kind"] == "result"] and time.monotonic() < deadline:
+    while (
+        not [m for m in team.messages(to=PARENT) if m["kind"] == "result"]
+        and time.monotonic() < deadline
+    ):
         time.sleep(0.1)
     result = json.loads(mesh.wait({"ids": ["pesquisa"], "timeout_s": 1}, session_id="s1"))
     assert result["finished"] == []
@@ -159,6 +172,7 @@ def test_wait_returns_urgent_request_in_messages_and_clears_the_marker(mesh, hos
     """Covers: urgent request during agent_wait lands in wait's messages, not stolen by deliver_urgent.
     Breaks if wait does not set parent_waiting_until, or does not clear it on exit."""
     import threading
+
     _spawn(mesh, "lima", "@work 100")
     team = team_of(mesh)
     stop, stolen = threading.Event(), []
@@ -168,7 +182,14 @@ def test_wait_returns_urgent_request_in_messages_and_clears_the_marker(mesh, hos
         while "parent_waiting_until" not in team.read() and time.monotonic() < deadline:
             time.sleep(0.01)
         with team.update() as state:
-            team.post(state, sender="lima", to=PARENT, body="need pesquisa now", kind="request", urgent=True)
+            team.post(
+                state,
+                sender="lima",
+                to=PARENT,
+                body="need pesquisa now",
+                kind="request",
+                urgent=True,
+            )
         while not stop.is_set():
             stolen.append(mesh.deliver_urgent())
             time.sleep(0.01)
@@ -201,7 +222,9 @@ def test_wait_all_ends_on_an_urgent_request(mesh, host):
     _spawn(mesh, "pesquisa", "@work 100")
     team = team_of(mesh)
     with team.update() as state:
-        team.post(state, sender="lima", to=PARENT, body="need pesquisa now", kind="request", urgent=True)
+        team.post(
+            state, sender="lima", to=PARENT, body="need pesquisa now", kind="request", urgent=True
+        )
     started = time.monotonic()
     result = json.loads(mesh.wait({"mode": "all", "timeout_s": 30}, session_id="s1"))
     assert time.monotonic() - started < 10
@@ -272,12 +295,16 @@ def test_messages_are_prepended_to_tool_results_and_big_batches_stay_unread(mesh
         state["agents"]["lima"]["waiting_for"] = "parent"
         team.post(state, sender=PARENT, to="lima", body="short note")
     host.titles["bot-session"] = f"mesh:{team.id}:lima"
-    out = mesh.bot_transform_tool_result(tool_name="read_file", result="X" * 50_000, session_id="bot-session")
+    out = mesh.bot_transform_tool_result(
+        tool_name="read_file", result="X" * 50_000, session_id="bot-session"
+    )
     assert out.startswith("[agent-mesh] New messages") and "short note" in out.split("X")[0]
     assert team.read()["agents"]["lima"]["waiting_for"] is None, "a delivered reply ends the park"
     with team.update() as state:
         team.post(state, sender=PARENT, to="lima", body="Y" * 5000)
-    out = mesh.bot_transform_tool_result(tool_name="read_file", result="ok", session_id="bot-session")
+    out = mesh.bot_transform_tool_result(
+        tool_name="read_file", result="ok", session_id="bot-session"
+    )
     assert out.startswith("[agent-mesh] 1 new message(s) are waiting") and "YYY" not in out
     assert len(team.peek_unread("lima")) == 1
 
@@ -316,10 +343,16 @@ def test_has_live_agents_reconciles_a_running_agent_whose_runner_died(mesh, host
 
 
 def test_runner_pid_reused_by_another_team_is_not_alive(tmp_path):
-    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "--team", "/other/team"])
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)", "--team", "/other/team"]
+    )
     cmdline = Path(f"/proc/{proc.pid}/cmdline")
     deadline = time.monotonic() + 5
-    while cmdline.exists() and b"/other/team" not in cmdline.read_bytes() and time.monotonic() < deadline:
+    while (
+        cmdline.exists()
+        and b"/other/team" not in cmdline.read_bytes()
+        and time.monotonic() < deadline
+    ):
         time.sleep(0.05)  # right after fork the child still shows the parent's argv
     try:
         assert core._pid_alive(proc.pid, "/other/team")
@@ -332,8 +365,22 @@ def test_runner_pid_reused_by_another_team_is_not_alive(tmp_path):
 
 def test_long_agent_names_get_distinct_tmpdirs(tmp_path, host):
     team = Team.create("k", mesh_root())
-    a = Runner(team, "frontend-accessibility-review", hermes_cli="x", profile_home=None, env={}, park_minutes=1)
-    b = Runner(team, "frontend-accessibility-review-2", hermes_cli="x", profile_home=None, env={}, park_minutes=1)
+    a = Runner(
+        team,
+        "frontend-accessibility-review",
+        hermes_cli="x",
+        profile_home=None,
+        env={},
+        park_minutes=1,
+    )
+    b = Runner(
+        team,
+        "frontend-accessibility-review-2",
+        hermes_cli="x",
+        profile_home=None,
+        env={},
+        park_minutes=1,
+    )
     assert a.tmpdir != b.tmpdir
 
 
@@ -351,8 +398,9 @@ def test_plugin_refuses_the_isolated_plugin_host(monkeypatch):
     import importlib.util
 
     monkeypatch.setenv("HERMES_PLUGIN_HOST_PROCESS", "1")
-    spec = importlib.util.spec_from_file_location("agent_mesh_plugin", ROOT / "__init__.py",
-                                                  submodule_search_locations=[str(ROOT)])
+    spec = importlib.util.spec_from_file_location(
+        "agent_mesh_plugin", ROOT / "__init__.py", submodule_search_locations=[str(ROOT)]
+    )
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -364,7 +412,9 @@ def test_plugin_refuses_the_isolated_plugin_host(monkeypatch):
         raise AssertionError("register must refuse the plugin host")
 
 
-def test_resumed_agent_keeps_the_previous_result_when_the_new_reply_is_much_shorter(mesh, host, tmp_path):
+def test_resumed_agent_keeps_the_previous_result_when_the_new_reply_is_much_shorter(
+    mesh, host, tmp_path
+):
     """A resumed agent that answers with much less than the stored result must not erase it: the
     result keeps the new answer first and the previous one below the separator.
     Failure path: without the size guard the long answer of the first run would be lost."""
@@ -374,7 +424,8 @@ def test_resumed_agent_keeps_the_previous_result_when_the_new_reply_is_much_shor
         "import sys\n"
         "argv = sys.argv[1:]\n"
         "query = open(argv[argv.index('--query-file') + 1]).read()\n"
-        "print('short reply' if 'SHORTRUN' in query else 'long reply ' * 100)\n")
+        "print('short reply' if 'SHORTRUN' in query else 'long reply ' * 100)\n"
+    )
     cli.chmod(0o755)
     host.cli = cli
     _spawn(mesh, "lima", "LONGRUN do the thing")
@@ -392,7 +443,10 @@ def test_resumed_agent_keeps_the_previous_result_when_the_new_reply_is_much_shor
 
 # --- _gc: worktree of a long-finished agent is closed (WORKTREE_IDLE_S) ---------------------------------
 
-def _aged_agent(mesh, host, settings, tmp_path, *, task="@write $WT/a.txt one", status="done", age=4 * 24 * 3600):
+
+def _aged_agent(
+    mesh, host, settings, tmp_path, *, task="@write $WT/a.txt one", status="done", age=4 * 24 * 3600
+):
     """Spawn `lima` in a repo worktree, bring it to `status`, push finished_at/updated_at `age` s back."""
     repo = _git_repo(tmp_path / "repo")
     settings["worktree_root"] = str(tmp_path / "wts")
@@ -423,7 +477,9 @@ def _checkout_gone(path):
 
 
 def _listed(repo, path):
-    out = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=repo, capture_output=True, text=True).stdout
+    out = subprocess.run(
+        ["git", "worktree", "list", "--porcelain"], cwd=repo, capture_output=True, text=True
+    ).stdout
     return str(Path(path).resolve()) in out
 
 
@@ -443,7 +499,9 @@ def test_gc_keeps_unintegrated_work_on_the_branch(mesh, host, settings, tmp_path
     assert (Path(wt["path"]) / "a.txt").read_text().strip() == "one"
     _next_spawn_gcs(mesh)
     assert _checkout_gone(wt["path"])
-    shown = subprocess.run(["git", "show", f"{wt['branch']}:a.txt"], cwd=repo, capture_output=True, text=True)
+    shown = subprocess.run(
+        ["git", "show", f"{wt['branch']}:a.txt"], cwd=repo, capture_output=True, text=True
+    )
     assert wt["branch"].startswith("mesh/") and shown.stdout.strip() == "one", shown.stderr
     assert team.read()["agents"]["lima"]["worktree"]["branch_kept"]
 
@@ -465,7 +523,9 @@ def test_gc_never_closes_a_live_agent_even_if_4_days_stale(mesh, host, settings,
     assert team.read()["agents"]["lima"]["status"] == status
 
 
-def test_gc_commit_failure_cannot_lose_work_pre_commit_hook_is_bypassed(mesh, host, settings, tmp_path):
+def test_gc_commit_failure_cannot_lose_work_pre_commit_hook_is_bypassed(
+    mesh, host, settings, tmp_path
+):
     # kills: removing --no-verify from worktree.remove (a failing pre-commit hook would block the commit)
     repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
     hook = repo / ".git" / "hooks" / "pre-commit"
@@ -473,7 +533,9 @@ def test_gc_commit_failure_cannot_lose_work_pre_commit_hook_is_bypassed(mesh, ho
     hook.chmod(0o755)
     _next_spawn_gcs(mesh)
     assert _checkout_gone(wt["path"])
-    shown = subprocess.run(["git", "show", f"{wt['branch']}:a.txt"], cwd=repo, capture_output=True, text=True)
+    shown = subprocess.run(
+        ["git", "show", f"{wt['branch']}:a.txt"], cwd=repo, capture_output=True, text=True
+    )
     assert shown.stdout.strip() == "one", shown.stderr
 
 
@@ -487,8 +549,9 @@ def test_gc_real_commit_failure_keeps_worktree_and_branch(mesh, host, settings, 
     _next_spawn_gcs(mesh)
     assert Path(wt["path"]).exists() and _listed(repo, wt["path"])
     assert (Path(wt["path"]) / "a.txt").read_text().strip() == "one"
-    branches = subprocess.run(["git", "branch", "--list", wt["branch"]],
-                              cwd=repo, capture_output=True, text=True).stdout
+    branches = subprocess.run(
+        ["git", "branch", "--list", wt["branch"]], cwd=repo, capture_output=True, text=True
+    ).stdout
     assert wt["branch"] in branches
     assert not team.read()["agents"]["lima"]["worktree"].get("removed")
 
@@ -521,7 +584,9 @@ def test_gc_removes_at_most_5_worktrees_per_spawn(mesh, host, settings, tmp_path
             state["agents"][agent_id]["finished_at"] = time.time() - 4 * 24 * 3600
 
     def removed():
-        return sum(bool((team.read()["agents"][i].get("worktree") or {}).get("removed")) for i in ids)
+        return sum(
+            bool((team.read()["agents"][i].get("worktree") or {}).get("removed")) for i in ids
+        )
 
     _next_spawn_gcs(mesh)
     assert removed() == 5
@@ -531,9 +596,12 @@ def test_gc_removes_at_most_5_worktrees_per_spawn(mesh, host, settings, tmp_path
 
 # --- worktree.create prunes dead mesh/* branches on every spawn (_PRUNE_BRANCHES) ----------------------
 
+
 def _git(repo, *args, date=None):
     env = {**os.environ, "GIT_COMMITTER_DATE": date, "GIT_AUTHOR_DATE": date} if date else None
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, env=env).stdout
+    return subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True, env=env
+    ).stdout
 
 
 def _branch(repo, name, *subjects, days=0):
@@ -586,7 +654,9 @@ def test_prune_keeps_checked_out_mesh_branches_even_when_empty(mesh, host, setti
     # git refuses branch -D on a branch checked out in a worktree: live agents keep theirs
     repo = _prune_repo(settings, tmp_path)
     live = tmp_path / "live"
-    _git(repo, "worktree", "add", "-q", "-b", "mesh/x/viva", str(live), "main")  # empty: nothing but main
+    _git(
+        repo, "worktree", "add", "-q", "-b", "mesh/x/viva", str(live), "main"
+    )  # empty: nothing but main
     _git(live, "commit", "-q", "--allow-empty", "-m", worktree.SNAPSHOT_SUBJECT)
     _spawn_in(mesh, repo)
     born = team_of(mesh).read()["agents"]["pesquisa"]["worktree"]

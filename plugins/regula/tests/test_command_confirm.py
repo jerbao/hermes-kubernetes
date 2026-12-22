@@ -32,8 +32,22 @@ def ctx(hooks, regula_dir, monkeypatch):
     monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
     gw = types.ModuleType("gateway")
     sc = types.ModuleType("gateway.session_context")
-    sc.NON_MESSAGING_SESSION_SURFACES = frozenset({"", "api_server", "cli", "codex", "desktop", "gateway",
-                                                   "kanban", "local", "msgraph_webhook", "tool", "tui", "webhook"})
+    sc.NON_MESSAGING_SESSION_SURFACES = frozenset(
+        {
+            "",
+            "api_server",
+            "cli",
+            "codex",
+            "desktop",
+            "gateway",
+            "kanban",
+            "local",
+            "msgraph_webhook",
+            "tool",
+            "tui",
+            "webhook",
+        }
+    )
     monkeypatch.setitem(sys.modules, "gateway", gw)
     monkeypatch.setitem(sys.modules, "gateway.session_context", sc)
     c = Ctx()
@@ -42,7 +56,13 @@ def ctx(hooks, regula_dir, monkeypatch):
 
 
 def mode_on_disk(regula_dir):
-    return "off" if (regula_dir / "OFF").exists() else "shadow" if (regula_dir / "SHADOW").exists() else "on"
+    return (
+        "off"
+        if (regula_dir / "OFF").exists()
+        else "shadow"
+        if (regula_dir / "SHADOW").exists()
+        else "on"
+    )
 
 
 def later(hooks, monkeypatch, seconds):
@@ -74,7 +94,9 @@ def test_local_without_confirm_setting_applies_nothing_and_returns_a_code(hooks,
     assert ctx.asked == [] and mode_on_disk(regula_dir) == "on"
 
 
-def test_confirm_from_messaging_asks_the_exact_action_and_applies_only_on_apply(hooks, ctx, regula_dir):
+def test_confirm_from_messaging_asks_the_exact_action_and_applies_only_on_apply(
+    hooks, ctx, regula_dir
+):
     code = issue(hooks, "shadow")
     ctx.surface, ctx.answer = "telegram", "cancel"
     assert hooks._command(f"confirm {code}") == "regula: cancelled"
@@ -145,20 +167,27 @@ def test_confirm_setting_local_applies_from_a_local_surface(hooks, ctx, regula_d
 
 
 def exposure(monkeypatch, backend, k8s=False, confirm=None):
-    monkeypatch.setattr(sys.modules["tools.terminal_tool"], "_get_env_config", lambda: {"env_type": backend})
+    monkeypatch.setattr(
+        sys.modules["tools.terminal_tool"], "_get_env_config", lambda: {"env_type": backend}
+    )
     if k8s:
         monkeypatch.setenv("KUBERNETES_SERVICE_HOST", "10.0.0.1")
     if confirm:
         monkeypatch.setenv("REGULA_CONFIRM", confirm)
 
 
-@pytest.mark.parametrize("backend,k8s,confirm,warned", [
-    ("local", False, None, True),
-    ("docker", True, None, True),
-    ("docker", False, "local", True),
-    ("docker", False, None, False),
-])
-def test_risk_notice_follows_the_exposure(hooks, ctx, monkeypatch, caplog, backend, k8s, confirm, warned):
+@pytest.mark.parametrize(
+    "backend,k8s,confirm,warned",
+    [
+        ("local", False, None, True),
+        ("docker", True, None, True),
+        ("docker", False, "local", True),
+        ("docker", False, None, False),
+    ],
+)
+def test_risk_notice_follows_the_exposure(
+    hooks, ctx, monkeypatch, caplog, backend, k8s, confirm, warned
+):
     exposure(monkeypatch, backend, k8s, confirm)
     assert hooks._exposed() is warned
     listed = hooks._command("list")
@@ -187,7 +216,9 @@ def test_anything_else_is_usage(hooks, ctx, bad):
     assert hooks._command(bad) == hooks._USAGE
 
 
-@pytest.mark.parametrize("surface,local", [("acp", True), ("cli", True), ("", True), ("telegram", False)])
+@pytest.mark.parametrize(
+    "surface,local", [("acp", True), ("cli", True), ("", True), ("telegram", False)]
+)
 def test_surface_acp_counts_as_local(hooks, ctx, surface, local):
     ctx.surface = surface
     out = hooks._command("on")
