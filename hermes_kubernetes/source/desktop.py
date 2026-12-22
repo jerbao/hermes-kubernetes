@@ -28,16 +28,22 @@ TESTS = [
 def electron_tests(root, source):
     groups = json.loads((root / "patches/series.json").read_text())["groups"]
     prefix = "apps/desktop/"
+    electron = (source / prefix / "electron").resolve()
     tests = set()
     for group in groups:
         for name in group["files"]:
             if not name.startswith(prefix + "electron/"):
                 continue
             path = Path(name[len(prefix) :])
+            if not (source / prefix / path).resolve().is_relative_to(electron):
+                raise ValueError(f"patches/series.json names a file outside electron/: {name}")
             # A patched module's sibling test must run even when no patch edits it.
             test = path if path.name.endswith(".test.ts") else path.with_suffix(".test.ts")
             if (source / prefix / test).is_file():
                 tests.add(str(test))
+    # An empty list makes vitest run the whole electron project instead of the patched tests.
+    if not tests:
+        raise ValueError("no electron test matches the patch series")
     return sorted(tests)
 
 
