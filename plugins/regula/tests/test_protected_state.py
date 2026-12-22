@@ -59,7 +59,7 @@ BLOCKS = [  # (command, cwd)
 ]
 PASSES = [
     "cp f ~/.hermes/", "install f ~/.hermes/", "mkdir -p /opt/data", "ls -R ~/.hermes", "touch plugins/regula/hooks.py",
-    "tar -cf a.tar -C /opt/data x", "cp -r x /tmp/y", "tar -xf a.tar -C /tmp",
+    "tar -cf a.tar -C /opt/data x", "cp -r x /tmp/y", "tar -xf a.tar -C /nonexistent/elsewhere",
 ]
 UNZIP_READ = ["-l", "-t", "-v", "-Z", "-p", "-qq -l", "-lv"]
 
