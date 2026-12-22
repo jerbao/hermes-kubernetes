@@ -40,7 +40,7 @@ def electron_tests(root, source):
             # A patched module's sibling test must run even when no patch edits it.
             test = path if path.name.endswith(".test.ts") else path.with_suffix(".test.ts")
             if (source / prefix / test).is_file():
-                tests.add(str(test))
+                tests.add(test.as_posix())
     # An empty list makes vitest run the whole electron project instead of the patched tests.
     if not tests:
         raise ValueError("no electron test matches the patch series")
