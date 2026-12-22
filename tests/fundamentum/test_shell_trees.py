@@ -38,3 +38,22 @@ class TreesTest(unittest.TestCase):
         for cmd in ("cp f /d/", "mkdir -p /d"):
             with self.subTest(cmd):
                 self.assertEqual(parse(cmd, "/w").trees, [])
+
+
+class TarGitFlagsTest(unittest.TestCase):
+    def test_glued_tar_dir_and_git_value_options_record_the_destination(self):
+        for cmd, cwd, dest in [
+            ("tar -xf a.tar -C/opt/data/regula", "/w", "/opt/data/regula"),
+            ("tar xf a.tar -C/opt/data/regula", "/w", "/opt/data/regula"),
+            ("git clone --filter blob:none u /opt/data/regula", "/w", "/opt/data/regula"),
+            ("git clone --filter=blob:none u /opt/data/regula", "/w", "/opt/data/regula"),
+            ("git clone --shallow-since 2020-01-01 u /opt/data/regula", "/w", "/opt/data/regula"),
+            ("git clone u", "/w", "/w/u"),
+        ]:
+            with self.subTest(cmd):
+                self.assertEqual([t.rstrip("/") for t in parse(cmd, cwd).trees], [dest])
+
+    def test_tar_create_has_no_tree(self):
+        for cmd in ("tar -c -f out.tar -C /opt/data index", "tar -czf out.tar box"):
+            with self.subTest(cmd):
+                self.assertEqual(parse(cmd, "/w").trees, [])

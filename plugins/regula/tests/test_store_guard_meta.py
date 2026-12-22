@@ -22,6 +22,8 @@ BLOCKS = [
     "cd {H}/{R} && chmod 666 {T}",
     "cd {H}/{R} && mkfifo OFF",
     "cd ~/.hermes/{R} && chmod 666 {T}",
+    "D={H}/{R}; chmod 666 $D/{T}",
+    "D={H}/{R}; mkfifo $D/OFF",
 ]
 PASSES = [
     "chmod 644 {H}/config.yaml",
@@ -33,6 +35,7 @@ PASSES = [
     "unzip x.zip -d /tmp/other",
     "git clone url /tmp/other",
     "cd /tmp && chmod 666 x",
+    "chmod 644 $HOME/x",
 ]
 
 
