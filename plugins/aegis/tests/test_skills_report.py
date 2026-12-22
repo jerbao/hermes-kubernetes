@@ -34,6 +34,14 @@ class Report(unittest.TestCase):
         self.assertEqual(out["20261202"], {"turns": 1, "intent": 0, "fallback": 1, "p50": 7, "p95": 7,
                                             "loaded": 0, "hits": 0})
 
+    def test_loaded_after_midnight_counts_on_the_day_of_the_suggestion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "skills-20261221.jsonl").write_text(json.dumps(top("s", "t", "intent", 5, "foo")) + "\n")
+            Path(tmp, "skills-20261222.jsonl").write_text(json.dumps(loaded("s", "t", "foo")) + "\n")
+            out = skills_report.report(tmp)
+        self.assertEqual((out["20261221"]["loaded"], out["20261221"]["hits"]), (1, 1))
+        self.assertEqual(out.get("20261222", {}).get("hits", 0), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
