@@ -29,10 +29,10 @@ def systemctl_stub(command, *args, **kwargs):
 
 
 class BootstrapSyncUnitTests(unittest.TestCase):
-    def check(self, folder):
+    def written(self, *folder):
         with tempfile.TemporaryDirectory() as t:
             home = Path(t)
-            workspace = home / folder
+            workspace = home.joinpath(*folder)
             (workspace / "systemd").mkdir(parents=True)
             git(workspace, "init", "-q")
             git(workspace, "remote", "add", "origin", REPO)
@@ -47,9 +47,12 @@ class BootstrapSyncUnitTests(unittest.TestCase):
             self.assertEqual(calls.count("systemctl"), 2)
             units = home / ".config/systemd/user"
             self.assertEqual((units / "hermes-workspace-sync.timer").read_text(), TIMER)
-            text = (units / "hermes-workspace-sync.service").read_text()
+            return (units / "hermes-workspace-sync.service").read_text(), workspace
+
+    def check(self, *folder):
+        text, workspace = self.written(*folder)
         self.assertIn(f"WorkingDirectory={workspace}\n", text)
-        self.assertIn(f"ExecStart=/usr/bin/python3 {workspace}/hermes.py sync --publish\n", text)
+        self.assertIn(f'ExecStart=/usr/bin/python3 "{workspace}/hermes.py" sync --publish\n', text)
         self.assertNotIn("%h/.nyra", text)
 
     def test_legacy_hermes_folder(self):
@@ -57,6 +60,14 @@ class BootstrapSyncUnitTests(unittest.TestCase):
 
     def test_nyra_folder(self):
         self.check(".nyra")
+
+    def test_space_and_percent_are_escaped_for_systemd(self):
+        text, workspace = self.written("a b", "50%", ".hermes")
+        escaped = str(workspace).replace("%", "%%")
+        self.assertIn("/a b/50%%/.hermes", escaped)
+        self.assertIn(f"WorkingDirectory={escaped}\n", text)
+        self.assertIn(f'ExecStart=/usr/bin/python3 "{escaped}/hermes.py" sync --publish\n', text)
+        self.assertNotIn("%h/.nyra", text)
 
 
 if __name__ == "__main__":
