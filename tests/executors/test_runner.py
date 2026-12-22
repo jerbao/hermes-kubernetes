@@ -971,6 +971,43 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(len(copies), 1)
                 self.assertTrue((copies[0] / "cmd").is_file())
 
+    def old_copy(self, root):
+        shipped, private = self.unpack_definition(root)
+        old = private / "plugins" / "default" / hashlib.sha256(b"old").hexdigest()
+        (old / "sub" / "deep").mkdir(parents=True)
+        return shipped, private, old
+
+    def test_unpack_plugin_keeps_copy_while_child_cwd_is_in_it_then_prunes(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        for subdir in ("", "sub/deep"):
+            with self.subTest(subdir=subdir), tempfile.TemporaryDirectory() as directory:
+                shipped, private, old = self.old_copy(Path(directory))
+                child = subprocess.Popen(["sleep", "30"], cwd=old / subdir)
+                try:
+                    unpack_plugin(shipped, private)
+                    self.assertTrue(old.is_dir())
+                finally:
+                    child.kill()
+                    child.wait()
+                # Prune only runs when the current copy is created, so drop it to force that.
+                shutil.rmtree(Path(unpack_plugin(shipped, private)["cwd"]))
+                unpack_plugin(shipped, private)
+                self.assertFalse(old.exists())
+
+    def test_unpack_plugin_prunes_nothing_when_working_directories_unknown(self):
+        from unittest import mock
+
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private, old = self.old_copy(Path(directory))
+            with mock.patch(
+                "hermes_kubernetes.executors.runner.working_directories", return_value=None
+            ):
+                unpack_plugin(shipped, private)
+            self.assertTrue(old.is_dir())
+
     def test_unpack_plugin_rejects_invalid_server_name(self):
         from hermes_kubernetes.executors.runner import unpack_plugin
 
