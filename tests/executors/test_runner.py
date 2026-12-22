@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 import zipfile
@@ -875,7 +876,7 @@ class WorkspaceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             shipped, private = self.unpack_definition(Path(directory))
-            plugins = private / "plugins"
+            plugins = private / "plugins" / "default"
             real_rename = Path.rename
 
             def racing_rename(path, target):
@@ -902,7 +903,167 @@ class WorkspaceTests(unittest.TestCase):
             with mock.patch.object(Path, "rename", side_effect=OSError(5, "disk error")):
                 with self.assertRaises(OSError):
                     unpack_plugin(shipped, private)
-            self.assertEqual(list((private / "plugins").iterdir()), [])
+            self.assertEqual(list((private / "plugins" / "default").iterdir()), [])
+
+    def test_plugin_archive_is_identical_after_utime_without_content_change(self):
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            local, definition = self.plugin(Path(directory))
+            first = attach_plugin(definition)["plugin_archive"]
+            os.utime(local / "cmd", (1_000_000, 1_000_000))
+            self.assertEqual(attach_plugin(definition)["plugin_archive"], first)
+
+    def test_unpack_plugin_drops_old_copies_and_keeps_current_data_and_stages(self):
+        import base64
+
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shipped, private = self.unpack_definition(root)
+            plugins = private / "plugins" / "default"
+            old = plugins / hashlib.sha256(b"old").hexdigest()
+            old.mkdir(parents=True)
+            (old / "cmd").write_text("old")
+            self.age(old)
+            stage = plugins / "tmpother"
+            stage.mkdir()
+            data = private / "plugin-data" / "ns"
+            data.mkdir(parents=True)
+            (data / "keep").write_text("data")
+
+            unpack_plugin(shipped, private)
+            current = (
+                plugins / hashlib.sha256(base64.b64decode(shipped["plugin_archive"])).hexdigest()
+            )
+            self.assertFalse(old.exists())
+            self.assertTrue((current / "cmd").is_file())
+            self.assertTrue(stage.is_dir())
+            self.assertEqual((data / "keep").read_text(), "data")
+
+            marker = current / "marker"
+            marker.write_text("x")
+            unpack_plugin(shipped, private)
+            self.assertTrue(marker.exists())
+
+    def test_unpack_plugin_prune_never_touches_another_servers_copy(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+        from hermes_kubernetes.mcp.bridge import attach_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shipped, private = self.unpack_definition(root)
+            other = root / "other"
+            other.mkdir()
+            (other / "cmd").write_text("different")
+            env = {**shipped["env"], "PLUGIN_ROOT": str(other)}
+            first = {**shipped, "server": "a"}
+            second = {
+                **attach_plugin(
+                    {**shipped, "env": env, "cwd": str(other), "command": str(other / "cmd")}
+                ),
+                "server": "b",
+            }
+            self.assertNotEqual(first["plugin_archive"], second["plugin_archive"])
+            for definition in (first, second, first, second):
+                unpack_plugin(definition, private)
+            for name in ("a", "b"):
+                copies = list((private / "plugins" / name).iterdir())
+                self.assertEqual(len(copies), 1)
+                self.assertTrue((copies[0] / "cmd").is_file())
+
+    def age(self, path):
+        stamp = time.time() - 601
+        os.utime(path, (stamp, stamp))
+
+    def old_copy(self, root, aged=True):
+        shipped, private = self.unpack_definition(root)
+        old = private / "plugins" / "default" / hashlib.sha256(b"old").hexdigest()
+        (old / "sub" / "deep").mkdir(parents=True)
+        if aged:
+            self.age(old)
+        return shipped, private, old
+
+    def test_unpack_plugin_keeps_copy_younger_than_the_grace_without_any_process(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private, old = self.old_copy(Path(directory), aged=False)
+            unpack_plugin(shipped, private)
+            self.assertTrue(old.is_dir())
+
+    def test_unpack_plugin_reuse_refreshes_the_copy_mtime(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private = self.unpack_definition(Path(directory))
+            root = Path(unpack_plugin(shipped, private)["cwd"])
+            self.age(root)
+            unpack_plugin(shipped, private)
+            self.assertLess(time.time() - root.stat().st_mtime, 60)
+
+    def test_unpack_plugin_keeps_copy_with_open_file_or_absolute_argument(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        for name in ("open file", "cmdline"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                shipped, private, old = self.old_copy(Path(directory))
+                (old / "cmd").write_text("x")
+                if name == "open file":
+                    argv = ["sh", "-c", f"exec 3<{old / 'cmd'}; sleep 30"]
+                else:
+                    argv = ["sh", "-c", "sleep 30; :", str(old / "sub")]
+                child = subprocess.Popen(argv, cwd="/")
+                try:
+                    time.sleep(0.3)
+                    # Aged last: creating files in the copy refreshes its mtime.
+                    self.age(old)
+                    unpack_plugin(shipped, private)
+                    self.assertTrue(old.is_dir())
+                finally:
+                    child.kill()
+                    child.wait()
+
+    def test_unpack_plugin_keeps_copy_while_child_cwd_is_in_it_then_prunes(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        for subdir in ("", "sub/deep"):
+            with self.subTest(subdir=subdir), tempfile.TemporaryDirectory() as directory:
+                shipped, private, old = self.old_copy(Path(directory))
+                child = subprocess.Popen(["sleep", "30"], cwd=old / subdir)
+                try:
+                    unpack_plugin(shipped, private)
+                    self.assertTrue(old.is_dir())
+                finally:
+                    child.kill()
+                    child.wait()
+                # Prune only runs when the current copy is created, so drop it to force that.
+                shutil.rmtree(Path(unpack_plugin(shipped, private)["cwd"]))
+                unpack_plugin(shipped, private)
+                self.assertFalse(old.exists())
+
+    def test_unpack_plugin_prunes_nothing_when_working_directories_unknown(self):
+        from unittest import mock
+
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private, old = self.old_copy(Path(directory))
+            with mock.patch(
+                "hermes_kubernetes.executors.runner.working_directories", return_value=None
+            ):
+                unpack_plugin(shipped, private)
+            self.assertTrue(old.is_dir())
+
+    def test_unpack_plugin_rejects_invalid_server_name(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private = self.unpack_definition(Path(directory))
+            with self.assertRaises(ValueError):
+                unpack_plugin({**shipped, "server": "../x"}, private)
+            self.assertFalse((private / "plugins").exists())
 
 
 if __name__ == "__main__":

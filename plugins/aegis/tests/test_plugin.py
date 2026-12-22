@@ -576,11 +576,27 @@ class Snapshot(unittest.TestCase):
             dest = Path(tmp) / "aegis"
             shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns("__pycache__", "tests"))
             self.assertEqual(sorted(p.name for p in dest.iterdir()),
-                             ["__init__.py", "core", "eval_skills.py", "fundamentum", "gates", "plugin.yaml"])
+                             ["__init__.py", "core", "eval_skills.py", "fundamentum", "gates", "plugin.yaml", "skills_report.py"])
             out = subprocess.run([sys.executable, "-c", self.PROBE, str(dest), str(dest)], cwd=tmp,
                                  capture_output=True, text=True, check=True,
                                  env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}).stdout.split("\n")
         self.assertEqual(out[0], "True False True")
+
+
+class SkillLoadedAudit(Env):
+    def call(self, status, name="deploy"):
+        plugin.post_tool_call(tool_name="skill_view", args={"name": name}, status=status, session_id="s1", turn_id="t1")
+
+    def test_an_ok_skill_view_is_recorded(self):
+        # Breaks if: the loaded event is not written, or lacks name/s/t.
+        self.call("ok", "x:deploy")
+        self.assertEqual(self.events("skills"), [{"ev": "loaded", "name": "x:deploy", "s": "s1", "t": "t1"}])
+
+    def test_a_failed_skill_view_is_not_recorded(self):
+        # Breaks if: the status check moved after the skills write.
+        self.call("error")
+        self.call(None)
+        self.assertEqual(self.events("skills"), [])
 
 
 ANSWER = "In Python 3.11, asyncio.TaskGroup cancels the other tasks when one fails."

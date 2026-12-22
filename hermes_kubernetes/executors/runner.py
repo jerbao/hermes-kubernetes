@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import time
 from contextlib import suppress
 
 import asyncssh
@@ -85,6 +86,36 @@ def packaged_command(argv, prefix=Path("/opt/mcp/node_modules/.bin"), *, dynamic
     return [str(binary), *arguments]
 
 
+PLUGIN_COPY_GRACE = 600
+
+
+def working_directories():
+    """Paths every visible process uses (cwd, exe, open files, absolute args), or None when /proc cannot tell."""
+    proc = Path("/proc")
+    if not (proc / "self" / "cwd").exists():
+        return None
+    found = set()
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        links = [entry / "cwd", entry / "exe"]
+        try:
+            links += list((entry / "fd").iterdir())
+        except OSError:
+            pass
+        for link in links:
+            try:
+                found.add(Path(os.readlink(link)))
+            except OSError:
+                continue
+        try:
+            arguments = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        found.update(Path(os.fsdecode(value)) for value in arguments if value.startswith(b"/"))
+    return found
+
+
 def unpack_plugin(definition, private):
     """Recreate the plugin folder the bridge shipped and point the definition at it."""
     archive = definition.get("plugin_archive")
@@ -102,8 +133,12 @@ def unpack_plugin(definition, private):
     import tempfile
 
     data = base64.b64decode(archive, validate=True)
-    plugins = private / "plugins"
-    plugins.mkdir(mode=0o700, exist_ok=True)
+    server = definition.get("server", "default")
+    if not isinstance(server, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", server):
+        raise ValueError("Invalid MCP server name")
+    # One folder per server: <private> is per profile, and the prune below must not touch another server's copy.
+    plugins = private / "plugins" / server
+    plugins.mkdir(mode=0o700, parents=True, exist_ok=True)
     root = plugins / hashlib.sha256(data).hexdigest()
     if not root.is_dir():
         stage = Path(tempfile.mkdtemp(dir=plugins))
@@ -111,6 +146,17 @@ def unpack_plugin(definition, private):
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
                 tar.extractall(stage, filter="data")
             stage.rename(root)
+            # Only hash-named siblings go: a concurrent start's stage dir has a random name.
+            # A copy handed out recently may not have its process yet, so it waits out the grace.
+            busy = working_directories()
+            now = time.time()
+            for old in plugins.iterdir():
+                if old != root and re.fullmatch(r"[0-9a-f]{64}", old.name) and old.is_dir():
+                    if busy is None or now - old.stat().st_mtime < PLUGIN_COPY_GRACE:
+                        continue
+                    if any(path.is_relative_to(old.resolve()) for path in busy):
+                        continue
+                    shutil.rmtree(old, ignore_errors=True)
         except OSError:
             # A concurrent start may have renamed its own copy first (ENOTEMPTY).
             shutil.rmtree(stage, ignore_errors=True)
@@ -119,6 +165,9 @@ def unpack_plugin(definition, private):
         except BaseException:
             shutil.rmtree(stage, ignore_errors=True)
             raise
+    else:
+        # Reused copies restart the grace, so a concurrent update cannot prune them before the spawn.
+        os.utime(root)
     local_data = env.get("PLUGIN_DATA")
     # Data survives plugin updates, like the namespace Hermes keys it by.
     namespace = Path(local_data).name if isinstance(local_data, str) else ""

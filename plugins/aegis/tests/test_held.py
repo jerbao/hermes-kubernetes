@@ -416,6 +416,10 @@ class HookedRetry(Env):
 
     def setUp(self):
         super().setUp()
+        try:
+            import hermes_cli.lifecycle, hermes_cli.plugins, tools.registry  # noqa: F401,E401
+        except ImportError as e:
+            self.skipTest(f"the real hermes_cli does not import here: {e}")
         self.seen = []
         self.raises = False
 
@@ -493,6 +497,10 @@ class HookedRetry(Env):
                    "api_request_id": "api9", "conversation_id": "conv7"}
             held.hooked("search_files", ids)({"pattern": "API"})
         self.assertEqual({k: seen[k] for k in ids}, ids)
+
+
+class HookedWithoutHermes(Env):
+    """Hooked-path tests that never import hermes_cli, so they run without Hermes on the path."""
 
     def test_tool_execution_passes_api_request_id_and_conversation_id_to_hooked(self):
         # Covers: the middleware builds ids with api_request_id and conversation_id.
