@@ -257,7 +257,10 @@ class ElectronTests(unittest.TestCase):
             [f"electron/{n}.test.ts" for n in ("zeta", "mid", "gamma", "alpha", "delta", "beta")]
             + ["electron/main.ts", "src/lib/x.test.ts"],
         )
-        self.assertEqual(got, [f"electron/{n}.test.ts" for n in ("alpha", "beta", "delta", "gamma", "mid", "zeta")])
+        self.assertEqual(
+            got,
+            [f"electron/{n}.test.ts" for n in ("alpha", "beta", "delta", "gamma", "mid", "zeta")],
+        )
 
     def test_module_without_sibling_test_stays_out_and_sibling_is_pulled_in(self):
         got = self.derive(
@@ -266,8 +269,27 @@ class ElectronTests(unittest.TestCase):
         )
         self.assertEqual(got, ["electron/fs-ipc.test.ts"])
 
-    def test_listed_test_missing_from_source_is_dropped(self):
-        self.assertEqual(self.derive([["apps/desktop/electron/gone.test.ts"]], []), [])
+    def test_listed_test_missing_from_source_raises_when_nothing_else_matches(self):
+        with self.assertRaisesRegex(ValueError, "no electron test"):
+            self.derive([["apps/desktop/electron/gone.test.ts"]], [])
+
+    def test_series_without_electron_files_raises(self):
+        with self.assertRaisesRegex(ValueError, "no electron test"):
+            self.derive([["apps/desktop/src/app.ts"]], ["src/app.test.ts"])
+
+    def test_missing_listed_test_is_dropped_when_another_matches(self):
+        got = self.derive(
+            [["apps/desktop/electron/gone.test.ts", "apps/desktop/electron/a.test.ts"]],
+            ["electron/a.test.ts"],
+        )
+        self.assertEqual(got, ["electron/a.test.ts"])
+
+    def test_dotdot_escape_from_electron_raises(self):
+        with self.assertRaisesRegex(ValueError, "outside electron/"):
+            self.derive(
+                [["apps/desktop/electron/../../x.ts"]],
+                ["electron/a.test.ts", "../x.test.ts"],
+            )
 
 
 if __name__ == "__main__":
