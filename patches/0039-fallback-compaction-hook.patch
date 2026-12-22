@@ -367,7 +367,7 @@ index 00000000..0cf5e759
 +
 +
 +def test_interrupted_switch_does_not_compact_the_restored_primary_turn(agent, monkeypatch):
-+    # t_57c2f5a8: the switch armed the flag, the turn died before its preflight; the next turn restores the primary.
++    # The switch armed the flag, the turn died before its preflight; the next turn restores the primary.
 +    _hook(monkeypatch, {"compact": True})
 +    assert try_activate_fallback(agent, FailoverReason.billing) is True
 +    assert agent._compact_on_next_preflight == "fallback_switch"
