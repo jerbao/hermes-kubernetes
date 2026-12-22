@@ -8,7 +8,6 @@ if __name__ == "__main__" and "__file__" in globals():
 import argparse
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -72,7 +71,8 @@ def prepare(repo, enable_sync=False, home=None, check=False, bundle=None):
             "hermes-workspace-sync.service",
             "hermes-workspace-sync.timer",
         ):
-            shutil.copy2(workspace / "systemd" / filename, units / filename)
+            text = (workspace / "systemd" / filename).read_text()
+            (units / filename).write_text(text.replace("%h/.nyra", str(workspace)))
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
         subprocess.run(
             ["systemctl", "--user", "enable", "--now", "hermes-workspace-sync.timer"],
