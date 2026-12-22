@@ -225,5 +225,72 @@ class PackFlags(unittest.TestCase):
         )
 
 
+class ElectronTests(unittest.TestCase):
+    def derive(self, files, existing):
+        with tempfile.TemporaryDirectory() as folder:
+            root, source = Path(folder) / "root", Path(folder) / "src"
+            (root / "patches").mkdir(parents=True)
+            groups = [{"files": f} for f in files]
+            (root / "patches/series.json").write_text(json.dumps({"groups": groups}))
+            for name in existing:
+                (source / "apps/desktop" / name).parent.mkdir(parents=True, exist_ok=True)
+                (source / "apps/desktop" / name).touch()
+            return desktop.electron_tests(root, source)
+
+    def test_only_electron_tests_sorted_unprefixed_and_deduplicated(self):
+        got = self.derive(
+            [
+                [
+                    "apps/desktop/electron/zeta.test.ts",
+                    "apps/desktop/electron/mid.test.ts",
+                    "apps/desktop/electron/gamma.test.ts",
+                    "apps/desktop/electron/alpha.test.ts",
+                    "apps/desktop/electron/delta.test.ts",
+                    "apps/desktop/electron/beta.test.ts",
+                    "apps/desktop/electron/main.ts",
+                    "apps/desktop/src/lib/x.test.ts",
+                    "apps/desktop/src/app.ts",
+                    "terminal_backends/credential_files.py",
+                ],
+                ["apps/desktop/electron/alpha.test.ts"],
+            ],
+            [f"electron/{n}.test.ts" for n in ("zeta", "mid", "gamma", "alpha", "delta", "beta")]
+            + ["electron/main.ts", "src/lib/x.test.ts"],
+        )
+        self.assertEqual(
+            got,
+            [f"electron/{n}.test.ts" for n in ("alpha", "beta", "delta", "gamma", "mid", "zeta")],
+        )
+
+    def test_module_without_sibling_test_stays_out_and_sibling_is_pulled_in(self):
+        got = self.derive(
+            [["apps/desktop/electron/entry.ts", "apps/desktop/electron/fs-ipc.ts"]],
+            ["electron/entry.ts", "electron/fs-ipc.ts", "electron/fs-ipc.test.ts"],
+        )
+        self.assertEqual(got, ["electron/fs-ipc.test.ts"])
+
+    def test_listed_test_missing_from_source_raises_when_nothing_else_matches(self):
+        with self.assertRaisesRegex(ValueError, "no electron test"):
+            self.derive([["apps/desktop/electron/gone.test.ts"]], [])
+
+    def test_series_without_electron_files_raises(self):
+        with self.assertRaisesRegex(ValueError, "no electron test"):
+            self.derive([["apps/desktop/src/app.ts"]], ["src/app.test.ts"])
+
+    def test_missing_listed_test_is_dropped_when_another_matches(self):
+        got = self.derive(
+            [["apps/desktop/electron/gone.test.ts", "apps/desktop/electron/a.test.ts"]],
+            ["electron/a.test.ts"],
+        )
+        self.assertEqual(got, ["electron/a.test.ts"])
+
+    def test_dotdot_escape_from_electron_raises(self):
+        with self.assertRaisesRegex(ValueError, "outside electron/"):
+            self.derive(
+                [["apps/desktop/electron/../../x.ts"]],
+                ["electron/a.test.ts", "../x.test.ts"],
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
