@@ -217,11 +217,13 @@
       "files": [
         "agent/anthropic_adapter.py",
         "tests/agent/test_minimax_effort_thinking.py",
-        "tests/agent/test_anthropic_thinking_disable.py"
+        "tests/agent/test_anthropic_thinking_disable.py",
+        "tests/agent/test_voice_turn_route.py"
       ],
       "native_tests": [
         "tests/agent/test_minimax_effort_thinking.py",
-        "tests/agent/test_anthropic_thinking_disable.py"
+        "tests/agent/test_anthropic_thinking_disable.py",
+        "tests/agent/test_voice_turn_route.py"
       ]
     },
     {

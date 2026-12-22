@@ -140,11 +140,12 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "b3d0764e404421a14723492eb12c9f0ae511a0c2b75181879223eb30a1d05f13",
+      "sha256": "45cd8059efeea6b23153a89d3cf11b831d61ca1e7a2b2f633c1d4131c09d86be",
       "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire; keep thinking on for Claude Opus 5.6 and Sonnet 5.6 (upstream PR #174277), which answer a disable with HTTP 400",
       "native_tests": [
         "tests/agent/test_minimax_effort_thinking.py",
-        "tests/agent/test_anthropic_thinking_disable.py"
+        "tests/agent/test_anthropic_thinking_disable.py",
+        "tests/agent/test_voice_turn_route.py"
       ]
     },
     {
@@ -420,6 +421,7 @@
     "tests/terminal_backends/test_base_environment.py",
     "tests/agent/test_minimax_effort_thinking.py",
     "tests/agent/test_anthropic_thinking_disable.py",
+    "tests/agent/test_voice_turn_route.py",
     "tests/agent/test_prompt_caching.py",
     "tests/agent/test_prompt_cache_ttl_propagation.py",
     "tests/agent/test_anthropic_adapter.py",

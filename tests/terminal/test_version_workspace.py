@@ -2,6 +2,7 @@ import base64
 import importlib.util
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -799,6 +800,69 @@ class VersioningTests(unittest.TestCase):
             self.assertNotIn(
                 "plugins/superpowers/AGENTS.md",
                 json.loads(recipe_path.read_text()).get("links", {}),
+            )
+
+    def test_valid_alias_survives_destination_absence_and_return(self):
+        with tempfile.TemporaryDirectory() as t:
+            directory = Path(t).resolve()
+            root = directory / "project"
+            root.mkdir()
+            home = self.home(directory / "native")
+            alias = home / "skills/alias"
+            alias.symlink_to("../plugins/own", target_is_directory=True)
+            runtime = workspace.LocalRuntime(home, directory / "source")
+            recipe_path = root / "customizations/default/installations.json"
+
+            def reconcile():
+                result = workspace.reconcile(root, runtime)
+                self.assertEqual(result["status"], "synchronized", result)
+                self.assertTrue(alias.is_symlink())
+
+            reconcile()
+            self.assertEqual(
+                json.loads(recipe_path.read_text())["links"], {"skills/alias": "plugins/own"}
+            )
+            away = directory / "away"
+            (home / "plugins/own").rename(away)
+            reconcile()
+            away.rename(home / "plugins/own")
+            reconcile()
+            self.assertTrue(alias.exists())
+            self.assertEqual(
+                json.loads(recipe_path.read_text())["links"], {"skills/alias": "plugins/own"}
+            )
+
+    def test_links_changed_on_both_sides_merge_without_conflict(self):
+        with tempfile.TemporaryDirectory() as t:
+            directory = Path(t).resolve()
+            root = directory / "project"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            home = self.home(directory / "native")
+            (home / "plugins/gone").mkdir()
+            (home / "plugins/gone/plugin.py").write_text("gone")
+            (home / "skills/a").symlink_to("../plugins/gone", target_is_directory=True)
+            (home / "skills/b").symlink_to("../plugins/own", target_is_directory=True)
+            runtime = workspace.LocalRuntime(home, directory / "source")
+            workspace.reconcile(root, runtime)
+            recipe_path = root / "customizations/default/installations.json"
+            recipe = json.loads(recipe_path.read_text())
+            self.assertEqual(
+                recipe["links"], {"skills/a": "plugins/gone", "skills/b": "plugins/own"}
+            )
+            shutil.rmtree(home / "plugins/gone")
+            self.assertFalse((home / "skills/a").exists())
+            del recipe["links"]["skills/a"]
+            recipe_path.write_bytes(native.dump(recipe))
+            (home / "skills/c").symlink_to("../plugins/own", target_is_directory=True)
+
+            first = workspace.reconcile(root, runtime)
+            self.assertEqual(first["status"], "synchronized", first)
+            second = workspace.reconcile(root, runtime)
+            self.assertEqual(second["status"], "synchronized", second)
+            self.assertEqual(
+                json.loads(recipe_path.read_text())["links"],
+                {"skills/b": "plugins/own", "skills/c": "plugins/own"},
             )
 
     def test_alias_outside_skills_and_plugins_is_refused_even_when_destination_is_missing(self):
