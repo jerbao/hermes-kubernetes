@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unittest
 import uuid
 import zipfile
@@ -925,6 +926,7 @@ class WorkspaceTests(unittest.TestCase):
             old = plugins / hashlib.sha256(b"old").hexdigest()
             old.mkdir(parents=True)
             (old / "cmd").write_text("old")
+            self.age(old)
             stage = plugins / "tmpother"
             stage.mkdir()
             data = private / "plugin-data" / "ns"
@@ -971,11 +973,55 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(len(copies), 1)
                 self.assertTrue((copies[0] / "cmd").is_file())
 
-    def old_copy(self, root):
+    def age(self, path):
+        stamp = time.time() - 601
+        os.utime(path, (stamp, stamp))
+
+    def old_copy(self, root, aged=True):
         shipped, private = self.unpack_definition(root)
         old = private / "plugins" / "default" / hashlib.sha256(b"old").hexdigest()
         (old / "sub" / "deep").mkdir(parents=True)
+        if aged:
+            self.age(old)
         return shipped, private, old
+
+    def test_unpack_plugin_keeps_copy_younger_than_the_grace_without_any_process(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private, old = self.old_copy(Path(directory), aged=False)
+            unpack_plugin(shipped, private)
+            self.assertTrue(old.is_dir())
+
+    def test_unpack_plugin_reuse_refreshes_the_copy_mtime(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        with tempfile.TemporaryDirectory() as directory:
+            shipped, private = self.unpack_definition(Path(directory))
+            root = Path(unpack_plugin(shipped, private)["cwd"])
+            self.age(root)
+            unpack_plugin(shipped, private)
+            self.assertLess(time.time() - root.stat().st_mtime, 60)
+
+    def test_unpack_plugin_keeps_copy_with_open_file_or_absolute_argument(self):
+        from hermes_kubernetes.executors.runner import unpack_plugin
+
+        for name in ("open file", "cmdline"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                shipped, private, old = self.old_copy(Path(directory))
+                (old / "cmd").write_text("x")
+                if name == "open file":
+                    argv = ["sh", "-c", f"exec 3<{old / 'cmd'}; sleep 30"]
+                else:
+                    argv = ["sh", "-c", "sleep 30", str(old / "sub")]
+                child = subprocess.Popen(argv, cwd="/")
+                try:
+                    time.sleep(0.3)
+                    unpack_plugin(shipped, private)
+                    self.assertTrue(old.is_dir())
+                finally:
+                    child.kill()
+                    child.wait()
 
     def test_unpack_plugin_keeps_copy_while_child_cwd_is_in_it_then_prunes(self):
         from hermes_kubernetes.executors.runner import unpack_plugin
