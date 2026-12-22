@@ -31,23 +31,29 @@ def report(folder):
                 continue
             if isinstance(ev, dict):
                 rows.append((day, ev))
-    days = defaultdict(lambda: {"turns": 0, "intent": 0, "fallback": 0, "ms": [], "loaded": set(), "top": {}})
+    days = defaultdict(lambda: {"turns": 0, "intent": 0, "fallback": 0, "ms": [], "loaded": 0, "hits": 0})
+    top = {}
+    loaded = {}
     for day, ev in rows:
-        d = days[day]
         key = (ev.get("s"), ev.get("t"))
         if ev.get("ev") == "loaded":
-            d["loaded"].add((key, _short(str(ev.get("name")))))
+            loaded.setdefault(key, (day, set()))[1].add(_short(str(ev.get("name"))))
         elif "top" in ev:
+            d = days[day]
             d["turns"] += 1
             d[ev.get("q") if ev.get("q") in ("intent", "fallback") else "fallback"] += 1
             d["ms"].append(ev.get("ms") or 0)
-            d["top"][key] = {_short(n) for n, _ in ev["top"]}
+            top[key] = (day, {_short(n) for n, _ in ev["top"]})
+    # A turn belongs to the day of its suggestion, even when the skill_view lands after midnight.
+    for key, (day, names) in loaded.items():
+        suggested_day, suggested = top.get(key, (day, set()))
+        d = days[suggested_day]
+        d["loaded"] += 1
+        d["hits"] += bool(names & suggested)
     out = {}
     for day, d in sorted(days.items()):
-        turns = {k for k, _ in d["loaded"]}
-        hits = {k for k in turns if any(n in d["top"].get(k, ()) for kk, n in d["loaded"] if kk == k)}
         out[day] = {"turns": d["turns"], "intent": d["intent"], "fallback": d["fallback"],
-                    "p50": _pct(d["ms"], 0.5), "p95": _pct(d["ms"], 0.95), "loaded": len(turns), "hits": len(hits)}
+                    "p50": _pct(d["ms"], 0.5), "p95": _pct(d["ms"], 0.95), "loaded": d["loaded"], "hits": d["hits"]}
     return out
 
 
