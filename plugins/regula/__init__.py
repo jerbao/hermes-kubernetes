@@ -301,7 +301,7 @@ def _runner(task_id: str, cwd: str | None) -> project.Runner:
                 ["sh", "-c", command], capture_output=True, text=True, timeout=timeout, cwd=cwd
             )
             return done.returncode, done.stdout
-        with _without_file_sync(ops):  # only reads the repo, no need to sync ~/.hermes first
+        with _without_file_sync(ops):  # only reads the repo, no need to sync the data folder first
             # without cwd Hermes runs `cd <env.cwd> || exit 126`, blocking every tool once that dir is gone
             kw = {} if cwd is None else {"cwd": "/"}
             prev = getattr(ops.env, "cwd", None)

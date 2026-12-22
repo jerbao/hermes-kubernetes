@@ -5,6 +5,6 @@ After=network-online.target
 [Service]
 Type=oneshot
 TimeoutStartSec=10min
-WorkingDirectory=%h/.hermes
+WorkingDirectory=%h/.nyra
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/usr/bin/python3 %h/.hermes/hermes.py sync --publish
+ExecStart=/usr/bin/python3 %h/.nyra/hermes.py sync --publish

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from hermes_kubernetes.state.home import data_home
 
 from hermes_kubernetes.project.files import (
     allowed,
@@ -159,7 +160,7 @@ def review(root, revision, check=False, expected_edits=None):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--home", type=Path, default=Path.home() / ".hermes")
+    parser.add_argument("--home", type=Path, default=data_home())
     parser.add_argument(
         "--revision", required=True, help="Explicit, fetched project commit to review"
     )

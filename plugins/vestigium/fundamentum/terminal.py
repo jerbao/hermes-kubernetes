@@ -128,7 +128,7 @@ def for_task(task_id: str) -> Workspace:
 
     def run(command: str, timeout: int, stdin: Optional[str] = None) -> Tuple[int, str]:
         # No cwd argument: the environment adopts the cwd a command ends in, and this must not move it.
-        # The probe reads only the repo, never the synced ~/.hermes tree, so it skips the pre-command sync.
+        # The probe reads only the repo, never the synced data folder tree, so it skips the pre-command sync.
         with _without_file_sync():
             result = ops._exec(command, timeout=timeout, stdin_data=stdin)
         return result.exit_code, result.stdout

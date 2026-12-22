@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from hermes_kubernetes.operations.protocol import Client, OperationError
+from hermes_kubernetes.state.home import data_home
 
 
 def main():
@@ -21,7 +22,7 @@ def main():
         default=os.environ.get(
             "HERMES_RUNTIME_SOCKET",
             str(
-                Path(os.environ.get("HERMES_HOME", str(Path.home() / ".hermes")))
+                Path(os.environ.get("HERMES_HOME", str(data_home())))
                 / ".local/runtime/control.sock"
             ),
         ),

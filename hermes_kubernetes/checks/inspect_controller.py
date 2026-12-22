@@ -13,7 +13,7 @@ import subprocess
 
 PROBE = r"""
 import json,pathlib,os,signal,sys
-root=pathlib.Path.home()/'.hermes';rows=[]
+h=pathlib.Path.home();root=h/'.nyra' if (h/'.nyra').is_dir() or not (h/'.hermes').is_dir() else h/'.hermes';rows=[]
 stop=int(sys.argv[1]) if len(sys.argv)>1 else None
 for path in pathlib.Path('/proc').iterdir():
  if not path.name.isdigit() or int(path.name)==os.getpid():continue

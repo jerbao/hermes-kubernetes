@@ -25,6 +25,9 @@ def main():
         default=Path(__file__).resolve().parents[2] / ".local/versioning/native-lock-check.json",
     )
     a = p.parse_args()
+    home = shlex.quote(a.terminal_home)
+    # The data folder rule runs on the terminal, where the folders are.
+    data = f"$([ -d {home}/.nyra ] || [ ! -d {home}/.hermes ] && echo {home}/.nyra || echo {home}/.hermes)"
     remote = [
         "runuser",
         "-u",
@@ -32,12 +35,9 @@ def main():
         "--",
         "env",
         "HOME=" + a.terminal_home,
-        "python3",
-        a.terminal_home + "/.hermes/hermes_kubernetes/operations/client.py",
-        "task",
-        "native-lock",
-        "--timeout",
-        "540",
+        "sh",
+        "-c",
+        f'exec python3 "{data}/hermes_kubernetes/operations/client.py" task native-lock --timeout 540',
     ]
     command = [
         "ssh",

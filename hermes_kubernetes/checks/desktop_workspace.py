@@ -33,7 +33,7 @@ def listing(profile):
     from hermes_cli.web_server import app, _SESSION_TOKEN, _SESSION_HEADER_NAME
     async def request():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://localhost') as client:
-            return await client.get('/api/fs/list', params={'path':'~/.hermes','profile':profile},
+            return await client.get('/api/fs/list', params={'path':instance.get('workspace') or '~/.nyra','profile':profile},
                                     headers={_SESSION_HEADER_NAME:_SESSION_TOKEN}, timeout=60)
     try:
         response = asyncio.run(request())
