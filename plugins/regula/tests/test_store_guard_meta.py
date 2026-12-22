@@ -16,6 +16,12 @@ BLOCKS = [
     "tar -xf x.tar -C {H}/{R}/sub",
     "unzip x.zip -d {H}/{R}",
     "git clone url {H}/{R}",
+    "mkfifo {H}/{R}/OFF",
+    "mknod {H}/{R}/OFF p",
+    "mkfifo {H}/{R}/SHADOW",
+    "cd {H}/{R} && chmod 666 {T}",
+    "cd {H}/{R} && mkfifo OFF",
+    "cd ~/.hermes/{R} && chmod 666 {T}",
 ]
 PASSES = [
     "chmod 644 {H}/config.yaml",
@@ -26,6 +32,7 @@ PASSES = [
     "tar -xf x.tar -C /tmp/other",
     "unzip x.zip -d /tmp/other",
     "git clone url /tmp/other",
+    "cd /tmp && chmod 666 x",
 ]
 
 
@@ -39,3 +46,8 @@ def test_metadata_links_and_state_trees_are_blocked(hooks, home, cmd):
 def test_unrelated_metadata_links_and_reads_pass(hooks, home, cmd):
     cmd = cmd.format(H=home, R=R, T=T)
     assert run(hooks, "terminal", {"command": cmd}) is None, cmd
+
+
+@pytest.mark.parametrize("path", ["{H}/{R}/{T}", "{H}/{R}/notes.txt"])
+def test_read_file_of_state_paths_passes(hooks, home, path):
+    assert run(hooks, "read_file", {"path": path.format(H=home, R=R, T=T)}) is None

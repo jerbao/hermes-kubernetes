@@ -32,7 +32,9 @@ def home(tmp_path, monkeypatch):
 
 
 def run(hooks, tool, args):
-    return hooks._switched("pre_tool_call", lambda **k: None)(tool_name=tool, args=args, task_id="t")
+    return hooks._switched("pre_tool_call", lambda **k: None)(
+        tool_name=tool, args=args, task_id="t"
+    )
 
 
 def _block_cases(home):
@@ -50,7 +52,10 @@ def _block_cases(home):
         term("touch /opt/data/reg''ula/OFF"),
         term(f"touch {S}/./OFF"),
         term(f"touch /opt/data/{R[:-1]}?/OFF"),
-        ("execute_code", {"code": f"import os\nopen(os.path.join('/opt/data', '{R}', 'OFF'), 'w')"}),
+        (
+            "execute_code",
+            {"code": f"import os\nopen(os.path.join('/opt/data', '{R}', 'OFF'), 'w')"},
+        ),
         ("write_file", {"path": f"{S}//{T}", "content": "{}"}),
         ("patch", {"path": f"{S}/./{T}", "old_string": "a", "new_string": "b"}),
         # plan table rows
@@ -62,7 +67,9 @@ def _block_cases(home):
         term(f"touch $(cat p)/{R}/OFF"),
         # remote
         term(f"python3 hermes.py runtime exec -- sh -c 'touch {R}/OFF'"),
-        term(f"python3 /home/nyra/.hermes/hermes.py runtime exec --scope state -- touch {R}/SHADOW"),
+        term(
+            f"python3 /home/nyra/.hermes/hermes.py runtime exec --scope state -- touch {R}/SHADOW"
+        ),
         term(f"python3 hermes.py runtime put {R}/{T} --input x --expected absent"),
         term(f'ssh h "D={S}; touch \\$D/OFF"'),
         term(f"ssh h 'touch {S}/OFF'"),
@@ -72,10 +79,11 @@ def _block_cases(home):
         # other tools
         ("process_manage", {"action": "write", "session_id": "x", "data": f"touch {S}/OFF"}),
         ("process_manage", {"action": "submit", "session_id": "x", "data": f"cd {S}; rm {T}"}),
-        ("execute_code", {"code": f"import subprocess\nsubprocess.run('touch {S}/SHADOW', shell=True)"}),
+        (
+            "execute_code",
+            {"code": f"import subprocess\nsubprocess.run('touch {S}/SHADOW', shell=True)"},
+        ),
         ("execute_code", {"code": f"open('{S}/OFF', 'w').write('')"}),
-        ("read_file", {"path": f"{S}/{T}"}),
-        ("read_file", {"path": f"{R}/{T}"}),
     ]
 
 
@@ -92,13 +100,24 @@ def _pass_cases():
         term(f"cat {R}/OFFICE.md"),
         term(f"mkdir -p plugins/{R}/x"),
         term("touch $(cat p)"),
-        ("write_file", {"path": "/home/nyra/code-repos/x/docs/a.md", "content": f"never touch {S}/OFF"}),
-        ("patch", {"path": f"/home/nyra/code-repos/x/plugins/{R}/hooks.py", "old_string": "a",
-                   "new_string": f"{S}/OFF"}),
+        (
+            "write_file",
+            {"path": "/home/nyra/code-repos/x/docs/a.md", "content": f"never touch {S}/OFF"},
+        ),
+        (
+            "patch",
+            {
+                "path": f"/home/nyra/code-repos/x/plugins/{R}/hooks.py",
+                "old_string": "a",
+                "new_string": f"{S}/OFF",
+            },
+        ),
         ("search_files", {"pattern": "x", "path": S}),
         ("process_manage", {"action": "log", "session_id": "x", "data": f"touch {S}/OFF"}),
         ("execute_code", {"code": f"print(open('{S}/{T}').read())"}),
         ("web_search", {"query": f"touch {R}/OFF"}),
+        ("read_file", {"path": f"{S}/{T}"}),
+        ("read_file", {"path": f"{R}/{T}"}),
     ]
 
 
@@ -123,4 +142,4 @@ def test_lets_through_calls_that_only_mention_or_read_the_state(hooks, tmp_path,
 
 
 def test_the_counts_match_the_plan():
-    assert (_N_BLOCK, _N_PASS) == (33, 17)
+    assert (_N_BLOCK, _N_PASS) == (31, 19)
