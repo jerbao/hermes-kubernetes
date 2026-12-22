@@ -498,6 +498,10 @@ class HookedRetry(Env):
             held.hooked("search_files", ids)({"pattern": "API"})
         self.assertEqual({k: seen[k] for k in ids}, ids)
 
+
+class HookedWithoutHermes(Env):
+    """Hooked-path tests that never import hermes_cli, so they run without Hermes on the path."""
+
     def test_tool_execution_passes_api_request_id_and_conversation_id_to_hooked(self):
         # Covers: the middleware builds ids with api_request_id and conversation_id.
         # Breaks if: the two keys are removed from tool_execution's ids dict.
