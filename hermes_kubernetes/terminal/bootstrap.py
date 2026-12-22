@@ -21,6 +21,21 @@ def git(root, *args):
     ).stdout.strip()
 
 
+def unit_path(path):
+    return str(path).replace("%", "%%")
+
+
+def unit_exec_arg(path):
+    # Exec lines split on spaces and expand $ and %; one quoted word keeps the path whole
+    text = str(path).replace("\\", "\\\\").replace('"', '\\"')
+    return '"' + text.replace("%", "%%").replace("$", "$$") + '"'
+
+
+def sync_unit(text, workspace):
+    text = text.replace("%h/.nyra/hermes.py", unit_exec_arg(Path(workspace) / "hermes.py"))
+    return text.replace("%h/.nyra", unit_path(workspace))
+
+
 def prepare(repo, enable_sync=False, home=None, check=False, bundle=None):
     if not re.fullmatch(r"git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:\.git)?", repo):
         raise ValueError("Use a GitHub SSH repository URL")
@@ -72,7 +87,7 @@ def prepare(repo, enable_sync=False, home=None, check=False, bundle=None):
             "hermes-workspace-sync.timer",
         ):
             text = (workspace / "systemd" / filename).read_text()
-            (units / filename).write_text(text.replace("%h/.nyra", str(workspace)))
+            (units / filename).write_text(sync_unit(text, workspace))
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
         subprocess.run(
             ["systemctl", "--user", "enable", "--now", "hermes-workspace-sync.timer"],
