@@ -9,6 +9,7 @@ risky, never as safe.
 ``resolve`` turns that plan into real paths with facts from ``probe``, gathered on the machine
 where the command runs. ``scan`` does both against the local disk.
 """
+
 from __future__ import annotations
 
 import itertools
@@ -18,11 +19,12 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 MAX_DEPTH = 3
-_BODY_BUDGET = 20_000   # body Runs a parse copies into callers before it stops following calls
-_PATH_MAX = 4096   # Linux PATH_MAX: a longer cwd cannot exist
+_BODY_BUDGET = 20_000  # body Runs a parse copies into callers before it stops following calls
+_PATH_MAX = 4096  # Linux PATH_MAX: a longer cwd cannot exist
 
 
 # -- tokens ---------------------------------------------------------------------------------
+
 
 class Tok(NamedTuple):
     text: str
@@ -32,19 +34,58 @@ class Tok(NamedTuple):
 class Run(NamedTuple):
     """One simple command that runs: where, which tool (wrappers skipped), its arguments, and the words
     as typed after leading assignments and keywords (``bun run test`` names its check only as typed)."""
+
     cwd: Optional[str]
     tool: str
     args: List[str]
     line: List[str]
 
 
-_OPERATORS = sorted(("&>>", "<<<", "<<-", ">>", ">|", "&>", "<<", "<>", ">&", "<&", "&&", "||", "|&",
-                     ";;", ">", "<", "|", "&", ";", "(", ")", "\n"), key=len, reverse=True)
+_OPERATORS = sorted(
+    (
+        "&>>",
+        "<<<",
+        "<<-",
+        ">>",
+        ">|",
+        "&>",
+        "<<",
+        "<>",
+        ">&",
+        "<&",
+        "&&",
+        "||",
+        "|&",
+        ";;",
+        ">",
+        "<",
+        "|",
+        "&",
+        ";",
+        "(",
+        ")",
+        "\n",
+    ),
+    key=len,
+    reverse=True,
+)
 _OP_CHARS = set(";&|()<>\n")
 _SEPARATORS = {";", ";;", "&&", "||", "|", "|&", "&", "\n", "(", ")"}
 _OUT = {">", ">>", ">|", "&>", "&>>", "<>"}
-_ANSI = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"', "a": "\a", "b": "\b",
-         "e": "\x1b", "f": "\f", "v": "\v", "0": "\0"}
+_ANSI = {
+    "n": "\n",
+    "t": "\t",
+    "r": "\r",
+    "\\": "\\",
+    "'": "'",
+    '"': '"',
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "f": "\f",
+    "v": "\v",
+    "0": "\0",
+}
 
 
 def _balanced(text: str, i: int, open_: str, close: str) -> int:
@@ -92,21 +133,23 @@ def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
             while i < n and command[i] != "\n":
                 i += 1
             continue
-        if ch in "<>" and command.startswith("(", i + 1):             # process substitution
+        if ch in "<>" and command.startswith("(", i + 1):  # process substitution
             end = _balanced(command, i + 1, "(", ")")
-            subs.append(command[i + 2:end - 1])
+            subs.append(command[i + 2 : end - 1])
             toks.append(Tok(command[i:end]))
             i = end
             continue
-        if command.startswith("((", i) and (not toks or (toks[-1].op and toks[-1].text in _SEPARATORS)):
-            end = command.find("))", i)                                # arithmetic, not two subshells
+        if command.startswith("((", i) and (
+            not toks or (toks[-1].op and toks[-1].text in _SEPARATORS)
+        ):
+            end = command.find("))", i)  # arithmetic, not two subshells
             if end < 0:
                 raise ValueError("unbalanced ((")
-            toks.append(Tok(command[i:end + 2]))
+            toks.append(Tok(command[i : end + 2]))
             i = end + 2
             continue
         fd = re.match(r"\d+(?=[<>])", command[i:])
-        if fd:                                                         # 2> 2>> 2>&1: the fd is not a word
+        if fd:  # 2> 2>> 2>&1: the fd is not a word
             i += fd.end()
             ch = command[i]
         if ch in _OP_CHARS:
@@ -130,13 +173,13 @@ def _word(command: str, i: int, subs: List[str]) -> Tuple[str, int]:
             if command.startswith("\\\n", i):
                 i += 2
                 continue
-            out.append(command[i + 1:i + 2])
+            out.append(command[i + 1 : i + 2])
             i += 2
         elif ch == "'":
             end = command.find("'", i + 1)
             if end < 0:
                 raise ValueError("unbalanced '")
-            out.append(command[i + 1:end])
+            out.append(command[i + 1 : end])
             i = end + 1
         elif command.startswith("$'", i):
             j = i + 2
@@ -158,15 +201,15 @@ def _word(command: str, i: int, subs: List[str]) -> Tuple[str, int]:
                     j += 2
                 elif command.startswith("$(", j):
                     end = _balanced(command, j + 1, "(", ")")
-                    subs.append(command[j + 2:end - 1])
+                    subs.append(command[j + 2 : end - 1])
                     out.append(command[j:end])
                     j = end
                 elif command[j] == "`":
                     end = command.find("`", j + 1)
                     if end < 0:
                         raise ValueError("unbalanced `")
-                    subs.append(command[j + 1:end])
-                    out.append(command[j:end + 1])
+                    subs.append(command[j + 1 : end])
+                    out.append(command[j : end + 1])
                     j = end + 1
                 else:
                     out.append(command[j])
@@ -176,21 +219,21 @@ def _word(command: str, i: int, subs: List[str]) -> Tuple[str, int]:
             i = j + 1
         elif command.startswith("$(", i):
             end = _balanced(command, i + 1, "(", ")")
-            subs.append(command[i + 2:end - 1])
+            subs.append(command[i + 2 : end - 1])
             out.append(command[i:end])
             i = end
         elif command.startswith("${", i):
             end = command.find("}", i)
             if end < 0:
                 raise ValueError("unbalanced ${")
-            out.append(command[i:end + 1])
+            out.append(command[i : end + 1])
             i = end + 1
         elif ch == "`":
             end = command.find("`", i + 1)
             if end < 0:
                 raise ValueError("unbalanced `")
-            subs.append(command[i + 1:end])
-            out.append(command[i:end + 1])
+            subs.append(command[i + 1 : end])
+            out.append(command[i : end + 1])
             i = end + 1
         else:
             out.append(ch)
@@ -200,25 +243,27 @@ def _word(command: str, i: int, subs: List[str]) -> Tuple[str, int]:
 
 # -- the plan -------------------------------------------------------------------------------
 
+
 @dataclass
 class Args:
     """Arguments a tool rewrites if they exist (each may be a file or a directory)."""
+
     paths: List[str]
-    recursive: bool = True    # a directory means every file under it
-    required: bool = True     # none of them exists: the tool's target is unknown
+    recursive: bool = True  # a directory means every file under it
+    required: bool = True  # none of them exists: the tool's target is unknown
 
 
 @dataclass
 class Plan:
-    files: List[str] = field(default_factory=list)                 # written, existing or not
+    files: List[str] = field(default_factory=list)  # written, existing or not
     args: List[Args] = field(default_factory=list)
-    copies: List[Tuple[str, List[str]]] = field(default_factory=list)   # (destination, sources)
-    trees: List[str] = field(default_factory=list)                 # destinations that receive a whole tree
+    copies: List[Tuple[str, List[str]]] = field(default_factory=list)  # (destination, sources)
+    trees: List[str] = field(default_factory=list)  # destinations that receive a whole tree
     unresolved: bool = False
-    pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
-    blind: bool = False   # a recursive delete whose target path is unknown: it may land anywhere
-    runs: List[Run] = field(default_factory=list)                  # every command it runs, cd followed
-    roots: List[str] = field(default_factory=list)                 # literal folders a find/rsync deletes under
+    pending: List[str] = field(default_factory=list)  # the pieces that made it unresolved
+    blind: bool = False  # a recursive delete whose target path is unknown: it may land anywhere
+    runs: List[Run] = field(default_factory=list)  # every command it runs, cd followed
+    roots: List[str] = field(default_factory=list)  # literal folders a find/rsync deletes under
 
     def empty(self) -> bool:
         return not (self.files or self.args or self.copies or self.trees or self.unresolved)
@@ -235,7 +280,9 @@ class Plan:
         elif path not in self.files:
             self.files.append(path)
 
-    def tool(self, raws: List[str], cwd: Optional[str], recursive: bool = True, required: bool = True) -> None:
+    def tool(
+        self, raws: List[str], cwd: Optional[str], recursive: bool = True, required: bool = True
+    ) -> None:
         paths = []
         for raw in raws:
             path = _path(raw, cwd)
@@ -252,7 +299,7 @@ class Plan:
         path = _path(raw, cwd)
         if path is not None and path not in self.roots:
             self.roots.append(path)
-        self.unresolved = True                # what it deletes below is only known when it runs
+        self.unresolved = True  # what it deletes below is only known when it runs
 
     def copy(self, dest: str, sources: List[str], cwd: Optional[str]) -> None:
         path = _path(dest, cwd)
@@ -299,8 +346,13 @@ def _path(raw: str, cwd: Optional[str]) -> Optional[str]:
     path = raw
     for home in ("${HOME}", "$HOME"):
         if path == home or path.startswith(home + "/"):
-            path = "~" + path[len(home):]
-    if not path or "$" in path or "`" in path or (path.startswith("~") and not (path == "~" or path.startswith("~/"))):
+            path = "~" + path[len(home) :]
+    if (
+        not path
+        or "$" in path
+        or "`" in path
+        or (path.startswith("~") and not (path == "~" or path.startswith("~/")))
+    ):
         return None
     if path.startswith("~"):
         return posixpath.normpath(path)
@@ -317,81 +369,199 @@ def _blind(raw: str, cwd: Optional[str]) -> bool:
 
 
 def _recursive(args: List[str]) -> bool:
-    return any(a in ("-r", "-R", "--recursive") or (a[:1] == "-" and a[:2] != "--" and ("r" in a or "R" in a))
-               for a in args)
+    return any(
+        a in ("-r", "-R", "--recursive")
+        or (a[:1] == "-" and a[:2] != "--" and ("r" in a or "R" in a))
+        for a in args
+    )
 
 
 # -- commands -------------------------------------------------------------------------------
 
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "ash", "fish"}
-_INTERPRETERS = re.compile(r"^(?:python[0-9.]*|pypy3?|perl|ruby|node|nodejs|deno|bun|php|lua[0-9.]*|Rscript|go|"
-                           r"julia|dart|elixir|groovy|kotlinc?|scala|ghci?|runghc|swift|jshell|rust-script)$")
+_INTERPRETERS = re.compile(
+    r"^(?:python[0-9.]*|pypy3?|perl|ruby|node|nodejs|deno|bun|php|lua[0-9.]*|Rscript|go|"
+    r"julia|dart|elixir|groovy|kotlinc?|scala|ghci?|runghc|swift|jshell|rust-script)$"
+)
 # options that take a value, per wrapper: `sudo -u nyra tee f` must skip both words
 _WRAPPERS: Dict[str, Set[str]] = {
-    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"}, "doas": {"-u", "-C"},
-    "env": {"-u", "-C", "-S", "--unset", "--chdir"}, "nice": {"-n"}, "nohup": set(), "time": set(),
-    "command": set(), "exec": {"-a"}, "timeout": {"-s", "-k", "--signal", "--kill-after"},
-    "xargs": {"-I", "-n", "-P", "-d", "-L", "-s", "-E", "-a", "--max-args", "--max-procs", "--delimiter",
-              "--arg-file"},
-    "stdbuf": {"-i", "-o", "-e"}, "ionice": {"-c", "-n", "-p"}, "chronic": set(), "caffeinate": set(),
-    "npx": {"-p", "--package", "-c", "--call"}, "bunx": {"-p", "--package"}, "pnpx": set(),
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U"},
+    "doas": {"-u", "-C"},
+    "env": {"-u", "-C", "-S", "--unset", "--chdir"},
+    "nice": {"-n"},
+    "nohup": set(),
+    "time": set(),
+    "command": set(),
+    "exec": {"-a"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "xargs": {
+        "-I",
+        "-n",
+        "-P",
+        "-d",
+        "-L",
+        "-s",
+        "-E",
+        "-a",
+        "--max-args",
+        "--max-procs",
+        "--delimiter",
+        "--arg-file",
+    },
+    "stdbuf": {"-i", "-o", "-e"},
+    "ionice": {"-c", "-n", "-p"},
+    "chronic": set(),
+    "caffeinate": set(),
+    "npx": {"-p", "--package", "-c", "--call"},
+    "bunx": {"-p", "--package"},
+    "pnpx": set(),
     "uvx": {"--from", "--with", "--python", "-p", "--index", "--with-requirements"},
     "pipx": {"--spec", "--python"},
 }
 # `uv run`, `poetry run`, `pnpm exec`... : the second word starts the real command
 _RUNNERS: Dict[Tuple[str, str], Set[str]] = {
-    ("uv", "run"): {"--with", "--python", "-p", "--project", "--package", "--extra", "--group", "--env-file",
-                    "--index", "--with-requirements", "--with-editable"},
-    ("poetry", "run"): set(), ("pipenv", "run"): set(), ("hatch", "run"): set(), ("pdm", "run"): set(),
-    ("rye", "run"): set(), ("pipx", "run"): {"--spec", "--python"}, ("conda", "run"): {"-n", "-p", "--name", "--prefix"},
-    ("mamba", "run"): {"-n", "-p"}, ("micromamba", "run"): {"-n", "-p"}, ("bundle", "exec"): set(),
-    ("pnpm", "exec"): set(), ("pnpm", "dlx"): set(), ("yarn", "exec"): set(), ("yarn", "dlx"): set(),
-    ("npm", "exec"): {"-p", "--package"}, ("npm", "x"): {"-p", "--package"}, ("bun", "x"): set(),
-    ("bun", "run"): set(), ("yarn", "run"): set(),
+    ("uv", "run"): {
+        "--with",
+        "--python",
+        "-p",
+        "--project",
+        "--package",
+        "--extra",
+        "--group",
+        "--env-file",
+        "--index",
+        "--with-requirements",
+        "--with-editable",
+    },
+    ("poetry", "run"): set(),
+    ("pipenv", "run"): set(),
+    ("hatch", "run"): set(),
+    ("pdm", "run"): set(),
+    ("rye", "run"): set(),
+    ("pipx", "run"): {"--spec", "--python"},
+    ("conda", "run"): {"-n", "-p", "--name", "--prefix"},
+    ("mamba", "run"): {"-n", "-p"},
+    ("micromamba", "run"): {"-n", "-p"},
+    ("bundle", "exec"): set(),
+    ("pnpm", "exec"): set(),
+    ("pnpm", "dlx"): set(),
+    ("yarn", "exec"): set(),
+    ("yarn", "dlx"): set(),
+    ("npm", "exec"): {"-p", "--package"},
+    ("npm", "x"): {"-p", "--package"},
+    ("bun", "x"): set(),
+    ("bun", "run"): set(),
+    ("yarn", "run"): set(),
     # `go run pkg@version` runs that package's tool; `go run .` runs the project itself (opaque)
     ("go", "run"): {"-tags", "-ldflags", "-gcflags", "-mod", "-C", "-exec", "-o", "-p"},
-    ("stack", "exec"): set(), ("cabal", "exec"): set(), ("composer", "exec"): set(),
+    ("stack", "exec"): set(),
+    ("cabal", "exec"): set(),
+    ("composer", "exec"): set(),
 }
 
 # tools that rewrite the files they are handed; the flag is what turns "print" into "rewrite"
 _INPLACE_FLAG: Dict[str, Optional[Tuple[str, ...]]] = {
-    "gofmt": ("-w",), "goimports": ("-w",), "prettier": ("--write", "-w"), "eslint": ("--fix",),
-    "biome": ("--write", "--apply", "--fix"), "autopep8": ("-i", "--in-place"), "yapf": ("-i", "--in-place"),
-    "clang-format": ("-i",), "shfmt": ("-w", "--write"), "rubocop": ("-a", "-A", "--autocorrect",
-                                                                     "--autocorrect-all"),
-    "ktlint": ("-F", "--format"), "autoflake": ("-i", "--in-place"), "docformatter": ("-i", "--in-place"),
-    "standardrb": ("--fix",), "black": None, "isort": None, "rustfmt": None, "ruff": None,
-    "pyupgrade": None, "stylua": None, "swiftformat": None,
+    "gofmt": ("-w",),
+    "goimports": ("-w",),
+    "prettier": ("--write", "-w"),
+    "eslint": ("--fix",),
+    "biome": ("--write", "--apply", "--fix"),
+    "autopep8": ("-i", "--in-place"),
+    "yapf": ("-i", "--in-place"),
+    "clang-format": ("-i",),
+    "shfmt": ("-w", "--write"),
+    "rubocop": ("-a", "-A", "--autocorrect", "--autocorrect-all"),
+    "ktlint": ("-F", "--format"),
+    "autoflake": ("-i", "--in-place"),
+    "docformatter": ("-i", "--in-place"),
+    "standardrb": ("--fix",),
+    "black": None,
+    "isort": None,
+    "rustfmt": None,
+    "ruff": None,
+    "pyupgrade": None,
+    "stylua": None,
+    "swiftformat": None,
     # Go, JS, Ruby
-    "gofumpt": ("-w",), "golines": ("-w",), "standard": ("--fix",), "rufo": None,
+    "gofumpt": ("-w",),
+    "golines": ("-w",),
+    "standard": ("--fix",),
+    "rufo": None,
     # PHP, Java, Kotlin, Scala, C/C++, C#, F#
-    "phpcbf": None, "google-java-format": ("-i", "--replace"), "ktfmt": None, "scalafmt": None,
-    "astyle": None, "uncrustify": ("--replace", "--no-backup"), "clang-tidy": ("--fix", "--fix-errors"),
-    "csharpier": None, "fantomas": None,
+    "phpcbf": None,
+    "google-java-format": ("-i", "--replace"),
+    "ktfmt": None,
+    "scalafmt": None,
+    "astyle": None,
+    "uncrustify": ("--replace", "--no-backup"),
+    "clang-tidy": ("--fix", "--fix-errors"),
+    "csharpier": None,
+    "fantomas": None,
     # Haskell, OCaml, Erlang, Elm, Nim, Swift, Perl, Lua, SQL, shell, CMake
-    "ormolu": ("-i", "inplace", "--mode=inplace"), "fourmolu": ("-i", "inplace", "--mode=inplace"),
-    "stylish-haskell": ("-i", "--inplace"), "ocamlformat": ("-i", "--inplace"), "erlfmt": ("-w", "--write"),
-    "elm-format": None, "nimpretty": None, "swift-format": ("-i", "--in-place"),
-    "perltidy": ("-b", "--backup-and-modify-in-place"), "lua-format": ("-i",), "sqlfmt": None,
-    "pg_format": ("-i", "--inplace"), "shellharden": ("--replace",), "cmake-format": ("-i", "--in-place"),
+    "ormolu": ("-i", "inplace", "--mode=inplace"),
+    "fourmolu": ("-i", "inplace", "--mode=inplace"),
+    "stylish-haskell": ("-i", "--inplace"),
+    "ocamlformat": ("-i", "--inplace"),
+    "erlfmt": ("-w", "--write"),
+    "elm-format": None,
+    "nimpretty": None,
+    "swift-format": ("-i", "--in-place"),
+    "perltidy": ("-b", "--backup-and-modify-in-place"),
+    "lua-format": ("-i",),
+    "sqlfmt": None,
+    "pg_format": ("-i", "--inplace"),
+    "shellharden": ("--replace",),
+    "cmake-format": ("-i", "--in-place"),
 }
-_CHECK_ONLY = ("--check", "--diff", "--check-only", "--dry-run", "-check", "--list-different", "--test",
-               "--list", "--validate", "--set-exit-if-changed")
+_CHECK_ONLY = (
+    "--check",
+    "--diff",
+    "--check-only",
+    "--dry-run",
+    "-check",
+    "--list-different",
+    "--test",
+    "--list",
+    "--validate",
+    "--set-exit-if-changed",
+)
 # subcommands that rewrite the paths they are handed: (flags that make them write, or None; no path = cwd)
 _SUB_FORMATTERS: Dict[Tuple[str, str], Tuple[Optional[Tuple[str, ...]], bool]] = {
-    ("php-cs-fixer", "fix"): (None, True), ("deno", "fmt"): (None, True), ("dprint", "fmt"): (None, True),
-    ("zig", "fmt"): (None, False), ("sqlfluff", "fix"): (None, False), ("sqlfluff", "format"): (None, False),
-    ("dotnet", "csharpier"): (None, False), ("swift", "format"): (("-i", "--in-place"), False),
-    ("cljfmt", "fix"): (None, True), ("cljstyle", "fix"): (None, True), ("crystal", "tool"): (None, True),
+    ("php-cs-fixer", "fix"): (None, True),
+    ("deno", "fmt"): (None, True),
+    ("dprint", "fmt"): (None, True),
+    ("zig", "fmt"): (None, False),
+    ("sqlfluff", "fix"): (None, False),
+    ("sqlfluff", "format"): (None, False),
+    ("dotnet", "csharpier"): (None, False),
+    ("swift", "format"): (("-i", "--in-place"), False),
+    ("cljfmt", "fix"): (None, True),
+    ("cljstyle", "fix"): (None, True),
+    ("crystal", "tool"): (None, True),
 }
 # tools that rewrite the whole tree and name no file
-_TREE_REWRITERS = {("cargo", "fmt"), ("cargo", "fix"), ("go", "fmt"), ("go", "fix"), ("go", "mod"),
-                   ("dotnet", "format"), ("mix", "format"), ("terraform", "fmt"), ("dart", "format"),
-                   ("rebar3", "fmt")}
+_TREE_REWRITERS = {
+    ("cargo", "fmt"),
+    ("cargo", "fix"),
+    ("go", "fmt"),
+    ("go", "fix"),
+    ("go", "mod"),
+    ("dotnet", "format"),
+    ("mix", "format"),
+    ("terraform", "fmt"),
+    ("dart", "format"),
+    ("rebar3", "fmt"),
+}
 # build tools whose formatting tasks rewrite the tree: `./gradlew :app:spotlessApply`, `mvn spotless:apply`
 _BUILD_FORMAT_TASKS = {
-    "gradle": ("spotlessApply", "spotlessJavaApply", "spotlessKotlinApply", "ktlintFormat", "formatKotlin",
-               "googleJavaFormat"),
+    "gradle": (
+        "spotlessApply",
+        "spotlessJavaApply",
+        "spotlessKotlinApply",
+        "ktlintFormat",
+        "formatKotlin",
+        "googleJavaFormat",
+    ),
     "mvn": ("spotless:apply", "fmt:format", "formatter:format"),
     "sbt": ("scalafmt", "scalafmtAll", "scalafmtSbt", "scalafix", "scalafixAll"),
     "lein": ("cljfmt",),
@@ -412,7 +582,7 @@ def _options(args: List[str], valued: Set[str]) -> Tuple[List[str], Dict[str, Li
     while i < len(args):
         a = args[i]
         if a == "--":
-            plain += args[i + 1:]
+            plain += args[i + 1 :]
             break
         if a.startswith("--") and "=" in a:
             name, _, value = a.partition("=")
@@ -453,13 +623,15 @@ def _skip_wrappers(words: List[str]) -> Tuple[List[str], bool]:
             valued, words = runner, words[2:]
         elif name in _WRAPPERS:
             if name == "command" and any(w in ("-v", "-V") for w in words[1:2]):
-                return [], via_xargs        # a lookup, not a run
+                return [], via_xargs  # a lookup, not a run
             valued, words = _WRAPPERS[name], words[1:]
             via_xargs = via_xargs or name == "xargs"
         else:
             break
         while words and words[0].startswith("-") and words[0] != "-":
-            words = words[2:] if _ungroup(words[:1], valued)[-1] in valued else words[1:]   # `-0I {}` takes a value
+            words = (
+                words[2:] if _ungroup(words[:1], valued)[-1] in valued else words[1:]
+            )  # `-0I {}` takes a value
         if name == "timeout" and words and re.fullmatch(r"[0-9.]+[smhd]?", words[0]):
             words = words[1:]
     return words, via_xargs
@@ -474,14 +646,20 @@ def _ungroup(args: List[str], valued: Set[str]) -> List[str]:
         k = 0
         if a[:1] == "-" and a[:2] != "--" and len(a) > 2 and a not in valued:
             k = next((k for k, c in enumerate(a[1:], 1) if "-" + c in valued), 0)
-        out += [a] if not k else ([a[:k]] if k > 1 else []) + ["-" + a[k]] + ([a[k + 1:]] if a[k + 1:] else [])
+        out += (
+            [a]
+            if not k
+            else ([a[:k]] if k > 1 else []) + ["-" + a[k]] + ([a[k + 1 :]] if a[k + 1 :] else [])
+        )
     return out
 
 
 def _xargs_cp_blind(head: List[str], args: List[str], cwd: Optional[str]) -> bool:
     """``xargs cp``: true unless the copies land in a known folder (``-t DIR``, or ``-I`` with a literal dest)."""
-    opts = _ungroup(head[max(i for i, w in enumerate(head) if posixpath.basename(w) == "xargs") + 1:],
-                    _WRAPPERS["xargs"])
+    opts = _ungroup(
+        head[max(i for i, w in enumerate(head) if posixpath.basename(w) == "xargs") + 1 :],
+        _WRAPPERS["xargs"],
+    )
     mark = None
     for i, o in enumerate(opts):
         if o == "-I" and i + 1 < len(opts):
@@ -504,7 +682,9 @@ def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Op
     """Add what one simple command writes; return the working directory after it."""
     line = words
     while line and (_ASSIGN.fullmatch(line[0]) or line[0] in _KEYWORDS or line[0] == "time"):
-        line = line[2:] if line[0] == "time" and line[1:2] == ["-p"] else line[1:]   # `time` is a keyword: `time f` calls f
+        line = (
+            line[2:] if line[0] == "time" and line[1:2] == ["-p"] else line[1:]
+        )  # `time` is a keyword: `time f` calls f
     full = words
     words, via_xargs = _skip_wrappers(words)
     if not words:
@@ -519,9 +699,13 @@ def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Op
         return None
     plan.runs.append(Run(cwd, cmd, args, line))
     if _writes(cmd, args, cwd, plan, depth) and via_xargs:
-        plan.unresolved = True            # xargs appends the real file names
-        plan.blind = plan.blind or cmd == "mv" or (cmd == "rm" and _recursive(args)) \
-            or (cmd == "cp" and _xargs_cp_blind(full[:len(full) - len(words)], args, cwd))
+        plan.unresolved = True  # xargs appends the real file names
+        plan.blind = (
+            plan.blind
+            or cmd == "mv"
+            or (cmd == "rm" and _recursive(args))
+            or (cmd == "cp" and _xargs_cp_blind(full[: len(full) - len(words)], args, cwd))
+        )
     return cwd
 
 
@@ -570,14 +754,16 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
             elif re.fullmatch(r"-[a-zA-Z]+", args[i]) and set(args[i]) & set("ltvzZpc"):
                 reads = True
             i += 1
-        if not reads:                     # list/test/pipe modes write nothing
+        if not reads:  # list/test/pipe modes write nothing
             plan.tree(dest, cwd)
         return True
     if cmd in ("rm", "unlink", "shred"):
         plain, opts = _options(args, {"-n", "--iterations", "-s", "--size"})
         recursive = _recursive(list(opts))
         plan.tool(plain, cwd, recursive=recursive, required=False)
-        plan.blind = plan.blind or (cmd == "rm" and recursive and any(_blind(a, cwd) for a in plain))
+        plan.blind = plan.blind or (
+            cmd == "rm" and recursive and any(_blind(a, cwd) for a in plain)
+        )
         return True
     if cmd == "truncate":
         plain, _ = _options(args, {"-s", "--size", "-r", "--reference"})
@@ -651,13 +837,13 @@ def _sed(args: List[str], cwd: Optional[str], plan: Plan) -> bool:
         elif a.startswith("--in-place"):
             in_place = True
         elif a == "--":
-            plain += args[i + 1:]
+            plain += args[i + 1 :]
             break
         elif a.startswith("-") and not a.startswith("--") and len(a) > 1:
             flags = a[1:]
-            if flags[0] in "ef":                           # -e'script' / -fscript attached
+            if flags[0] in "ef":  # -e'script' / -fscript attached
                 has_script = True
-            elif "i" in flags:                             # -i, -i.bak, -Ei, -ni (the rest is a suffix)
+            elif "i" in flags:  # -i, -i.bak, -Ei, -ni (the rest is a suffix)
                 in_place = True
         elif not a.startswith("-"):
             plain.append(a)
@@ -709,21 +895,30 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     valued = {"-t", "--target-directory", "-S", "--suffix"}
     if cmd == "install":
         valued |= {"-m", "--mode", "-o", "--owner", "-g", "--group"}
-    elif cmd == "rsync":                               # rsync -t is --times and -S is --sparse: no value
+    elif cmd == "rsync":  # rsync -t is --times and -S is --sparse: no value
         # every option that takes a value in `rsync --help` (3.5.0): a missing one makes its value the dest
-        valued = (valued - {"-t", "--target-directory", "-S"}) | {"-B", "-e", "-@", "-T", "-f", "-M"} | {
-            "--" + o for o in (
-                "address backup-dir block-size bwlimit checksum-choice checksum-seed chmod chown compare-dest "
-                "compress-choice compress-level compress-threads confine-root contimeout copy-as copy-dest debug "
-                "early-input exclude exclude-from files-from filter groupmap iconv include include-from info "
-                "link-dest log-file log-file-format max-alloc max-delete max-size min-size modify-window "
-                "only-write-batch outbuf out-format partial-dir password-file port protocol read-batch "
-                "remote-option rsh rsync-path skip-compress sockopts stderr stop-after stop-at temp-dir timeout "
-                "usermap write-batch cc zc zl zt log-format").split()}
+        valued = (
+            (valued - {"-t", "--target-directory", "-S"})
+            | {"-B", "-e", "-@", "-T", "-f", "-M"}
+            | {
+                "--" + o
+                for o in (
+                    "address backup-dir block-size bwlimit checksum-choice checksum-seed chmod chown compare-dest "
+                    "compress-choice compress-level compress-threads confine-root contimeout copy-as copy-dest debug "
+                    "early-input exclude exclude-from files-from filter groupmap iconv include include-from info "
+                    "link-dest log-file log-file-format max-alloc max-delete max-size min-size modify-window "
+                    "only-write-batch outbuf out-format partial-dir password-file port protocol read-batch "
+                    "remote-option rsh rsync-path skip-compress sockopts stderr stop-after stop-at temp-dir timeout "
+                    "usermap write-batch cc zc zl zt log-format"
+                ).split()
+            }
+        )
     plain, opts = _options(_ungroup(args, valued), valued)
     if cmd == "rsync":
-        remote = [a for a in plain if re.match(r"^[^/]*:", a)]        # host:path is not here
-        if any(o in ("--del", "--delete") or o.startswith("--delete-") for o in opts):   # the dest loses what the source lacks
+        remote = [a for a in plain if re.match(r"^[^/]*:", a)]  # host:path is not here
+        if any(
+            o in ("--del", "--delete") or o.startswith("--delete-") for o in opts
+        ):  # the dest loses what the source lacks
             # an option value the list misses lands in plain: any local word after the first may be the dest
             for d in plain[1:]:
                 if d not in remote:
@@ -739,12 +934,15 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
         return
     plan.copy(dest, sources, cwd)
     flags = [o for o in opts if o[:2] != "--"]
-    if cmd in ("mv", "rsync") or any(o in ("--recursive", "--archive") for o in opts) \
-            or any(set(o[1:]) & set("rRa") for o in flags):
-        plan.tree(dest, cwd)                           # a file or a folder: cannot tell
-    if cmd == "mv":                                    # the sources go away too
+    if (
+        cmd in ("mv", "rsync")
+        or any(o in ("--recursive", "--archive") for o in opts)
+        or any(set(o[1:]) & set("rRa") for o in flags)
+    ):
+        plan.tree(dest, cwd)  # a file or a folder: cannot tell
+    if cmd == "mv":  # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
-    if cmd == "rsync" and "--remove-source-files" in opts:          # a move: the sources go away
+    if cmd == "rsync" and "--remove-source-files" in opts:  # a move: the sources go away
         if any(_blind(s, cwd) for s in sources):
             plan.unresolved = plan.blind = True
 
@@ -752,9 +950,13 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
 def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:
     plain, opts = _options(args, {"-C", "--directory", "-f", "--file"})
     old = args[0] if args and re.fullmatch(r"[a-zA-Z]+", args[0]) else ""
-    if not ("x" in old or "--extract" in opts or "--get" in opts
-            # stop at the short options that take a value, so a glued value is not read as flags
-            or any(re.match(r"-[ac-eh-zABDEGJMOPRSUWZ]*x", o) for o in opts)):
+    if not (
+        "x" in old
+        or "--extract" in opts
+        or "--get" in opts
+        # stop at the short options that take a value, so a glued value is not read as flags
+        or any(re.match(r"-[ac-eh-zABDEGJMOPRSUWZ]*x", o) for o in opts)
+    ):
         return
     glued = [o[2:] for o in opts if o.startswith("-C") and len(o) > 2]
     for d in opts.get("-C", []) + opts.get("--directory", []) + glued or ["."]:
@@ -772,9 +974,9 @@ def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None
         elif a.startswith(out_long + "="):
             value = a.partition("=")[2]
         elif re.fullmatch(r"-[a-zA-Z#]*", a) and a.endswith(out_flag) and i + 1 < len(args):
-            value, i = args[i + 1], i + 1              # -o f, -so f, -qO f
+            value, i = args[i + 1], i + 1  # -o f, -so f, -qO f
         elif a.startswith("-" + out_flag) and len(a) > 2 and not a.startswith("--"):
-            value = a[2:]                               # -ofile
+            value = a[2:]  # -ofile
         else:
             i += 1
             continue
@@ -782,7 +984,9 @@ def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None
         if value != "-":
             plan.file(value, cwd)
         i += 1
-    remote_name = cmd == "wget" or any(a in ("-O", "--remote-name", "--remote-name-all") for a in args)
+    remote_name = cmd == "wget" or any(
+        a in ("-O", "--remote-name", "--remote-name-all") for a in args
+    )
     if not named and remote_name:
         for url in (a for a in args if re.match(r"^[a-z]+://", a)):
             name = posixpath.basename(url.split("?", 1)[0].rstrip("/"))
@@ -792,7 +996,7 @@ def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None
 
 def _git(args: List[str], cwd: Optional[str], plan: Plan) -> None:
     i = 0
-    while i < len(args) and args[i].startswith("-"):     # global options before the subcommand
+    while i < len(args) and args[i].startswith("-"):  # global options before the subcommand
         if args[i] == "-C" and i + 1 < len(args):
             cwd = _path(args[i + 1], cwd)
             i += 2
@@ -804,33 +1008,80 @@ def _git(args: List[str], cwd: Optional[str], plan: Plan) -> None:
             if args[i].startswith("--work-tree="):
                 cwd = _path(args[i].partition("=")[2], cwd)
             i += 1
-    sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
+    sub, rest = (args[i], args[i + 1 :]) if i < len(args) else ("", [])
     if sub == "clone":
-        plain, _ = _options(rest, {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", "--reference",
-                                   "--template", "-j", "--jobs", "--separate-git-dir", "-u", "--upload-pack",
-                                   "--filter", "--shallow-since", "--shallow-exclude", "--bundle-uri",
-                                   "--server-option", "--ref-format", "--reference-if-able"})
+        plain, _ = _options(
+            rest,
+            {
+                "-b",
+                "--branch",
+                "--depth",
+                "-o",
+                "--origin",
+                "-c",
+                "--config",
+                "--reference",
+                "--template",
+                "-j",
+                "--jobs",
+                "--separate-git-dir",
+                "-u",
+                "--upload-pack",
+                "--filter",
+                "--shallow-since",
+                "--shallow-exclude",
+                "--bundle-uri",
+                "--server-option",
+                "--ref-format",
+                "--reference-if-able",
+            },
+        )
         if plain:
-            plan.tree(plain[-1] if len(plain) > 1 else re.split(r"[/:]", plain[0].rstrip("/"))[-1].removesuffix(".git"), cwd)
+            plan.tree(
+                plain[-1]
+                if len(plain) > 1
+                else re.split(r"[/:]", plain[0].rstrip("/"))[-1].removesuffix(".git"),
+                cwd,
+            )
     elif sub in ("apply", "am"):
         if not any(a in ("--check", "--stat", "--numstat", "--summary", "--cached") for a in rest):
-            plan.unresolved = True                        # the patch decides which files change
+            plan.unresolved = True  # the patch decides which files change
     elif sub == "restore":
         plain, opts = _options(rest, {"-s", "--source"})
         if ("--staged" in opts or "-S" in opts) and not ("--worktree" in opts or "-W" in opts):
-            return                                        # index only
+            return  # index only
         plan.tool(plain, cwd, recursive=True, required=False)
     elif sub == "checkout":
         if "--" in rest:
-            plan.tool(rest[rest.index("--") + 1:], cwd, recursive=True, required=False)
-        else:                                             # names that exist as paths are paths, the rest branches
+            plan.tool(rest[rest.index("--") + 1 :], cwd, recursive=True, required=False)
+        else:  # names that exist as paths are paths, the rest branches
             plain, _ = _options(rest, {"-b", "-B", "--orphan", "--conflict"})
             plan.tool(plain, cwd, recursive=True, required=False)
 
 
 def _patch(args: List[str], cwd: Optional[str], plan: Plan) -> None:
-    valued = {"-p", "-i", "--input", "-d", "--directory", "-o", "--output", "-r", "--reject-file", "-B",
-              "--prefix", "-z", "--suffix", "-F", "--fuzz", "-D", "--ifdef", "-V", "-Y", "-g"}
+    valued = {
+        "-p",
+        "-i",
+        "--input",
+        "-d",
+        "--directory",
+        "-o",
+        "--output",
+        "-r",
+        "--reject-file",
+        "-B",
+        "--prefix",
+        "-z",
+        "--suffix",
+        "-F",
+        "--fuzz",
+        "-D",
+        "--ifdef",
+        "-V",
+        "-Y",
+        "-g",
+    }
     plain, opts = _options(args, valued)
     if "--dry-run" in opts or "-C" in opts:
         return
@@ -841,7 +1092,7 @@ def _patch(args: List[str], cwd: Optional[str], plan: Plan) -> None:
     if plain:
         plan.tool(plain[:1], cwd, recursive=False, required=True)
     else:
-        plan.unresolved = True                            # the patch decides which files change
+        plan.unresolved = True  # the patch decides which files change
 
 
 def _find(args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> None:
@@ -855,21 +1106,34 @@ def _find(args: List[str], cwd: Optional[str], plan: Plan, depth: int) -> None:
             while j < len(args) and args[j] not in (";", "+"):
                 j += 1
             inner = Plan()
-            writes = _writes(_name(args[i + 1]), args[i + 2:j], cwd, inner, depth) \
-                if i + 1 < j else False
+            writes = (
+                _writes(_name(args[i + 1]), args[i + 2 : j], cwd, inner, depth)
+                if i + 1 < j
+                else False
+            )
             if writes or not inner.empty():
-                plan.unresolved = True                    # it writes to whatever find matched
-                deletes = deletes or inner.blind or (_name(args[i + 1]) == "mv"
-                                                     or (_name(args[i + 1]) == "rm" and _recursive(args[i + 2:j]))
-                                                     or (_name(args[i + 1]) in _SHELLS   # `sh -c 'rm -r {}'`
-                                                         and any(a.recursive for a in inner.args)))
+                plan.unresolved = True  # it writes to whatever find matched
+                deletes = (
+                    deletes
+                    or inner.blind
+                    or (
+                        _name(args[i + 1]) == "mv"
+                        or (_name(args[i + 1]) == "rm" and _recursive(args[i + 2 : j]))
+                        or (
+                            _name(args[i + 1]) in _SHELLS  # `sh -c 'rm -r {}'`
+                            and any(a.recursive for a in inner.args)
+                        )
+                    )
+                )
             i = j
         i += 1
-    if deletes:                                           # it deletes under every starting point
+    if deletes:  # it deletes under every starting point
         k = 0
         while k < len(args) and (args[k] in ("-H", "-L", "-P") or args[k].startswith("-O")):
             k += 1
-        roots = list(itertools.takewhile(lambda a: not a.startswith(("-", "(", "!")), args[k:])) or ["."]
+        roots = list(
+            itertools.takewhile(lambda a: not a.startswith(("-", "(", "!")), args[k:])
+        ) or ["."]
         plan.blind = plan.blind or any(_blind(r, cwd) for r in roots)
         for r in roots:
             plan.delete_root(r, cwd)
@@ -884,8 +1148,12 @@ def _rewriter(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool
         if cmd == "ruff" and not ("--fix" in args or "format" in args):
             return True
         if flags is not None and not any(f in args for f in flags):
-            return True                   # without its write flag it prints, it does not rewrite
-        plain = [a for a in args if not a.startswith("-") and not (cmd == "ruff" and a in ("format", "check"))]
+            return True  # without its write flag it prints, it does not rewrite
+        plain = [
+            a
+            for a in args
+            if not a.startswith("-") and not (cmd == "ruff" and a in ("format", "check"))
+        ]
         if not plain and cmd in _CWD_DEFAULT:
             plain = ["."]
         plan.tool(plain, cwd, recursive=True, required=True)
@@ -893,12 +1161,14 @@ def _rewriter(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool
     sub = next((a for a in args if not a.startswith("-")), None)
     if (cmd, sub) in _SUB_FORMATTERS:
         flags, cwd_default = _SUB_FORMATTERS[(cmd, sub)]
-        rest = args[args.index(sub) + 1:]
-        if cmd == "crystal":                              # crystal tool format [paths]
+        rest = args[args.index(sub) + 1 :]
+        if cmd == "crystal":  # crystal tool format [paths]
             if rest[:1] != ["format"]:
                 return False
             rest = rest[1:]
-        if any(a in rest for a in _CHECK_ONLY) or (flags is not None and not any(f in rest for f in flags)):
+        if any(a in rest for a in _CHECK_ONLY) or (
+            flags is not None and not any(f in rest for f in flags)
+        ):
             return True
         plain = [a for a in rest if not a.startswith("-")] or (["."] if cwd_default else [])
         plan.tool(plain, cwd, recursive=True, required=True)
@@ -909,7 +1179,7 @@ def _rewriter(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool
         return True
     tasks = _BUILD_FORMAT_TASKS.get(cmd)
     if tasks and any(a == t or a.endswith((":" + t, "/" + t)) for a in args for t in tasks):
-        if cmd != "lein" or "fix" in args:               # lein cljfmt check only reads
+        if cmd != "lein" or "fix" in args:  # lein cljfmt check only reads
             plan.unresolved = True
         return True
     return False
@@ -918,32 +1188,41 @@ def _rewriter(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool
 # -- inline scripts -------------------------------------------------------------------------
 
 _Q = r"""['"`]([^'"`]+)['"`]"""
-_SCRIPT_WRITES = tuple(re.compile(p) for p in (
-    r"\bopen\(\s*" + _Q + r"""\s*,\s*['"][wax][bt+]*['"]""",                         # python open(f,'w')
-    r"\bPath\(\s*" + _Q + r"\s*\)\s*\.\s*write_(?:text|bytes)\(",                      # pathlib
-    r"\b(?:writeFileSync|appendFileSync|writeFile|appendFile|file_put_contents|writeTextFile|"
-    r"WriteFile|WriteString|write_file|writeTextFileSync|IO\.write|File\.write|File\.binwrite|"
-    r"Files\.write|Files\.writeString|fs\.write)\(\s*" + _Q,   # node/php/go/ruby/java
-    r"\bos\.(?:WriteFile|Create|OpenFile)\(\s*" + _Q,                                   # go
-    r"\b(?:writeLines|write\.csv|write\.table|saveRDS|cat)\([^)]*?,\s*(?:file\s*=\s*)?" + _Q + r"\s*\)",  # r: path last
-    r"\bFile\.open\(\s*" + _Q + r"""\s*,\s*['"][wa]""",                               # ruby
-    r"\bio\.open\(\s*" + _Q + r"""\s*,\s*['"][wa]""",                                 # lua
-    r"\bfopen\(\s*" + _Q + r"""\s*,\s*['"][wa]""",                                     # php/c
-    r"""\bopen\(\s*\w+\s*,\s*['"]>>?\s*([^'"\s]+)['"]""",                              # perl open(F, ">f")
-    # Dart, Groovy, Kotlin, Java: File("f").writeText(...), new File('f').text = ..., new File('f') << ...
-    r"\bFile\(\s*" + _Q + r"\s*\)\s*(?:\.\s*(?:writeAsStringSync|writeAsString|writeAsBytesSync|writeAsBytes|"
-    r"openWrite|writeText|writeBytes|appendText|appendBytes|printWriter|bufferedWriter|outputStream|write|append|"
-    r"setText|withWriter|withPrintWriter)\(|\.\s*text\s*=|<<)",
-    r"\bnew\s+(?:FileWriter|PrintWriter|FileOutputStream|PrintStream)\(\s*" + _Q,          # java writers
-    r"\bFiles\.(?:write|writeString|newBufferedWriter|newOutputStream)\(\s*(?:[\w.]*\.)?(?:Path\.of|Paths\.get)\(\s*" + _Q,
-    r"(?<![\w.])write\(\s*" + _Q + r"\s*,",                                               # julia write("f", x)
-    r"\bFile\.write!\(\s*" + _Q,                                                         # elixir
-    r"\bFile\.open!?\(\s*" + _Q + r"\s*,\s*\[[^\]]*:(?:write|append)",
-    r"\b(?:writeFile|appendFile)\s+" + _Q,                                                 # haskell
-    r"\bwrite\(\s*(?:toFile:\s*|to:\s*URL\(\s*fileURLWithPath:\s*)" + _Q,                  # swift
-    r"\bcreateFile\(\s*atPath:\s*" + _Q,
-    r"\b(?:fs::write|File::create)\(\s*" + _Q,                                              # rust
-))
+_SCRIPT_WRITES = tuple(
+    re.compile(p)
+    for p in (
+        r"\bopen\(\s*" + _Q + r"""\s*,\s*['"][wax][bt+]*['"]""",  # python open(f,'w')
+        r"\bPath\(\s*" + _Q + r"\s*\)\s*\.\s*write_(?:text|bytes)\(",  # pathlib
+        r"\b(?:writeFileSync|appendFileSync|writeFile|appendFile|file_put_contents|writeTextFile|"
+        r"WriteFile|WriteString|write_file|writeTextFileSync|IO\.write|File\.write|File\.binwrite|"
+        r"Files\.write|Files\.writeString|fs\.write)\(\s*" + _Q,  # node/php/go/ruby/java
+        r"\bos\.(?:WriteFile|Create|OpenFile)\(\s*" + _Q,  # go
+        r"\b(?:writeLines|write\.csv|write\.table|saveRDS|cat)\([^)]*?,\s*(?:file\s*=\s*)?"
+        + _Q
+        + r"\s*\)",  # r: path last
+        r"\bFile\.open\(\s*" + _Q + r"""\s*,\s*['"][wa]""",  # ruby
+        r"\bio\.open\(\s*" + _Q + r"""\s*,\s*['"][wa]""",  # lua
+        r"\bfopen\(\s*" + _Q + r"""\s*,\s*['"][wa]""",  # php/c
+        r"""\bopen\(\s*\w+\s*,\s*['"]>>?\s*([^'"\s]+)['"]""",  # perl open(F, ">f")
+        # Dart, Groovy, Kotlin, Java: File("f").writeText(...), new File('f').text = ..., new File('f') << ...
+        r"\bFile\(\s*"
+        + _Q
+        + r"\s*\)\s*(?:\.\s*(?:writeAsStringSync|writeAsString|writeAsBytesSync|writeAsBytes|"
+        r"openWrite|writeText|writeBytes|appendText|appendBytes|printWriter|bufferedWriter|outputStream|write|append|"
+        r"setText|withWriter|withPrintWriter)\(|\.\s*text\s*=|<<)",
+        r"\bnew\s+(?:FileWriter|PrintWriter|FileOutputStream|PrintStream)\(\s*"
+        + _Q,  # java writers
+        r"\bFiles\.(?:write|writeString|newBufferedWriter|newOutputStream)\(\s*(?:[\w.]*\.)?(?:Path\.of|Paths\.get)\(\s*"
+        + _Q,
+        r"(?<![\w.])write\(\s*" + _Q + r"\s*,",  # julia write("f", x)
+        r"\bFile\.write!\(\s*" + _Q,  # elixir
+        r"\bFile\.open!?\(\s*" + _Q + r"\s*,\s*\[[^\]]*:(?:write|append)",
+        r"\b(?:writeFile|appendFile)\s+" + _Q,  # haskell
+        r"\bwrite\(\s*(?:toFile:\s*|to:\s*URL\(\s*fileURLWithPath:\s*)" + _Q,  # swift
+        r"\bcreateFile\(\s*atPath:\s*" + _Q,
+        r"\b(?:fs::write|File::create)\(\s*" + _Q,  # rust
+    )
+)
 # a write we could see but whose path we could not read: the destination is computed
 _DYNAMIC_SCRIPT = re.compile(
     r"\.write_(?:text|bytes)\(|\b(?:writeFileSync|appendFileSync|writeFile|appendFile|file_put_contents|"
@@ -952,9 +1231,19 @@ _DYNAMIC_SCRIPT = re.compile(
     r"""\b(?:open|fopen|io\.open|File\.open)\([^)]*,\s*['"][wax>][bt+]*|"""
     r"\.(?:writeAsStringSync|writeAsString|writeAsBytesSync|writeAsBytes|openWrite|writeText|writeBytes|"
     r"appendText|appendBytes)\(|\bnew\s+(?:FileWriter|PrintWriter|FileOutputStream)\(|\b(?:writeFile|appendFile)\s+\w|"
-    r"\bwrite\(\s*toFile:")
+    r"\bwrite\(\s*toFile:"
+)
 # formatters run as `python -m black`
-_PYTHON_MODULES = {"black", "isort", "autopep8", "yapf", "ruff", "autoflake", "docformatter", "pyupgrade"}
+_PYTHON_MODULES = {
+    "black",
+    "isort",
+    "autopep8",
+    "yapf",
+    "ruff",
+    "autoflake",
+    "docformatter",
+    "pyupgrade",
+}
 
 
 def _script_writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> bool:
@@ -962,19 +1251,24 @@ def _script_writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) ->
     if cmd.startswith("python") and "-m" in args and args.index("-m") + 1 < len(args):
         module = args[args.index("-m") + 1]
         if module in _PYTHON_MODULES:
-            return _rewriter(module, args[args.index("-m") + 2:], cwd, plan)
+            return _rewriter(module, args[args.index("-m") + 2 :], cwd, plan)
         return False
     code, code_at = "", -1
     for i, a in enumerate(args):
-        takes_code = a in ("-c", "-e", "-r", "--eval", "-p", "--print", "eval") if cmd not in ("perl", "ruby") \
+        takes_code = (
+            a in ("-c", "-e", "-r", "--eval", "-p", "--print", "eval")
+            if cmd not in ("perl", "ruby")
             else bool(re.fullmatch(r"-[0-9a-zA-Z.]*[eE]", a))
+        )
         if takes_code and i + 1 < len(args):
             code, code_at = args[i + 1], i + 1
             break
     # perl/ruby -i (also -pi, -0pi, -i.bak): every file argument is rewritten. python -i is a REPL.
-    if cmd in ("perl", "ruby") and any(re.fullmatch(r"-[0-9]*[a-zA-Z]*i\S*", a)
-                                       and not a.startswith(("-M", "-m", "-I", "-x", "-C", "-F", "-d", "-D"))
-                                       for a in args):
+    if cmd in ("perl", "ruby") and any(
+        re.fullmatch(r"-[0-9]*[a-zA-Z]*i\S*", a)
+        and not a.startswith(("-M", "-m", "-I", "-x", "-C", "-F", "-d", "-D"))
+        for a in args
+    ):
         files = [a for i, a in enumerate(args) if i != code_at and not a.startswith("-")]
         if not files:
             plan.unresolved = True
@@ -999,6 +1293,7 @@ def parse_code(code: str, cwd: Optional[str] = ".") -> Plan:
     # a command built from variables is not seen here; gates/spawn checks it when the process starts
     import ast
     import shlex
+
     plan = Plan()
     _read_script(code, cwd, plan)
     try:
@@ -1009,8 +1304,11 @@ def parse_code(code: str, cwd: Optional[str] = ".") -> Plan:
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             plan.merge(parse(node.value, cwd, 1))
-        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts and all(
-                isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts):
+        elif (
+            isinstance(node, (ast.List, ast.Tuple))
+            and node.elts
+            and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts)
+        ):
             plan.merge(parse(shlex.join(e.value for e in node.elts), cwd, 1))
     return plan
 
@@ -1020,7 +1318,8 @@ def parse_code(code: str, cwd: Optional[str] = ".") -> Plan:
 _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
 _INTERPRETER_HEREDOC = re.compile(
     r"\b(?:python[0-9.]*|pypy3?|perl|ruby|node|nodejs|deno|bun|php|lua[0-9.]*|Rscript|go|julia|dart|elixir|groovy|"
-    r"kotlinc?|scala|ghci?|runghc|swift|jshell)\b[^\n;|&]*<<")
+    r"kotlinc?|scala|ghci?|runghc|swift|jshell)\b[^\n;|&]*<<"
+)
 _SHELL_HEREDOC = re.compile(r"\b(?:bash|sh|zsh|dash|ksh)\b[^\n;|&]*<<")
 
 
@@ -1076,26 +1375,38 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     # a function body is defined here, not run: what it writes counts, its commands run when it is called.
     # A call before the definition or inside `$(...)` is not followed (the check stays unseen: a false flag).
     bodies: Dict[str, List[Run]] = {}
-    taken: Dict[str, Set[int]] = {}   # per body, the callee bodies already copied into it
-    defined: Dict[int, Optional[str]] = {}   # per body, the cwd where it was defined
-    members: Dict[int, Set[int]] = {}   # per body, the ids of the Runs already in it
-    moves: Set[int] = set()   # bodies whose `cd` changes the caller's cwd
-    ends: Dict[int, Optional[str]] = {}   # per moving body, the cwd it leaves when called where it was defined
-    names_of: Dict[int, Set[str]] = {}   # per body, the bare names it runs
-    refs: Dict[str, Set[int]] = {}   # per name, the bodies that run it
-    dirty: Set[int] = set()   # bodies whose `ends` is stale: a name they run was (re)defined after they ran it
-    alive: List[List[Run]] = []   # every body ever made: keeps the ids above from being reused
+    taken: Dict[str, Set[int]] = {}  # per body, the callee bodies already copied into it
+    defined: Dict[int, Optional[str]] = {}  # per body, the cwd where it was defined
+    members: Dict[int, Set[int]] = {}  # per body, the ids of the Runs already in it
+    moves: Set[int] = set()  # bodies whose `cd` changes the caller's cwd
+    ends: Dict[
+        int, Optional[str]
+    ] = {}  # per moving body, the cwd it leaves when called where it was defined
+    names_of: Dict[int, Set[str]] = {}  # per body, the bare names it runs
+    refs: Dict[str, Set[int]] = {}  # per name, the bodies that run it
+    dirty: Set[int] = (
+        set()
+    )  # bodies whose `ends` is stale: a name they run was (re)defined after they ran it
+    alive: List[List[Run]] = []  # every body ever made: keeps the ids above from being reused
     name_of: Dict[int, str] = {}
-    walked = [0]   # bodies visited by may_move so far
-    guessed = [False]   # the cwd went through a function `cd` that may land elsewhere
-    absolute: Set[int] = set()   # bodies with a `cd` to an absolute path: they land there from any caller
-    unknown: Set[int] = set()   # bodies whose cwd changes in a way not replayable from another caller
+    walked = [0]  # bodies visited by may_move so far
+    guessed = [False]  # the cwd went through a function `cd` that may land elsewhere
+    absolute: Set[int] = (
+        set()
+    )  # bodies with a `cd` to an absolute path: they land there from any caller
+    unknown: Set[int] = (
+        set()
+    )  # bodies whose cwd changes in a way not replayable from another caller
     emitted: Set[Tuple[int, bool]] = set()
-    budget = [0]   # body Runs copied so far
-    owners: List[Tuple[str, str, int]] = []   # open function bodies: name, `{` or `(`, depth where it opened
+    budget = [0]  # body Runs copied so far
+    owners: List[
+        Tuple[str, str, int]
+    ] = []  # open function bodies: name, `{` or `(`, depth where it opened
     braces, pending = 0, ""
 
-    def new_body(name: str) -> None:   # a (re)definition replaces the body and stales every body that reaches the name
+    def new_body(
+        name: str,
+    ) -> None:  # a (re)definition replaces the body and stales every body that reaches the name
         stack = list(refs.get(name, ()))
         while stack:
             b = stack.pop()
@@ -1107,29 +1418,46 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         name_of[id(bodies[name])] = name
         defined[id(bodies[name])], members[id(bodies[name])] = current, set()
 
-    def may_move(start: List[Run]) -> bool:   # does a call reach a body with a `cd`, through today's definitions
+    def may_move(
+        start: List[Run],
+    ) -> bool:  # does a call reach a body with a `cd`, through today's definitions
         stack, seen = [start], set()
         while stack:
             b = stack.pop()
             if id(b) in seen:
                 continue
             walked[0] += 1
-            if id(b) in moves or id(b) in unknown or walked[0] > _BODY_BUDGET:   # past the budget: unresolved, never wrong
+            if (
+                id(b) in moves or id(b) in unknown or walked[0] > _BODY_BUDGET
+            ):  # past the budget: unresolved, never wrong
                 return True
             seen.add(id(b))
             stack += [bodies[n] for n in names_of.get(id(b), ()) if n in bodies]
         return False
+
     tokens = tokens + [Tok("\n", True)]
     for i, tok in enumerate(tokens):
         if tok.op and tok.text in _SEPARATORS:
-            opens = tok.text == "(" and i + 1 < len(tokens) and tokens[i + 1].op and tokens[i + 1].text == ")"
-            if segment[:1] and segment[0].text == "function" and len(segment) > 1 and not segment[1].op:
+            opens = (
+                tok.text == "("
+                and i + 1 < len(tokens)
+                and tokens[i + 1].op
+                and tokens[i + 1].text == ")"
+            )
+            if (
+                segment[:1]
+                and segment[0].text == "function"
+                and len(segment) > 1
+                and not segment[1].op
+            ):
                 pending, segment = segment[1].text, segment[2:]
             if segment:
                 words = [t.text for t in segment if not t.op]
                 rest = list(itertools.dropwhile(lambda w: w == "{", words))
                 lead = len(words) - len(rest)
-                if lead and (pending or braces):   # `{` and `}` are reserved only as a command's first word
+                if lead and (
+                    pending or braces
+                ):  # `{` and `}` are reserved only as a command's first word
                     if pending:
                         owners.append((pending, "{", braces + 1))
                         new_body(pending)
@@ -1140,16 +1468,22 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                 part = Plan()
                 before = current
                 current = _segment(segment, current, part, depth)
-                if flat != before:   # writes also land where the old linear read put them: function tracking only adds paths
+                if (
+                    flat != before
+                ):  # writes also land where the old linear read put them: function tracking only adds paths
                     extra = Plan()
                     flat = _segment(segment, flat, extra, depth)
                     extra.runs.clear()
                     _keep(plan, extra, " ".join(t.text for t in segment))
                 else:
                     flat = current
-                if owners and current != before:   # how a body's `cd` lands decides where it moves a caller
-                    target = next((words[k + 1] for k, w in enumerate(words[:-1]) if w in ("cd", "pushd")),
-                                  "~" if current == "~" else None)
+                if (
+                    owners and current != before
+                ):  # how a body's `cd` lands decides where it moves a caller
+                    target = next(
+                        (words[k + 1] for k, w in enumerate(words[:-1]) if w in ("cd", "pushd")),
+                        "~" if current == "~" else None,
+                    )
                     if target is None or "$" in target or "`" in target:
                         unknown.add(id(bodies[owners[-1][0]]))
                     elif target.startswith(("/", "~")):
@@ -1158,9 +1492,13 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     pending = rest[0]
                     part.runs.clear()
                 # only a bare name calls a function: `command make`, `sudo pytest`, `uvx ruff` run the binary
-                called = [run for run in part.runs if run.tool in bodies and run.line[:1] == [run.tool]]
+                called = [
+                    run for run in part.runs if run.tool in bodies and run.line[:1] == [run.tool]
+                ]
                 calls = [(run.cwd, bodies[run.tool]) for run in called]
-                if owners:   # every bare name a body runs: (re)defining one later makes the body's end stale
+                if (
+                    owners
+                ):  # every bare name a body runs: (re)defining one later makes the body's end stale
                     own_id = id(bodies[owners[-1][0]])
                     for name in {r.tool for r in part.runs if r.line[:1] == [r.tool]}:
                         names_of.setdefault(own_id, set()).add(name)
@@ -1168,22 +1506,26 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                 if guessed[0]:
                     part.runs = [r._replace(cwd=None) for r in part.runs]
                 for where, lst in calls:
-                    if id(lst) in dirty:   # a function it calls changed after its end was computed
+                    if id(lst) in dirty:  # a function it calls changed after its end was computed
                         if not may_move(lst):
                             continue
                         end = None
-                    elif id(lst) in moves:   # the function's `cd` moves the caller to where the body ended
+                    elif (
+                        id(lst) in moves
+                    ):  # the function's `cd` moves the caller to where the body ended
                         end, home = ends[id(lst)], defined.get(id(lst))
-                        if where != home:   # replay the body's `cd` from the caller's cwd
+                        if where != home:  # replay the body's `cd` from the caller's cwd
                             if id(lst) in unknown or not where or not home:
                                 end = None
                             elif id(lst) not in absolute and end:
-                                end = posixpath.normpath(posixpath.join(where, posixpath.relpath(end, home)))
+                                end = posixpath.normpath(
+                                    posixpath.join(where, posixpath.relpath(end, home))
+                                )
                     else:
                         continue
                     if end and len(end) > _PATH_MAX:
-                        end = None   # no real cwd is this long
-                    if owners:   # a call inside a body is one of that body's cwd steps
+                        end = None  # no real cwd is this long
+                    if owners:  # a call inside a body is one of that body's cwd steps
                         if end is None:
                             unknown.add(own_id)
                         elif id(lst) in absolute:
@@ -1196,11 +1538,15 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                 part.runs = [r for r in part.runs if not any(r is c for c in called)]
                 if budget[0] > _BODY_BUDGET:
                     calls = []
-                if owners:   # a body calling a function takes each callee's Runs once: chains grow linearly
+                if (
+                    owners
+                ):  # a body calling a function takes each callee's Runs once: chains grow linearly
                     own = owners[-1][0]
                     body = bodies[own]
                     seen = members[id(body)]
-                    for lst in [part.runs] + [lst for _, lst in calls if id(lst) not in taken[own] and lst is not body]:
+                    for lst in [part.runs] + [
+                        lst for _, lst in calls if id(lst) not in taken[own] and lst is not body
+                    ]:
                         taken[own].add(id(lst))
                         budget[0] += len(lst)
                         for r in lst:
@@ -1209,7 +1555,10 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                                 body.append(r)
                     part.runs.clear()
                 else:
-                    for where, lst in calls:   # each body Run enters the plan at most twice (known / unknown cwd)
+                    for (
+                        where,
+                        lst,
+                    ) in calls:  # each body Run enters the plan at most twice (known / unknown cwd)
                         # body cwds hold for a call from where it was defined; elsewhere they are unknown
                         same = where == defined.get(id(lst))
                         budget[0] += len(lst)
@@ -1219,13 +1568,20 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                                 part.runs.append(r if same else r._replace(cwd=None))
                 _keep(plan, part, " ".join(t.text for t in segment))
                 closes = len(words) - len(list(itertools.dropwhile(lambda w: w == "}", words)))
-                for _ in range(min(closes, braces)):   # `} }` closes two bodies
+                for _ in range(min(closes, braces)):  # `} }` closes two bodies
                     braces -= 1
                     while owners and owners[-1][1] == "{" and owners[-1][2] > braces:
                         body = bodies[owners.pop()[0]]
-                        if any(n in bodies and id(bodies[n]) in dirty for n in names_of.get(id(body), ())):
-                            dirty.add(id(body))   # its callees' ends were already stale when it ran them
-                        if current != defined[id(body)]:   # a body is defined, not run: its `cd` waits for a call
+                        if any(
+                            n in bodies and id(bodies[n]) in dirty
+                            for n in names_of.get(id(body), ())
+                        ):
+                            dirty.add(
+                                id(body)
+                            )  # its callees' ends were already stale when it ran them
+                        if (
+                            current != defined[id(body)]
+                        ):  # a body is defined, not run: its `cd` waits for a call
                             moves.add(id(body))
                             ends[id(body)] = current
                             current = defined[id(body)]
@@ -1266,8 +1622,11 @@ def _assign(seg: List[Tok], known: Dict[str, str], twice: Set[str]) -> List[Tok]
     """
     sub = lambda s: _VAR.sub(lambda v: known.get(v[1] or v[2], v[0]), s)
     words = [t.text for t in seg if not t.op]
-    if words and len(words) == len(seg) and all(w in _DECL or w.startswith("-") or _ASSIGN.fullmatch(w)
-                                                for w in words):
+    if (
+        words
+        and len(words) == len(seg)
+        and all(w in _DECL or w.startswith("-") or _ASSIGN.fullmatch(w) for w in words)
+    ):
         for m in filter(None, map(_ASSIGN.fullmatch, words)):
             value = sub(m[2])
             if "$" in value or "`" in value or m[1] in twice:
@@ -1281,7 +1640,7 @@ def _assign(seg: List[Tok], known: Dict[str, str], twice: Set[str]) -> List[Tok]
 
 
 def _segment(seg: List[Tok], cwd: Optional[str], plan: Plan, depth: int) -> Optional[str]:
-    testing = not seg[0].op and seg[0].text == "[["      # `[[ a > b ]]` compares, it does not redirect
+    testing = not seg[0].op and seg[0].text == "[["  # `[[ a > b ]]` compares, it does not redirect
     words: List[str] = []
     i = 0
     while i < len(seg):
@@ -1297,19 +1656,26 @@ def _segment(seg: List[Tok], cwd: Optional[str], plan: Plan, depth: int) -> Opti
                     plan.unresolved = True
                 else:
                     plan.file(operand.text, cwd)
-            elif tok.text == ">&" and operand is not None and not re.fullmatch(r"\d+-?|-", operand.text):
-                plan.file(operand.text, cwd)              # `>& file` sends both streams to a file
-        i += 2 if operand is not None else 1             # an input redirect's operand is not an argument
+            elif (
+                tok.text == ">&"
+                and operand is not None
+                and not re.fullmatch(r"\d+-?|-", operand.text)
+            ):
+                plan.file(operand.text, cwd)  # `>& file` sends both streams to a file
+        i += 2 if operand is not None else 1  # an input redirect's operand is not an argument
     return cwd if testing else _command(words, cwd, plan, depth)
 
 
 # -- resolve --------------------------------------------------------------------------------
 
+
 @dataclass
 class Writes:
-    targets: List[str] = field(default_factory=list)   # files written, realpaths; may not exist yet
-    trees: List[str] = field(default_factory=list)     # existing directories rewritten, that hold source
-    existing: Set[str] = field(default_factory=set)    # the targets that exist now
+    targets: List[str] = field(default_factory=list)  # files written, realpaths; may not exist yet
+    trees: List[str] = field(
+        default_factory=list
+    )  # existing directories rewritten, that hold source
+    existing: Set[str] = field(default_factory=set)  # the targets that exist now
     unresolved: bool = False
 
     def add(self, path: str, exists: bool) -> None:
@@ -1364,7 +1730,10 @@ def scan(command: str, cwd: str = ".", suffixes=(), names=()) -> Writes:
     """``parse`` and ``resolve`` against the local disk; *suffixes*/*names* say what counts as source."""
     import os
     from . import probe
+
     cwd = os.path.abspath(cwd)
     plan = parse(command, cwd)
-    facts = probe.inspect({"cwd": cwd, **plan.request(), "suffixes": sorted(suffixes), "names": sorted(names)})
+    facts = probe.inspect(
+        {"cwd": cwd, **plan.request(), "suffixes": sorted(suffixes), "names": sorted(names)}
+    )
     return resolve(plan, facts)

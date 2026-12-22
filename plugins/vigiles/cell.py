@@ -16,17 +16,43 @@ def cell(name, mode, home):
         if not re.search(r"/hx-k-\d+\.scope$", base):
             unit = "hx-k-%d.scope" % os.getpid()
             # Delegate: the user may create the per-cell groups under the kernel's scope
-            subprocess.run(["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
-                            "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", unit,
-                            "fail", "3", "PIDs", "au", "1", str(os.getpid()), "Delegate", "b", "true",
-                            "CollectMode", "s", "inactive-or-failed", "0"], capture_output=True, timeout=10)
+            subprocess.run(
+                [
+                    "busctl",
+                    "--user",
+                    "call",
+                    "org.freedesktop.systemd1",
+                    "/org/freedesktop/systemd1",
+                    "org.freedesktop.systemd1.Manager",
+                    "StartTransientUnit",
+                    "ssa(sv)a(sa(sv))",
+                    unit,
+                    "fail",
+                    "3",
+                    "PIDs",
+                    "au",
+                    "1",
+                    str(os.getpid()),
+                    "Delegate",
+                    "b",
+                    "true",
+                    "CollectMode",
+                    "s",
+                    "inactive-or-failed",
+                    "0",
+                ],
+                capture_output=True,
+                timeout=10,
+            )
             for _ in range(100):
                 if group().endswith("/" + unit):
                     break
                 time.sleep(0.01)
             base = group()
             if not base.endswith("/" + unit):
-                print("vigiles: could not start %s; this cell runs unwatched" % unit, file=sys.stderr)
+                print(
+                    "vigiles: could not start %s; this cell runs unwatched" % unit, file=sys.stderr
+                )
                 return
         os.mkdir("/sys/fs/cgroup%s/%s" % (base, name))
         with open("%s/cells/%s.cell" % (home, name), "w") as f:
@@ -35,6 +61,8 @@ def cell(name, mode, home):
             f.write("0")
         old = os.environ.get("PATH", "")  # process env: this runs in the kernel, not in the gateway
         path = re.sub(r":[^:]*/vigiles/[^:]*/bin(?=:)", "", ":" + old + ":").strip(":")
-        os.environ.update(PATH=home + "/bin:" + path, VIGILES_UNIT=name, VIGILES_MODE=mode, VIGILES_DIR=home)  # process env
+        os.environ.update(  # process env
+            PATH=home + "/bin:" + path, VIGILES_UNIT=name, VIGILES_MODE=mode, VIGILES_DIR=home
+        )
     except Exception as exc:
         print("vigiles: this cell runs unwatched: %r" % exc, file=sys.stderr)

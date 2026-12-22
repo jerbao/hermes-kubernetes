@@ -63,11 +63,16 @@ def ownership(origin: str | None) -> str:
     match on github.com is personal, on any other host work; no match is third-party. Unset, every
     repo counts as owned, so nothing is hidden from a team by default.
     """
-    m = re.search(r"^(?:[\w+.-]+://)?(?:[^@/]+@)?([^/:]+)[:/]+(.*?)(?:\.git)?/?$", (origin or "").strip())
+    m = re.search(
+        r"^(?:[\w+.-]+://)?(?:[^@/]+@)?([^/:]+)[:/]+(.*?)(?:\.git)?/?$", (origin or "").strip()
+    )
     host, path = (m.group(1).lower(), m.group(2)) if m else ("", "")
     owners = (setting("REGULA_OWNERS", "") or "").replace(",", " ").split()
     here = f"{host}/{path}".lower()
-    if owners and not any(here == o.lower().rstrip("/") or here.startswith(o.lower().rstrip("/") + "/") for o in owners):
+    if owners and not any(
+        here == o.lower().rstrip("/") or here.startswith(o.lower().rstrip("/") + "/")
+        for o in owners
+    ):
         return "third-party"
     return "personal" if host == "github.com" else "work"
 
@@ -81,7 +86,7 @@ def refs(text: str) -> list[str]:
     return out
 
 
-_REMOTE = r'''
+_REMOTE = r"""
 import hashlib, json, os, shlex, subprocess, sys
 cwd, cap, max_files, max_total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 if not os.path.isdir(cwd):
@@ -194,16 +199,16 @@ for cmd in commands():
             hit["*"] = "too many helper files"
         scripts[cmd] = hit
 print("REGULA-PROJECT " + json.dumps({"root": root, "agent_dir": agent, "ignored": ignored, "files": files, "imports": imports, "truncated": truncated, "scripts": scripts}))
-'''
+"""
 
-_GLOB = r'''
+_GLOB = r"""
 import glob, json, os, sys
 wd, pat = sys.argv[1], sys.argv[2]
 r = glob.glob(pat, root_dir=wd)
 if len(r) > MAX_GLOB:
     sys.exit(5)
 print("REGULA-GLOB " + json.dumps(sorted(os.path.normpath(os.path.join(wd, p)) for p in r)))
-'''
+"""
 MAX_GLOB = 1000
 
 
@@ -223,10 +228,15 @@ class Project:
 
 
 def _command(cwd: str) -> str:
-    prelude = f"import re\nAGENTS = {agent_dirs()!r}\nOWN_DOCS = {own_docs()!r}\nDOC_ROOTS = {doc_roots()!r}\nDOC_NAMES = {DOC_NAMES!r}\nMAX_HOPS = {MAX_HOPS}\nMAX_PINS = {MAX_PINS}\nTEXT = {TEXT!r}\nIMPORT = {IMPORT!r}\n" + inspect.getsource(refs)
+    prelude = (
+        f"import re\nAGENTS = {agent_dirs()!r}\nOWN_DOCS = {own_docs()!r}\nDOC_ROOTS = {doc_roots()!r}\nDOC_NAMES = {DOC_NAMES!r}\nMAX_HOPS = {MAX_HOPS}\nMAX_PINS = {MAX_PINS}\nTEXT = {TEXT!r}\nIMPORT = {IMPORT!r}\n"
+        + inspect.getsource(refs)
+    )
     program = base64.b64encode((prelude + _REMOTE).encode()).decode()
-    return (f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
-            f"{shlex.quote(cwd)} {MAX_CHARS} {MAX_FILES} {MAX_TOTAL}")
+    return (
+        f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+        f"{shlex.quote(cwd)} {MAX_CHARS} {MAX_FILES} {MAX_TOTAL}"
+    )
 
 
 def glob_command(wd: str, pattern: str) -> str:
@@ -246,9 +256,19 @@ def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
             raise ProjectError(f"exit code {code}: {(out or '').strip()[:300]}")
         line = next((l for l in (out or "").splitlines() if l.startswith(MARKER)), None)
         if line is None:
-            raise ProjectError(f"exit code 0 without {MARKER.strip()} line: {(out or '').strip()[:300]!r}")
-        data = json.loads(line[len(MARKER):])
-        return Project(data["root"], data["agent_dir"], data["files"], bool(data["ignored"]), bool(data.get("truncated", False)), data.get("imports", {}), data.get("scripts", {}))
+            raise ProjectError(
+                f"exit code 0 without {MARKER.strip()} line: {(out or '').strip()[:300]!r}"
+            )
+        data = json.loads(line[len(MARKER) :])
+        return Project(
+            data["root"],
+            data["agent_dir"],
+            data["files"],
+            bool(data["ignored"]),
+            bool(data.get("truncated", False)),
+            data.get("imports", {}),
+            data.get("scripts", {}),
+        )
     except ProjectError:
         raise
     except Exception as exc:

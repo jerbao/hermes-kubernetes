@@ -1,4 +1,5 @@
 """agent_integrate(action="apply") writes into the team's repo, so it counts as a code change there."""
+
 from __future__ import annotations
 
 import json
@@ -25,8 +26,10 @@ class IntegrateApply(Env):
         self.key = str(self.repo)
         self.mode(verify="on")
         self.asked = mock.Mock(return_value=(0.95, 0.0))
-        for target, new, repl in ((plugin.limits, "admit", lambda shadow=False: (True, "ok")),
-                                  (plugin.verify, "claims_checks_pass", self.asked)):
+        for target, new, repl in (
+            (plugin.limits, "admit", lambda shadow=False: (True, "ok")),
+            (plugin.verify, "claims_checks_pass", self.asked),
+        ):
             p = mock.patch.object(target, new, repl)
             p.start()
             self.addCleanup(p.stop)
@@ -39,8 +42,15 @@ class IntegrateApply(Env):
     def team(self, parent="s", agent="testador", **extra):
         d = self.mesh / "abc" / "e1"
         d.mkdir(parents=True, exist_ok=True)
-        (d / "team.json").write_text(json.dumps(
-            {"parent_session_id": parent, "agents": {agent: {"worktree": {"repo": self.key}}}, **extra}))
+        (d / "team.json").write_text(
+            json.dumps(
+                {
+                    "parent_session_id": parent,
+                    "agents": {agent: {"worktree": {"repo": self.key}}},
+                    **extra,
+                }
+            )
+        )
 
     def fresh_check(self):
         args = {"command": "pytest", "workdir": self.key}
@@ -78,9 +88,11 @@ class IntegrateApply(Env):
         self.assertIsNone(self.answer())
 
     def test_a_team_that_is_not_this_ones_marks_nothing(self):
-        cases = {"other session": dict(parent="other"),
-                 "closed team": dict(closed_at="2026-12-12T00:00:00Z"),
-                 "unknown agent id": dict(agent="someone-else")}
+        cases = {
+            "other session": dict(parent="other"),
+            "closed team": dict(closed_at="2026-12-12T00:00:00Z"),
+            "unknown agent id": dict(agent="someone-else"),
+        }
         for label, kw in cases.items():
             with self.subTest(label):
                 self.team(**kw)

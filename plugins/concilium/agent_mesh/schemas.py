@@ -6,9 +6,11 @@ from typing import Any
 
 BUDGET = {
     "type": "object",
-    "description": ("Per-task limits; omit for the generous defaults. null removes a limit. max_runs: turns "
-                    "including follow-ups; max_messages: messages the agent may send; max_turns: tool iterations "
-                    "per turn; max_minutes: wall-clock for the agent's whole life (off by default)."),
+    "description": (
+        "Per-task limits; omit for the generous defaults. null removes a limit. max_runs: turns "
+        "including follow-ups; max_messages: messages the agent may send; max_turns: tool iterations "
+        "per turn; max_minutes: wall-clock for the agent's whole life (off by default)."
+    ),
     "properties": {
         "max_runs": {"type": ["integer", "null"]},
         "max_messages": {"type": ["integer", "null"]},
@@ -19,8 +21,14 @@ BUDGET = {
 }
 
 
-def _schema(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict:
-    params: dict[str, Any] = {"type": "object", "properties": properties, "additionalProperties": False}
+def _schema(
+    name: str, description: str, properties: dict[str, Any], required: list[str] | None = None
+) -> dict:
+    params: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "additionalProperties": False,
+    }
     if required:
         params["required"] = required
     return {"name": name, "description": description, "parameters": params}
@@ -35,15 +43,32 @@ AGENT_SPAWN = _schema(
     "continue. Give it a self-contained task: it does not see this conversation.",
     {
         "bot": {"type": "string", "description": "Profile name of the bot to start."},
-        "task": {"type": "string", "description": "Self-contained task with the context and output you expect."},
-        "name": {"type": "string", "description": "Optional short handle (defaults to the bot name)."},
-        "workdir": {"type": "string", "description": (
-            "Repository path on the terminal host. By default the agent gets its own git worktree of it.")},
-        "worktree": {"type": "boolean", "description": "false = work directly in workdir (read-only tasks).",
-                     "default": True},
-        "reply_to": {"type": "string", "description": (
-            "Agent id that asked for this one via agent_request: its result is also delivered to that agent "
-            "(waking it if it parked waiting for you).")},
+        "task": {
+            "type": "string",
+            "description": "Self-contained task with the context and output you expect.",
+        },
+        "name": {
+            "type": "string",
+            "description": "Optional short handle (defaults to the bot name).",
+        },
+        "workdir": {
+            "type": "string",
+            "description": (
+                "Repository path on the terminal host. By default the agent gets its own git worktree of it."
+            ),
+        },
+        "worktree": {
+            "type": "boolean",
+            "description": "false = work directly in workdir (read-only tasks).",
+            "default": True,
+        },
+        "reply_to": {
+            "type": "string",
+            "description": (
+                "Agent id that asked for this one via agent_request: its result is also delivered to that agent "
+                "(waking it if it parked waiting for you)."
+            ),
+        },
         "budget": BUDGET,
     },
     ["bot", "task"],
@@ -55,13 +80,22 @@ AGENT_SEND = _schema(
     "resumes a finished/paused/failed one) or raises its budget. Bot: messages teammates or 'parent' "
     "(urgent=true interrupts the main assistant).",
     {
-        "to": {"type": "string", "description": "Agent/teammate id, 'all', or 'parent' (bots only)."},
+        "to": {
+            "type": "string",
+            "description": "Agent/teammate id, 'all', or 'parent' (bots only).",
+        },
         "message": {"type": "string"},
-        "wake": {"type": "boolean", "default": False,
-                 "description": "Main assistant only: resume a finished, paused or failed agent now."},
+        "wake": {
+            "type": "boolean",
+            "default": False,
+            "description": "Main assistant only: resume a finished, paused or failed agent now.",
+        },
         "budget": BUDGET,
-        "urgent": {"type": "boolean", "default": False,
-                   "description": "Bot to parent only: interrupt-worthy news the main assistant must see now."},
+        "urgent": {
+            "type": "boolean",
+            "default": False,
+            "description": "Bot to parent only: interrupt-worthy news the main assistant must see now.",
+        },
     },
     ["to", "message"],
 )
@@ -72,9 +106,16 @@ AGENT_WAIT = _schema(
     "full results, which also stops their completion turn. Returns early when the user writes. Use only when you "
     "need the result now; otherwise keep working and let the completion notification arrive.",
     {
-        "ids": {"type": "array", "items": {"type": "string"},
-                "description": "Agents to wait for; empty = any agent whose result you have not read."},
-        "timeout_s": {"type": "number", "default": 60, "description": "Max seconds to block (≤ 400)."},
+        "ids": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Agents to wait for; empty = any agent whose result you have not read.",
+        },
+        "timeout_s": {
+            "type": "number",
+            "default": 60,
+            "description": "Max seconds to block (≤ 400).",
+        },
         "mode": {"type": "string", "enum": ["any", "all"], "default": "any"},
     },
 )
@@ -82,15 +123,22 @@ AGENT_WAIT = _schema(
 AGENT_LIST = _schema(
     "agent_list",
     "List agents of this conversation (main assistant) or your teammates (bot).",
-    {"status": {"type": "string",
-                "description": "Main assistant only: optional filter (running, parked, done, paused)."}},
+    {
+        "status": {
+            "type": "string",
+            "description": "Main assistant only: optional filter (running, parked, done, paused).",
+        }
+    },
 )
 
 AGENT_CLOSE = _schema(
     "agent_close",
     "Stop an agent (or 'all') and remove its worktree. Unintegrated worktree changes are committed to the "
     "agent's mesh/ branch, which is kept.",
-    {"id": {"type": "string", "description": "Agent id/name, or 'all'."}, "reason": {"type": "string"}},
+    {
+        "id": {"type": "string", "description": "Agent id/name, or 'all'."},
+        "reason": {"type": "string"},
+    },
     ["id"],
 )
 
@@ -98,7 +146,10 @@ AGENT_INTEGRATE = _schema(
     "agent_integrate",
     "Review or integrate a finished agent's worktree changes: action=diff shows them, action=apply applies them "
     "to the original repository (3-way, conflicts reported).",
-    {"id": {"type": "string"}, "action": {"type": "string", "enum": ["diff", "apply"], "default": "diff"}},
+    {
+        "id": {"type": "string"},
+        "action": {"type": "string", "enum": ["diff", "apply"], "default": "diff"},
+    },
     ["id"],
 )
 

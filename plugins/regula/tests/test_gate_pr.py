@@ -64,15 +64,28 @@ sys.exit(1)
 
 
 def git(root, *args):
-    r = subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True, env=_env(root))
+    r = subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True, text=True, env=_env(root)
+    )
     return r.stdout.strip()
 
 
 def _env(root):
     tmp = Path(root).parent
-    return {**os.environ, "PATH": os.pathsep.join([str(tmp / 'bin'), os.path.dirname(sys.executable), os.environ['PATH']]),
-            "GH_FIXTURE": str(tmp / "gh.json"), "GH_LOG": str(tmp / "gh.log"), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    return {
+        **os.environ,
+        "PATH": os.pathsep.join(
+            [str(tmp / "bin"), os.path.dirname(sys.executable), os.environ["PATH"]]
+        ),
+        "GH_FIXTURE": str(tmp / "gh.json"),
+        "GH_LOG": str(tmp / "gh.log"),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@t",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@t",
+    }
 
 
 def write(root, files):
@@ -124,7 +137,10 @@ def feature(tmp_path, files, files_main=None):
 def statuses(root, sha, **ctx):
     p = Path(root).parent / "gh.json"
     f = json.loads(p.read_text())
-    f["statuses"][sha] = [{"context": f"regula/{ {'reviewer': 'review', 'acceptor': 'acceptance'}[k]}", "state": v} for k, v in ctx.items()]
+    f["statuses"][sha] = [
+        {"context": f"regula/{ {'reviewer': 'review', 'acceptor': 'acceptance'}[k] }", "state": v}
+        for k, v in ctx.items()
+    ]
     p.write_text(json.dumps(f))
 
 
@@ -134,8 +150,15 @@ class Run:
 
     def __call__(self, command, timeout):
         self.calls.append(command)
-        r = subprocess.run(command, shell=True, cwd=self.root, env=_env(self.root), capture_output=True,
-                           text=True, timeout=timeout)
+        r = subprocess.run(
+            command,
+            shell=True,
+            cwd=self.root,
+            env=_env(self.root),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
         return r.returncode, r.stdout
 
 
@@ -237,7 +260,10 @@ def test_gate_glob_without_match_waives_acceptor_but_requires_reviewer(tmp_path)
 
 
 def test_gate_glob_with_match_requires_acceptor(tmp_path):
-    root, _ = feature(tmp_path, {"cmd/main.go": "package main\n", ".nyra/homologacao.md": "gate: cmd/** deploy/**\n"})
+    root, _ = feature(
+        tmp_path,
+        {"cmd/main.go": "package main\n", ".nyra/homologacao.md": "gate: cmd/** deploy/**\n"},
+    )
     sha = git(root, "rev-parse", "HEAD")
     statuses(root, sha, reviewer="success")
     msg = pr(root)
@@ -379,7 +405,7 @@ def test_pr_merge_with_R_forwards_repo_to_pr_view_and_the_api(tmp_path):
     calls = [json.loads(l) for l in (tmp_path / "gh.log").read_text().splitlines()]
 
     def has_repo(c):
-        return any(c[i:i + 2] in (["--repo", "o/r"], ["-R", "o/r"]) for i in range(len(c)))
+        return any(c[i : i + 2] in (["--repo", "o/r"], ["-R", "o/r"]) for i in range(len(c)))
 
     assert [c for c in calls if c[0] == "pr" and not has_repo(c)] == []
     # `gh api` does not accept -R: the repo goes in -f o=/n=
@@ -388,8 +414,10 @@ def test_pr_merge_with_R_forwards_repo_to_pr_view_and_the_api(tmp_path):
 
 
 def test_status_with_variable_or_backtick_context_blocks_without_runner():
-    for cmd in ('gh api repos/o/r/statuses/abc -f context="$C" -f state=success',
-                "gh api repos/o/r/statuses/abc -f context=`cat f` -f state=success"):
+    for cmd in (
+        'gh api repos/o/r/statuses/abc -f context="$C" -f state=success',
+        "gh api repos/o/r/statuses/abc -f context=`cat f` -f state=success",
+    ):
         msg = gate.check("status", cmd, None, None)
         assert msg and "only the reviewer and the acceptance tester sign" in msg, cmd
 
@@ -400,13 +428,28 @@ def test_gh_api_read_does_not_block():
 
 
 def test_gh_api_write_to_statuses_and_status():
-    for flag in ("-X POST", "--method POST", "-f a=b", "-F a=b", "--field a=b", "--raw-field a=b", "--input f.json"):
+    for flag in (
+        "-X POST",
+        "--method POST",
+        "-f a=b",
+        "-F a=b",
+        "--field a=b",
+        "--raw-field a=b",
+        "--input f.json",
+    ):
         assert "status" in gate.kinds(f"gh api {flag} repos/o/r/statuses/abc"), flag
 
 
 def test_kinds_finds_the_command_behind_wrappers():
-    for cmd in ("sudo -u x bash -c \"git push\"", "timeout 60 git push", "timeout -s KILL 5 git push",
-                "nice git push", "nice -n 5 git push", "xargs -n1 git push", "env -i A=1 git push"):
+    for cmd in (
+        'sudo -u x bash -c "git push"',
+        "timeout 60 git push",
+        "timeout -s KILL 5 git push",
+        "nice git push",
+        "nice -n 5 git push",
+        "xargs -n1 git push",
+        "env -i A=1 git push",
+    ):
         assert "push" in gate.kinds(cmd), cmd
 
 
@@ -416,8 +459,10 @@ def _graphql_calls(tmp_path):
 
 
 def _queried_repos(tmp_path):
-    return {(next(t[2:] for t in c if t.startswith("o=")), next(t[2:] for t in c if t.startswith("n=")))
-            for c in _graphql_calls(tmp_path)}
+    return {
+        (next(t[2:] for t in c if t.startswith("o=")), next(t[2:] for t in c if t.startswith("n=")))
+        for c in _graphql_calls(tmp_path)
+    }
 
 
 def _fixture(tmp_path, **kv):
@@ -458,7 +503,9 @@ def test_pr_create_fork_owner_matches_case_insensitively(tmp_path):
 def test_pr_create_fork_owner_must_match_whole_login(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
-    assert "no fork of this repo owned by jerba" in pr(root, "gh pr create -R Up/repo --head jerba:x --fill")
+    assert "no fork of this repo owned by jerba" in pr(
+        root, "gh pr create -R Up/repo --head jerba:x --fill"
+    )
     assert not _graphql_calls(tmp_path)
 
 
@@ -500,7 +547,9 @@ def test_py_with_different_logic_blocks(tmp_path):
 
 
 def test_new_shortcut_comment_blocks(tmp_path):
-    root, *_ = inherited(tmp_path, {"a.py": "x = 1\n"}, {"a.py": "x = 1  # " + "shortcut: no cache, measure first\n"})
+    root, *_ = inherited(
+        tmp_path, {"a.py": "x = 1\n"}, {"a.py": "x = 1  # " + "shortcut: no cache, measure first\n"}
+    )
     msg = pr(root)
     assert msg and "shortcut" in msg and "do not carry over" not in msg
 
@@ -512,7 +561,9 @@ def test_yaml_true_turning_into_on_blocks(tmp_path):
 
 
 def test_yaml_only_reformatted_inherits(tmp_path):
-    root, *_ = inherited(tmp_path, {"c.yaml": "k: [1, 2]\nz: a\n"}, {"c.yaml": "k:\n  - 1\n  - 2\nz:   a\n"})
+    root, *_ = inherited(
+        tmp_path, {"c.yaml": "k: [1, 2]\nz: a\n"}, {"c.yaml": "k:\n  - 1\n  - 2\nz:   a\n"}
+    )
     assert pr(root) is None
 
 
@@ -520,9 +571,16 @@ def test_host_python3_without_pyyaml_blocks_inherited_in_yaml(tmp_path):
     root, *_ = inherited(tmp_path, {"c.yaml": "k: [1, 2]\n"}, {"c.yaml": "k:\n  - 1\n  - 2\n"})
     assert pr(root) is None  # with yaml the same pair inherits: only python3 changes below
     py = tmp_path / "bin" / "python3"
-    py.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -S "$@"\n')  # -S: no site-packages, hence no yaml
+    py.write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -S "$@"\n'
+    )  # -S: no site-packages, hence no yaml
     py.chmod(0o755)
-    assert subprocess.run([str(py), "-c", "import yaml"], capture_output=True, env=_env(root)).returncode != 0
+    assert (
+        subprocess.run(
+            [str(py), "-c", "import yaml"], capture_output=True, env=_env(root)
+        ).returncode
+        != 0
+    )
     msg = pr(root)
     assert msg and "do not carry over" in msg and "c.yaml (ModuleNotFoundError)" in msg, msg
 
@@ -534,7 +592,10 @@ def test_wrapper_quotes_interpreter_path_containing_space(tmp_path):
     wrapper = tmp_path / "wrap.sh"
     wrapper.write_text(f'#!/bin/sh\nexec {shlex.quote(str(link))} -S "$@"\n')
     wrapper.chmod(0o755)
-    assert subprocess.run([str(wrapper), "-c", "print(1)"], capture_output=True, text=True).stdout == "1\n"
+    assert (
+        subprocess.run([str(wrapper), "-c", "print(1)"], capture_output=True, text=True).stdout
+        == "1\n"
+    )
 
 
 def test_json_1_turning_into_1_point_0_blocks(tmp_path):
@@ -544,7 +605,11 @@ def test_json_1_turning_into_1_point_0_blocks(tmp_path):
 
 
 def test_json_reindented_inherits(tmp_path):
-    root, *_ = inherited(tmp_path, {"c.json": '{"a":1,"b":[1,2]}\n'}, {"c.json": '{\n  "a": 1,\n  "b": [\n    1,\n    2\n  ]\n}\n'})
+    root, *_ = inherited(
+        tmp_path,
+        {"c.json": '{"a":1,"b":[1,2]}\n'},
+        {"c.json": '{\n  "a": 1,\n  "b": [\n    1,\n    2\n  ]\n}\n'},
+    )
     assert pr(root) is None
 
 
@@ -555,13 +620,17 @@ def test_js_without_reader_blocks_even_without_changing_meaning(tmp_path):
 
 
 def test_failure_on_tip_with_green_ancestor_blocks(tmp_path):
-    root, _, tip = inherited(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, tip={"reviewer": "failure"})
+    root, _, tip = inherited(
+        tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, tip={"reviewer": "failure"}
+    )
     msg = pr(root)
     assert msg and "regula/review (failure)" in msg and tip[:7] in msg
 
 
 def test_ancestor_with_review_only_does_not_cover_acceptance(tmp_path):
-    root, *_ = inherited(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, reviewer="success")
+    root, *_ = inherited(
+        tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, reviewer="success"
+    )
     msg = pr(root)
     assert msg and "regula/acceptance" in msg
 
@@ -575,13 +644,24 @@ def test_ancestor_more_than_20_commits_back_is_not_found(tmp_path):
 
 
 def test_md_only_together_with_formatted_py_inherits(tmp_path):
-    root, *_ = inherited(tmp_path, {"a.py": "x = [1,2]\n", "R.md": "a\n"}, {"a.py": "x = [1, 2]\n", "R.md": "b\n"})
+    root, *_ = inherited(
+        tmp_path, {"a.py": "x = [1,2]\n", "R.md": "a\n"}, {"a.py": "x = [1, 2]\n", "R.md": "b\n"}
+    )
     assert pr(root) is None
 
 
 def test_go_and_rs_formatting_only_inherit(tmp_path):
-    for i, (tool, name, a, b) in enumerate([("gofmt", "a.go", "package x\nvar v = []int{1,2}\n", "package x\n\nvar v = []int{1, 2}\n"),
-                                            ("rustfmt", "a.rs", "fn f(){let x=1;}\n", "fn f() {\n    let x = 1;\n}\n")]):
+    for i, (tool, name, a, b) in enumerate(
+        [
+            (
+                "gofmt",
+                "a.go",
+                "package x\nvar v = []int{1,2}\n",
+                "package x\n\nvar v = []int{1, 2}\n",
+            ),
+            ("rustfmt", "a.rs", "fn f(){let x=1;}\n", "fn f() {\n    let x = 1;\n}\n"),
+        ]
+    ):
         if not shutil.which(tool):
             pytest.skip(f"{tool} missing")
         d = tmp_path / str(i)
@@ -597,14 +677,18 @@ def blocks(tmp_path, before, after, *reasons):
 
 
 def test_yaml_different_resolved_tag_blocks(tmp_path):
-    for i, (a, b) in enumerate([("v: 1.10\n", 'v: "1.10"\n'), ("k: on\n", 'k: "on"\n'), ("v: !!str 1\n", "v: 1\n")]):
+    for i, (a, b) in enumerate(
+        [("v: 1.10\n", 'v: "1.10"\n'), ("k: on\n", 'k: "on"\n'), ("v: !!str 1\n", "v: 1\n")]
+    ):
         d = tmp_path / str(i)
         d.mkdir()
         blocks(d, {"c.yaml": a}, {"c.yaml": b}, "c.yaml (content)")
 
 
 def test_yaml_anchor_and_flow_to_block_inherits(tmp_path):
-    root, *_ = inherited(tmp_path, {"c.yaml": "a: &x [1, 2]\nb: *x\n"}, {"c.yaml": "a: &x\n  - 1\n  - 2\nb: *x\n"})
+    root, *_ = inherited(
+        tmp_path, {"c.yaml": "a: &x [1, 2]\nb: *x\n"}, {"c.yaml": "a: &x\n  - 1\n  - 2\nb: *x\n"}
+    )
     assert pr(root) is None
 
 
@@ -618,8 +702,11 @@ def test_chmod_x_without_content_change_blocks(tmp_path):
 
 
 def test_py_new_comments_and_swapped_shebang_block(tmp_path):
-    casos = [("x = 1\n", "x = 1  # type: ignore\n"), ("x = 1\n", "x = 1  # noqa\n"),
-             ("#!/usr/bin/env python3\nx = 1\n", "#!/usr/bin/env python\nx = 1\n")]
+    casos = [
+        ("x = 1\n", "x = 1  # type: ignore\n"),
+        ("x = 1\n", "x = 1  # noqa\n"),
+        ("#!/usr/bin/env python3\nx = 1\n", "#!/usr/bin/env python\nx = 1\n"),
+    ]
     for i, (a, b) in enumerate(casos):
         d = tmp_path / str(i)
         d.mkdir()
@@ -640,7 +727,12 @@ def test_xml_text_with_spaces_blocks_and_indentation_inherits(tmp_path):
 
 
 def test_message_cites_file_and_reason_without_reader(tmp_path):
-    blocks(tmp_path, {"x.js": "var a;\n"}, {"x.js": "var b;\n"}, "x.js (no layout-only check for this file type)")
+    blocks(
+        tmp_path,
+        {"x.js": "var a;\n"},
+        {"x.js": "var b;\n"},
+        "x.js (no layout-only check for this file type)",
+    )
 
 
 def test_two_ancestors_inherits_from_the_most_recent(tmp_path):
@@ -653,9 +745,16 @@ def test_two_ancestors_inherits_from_the_most_recent(tmp_path):
 
 
 def test_toml_ini_pyi_format_inherits_and_change_blocks(tmp_path):
-    pares = [("c.toml", 'a = [1,2]\n', 'a = [ 1, 2 ]\n', 'a = [1,3]\n'),
-             ("c.ini", "[s]\nk=1\n", "[s]\nk = 1\n", "[s]\nk = 2\n"),
-             ("t.pyi", "def f(a:int)->int: ...\n", "def f(a: int) -> int: ...\n", "def f(a: str) -> int: ...\n")]
+    pares = [
+        ("c.toml", "a = [1,2]\n", "a = [ 1, 2 ]\n", "a = [1,3]\n"),
+        ("c.ini", "[s]\nk=1\n", "[s]\nk = 1\n", "[s]\nk = 2\n"),
+        (
+            "t.pyi",
+            "def f(a:int)->int: ...\n",
+            "def f(a: int) -> int: ...\n",
+            "def f(a: str) -> int: ...\n",
+        ),
+    ]
     for i, (name, a, igual, other) in enumerate(pares):
         d = tmp_path / f"i{i}"
         d.mkdir()
@@ -683,13 +782,25 @@ def test_without_placeholder_repo_goes_with_F_and_with_R_goes_with_f(tmp_path):
     statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root) is None
     c = _graphql_calls(tmp_path)[0]
-    assert ["-F", "o={owner}", "-F", "n={repo}"] == [c[i] for i in (c.index("o={owner}") - 1, c.index("o={owner}"), c.index("n={repo}") - 1, c.index("n={repo}"))]
+    assert ["-F", "o={owner}", "-F", "n={repo}"] == [
+        c[i]
+        for i in (
+            c.index("o={owner}") - 1,
+            c.index("o={owner}"),
+            c.index("n={repo}") - 1,
+            c.index("n={repo}"),
+        )
+    ]
 
 
 def test_response_with_errors_is_infra(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
-    _fixture(tmp_path, graphql_reply={"data": {"repository": None}, "errors": [{"message": "Could not resolve"}]}, graphql_exit=1)
+    _fixture(
+        tmp_path,
+        graphql_reply={"data": {"repository": None}, "errors": [{"message": "Could not resolve"}]},
+        graphql_exit=1,
+    )
     msg = pr(root)
     assert msg and msg.startswith(INFRA)
 
@@ -703,8 +814,18 @@ def test_repository_null_without_errors_is_infra(tmp_path):
 
 def test_errors_with_repository_filled_is_still_infra(tmp_path):
     root, sha = feature(tmp_path, CODE)
-    ok = {"status": {"contexts": [{"context": "regula/review", "state": "SUCCESS"}, {"context": "regula/acceptance", "state": "SUCCESS"}]}}
-    _fixture(tmp_path, graphql_reply={"data": {"repository": {"c0": ok}}, "errors": [{"message": "partial"}]})
+    ok = {
+        "status": {
+            "contexts": [
+                {"context": "regula/review", "state": "SUCCESS"},
+                {"context": "regula/acceptance", "state": "SUCCESS"},
+            ]
+        }
+    }
+    _fixture(
+        tmp_path,
+        graphql_reply={"data": {"repository": {"c0": ok}}, "errors": [{"message": "partial"}]},
+    )
     msg = pr(root)
     assert msg and msg.startswith(INFRA)
 
@@ -721,13 +842,22 @@ def test_uppercase_api_state_allows(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
     assert pr(root) is None
-    ok = {"status": {"contexts": [{"context": "regula/review", "state": "SUCCESS"}, {"context": "regula/acceptance", "state": "SUCCESS"}]}}
+    ok = {
+        "status": {
+            "contexts": [
+                {"context": "regula/review", "state": "SUCCESS"},
+                {"context": "regula/acceptance", "state": "SUCCESS"},
+            ]
+        }
+    }
     _fixture(tmp_path, graphql_reply={"data": {"repository": {"c0": ok}}})
     assert pr(root) is None
 
 
 def test_pending_state_on_tip_does_not_inherit(tmp_path):
-    root, _, tip = inherited(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, tip={"reviewer": "pending"})
+    root, _, tip = inherited(
+        tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, tip={"reviewer": "pending"}
+    )
     msg = pr(root)
     assert msg and "regula/review (pending)" in msg and tip[:7] in msg
 

@@ -120,13 +120,13 @@ def test_a_chamada_que_falhou_continua_bloqueada_nos_dois_casos(world):
 
 def test_falha_antiga_fora_de_janela_mais_ttl_nao_conta_como_repeticao(world):
     fail(world, 1.0)
-    world.clock.now += 2.0 + world.hooks._FAIL_TTL + 1     # janela 2s + TTL: passou
+    world.clock.now += 2.0 + world.hooks._FAIL_TTL + 1  # janela 2s + TTL: passou
     fail(world, 1.0)
-    assert world.hooks._FAILED[KEY][2] == 2.0              # 2*cost, not 2*previous window
+    assert world.hooks._FAILED[KEY][2] == 2.0  # 2*cost, not 2*previous window
 
 
 def test_falha_dentro_de_janela_mais_ttl_continua_dobrando(world):
     fail(world, 1.0)
-    world.clock.now += 2.0 + world.hooks._FAIL_TTL - 1     # still inside
+    world.clock.now += 2.0 + world.hooks._FAIL_TTL - 1  # still inside
     fail(world, 1.0)
     assert world.hooks._FAILED[KEY][2] == 4.0

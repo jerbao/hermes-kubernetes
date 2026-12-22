@@ -63,7 +63,9 @@ def main(argv: list[str]) -> int:
     mesh = Mesh(host=host, settings=dict)
     # The bot identifies itself by the title of its session; the env-based lookup is only a
     # fallback for a build that does not implement it yet.
-    identity = mesh.bot_identity(session_id) if hasattr(mesh, "bot_identity") else core.bot_identity()
+    identity = (
+        mesh.bot_identity(session_id) if hasattr(mesh, "bot_identity") else core.bot_identity()
+    )
     if identity is None:
         print(f"agent-mesh: no identity for the session title {title!r}", file=sys.stderr)
         return 4
@@ -89,17 +91,28 @@ def main(argv: list[str]) -> int:
         if cmd == "work":
             for _ in range(int(rest)):
                 time.sleep(0.1)
-                note(mesh.bot_transform_tool_result(tool_name="terminal", result="ok",
-                                                    session_id=session_id))
+                note(
+                    mesh.bot_transform_tool_result(
+                        tool_name="terminal", result="ok", session_id=session_id
+                    )
+                )
         elif cmd == "send":
             to, _, message = rest.partition(" ")
-            got.append("send:" + mesh.bot_send({"to": to, "message": message}, session_id=session_id))
+            got.append(
+                "send:" + mesh.bot_send({"to": to, "message": message}, session_id=session_id)
+            )
         elif cmd == "park":
-            got.append("park:" + mesh.bot_inbox({"wait_for": rest, "park": True}, session_id=session_id))
+            got.append(
+                "park:" + mesh.bot_inbox({"wait_for": rest, "park": True}, session_id=session_id)
+            )
         elif cmd == "request":
             bot, _, question = rest.partition(" ")
-            got.append("request:" + mesh.bot_request({"bot": bot, "reason": "test", "question": question},
-                                                     session_id=session_id))
+            got.append(
+                "request:"
+                + mesh.bot_request(
+                    {"bot": bot, "reason": "test", "question": question}, session_id=session_id
+                )
+            )
         elif cmd == "write":
             path, _, text = rest.partition(" ")
             worktree = team.read()["agents"][agent_id].get("worktree") or {}

@@ -8,22 +8,31 @@ from test_hooks import hooks  # noqa: F401  (fixture)
 from test_live import spy_file_ops
 
 
-@pytest.mark.parametrize("code", [
-    "print('rode git push depois')", "x=1  # depois: gh pr create", "s='use git commit -m'", "print(1)",
-    "c='com'+'mit'; subprocess.run(['git',c])",  # declared limit: command built through a variable
-])
+@pytest.mark.parametrize(
+    "code",
+    [
+        "print('rode git push depois')",
+        "x=1  # depois: gh pr create",
+        "s='use git commit -m'",
+        "print(1)",
+        "c='com'+'mit'; subprocess.run(['git',c])",  # declared limit: command built through a variable
+    ],
+)
 def test_code_kinds_empty(code):
     assert gate.code_kinds(code) == []
 
 
-@pytest.mark.parametrize("code,want", [
-    ("subprocess.run(['git','commit','-m','x'])", ["commit"]),
-    ("os.system('git commit -m x')", ["commit"]),
-    ("terminal('cd r && git push')", ["push"]),
-    ("subprocess.run(['gh','pr','merge','7'])", ["pr"]),
-    ("s = 'gh api repos/o/r/statuses/a -f context=regula/review'", ["status"]),
-    ("def broken(:\n git push", ["push"]),
-])
+@pytest.mark.parametrize(
+    "code,want",
+    [
+        ("subprocess.run(['git','commit','-m','x'])", ["commit"]),
+        ("os.system('git commit -m x')", ["commit"]),
+        ("terminal('cd r && git push')", ["push"]),
+        ("subprocess.run(['gh','pr','merge','7'])", ["pr"]),
+        ("s = 'gh api repos/o/r/statuses/a -f context=regula/review'", ["status"]),
+        ("def broken(:\n git push", ["push"]),
+    ],
+)
 def test_code_kinds_finds(code, want):
     assert gate.code_kinds(code) == want
 

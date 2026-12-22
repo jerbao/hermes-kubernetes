@@ -33,15 +33,19 @@ def pod_home(monkeypatch):
 
 # ---- ~ with the terminal home ----
 
-@pytest.mark.parametrize("tool,args", [
-    ("read_file", {"path": "~/repo/secret/k"}),
-    ("search_files", {"path": "~/repo/secret", "pattern": "x"}),
-    ("patch", {"mode": "patch", "patch": "*** Update File: ~/repo/secret/k\n+x\n"}),
-    ("write_file", {"path": "~/repo/secret/k", "content": "x"}),
-    ("terminal", {"command": "cat ~/repo/secret/k"}),
-    ("terminal", {"command": "bash -c 'cat ~/repo/secret/k'"}),
-    ("terminal", {"command": "echo `cat ~/repo/secret/k`"}),
-])
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("read_file", {"path": "~/repo/secret/k"}),
+        ("search_files", {"path": "~/repo/secret", "pattern": "x"}),
+        ("patch", {"mode": "patch", "patch": "*** Update File: ~/repo/secret/k\n+x\n"}),
+        ("write_file", {"path": "~/repo/secret/k", "content": "x"}),
+        ("terminal", {"command": "cat ~/repo/secret/k"}),
+        ("terminal", {"command": "bash -c 'cat ~/repo/secret/k'"}),
+        ("terminal", {"command": "echo `cat ~/repo/secret/k`"}),
+    ],
+)
 def test_tilde_uses_the_terminal_home_not_the_pod_one_and_blocks(hooks, tool, args):
     tilde(hooks)
     out = hooks.pre_tool_call(tool_name=tool, args=args, task_id="t")
@@ -74,7 +78,6 @@ def test_decide_without_home_and_with_tilde_blocks_and_with_home_judges():
     assert r.decide("read_file", {"path": "~/repo/ok"}, home="/home/nyra") is None
 
 
-
 def test_no_deny_or_ask_rule_tilde_neither_calls_the_terminal_nor_blocks(hooks):
     fake = tilde(hooks, cfg={"permissions": {}})
     assert pre(hooks, "read_file", path="~/repo/secret/k") is None
@@ -84,11 +87,14 @@ def test_no_deny_or_ask_rule_tilde_neither_calls_the_terminal_nor_blocks(hooks):
 
 # ---- cost ----
 
+
 def test_cwd_tilde_one_call_already_stores_the_home(hooks):
     fake = tilde(hooks, replies=((0, f"{ROOT}\n/home/nyra\n"),), cwd="~")
     homes = lambda: [c for c in fake.calls if c.startswith("cd ~")]
     assert pre(hooks, "read_file", path="~/repo/ok") is None and len(homes()) == 1
-    assert pre(hooks, "read_file", path="~/repo/secret/k")["action"] == "block" and len(homes()) == 1
+    assert (
+        pre(hooks, "read_file", path="~/repo/secret/k")["action"] == "block" and len(homes()) == 1
+    )
 
 
 def test_absolute_cwd_with_tilde_makes_exactly_one_call(hooks):
@@ -112,7 +118,13 @@ def test_cwd_tilde_with_reply_lacking_two_absolute_lines_fails_closed(hooks, rep
 
 # ---- rule files ----
 
-RULE_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claudeignore", ".mcp.json", ".agents/settings.json"]
+RULE_FILES = [
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".claudeignore",
+    ".mcp.json",
+    ".agents/settings.json",
+]
 
 
 @pytest.mark.parametrize("tool", ["write_file", "patch"])
@@ -122,10 +134,18 @@ def test_editing_rule_file_asks_for_approval(tool, path):
     assert out and out[0] == "approve" and "rule files" in out[1], (tool, path, out)
 
 
-@pytest.mark.parametrize("path", [
-    "./.mcp.json", ".claude//settings.json", "sub/../.mcp.json", "../repo/.claudeignore", "/repo/.claude/settings.local.json",
-    "/repo//.mcp.json", "./.agents/./settings.json",
-])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "./.mcp.json",
+        ".claude//settings.json",
+        "sub/../.mcp.json",
+        "../repo/.claudeignore",
+        "/repo/.claude/settings.local.json",
+        "/repo//.mcp.json",
+        "./.agents/./settings.json",
+    ],
+)
 def test_path_variations_still_ask_for_approval(path):
     out = rules({}).decide("write_file", {"path": path})
     assert out and out[0] == "approve", path
@@ -150,10 +170,16 @@ def test_explicit_deny_beats_the_implicit_ask_of_rule_files():
 
 
 def test_explicit_ask_beats_the_implicit_ask():
-    assert rules({"ask": ["Edit(.mcp.json)"]}).decide("write_file", {"path": ".mcp.json"}) == ("approve", "regula:Edit(.mcp.json)")
+    assert rules({"ask": ["Edit(.mcp.json)"]}).decide("write_file", {"path": ".mcp.json"}) == (
+        "approve",
+        "regula:Edit(.mcp.json)",
+    )
 
 
-@pytest.mark.parametrize("path", ["sub/.mcp.json", "sub/.claude/settings.json", "x/.claudeignore", ".mcp.json.bak", "mcp.json"])
+@pytest.mark.parametrize(
+    "path",
+    ["sub/.mcp.json", "sub/.claude/settings.json", "x/.claudeignore", ".mcp.json.bak", "mcp.json"],
+)
 def test_similar_file_outside_the_root_or_with_another_name_passes(path):
     assert rules({}).decide("write_file", {"path": path}) is None
 
@@ -166,6 +192,7 @@ def test_gate_approves_editing_the_rule_file(hooks):
 
 # ---- sessions and tasks ----
 
+
 def test_load_failure_in_task_a_does_not_block_task_b_in_the_same_cwd(hooks):
     calls = []
 
@@ -173,32 +200,60 @@ def test_load_failure_in_task_a_does_not_block_task_b_in_the_same_cwd(hooks):
         def run(command, timeout):
             calls.append(task_id)
             return (1, "boom") if task_id == "A" else (3, "")
+
         return run
 
     hooks.state.cwd = "/repo"
     hooks._runner = runner
-    assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="A")["action"] == "block"
-    assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="A")["action"] == "block"
-    assert calls == ["A", "A"]      # a fast failure is not cached
+    assert (
+        hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="A")["action"]
+        == "block"
+    )
+    assert (
+        hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="A")["action"]
+        == "block"
+    )
+    assert calls == ["A", "A"]  # a fast failure is not cached
     assert hooks.pre_tool_call(tool_name="read_file", args={"path": "x"}, task_id="B") is None
     assert calls == ["A", "A", "B"]
 
 
 def test_file_touched_in_session_s1_does_not_activate_paths_rule_in_s2(tmp_path, hooks):
-    root = make_repo(tmp_path, {"AGENTS.md": "A", ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE", "src/a.py": ""})
+    root = make_repo(
+        tmp_path,
+        {
+            "AGENTS.md": "A",
+            ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE",
+            "src/a.py": "",
+        },
+    )
     hooks.state.cwd = str(root)
-    assert "TS-RULE" not in call(hooks, "s1")["context"] and "TS-RULE" not in call(hooks, "s2")["context"]
-    hooks.post_tool_call(tool_name="read_file", args={"path": "src/a.py"}, task_id="t", status="ok", session_id="s1")
+    assert (
+        "TS-RULE" not in call(hooks, "s1")["context"]
+        and "TS-RULE" not in call(hooks, "s2")["context"]
+    )
+    hooks.post_tool_call(
+        tool_name="read_file", args={"path": "src/a.py"}, task_id="t", status="ok", session_id="s1"
+    )
     assert "TS-RULE" in call(hooks, "s1")["context"]
     again = call(hooks, "s2")
     assert again is None or "TS-RULE" not in again["context"]
 
 
 def test_without_session_id_the_task_id_separates_the_touches(tmp_path, hooks):
-    root = make_repo(tmp_path, {"AGENTS.md": "A", ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE", "src/a.py": ""})
+    root = make_repo(
+        tmp_path,
+        {
+            "AGENTS.md": "A",
+            ".claude/rules/ts.md": "---\npaths:\n  - src/**\n---\nTS-RULE",
+            "src/a.py": "",
+        },
+    )
     hooks.state.cwd = str(root)
     hooks.pre_llm_call(session_id="", task_id="t1")
-    hooks.post_tool_call(tool_name="read_file", args={"path": "src/a.py"}, task_id="t1", status="ok")
+    hooks.post_tool_call(
+        tool_name="read_file", args={"path": "src/a.py"}, task_id="t1", status="ok"
+    )
     assert "TS-RULE" in hooks.pre_llm_call(session_id="", task_id="t1")["context"]
     other = hooks.pre_llm_call(session_id="", task_id="t2")
     assert "TS-RULE" not in other["context"]
@@ -214,7 +269,6 @@ def test_empty_session_id_and_task_id_resend_sessionstart_without_sharing(tmp_pa
     assert (root / "n").read_text() == "x\nx\n"
 
 
-
 def test_no_deny_or_ask_rule_tilde_never_blocks(hooks):
     tilde(hooks, cfg={"permissions": {}}, replies=((1, ""),))
     assert pre(hooks, "read_file", path="~/repo/secret/k") is None
@@ -223,6 +277,7 @@ def test_no_deny_or_ask_rule_tilde_never_blocks(hooks):
 
 def test_relative_home_in_the_cwd_reply_does_not_become_a_valid_home(hooks):
     import importlib  # noqa: F401
+
     tilde(hooks, replies=((0, f"{ROOT}\nrel\n"),), cwd="~")
     assert pre(hooks, "read_file", path="~/repo/ok")["action"] == "block"
 
@@ -236,4 +291,7 @@ def test_without_session_id_the_same_task_does_not_get_the_context_twice(tmp_pat
 
 def test_decide_without_rules_neither_resolves_tilde_nor_blocks():
     r = rules({})
-    assert r.decide("read_file", {"path": "~/x"}) is None and r.decide("terminal", {"command": "cat ~/x"}) is None
+    assert (
+        r.decide("read_file", {"path": "~/x"}) is None
+        and r.decide("terminal", {"command": "cat ~/x"}) is None
+    )

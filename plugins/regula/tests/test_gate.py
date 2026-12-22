@@ -25,6 +25,7 @@ class Fake:
         def run(command, timeout):
             self.calls.append(command)
             return self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+
         return run
 
 
@@ -43,20 +44,33 @@ def pre(hooks, tool, **args):
 def test_register_wires_seven_hooks(hooks):
     seen = {}
     hooks.register(type("C", (), {"register_hook": lambda self, n, f: seen.__setitem__(n, f)})())
-    assert seen == {"pre_llm_call": hooks.pre_llm_call, "post_tool_call": hooks.post_tool_call,
-                    "pre_tool_call": hooks.pre_tool_call, "transform_tool_result": hooks.transform_tool_result,
-                    "post_llm_call": hooks.post_llm_call, "on_session_finalize": hooks.on_session_finalize,
-                    "pre_verify": hooks.pre_verify}
+    assert seen == {
+        "pre_llm_call": hooks.pre_llm_call,
+        "post_tool_call": hooks.post_tool_call,
+        "pre_tool_call": hooks.pre_tool_call,
+        "transform_tool_result": hooks.transform_tool_result,
+        "post_llm_call": hooks.post_llm_call,
+        "on_session_finalize": hooks.on_session_finalize,
+        "pre_verify": hooks.pre_verify,
+    }
 
 
 def test_register_wires_the_command_when_the_host_has_register_command(hooks):
     cmds = {}
-    ctx = type("C", (), {"register_hook": lambda self, n, f: None,
-                         "register_command": lambda self, name, fn, *a, **k: cmds.__setitem__(name, fn)})()
+    ctx = type(
+        "C",
+        (),
+        {
+            "register_hook": lambda self, n, f: None,
+            "register_command": lambda self, name, fn, *a, **k: cmds.__setitem__(name, fn),
+        },
+    )()
     hooks.register(ctx)
     assert cmds == {"regula": hooks._command}
     listed = hooks.hooks.command("list")
-    assert hooks._command("list") == "\n".join([listed] + ([hooks._RISK] if hooks._exposed() else []))
+    assert hooks._command("list") == "\n".join(
+        [listed] + ([hooks._RISK] if hooks._exposed() else [])
+    )
 
 
 def test_denied_read_file_blocks(hooks):
@@ -103,7 +117,11 @@ def test_non_dict_args_do_not_raise(hooks):
 def test_quick_load_failure_blocks_with_retry_now_and_is_not_cached(hooks):
     fake = setup(hooks, Fake((1, "boom")), warm=False)
     first = pre(hooks, "read_file", path="x")
-    assert first["action"] == "block" and first["message"].endswith("; retry now)") and len(fake.calls) == 1
+    assert (
+        first["action"] == "block"
+        and first["message"].endswith("; retry now)")
+        and len(fake.calls) == 1
+    )
     again = pre(hooks, "terminal", command="ls")
     assert again["action"] == "block" and "retry now" in again["message"] and len(fake.calls) == 2
     assert pre(hooks, "web_search", query="q") is None and len(fake.calls) == 2
@@ -114,7 +132,11 @@ def test_negative_cache_expires_after_30s(hooks):
     key = ("t", "/repo")
     hooks._FAILED[key] = (hooks.time.monotonic() - 1, "old", float(hooks._FAIL_TTL))
     assert "retry in" in pre(hooks, "read_file", path="x")["message"] and len(fake.calls) == 0
-    hooks._FAILED[key] = (hooks.time.monotonic() - hooks._FAIL_TTL - 1, "old", float(hooks._FAIL_TTL))
+    hooks._FAILED[key] = (
+        hooks.time.monotonic() - hooks._FAIL_TTL - 1,
+        "old",
+        float(hooks._FAIL_TTL),
+    )
     pre(hooks, "read_file", path="x")
     assert len(fake.calls) == 1
 
@@ -162,29 +184,48 @@ def test_malicious_cwd_runs_nothing_and_is_quoted(hooks, tmp_path, cwd):
     def real(task_id, c):
         def run(command, timeout):
             sent.append(command)
-            done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=10, cwd=tmp_path)
+            done = subprocess.run(
+                ["sh", "-c", command], capture_output=True, text=True, timeout=10, cwd=tmp_path
+            )
             return done.returncode, done.stdout
+
         return run
 
     setup(hooks, cwd=cwd, warm=False)
     hooks._runner = real
     out = pre(hooks, "read_file", path="x")
-    if cwd.startswith("~/"):  # nonexistent absolute cwd = no project (passes); quoting is still proven below
+    if cwd.startswith(
+        "~/"
+    ):  # nonexistent absolute cwd = no project (passes); quoting is still proven below
         assert out["action"] == "block"
-    assert not list(tmp_path.rglob("PWNED")) and not os.path.exists("PWNED") and not os.path.exists("/tmp/PWNED")
+    assert (
+        not list(tmp_path.rglob("PWNED"))
+        and not os.path.exists("PWNED")
+        and not os.path.exists("/tmp/PWNED")
+    )
     quoted = shlex.quote(cwd[2:] if cwd.startswith("~/") else cwd)
     assert any(quoted in c for c in sent), sent
 
 
 def search(hooks, **data):
-    return hooks.transform_tool_result(tool_name="search_files", args={}, result=json.dumps(data), task_id="t")
+    return hooks.transform_tool_result(
+        tool_name="search_files", args={}, result=json.dumps(data), task_id="t"
+    )
 
 
 def test_transform_removes_denied_matches_and_discounts_total(hooks):
     setup(hooks)
-    out = json.loads(search(hooks, total_count=3, matches=[{"path": ".env", "line": 1, "content": "K=1"},
-                                                          {"path": "a.py", "line": 2, "content": "v"},
-                                                          {"path": "sub/.env", "line": 1, "content": "z"}]))
+    out = json.loads(
+        search(
+            hooks,
+            total_count=3,
+            matches=[
+                {"path": ".env", "line": 1, "content": "K=1"},
+                {"path": "a.py", "line": 2, "content": "v"},
+                {"path": "sub/.env", "line": 1, "content": "z"},
+            ],
+        )
+    )
     assert [m["path"] for m in out["matches"]] == ["a.py"] and out["total_count"] == 1
     assert out["_regula"] == "[regula: 2 results hidden by project permissions]"
 
@@ -192,14 +233,20 @@ def test_transform_removes_denied_matches_and_discounts_total(hooks):
 def test_transform_files_and_counts_with_one_result(hooks):
     setup(hooks)
     out = json.loads(search(hooks, total_count=2, files=[".env", "ok.py"]))
-    assert out["files"] == ["ok.py"] and out["total_count"] == 1 and "1 result hidden" in out["_regula"]
+    assert (
+        out["files"] == ["ok.py"]
+        and out["total_count"] == 1
+        and "1 result hidden" in out["_regula"]
+    )
     out = json.loads(search(hooks, total_count=2, counts={".env": 3, "ok.py": 1}))
     assert out["counts"] == {"ok.py": 1} and "1 result hidden" in out["_regula"]
 
 
 def test_transform_matches_text_removes_denied_file_with_its_lines(hooks):
     setup(hooks)
-    out = json.loads(search(hooks, total_count=3, matches_text="a.py\n  1: x\n.env\n  4: y\n  5: z"))
+    out = json.loads(
+        search(hooks, total_count=3, matches_text="a.py\n  1: x\n.env\n  4: y\n  5: z")
+    )
     assert out["matches_text"] == "a.py\n  1: x" and "2 results hidden" in out["_regula"]
 
 
@@ -210,9 +257,17 @@ def test_transform_without_denied_returns_none(hooks):
 
 def test_transform_ignores_other_tools_and_invalid_result(hooks):
     setup(hooks)
-    assert hooks.transform_tool_result(tool_name="read_file", result=json.dumps({"files": [".env"]}), task_id="t") is None
+    assert (
+        hooks.transform_tool_result(
+            tool_name="read_file", result=json.dumps({"files": [".env"]}), task_id="t"
+        )
+        is None
+    )
     for result in ("not json", "[1]", None, 3):
-        assert hooks.transform_tool_result(tool_name="search_files", result=result, task_id="t") is None
+        assert (
+            hooks.transform_tool_result(tool_name="search_files", result=result, task_id="t")
+            is None
+        )
 
 
 def test_transform_does_not_call_the_runner_with_cold_cache(hooks):
@@ -222,6 +277,13 @@ def test_transform_does_not_call_the_runner_with_cold_cache(hooks):
 
 def test_transform_does_not_hide_result_of_ask_rule(hooks):
     setup(hooks)
-    hooks._CACHE["/repo"] = ("", project.Project("/repo", ".claude", {".claude/settings.json": json.dumps(
-        {"permissions": {"ask": ["Read(docs/**)"]}})}, False))
+    hooks._CACHE["/repo"] = (
+        "",
+        project.Project(
+            "/repo",
+            ".claude",
+            {".claude/settings.json": json.dumps({"permissions": {"ask": ["Read(docs/**)"]}})},
+            False,
+        ),
+    )
     assert search(hooks, total_count=1, files=["docs/a.md"]) is None

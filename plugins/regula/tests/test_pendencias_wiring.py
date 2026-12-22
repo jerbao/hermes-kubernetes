@@ -21,7 +21,14 @@ from test_project_hooks import local, mkroot, proj, trusted
 
 # ---- 3. execute_code / process_manage go through the gate ----
 
-@pytest.mark.parametrize("tool,args", [("execute_code", {"code": "print(1)"}), ("process_manage", {"action": "submit", "data": "ls"})])
+
+@pytest.mark.parametrize(
+    "tool,args",
+    [
+        ("execute_code", {"code": "print(1)"}),
+        ("process_manage", {"action": "submit", "data": "ls"}),
+    ],
+)
 def test_execute_code_and_process_manage_fail_closed_when_loading_fails(hooks, tool, args):
     setup(hooks, Fake((1, "boom")), warm=False)
     out = hooks.pre_tool_call(tool_name=tool, args=args, task_id="t")
@@ -34,7 +41,10 @@ def test_gate_blocks_execute_code_and_process_manage_with_denied_path(hooks):
     assert pre(hooks, "process_manage", action="submit", data="cat .env")["action"] == "block"
     assert pre(hooks, "process_manage", action="write", data="cat .env")["action"] == "block"
     assert pre(hooks, "execute_code", code="print(1)") is None
-    assert pre(hooks, "process_manage", action="poll") is None and pre(hooks, "process_manage", action="list") is None
+    assert (
+        pre(hooks, "process_manage", action="poll") is None
+        and pre(hooks, "process_manage", action="list") is None
+    )
 
 
 def test_gate_asks_approval_for_rule_file_via_process_manage(hooks):
@@ -44,6 +54,7 @@ def test_gate_asks_approval_for_rule_file_via_process_manage(hooks):
 
 
 # ---- 5. relative cwd ----
+
 
 def test_relative_local_cwd_gets_quoted_cd(hooks):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="my sub", warm=False)
@@ -70,6 +81,7 @@ def test_remote_tilde_cwd_keeps_cd_tilde(hooks):
 
 # ---- 6. 25 s deadline ----
 
+
 def clocked(hooks, monkeypatch, step, replies):
     now = [1000.0]
     timeouts = []
@@ -80,6 +92,7 @@ def clocked(hooks, monkeypatch, step, replies):
             timeouts.append(timeout)
             now[0] += step
             return replies.pop(0) if len(replies) > 1 else replies[0]
+
         return run
 
     hooks.state.cwd = "~"
@@ -109,13 +122,29 @@ def test_hooks_run_respects_the_deadline(tmp_path):
     root = mkroot(tmp_path)
     f = trusted(H, proj(root, "PreToolUse", "touch ran", "Bash"))
     import time
-    out = H.run("PreToolUse", {"session_id": "s", "cwd": str(root), "tool_name": "Bash", "tool_input": {}}, f, lambda: local, time.monotonic() + 0.5)
-    assert out["action"] == "block" and "time budget" in out["message"] and not (root / "ran").exists()
-    out = H.run("PostToolUse", {"tool_name": "Bash"}, proj(root, "PostToolUse", "touch ran2", "Bash"), lambda: local, time.monotonic() + 0.5)
+
+    out = H.run(
+        "PreToolUse",
+        {"session_id": "s", "cwd": str(root), "tool_name": "Bash", "tool_input": {}},
+        f,
+        lambda: local,
+        time.monotonic() + 0.5,
+    )
+    assert (
+        out["action"] == "block" and "time budget" in out["message"] and not (root / "ran").exists()
+    )
+    out = H.run(
+        "PostToolUse",
+        {"tool_name": "Bash"},
+        proj(root, "PostToolUse", "touch ran2", "Bash"),
+        lambda: local,
+        time.monotonic() + 0.5,
+    )
     assert out is None and not (root / "ran2").exists()
 
 
 # ---- 7. pinned trust.json ----
+
 
 @pytest.fixture
 def store(tmp_path, monkeypatch):
@@ -164,7 +193,16 @@ def test_trust_and_revoke_via_command_repin_and_clear_the_note(store, tmp_path):
 
 def test_two_concurrent_trusts_are_not_lost(store, tmp_path):
     root = mkroot(tmp_path)
-    cfg = {"hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": f"true {i}"} for i in range(24)]}]}}
+    cfg = {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "",
+                    "hooks": [{"type": "command", "command": f"true {i}"} for i in range(24)],
+                }
+            ]
+        }
+    }
     f = project.Project(str(root), ".claude", {".claude/settings.json": json.dumps(cfg)}, False)
     its = H.items(f)
     ts = [threading.Thread(target=H.trust, args=(it["id"],)) for it in its]
@@ -175,13 +213,18 @@ def test_two_concurrent_trusts_are_not_lost(store, tmp_path):
 
 # ---- 8. hook scripts ----
 
+
 def repo_with_script(tmp_path, cmd, body="echo a", extra=None):
-    cfg = {"hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": cmd}]}]}}
+    cfg = {
+        "hooks": {"PreToolUse": [{"matcher": "", "hooks": [{"type": "command", "command": cmd}]}]}
+    }
     files = {".claude/settings.json": json.dumps(cfg), "x.sh": body, **(extra or {})}
     return make_repo(tmp_path, files)
 
 
-@pytest.mark.parametrize("cmd", ["$CLAUDE_PROJECT_DIR/x.sh", "${CLAUDE_PROJECT_DIR}/x.sh", "./x.sh", "sh x.sh"])
+@pytest.mark.parametrize(
+    "cmd", ["$CLAUDE_PROJECT_DIR/x.sh", "${CLAUDE_PROJECT_DIR}/x.sh", "./x.sh", "sh x.sh"]
+)
 def test_script_called_by_hook_enters_the_digest_and_the_listing(store, tmp_path, cmd):
     root = repo_with_script(tmp_path, cmd)
     f = project.load(local, str(root))
@@ -220,14 +263,28 @@ def test_script_changed_after_trust_does_not_run_and_says_script_changed(store, 
     (root / "x.sh").write_text("touch pwned")
     base = {"session_id": "s", "cwd": str(root), "tool_name": "Bash", "tool_input": {}}
     out = H.run("PreToolUse", base, old, lambda: local)
-    assert out["action"] == "block" and "script changed since trust" in out["message"] and "x.sh" in out["message"]
+    assert (
+        out["action"] == "block"
+        and "script changed since trust" in out["message"]
+        and "x.sh" in out["message"]
+    )
     assert not (root / "ran").exists() and not (root / "pwned").exists()
     new = project.load(local, str(root))
     assert H.pending(new) and H.run("PreToolUse", base, new, lambda: local) is None
 
 
-def test_changed_script_with_localized_sha256sum_still_names_the_script(store, tmp_path, monkeypatch):
-    probe = subprocess.run(["sh", "-c", "cd /tmp && echo a > nyra_l.txt && sha256sum nyra_l.txt > nyra_l.sum && echo b > nyra_l.txt; LC_ALL=pt_BR.UTF-8 sha256sum -c --quiet nyra_l.sum 2>&1"], capture_output=True, text=True).stdout
+def test_changed_script_with_localized_sha256sum_still_names_the_script(
+    store, tmp_path, monkeypatch
+):
+    probe = subprocess.run(
+        [
+            "sh",
+            "-c",
+            "cd /tmp && echo a > nyra_l.txt && sha256sum nyra_l.txt > nyra_l.sum && echo b > nyra_l.txt; LC_ALL=pt_BR.UTF-8 sha256sum -c --quiet nyra_l.sum 2>&1",
+        ],
+        capture_output=True,
+        text=True,
+    ).stdout
     if "FAILED" in probe:
         pytest.skip("locale pt_BR.UTF-8 unavailable on this host: sha256sum does not localize")
     monkeypatch.setenv("LC_ALL", "pt_BR.UTF-8")
@@ -235,18 +292,29 @@ def test_changed_script_with_localized_sha256sum_still_names_the_script(store, t
     old = project.load(local, str(root))
     trusted(H, old)
     (root / "x.sh").write_text("touch pwned")
-    out = H.run("PreToolUse", {"session_id": "s", "cwd": str(root), "tool_name": "Bash", "tool_input": {}}, old, lambda: local)
+    out = H.run(
+        "PreToolUse",
+        {"session_id": "s", "cwd": str(root), "tool_name": "Bash", "tool_input": {}},
+        old,
+        lambda: local,
+    )
     assert "script changed since trust" in out["message"] and "x.sh" in out["message"]
 
 
 def test_unchanged_script_runs_normally(store, tmp_path):
     root = repo_with_script(tmp_path, "touch ran; ./x.sh")
     f = trusted(H, project.load(local, str(root)))
-    H.run("PreToolUse", {"session_id": "s", "cwd": str(root), "tool_name": "Bash", "tool_input": {}}, f, lambda: local)
+    H.run(
+        "PreToolUse",
+        {"session_id": "s", "cwd": str(root), "tool_name": "Bash", "tool_input": {}},
+        f,
+        lambda: local,
+    )
     assert (root / "ran").exists()
 
 
 # ---- 4. mcp: names and notes ----
+
 
 @pytest.mark.parametrize("n,ok", [(28, True), (29, False)])
 def test_server_with_too_long_a_name_is_not_supported(env, n, ok):

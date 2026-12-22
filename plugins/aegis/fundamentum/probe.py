@@ -17,6 +17,7 @@ Request keys (all optional):
   snapshot   a directory: fingerprints of the modified and untracked source files of its repo
   suffixes, names, max_files, max_hash_bytes, max_globs   what counts as source, and the bounds
 """
+
 import glob
 import hashlib
 import json
@@ -30,8 +31,12 @@ def _git(cwd, *args):
     try:
         # '*' because git only trusts the exact directory named, and cwd is often a subfolder.
         # Read-only commands in this one process; nothing is written to any config.
-        run = subprocess.run(["git", "-c", "safe.directory=*", "-C", cwd, *args],
-                             capture_output=True, timeout=GIT_TIMEOUT, check=False)
+        run = subprocess.run(
+            ["git", "-c", "safe.directory=*", "-C", cwd, *args],
+            capture_output=True,
+            timeout=GIT_TIMEOUT,
+            check=False,
+        )
     except (OSError, subprocess.TimeoutExpired):
         return None
     return run.stdout if run.returncode == 0 else None
@@ -80,19 +85,21 @@ def _snapshot(directory, suffixes, names, scratch, max_files, max_bytes, track=(
         if _is_source(path, suffixes, names) and not _under(path, scratch):
             out[path] = _fingerprint(path, max_bytes)
             if len(out) > max_files:
-                return None          # too big to fingerprint in time: say nothing rather than guess
+                return None  # too big to fingerprint in time: say nothing rather than guess
     return out
 
 
 def _has_source(directory, suffixes, names, max_dirs=500):
     """Whether rewriting everything under ``directory`` would touch code that already exists."""
     listed = _git(directory, "ls-files", "-z", "--", ".")
-    if listed is not None:      # in a repo only tracked files count: untracked ones are new work
-        return any(raw and _is_source(os.fsdecode(raw), suffixes, names) for raw in listed.split(b"\0"))
+    if listed is not None:  # in a repo only tracked files count: untracked ones are new work
+        return any(
+            raw and _is_source(os.fsdecode(raw), suffixes, names) for raw in listed.split(b"\0")
+        )
     for seen, (_, dirs, files) in enumerate(os.walk(directory)):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d != "node_modules"]
         if any(_is_source(f, suffixes, names) for f in files) or seen >= max_dirs:
-            return True         # too big to tell: assume it holds code
+            return True  # too big to tell: assume it holds code
     return False
 
 
@@ -110,7 +117,9 @@ def _codegraph_root(path):
 def _search_root(path):
     """The nearest enclosing git repo that has no CodeGraph index (searching it counts as looking)."""
     for parent in [path, *_parents(path)]:
-        if not os.path.isdir(os.path.join(parent, ".codegraph")) and os.path.exists(os.path.join(parent, ".git")):
+        if not os.path.isdir(os.path.join(parent, ".codegraph")) and os.path.exists(
+            os.path.join(parent, ".git")
+        ):
             return parent
     return None
 
@@ -142,11 +151,15 @@ def inspect(request):
             info["has_source"] = _has_source(real, suffixes, names)
         return info
 
-    paths = {path: describe(os.path.realpath(absolute(path))) for path in request.get("paths") or ()}
+    paths = {
+        path: describe(os.path.realpath(absolute(path))) for path in request.get("paths") or ()
+    }
     limit = int(request.get("max_globs") or 1000)
     globs = {}
     for pattern in request.get("globs") or ():
-        globs[pattern] = sorted(os.path.realpath(hit) for hit in glob.glob(absolute(pattern)))[:limit]
+        globs[pattern] = sorted(os.path.realpath(hit) for hit in glob.glob(absolute(pattern)))[
+            :limit
+        ]
         for hit in globs[pattern]:
             paths.setdefault(hit, describe(hit))
     roots = {}
@@ -162,12 +175,24 @@ def inspect(request):
         "repos": {d: _toplevel(absolute(d)) for d in request.get("repos") or ()},
         "roots": roots,
         "scratch": scratch,
-        "snapshot": _snapshot(absolute(snapshot), suffixes, names, scratch, int(request.get("max_files") or 3000),
-                              int(request.get("max_hash_bytes") or 2_000_000),
-                              request.get("track") or ()) if snapshot else None,
+        "snapshot": _snapshot(
+            absolute(snapshot),
+            suffixes,
+            names,
+            scratch,
+            int(request.get("max_files") or 3000),
+            int(request.get("max_hash_bytes") or 2_000_000),
+            request.get("track") or (),
+        )
+        if snapshot
+        else None,
     }
 
 
 def main(encoded):
     import base64
-    print("FUNDAMENTUM-PROBE " + json.dumps(inspect(json.loads(base64.b64decode(encoded).decode("utf-8")))))
+
+    print(
+        "FUNDAMENTUM-PROBE "
+        + json.dumps(inspect(json.loads(base64.b64decode(encoded).decode("utf-8"))))
+    )

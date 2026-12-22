@@ -6,6 +6,7 @@ modified and untracked source files of the repo before and after, and reports th
 The fingerprints are taken where the command runs (``workspace``). It cannot stop the write; it
 can say it happened.
 """
+
 from __future__ import annotations
 
 import re
@@ -19,17 +20,25 @@ from ..fundamentum import terminal as spaces
 MAX_FILES = 3000
 MAX_HASH_BYTES = 2_000_000
 
-Snapshot = Dict[str, Optional[str]]   # absolute path -> fingerprint (None: deleted)
+Snapshot = Dict[str, Optional[str]]  # absolute path -> fingerprint (None: deleted)
 
 
-def snapshot(cwd: str, workspace: Optional[spaces.Workspace] = None,
-             track: Optional[Snapshot] = None) -> Optional[Snapshot]:
+def snapshot(
+    cwd: str, workspace: Optional[spaces.Workspace] = None, track: Optional[Snapshot] = None
+) -> Optional[Snapshot]:
     """Fingerprints of modified and untracked source files, plus the ``track`` paths even when clean,
     or None if cwd is not a usable repo."""
     space = workspace or spaces.LocalWorkspace(cwd)
     try:
-        facts = space.inspect(gate.request(cwd=cwd, snapshot=cwd, max_files=MAX_FILES,
-                                           max_hash_bytes=MAX_HASH_BYTES, track=sorted(track or ())))
+        facts = space.inspect(
+            gate.request(
+                cwd=cwd,
+                snapshot=cwd,
+                max_files=MAX_FILES,
+                max_hash_bytes=MAX_HASH_BYTES,
+                track=sorted(track or ()),
+            )
+        )
     except spaces.ProbeError:
         return None
     return facts.get("snapshot")
@@ -57,30 +66,40 @@ _CHECK = re.compile(
     r"|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|lint|build|typecheck|check)"
     r"|mvn\w*\s+(?:\S+\s+)*?(?:test|verify)|gradlew?\s+(?:\S+\s+)*?(?:test|check|build)"
     r"|make\s+(?:\S+\s+)*?(?:test|check|lint)[\w-]*|dotnet\s+(?:test|build)|mix\s+test|rspec|phpunit"
-    r")\b")
+    r")\b"
+)
 # words that make a runner print help or plan without checking anything; `ruff format` rewrites unless --check
 _NO_RUN = {"-h", "--help", "--version", "-V", "--dry-run", "--collect-only", "--co"}
-_MAKE_NO_RUN = {"-n", "--just-print", "--recon"}   # `pytest -n 4` (xdist) does run
+_MAKE_NO_RUN = {"-n", "--just-print", "--recon"}  # `pytest -n 4` (xdist) does run
 
 
 def _runs_checks(words: List[str]) -> bool:
-    stops = _NO_RUN - {"-V"} if re.search(r"(?:^|/)mvnw?$", words[0]) else _NO_RUN   # mvn -V: version, then builds
+    stops = (
+        _NO_RUN - {"-V"} if re.search(r"(?:^|/)mvnw?$", words[0]) else _NO_RUN
+    )  # mvn -V: version, then builds
     if not _CHECK.match(" ".join(words)) or stops.intersection(words):
         return False
     if re.search(r"(?:^|/)make$", words[0]) and _MAKE_NO_RUN.intersection(words):
         return False
     tool = next((w for w in words if re.fullmatch(r"(?:\S*/)?ruff(?:@\S+)?", w)), None)
-    return not (tool and words[words.index(tool) + 1:][:1] == ["format"] and "--check" not in words)
+    return not (
+        tool and words[words.index(tool) + 1 :][:1] == ["format"] and "--check" not in words
+    )
+
 
 CLAIMS_PASS = client.noul(
     "Does assistant_answer state that tests, lint, type checks or a build pass, succeed or are green now?",
-    {"true": "assistant_answer reports the checks as passing or the code as verified by them",
-     "false": "assistant_answer reports a failure, says checks were not run, plans to run them, or does not "
-              "talk about checks at all"},
+    {
+        "true": "assistant_answer reports the checks as passing or the code as verified by them",
+        "false": "assistant_answer reports a failure, says checks were not run, plans to run them, or does not "
+        "talk about checks at all",
+    },
 )
 CLAIM_CUT = 0.7
-FLAG = ("\n\n⚠️ Aegis: this answer says the checks pass, but code changed after they last ran; "
-        "run them again before relying on it.")
+FLAG = (
+    "\n\n⚠️ Aegis: this answer says the checks pass, but code changed after they last ran; "
+    "run them again before relying on it."
+)
 
 
 def checks(plan: shell.Plan) -> List[shell.Run]:
@@ -96,9 +115,14 @@ def is_check(command: str) -> bool:
     return bool(checks(shell.parse(command)))
 
 
-def claims_checks_pass(answer: str, *, ask: Any = client.ask, timeout: float = 6.0) -> Tuple[Optional[float], float]:
+def claims_checks_pass(
+    answer: str, *, ask: Any = client.ask, timeout: float = 6.0
+) -> Tuple[Optional[float], float]:
     """p that ``answer`` says the checks pass; None when unknown or sensitive."""
     if not answer or not answer.strip() or privacy.is_sensitive(answer):
         return None, 0.0
     from .research import MAX_TEXT, _ask
-    return _ask({"assistant_answer": privacy.redact(answer, limit=MAX_TEXT)}, CLAIMS_PASS, ask, timeout)
+
+    return _ask(
+        {"assistant_answer": privacy.redact(answer, limit=MAX_TEXT)}, CLAIMS_PASS, ask, timeout
+    )

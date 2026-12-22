@@ -19,7 +19,9 @@ CASES = [("terminal", {"command": "ls"}), ("read_file", {"path": "a.txt"})]
 
 
 @pytest.mark.parametrize("tool,args", CASES)
-def test_no_terminal_and_no_session_cwd_calls_neither_file_ops_nor_runner(hooks, monkeypatch, tool, args):
+def test_no_terminal_and_no_session_cwd_calls_neither_file_ops_nor_runner(
+    hooks, monkeypatch, tool, args
+):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
     hooks.state.cwd = None
@@ -43,12 +45,17 @@ def test_no_terminal_empty_cache_with_session_cwd_does_no_cold_load(hooks, monke
 
 def with_rules(hooks, *deny):
     cfg = {"permissions": {"deny": list(deny)}}
-    hooks._CACHE["/repo"] = ("", project.Project("/repo", ".claude", {".claude/settings.json": json.dumps(cfg)}, False))
+    hooks._CACHE["/repo"] = (
+        "",
+        project.Project("/repo", ".claude", {".claude/settings.json": json.dumps(cfg)}, False),
+    )
     hooks.state.cwd = "/repo"
     hooks._runner = Fake((0, ""))
 
 
-def test_no_terminal_home_rule_with_no_home_in_cache_blocks_without_file_ops_or_runner(hooks, monkeypatch):
+def test_no_terminal_home_rule_with_no_home_in_cache_blocks_without_file_ops_or_runner(
+    hooks, monkeypatch
+):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
     setup(hooks)
@@ -92,7 +99,9 @@ def test_no_terminal_glob_under_deny_blocks_without_runner(hooks, monkeypatch):
     assert seen == [] and hooks._runner.calls == []
 
 
-def test_no_terminal_home_already_resolved_in_cache_applies_home_rule_without_runner(hooks, monkeypatch):
+def test_no_terminal_home_already_resolved_in_cache_applies_home_rule_without_runner(
+    hooks, monkeypatch
+):
     backend(monkeypatch, "ssh", None)
     seen = spy_file_ops(hooks, monkeypatch)
     with_rules(hooks, "Read(~/.ssh/**)")
@@ -137,7 +146,6 @@ def test_remote_runner_without_without_file_sync_still_runs(hooks, monkeypatch):
 # --- local fallback of _without_file_sync (no core ships without_file_sync) ---
 
 
-
 class Manager:
     def __init__(self):
         self.calls = []
@@ -153,7 +161,11 @@ def no_core(monkeypatch, terminal_backends="missing"):
         monkeypatch.setitem(sys.modules, "terminal_backends.file_sync", None)
     else:
         monkeypatch.setitem(sys.modules, "terminal_backends", types.ModuleType("terminal_backends"))
-        monkeypatch.setitem(sys.modules, "terminal_backends.file_sync", types.ModuleType("terminal_backends.file_sync"))
+        monkeypatch.setitem(
+            sys.modules,
+            "terminal_backends.file_sync",
+            types.ModuleType("terminal_backends.file_sync"),
+        )
 
 
 def ops_with(manager):
@@ -166,7 +178,9 @@ def target(hooks):
 
 
 @pytest.mark.parametrize("core", ["missing", "no_function"])
-def test_local_fallback_sync_becomes_noop_on_the_owner_thread_and_is_restored(target, monkeypatch, core):
+def test_local_fallback_sync_becomes_noop_on_the_owner_thread_and_is_restored(
+    target, monkeypatch, core
+):
     no_core(monkeypatch, core)
     manager = Manager()
     before = manager.sync
@@ -198,7 +212,9 @@ def test_local_fallback_restores_the_sync_even_with_an_exception(target, monkeyp
     assert len(manager.calls) == 1
 
 
-@pytest.mark.parametrize("ops", [None, types.SimpleNamespace(), types.SimpleNamespace(env=types.SimpleNamespace())])
+@pytest.mark.parametrize(
+    "ops", [None, types.SimpleNamespace(), types.SimpleNamespace(env=types.SimpleNamespace())]
+)
 def test_local_fallback_without_ops_or_sync_manager_does_not_raise(target, monkeypatch, ops):
     no_core(monkeypatch)
     with target(ops):
@@ -231,6 +247,7 @@ def test_local_fallback_runner_suppresses_sync_during_exec(hooks, monkeypatch):
 
 # --- core order ---
 
+
 def stub_tools(monkeypatch, used):
     @contextlib.contextmanager
     def without_file_sync():
@@ -252,7 +269,9 @@ def test_terminal_backends_missing_uses_the_tools_environments_stub(hooks, monke
     assert used == ["tools"] and len(manager.calls) == 1  # the local fallback did not kick in
 
 
-def test_terminal_backends_without_without_file_sync_falls_back_to_tools_environments(hooks, monkeypatch):
+def test_terminal_backends_without_without_file_sync_falls_back_to_tools_environments(
+    hooks, monkeypatch
+):
     used = []
     no_core(monkeypatch, "no_function")
     stub_tools(monkeypatch, used)

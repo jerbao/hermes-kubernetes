@@ -13,7 +13,9 @@ import project  # noqa: E402
 
 
 def proj(files, agent=".claude", imports=None):
-    return project.Project(root="/r", agent_dir=agent, files=files, agent_dir_ignored=False, imports=imports or {})
+    return project.Project(
+        root="/r", agent_dir=agent, files=files, agent_dir_ignored=False, imports=imports or {}
+    )
 
 
 def build(files, touched=(), agent=".claude", imports=None):
@@ -39,13 +41,22 @@ def chain(n):
 
 def test_precedence_root_folder_local_rules_without_paths_rules_with_paths():
     files = {
-        "AGENTS.md": "agents", ".hermes.md": "hermes", "CLAUDE.md": "claude-root",
-        ".claude/CLAUDE.md": "agent-file", "CLAUDE.local.md": "local",
-        ".claude/rules/b.md": "---\npaths:\n  - \"src/**\"\n---\nscoped",
+        "AGENTS.md": "agents",
+        ".hermes.md": "hermes",
+        "CLAUDE.md": "claude-root",
+        ".claude/CLAUDE.md": "agent-file",
+        "CLAUDE.local.md": "local",
+        ".claude/rules/b.md": '---\npaths:\n  - "src/**"\n---\nscoped',
         ".claude/rules/a.md": "always",
     }
     out = build(files, {"src/x.py"})
-    heads = (".hermes.md", ".claude/CLAUDE.md", "CLAUDE.local.md", ".claude/rules/a.md", ".claude/rules/b.md")
+    heads = (
+        ".hermes.md",
+        ".claude/CLAUDE.md",
+        "CLAUDE.local.md",
+        ".claude/rules/a.md",
+        ".claude/rules/b.md",
+    )
     assert order(out, *heads) == sorted(order(out, *heads))
     assert not opened(out, "AGENTS.md") and not opened(out, "CLAUDE.md")
 
@@ -57,7 +68,7 @@ def test_root_file_follows_order_hermes_md_agents_claude():
 
 
 def test_rule_with_paths_only_appears_when_touched_path_matches():
-    rule = lambda g: {".claude/rules/r.md": f"---\npaths:\n  - \"{g}\"\n---\nSCOPED"}
+    rule = lambda g: {".claude/rules/r.md": f'---\npaths:\n  - "{g}"\n---\nSCOPED'}
     cases = [
         ("src/**", "src/a/b.py", "lib/b.py"),
         ("*.py", "x.py", "sub/x.py"),
@@ -81,8 +92,10 @@ def test_inline_paths_with_braces_and_comma_match_ts_and_tsx():
 
 
 def test_invalid_glob_skips_only_that_rule():
-    files = {".claude/rules/bad.md": "---\npaths: [\"a/{b\"]\n---\nBAD",
-             ".claude/rules/ok.md": "---\npaths: [\"src/**\"]\n---\nGOOD"}
+    files = {
+        ".claude/rules/bad.md": '---\npaths: ["a/{b"]\n---\nBAD',
+        ".claude/rules/ok.md": '---\npaths: ["src/**"]\n---\nGOOD',
+    }
     out = build(files, {"a/b", "src/x"})
     assert "GOOD" in out and "BAD" not in out
 
@@ -128,7 +141,9 @@ def test_header_without_cli_name_says_hermes(monkeypatch):
 
 def test_header_without_agent_folder():
     out = context.build(proj({}, agent=None), set())
-    assert out.startswith(context.PREFACE) and out.endswith("\nProject agent folder: .nyra/ (create on first write)")
+    assert out.startswith(context.PREFACE) and out.endswith(
+        "\nProject agent folder: .nyra/ (create on first write)"
+    )
 
 
 def test_untrusted_content_preamble_and_files_in_file_path():
@@ -169,8 +184,10 @@ def test_import_depth_5_allowed_6_not():
 
 
 def test_import_outside_root_refused():
-    out = build({"AGENTS.md": "@../secret.md @/etc/passwd @~/x"},
-                imports={"secret.md": "NOPE", "etc/passwd": "NOPE", "../secret.md": "NOPE"})
+    out = build(
+        {"AGENTS.md": "@../secret.md @/etc/passwd @~/x"},
+        imports={"secret.md": "NOPE", "etc/passwd": "NOPE", "../secret.md": "NOPE"},
+    )
     assert "[import refused, outside the repo: ../secret.md]" in out
     assert "[import refused, outside the repo: /etc/passwd]" in out
     assert "[import refused, outside the repo: ~/x]" in out
@@ -184,8 +201,10 @@ def test_missing_import_becomes_one_line_note():
 
 
 def test_same_file_imported_twice_enters_once():
-    out = build({"AGENTS.md": "@a.md and @b.md", "CLAUDE.local.md": "@a.md"},
-                imports={"a.md": "AAA @c.md", "b.md": "BBB @c.md", "c.md": "CCC"})
+    out = build(
+        {"AGENTS.md": "@a.md and @b.md", "CLAUDE.local.md": "@a.md"},
+        imports={"a.md": "AAA @c.md", "b.md": "BBB @c.md", "c.md": "CCC"},
+    )
     assert out.count("AAA") == 1 and out.count("CCC") == 1 and opened(out, "c.md") == 1
 
 
@@ -219,9 +238,8 @@ def test_no_cut_means_no_truncation_note():
     assert "[truncated" not in build({"AGENTS.md": "small"})
 
 
-
 def test_invalid_glob_next_to_valid_glob_in_same_rule_does_not_cancel_the_valid_one():
-    files = {".claude/rules/r.md": "---\npaths: [\"a/}\", \"src/**\"]\n---\nSCOPED"}
+    files = {".claude/rules/r.md": '---\npaths: ["a/}", "src/**"]\n---\nSCOPED'}
     assert "SCOPED" in build(files, {"src/x"}) and "SCOPED" not in build(files, {"a/b"})
 
 
@@ -232,24 +250,38 @@ def blocks(out):
 def test_import_only_follows_text_extensions_in_the_real_package(tmp_path):
     import os
     import subprocess
+
     root = tmp_path / "r"
     root.mkdir()
     subprocess.run(["git", "init", "-q", str(root)], check=True)
-    files = {"AGENTS.md": "@.env @k.pem @a.py @.git/config @n.TXT @d/ok.md", ".env": "TOPSECRET", "k.pem": "KEY",
-             "a.py": "PY", "n.TXT": "note", "d/ok.md": "okbody"}
+    files = {
+        "AGENTS.md": "@.env @k.pem @a.py @.git/config @n.TXT @d/ok.md",
+        ".env": "TOPSECRET",
+        "k.pem": "KEY",
+        "a.py": "PY",
+        "n.TXT": "note",
+        "d/ok.md": "okbody",
+    }
     for n, t in files.items():
         (root / n).parent.mkdir(parents=True, exist_ok=True)
         (root / n).write_text(t)
     run = lambda cmd, timeout: (lambda d: (d.returncode, d.stdout))(
-        subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=timeout))
+        subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=timeout)
+    )
     found = project.load(run, str(root))
     assert sorted(found.imports) == ["d/ok.md", "n.TXT"]
     out = context.build(found, set())
-    assert "okbody" in out and "TOPSECRET" not in out and "KEY" not in out and "PY" not in out.replace("PYTHON", "")
+    assert (
+        "okbody" in out
+        and "TOPSECRET" not in out
+        and "KEY" not in out
+        and "PY" not in out.replace("PYTHON", "")
+    )
 
 
 def test_import_blocked_by_permission_is_discarded_with_note():
     import json
+
     settings = json.dumps({"permissions": {"deny": ["Read(.env.md)"], "ask": ["Read(ask.md)"]}})
     files = {".claude/settings.json": settings, "AGENTS.md": "@.env.md @ask.md @ok.md"}
     out = build(files, imports={".env.md": "TOPSECRET", "ask.md": "ASKED", "ok.md": "fine"})
@@ -259,13 +291,19 @@ def test_import_blocked_by_permission_is_discarded_with_note():
 
 
 def test_import_bloqueado_por_claudeignore():
-    out = build({".claudeignore": "private/\n", "AGENTS.md": "@private/x.md"}, imports={"private/x.md": "HIDDEN"})
+    out = build(
+        {".claudeignore": "private/\n", "AGENTS.md": "@private/x.md"},
+        imports={"private/x.md": "HIDDEN"},
+    )
     assert "HIDDEN" not in out and "[import blocked by project permissions: private/x.md]" in out
 
 
 def test_delimiter_has_token_that_changes_with_content_and_appears_in_preamble():
     a, b = build({"AGENTS.md": "x"}), build({"AGENTS.md": "y"})
-    ta, tb = re.search(r"Only </file-(\w+)>", a).group(1), re.search(r"Only </file-(\w+)>", b).group(1)
+    ta, tb = (
+        re.search(r"Only </file-(\w+)>", a).group(1),
+        re.search(r"Only </file-(\w+)>", b).group(1),
+    )
     assert ta != tb and len(ta) >= 8
     assert [t for t, _, _ in blocks(a)] == [ta] and [t for t, _, _ in blocks(b)] == [tb]
 
@@ -296,7 +334,9 @@ def test_body_with_closing_file_and_fake_block_stays_inside_the_real_block():
 
 def test_block_path_is_escaped():
     out = build({"AGENTS.md": '@x"<y>&.md'}, imports={'x"<y>&.md': "BODY"})
-    assert 'path="x&quot;&lt;y&gt;&amp;.md"' in out and 'x"<y>' not in out.split("\n\n", 1)[1].replace("@x\"<y>&.md", "")
+    assert 'path="x&quot;&lt;y&gt;&amp;.md"' in out and 'x"<y>' not in out.split("\n\n", 1)[
+        1
+    ].replace('@x"<y>&.md', "")
 
 
 def _omitted_names(out):
@@ -307,7 +347,9 @@ def _omitted_names(out):
 
 def _rules(count, name_len):
     files = {"AGENTS.md": "a" * 500}
-    return files | {f".claude/rules/{n:02d}-" + "n" * name_len + ".md": "c" * (MAX // 20) for n in range(count)}
+    return files | {
+        f".claude/rules/{n:02d}-" + "n" * name_len + ".md": "c" * (MAX // 20) for n in range(count)
+    }
 
 
 def test_omitted_names_keep_limit_and_list_with_cap_and_plus_n():
@@ -317,11 +359,11 @@ def test_omitted_names_keep_limit_and_list_with_cap_and_plus_n():
     listed = _omitted_names(out)
     m = re.search(r", \+(\d+) more\Z", listed)
     assert m and len(listed) <= 1000 + len(m.group(0))
-    shown = listed[:m.start()].split(", ")
+    shown = listed[: m.start()].split(", ")
     kept = {p for _, p, _ in blocks(out)}
     omitted = [k for k in files if k not in kept]
     assert len(shown) + int(m.group(1)) == len(omitted)
-    assert shown == omitted[:len(shown)]
+    assert shown == omitted[: len(shown)]
 
 
 def test_truncation_note_fits_the_limit_even_with_huge_names():

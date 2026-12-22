@@ -3,6 +3,7 @@
 Memory only, bounded, thread-safe. A subagent inherits what its parent saw in the turn that
 spawned it. A record says "CodeGraph covered this root", never what was in the result.
 """
+
 from __future__ import annotations
 
 import posixpath
@@ -70,7 +71,11 @@ def covers(entries: Set[str], kind: str, path: str) -> bool:
     target = _root(path)
     for entry in entries:
         prefix, _, root = entry.partition(":")
-        if prefix == kind and root and (target == root or target.startswith(root.rstrip("/") + "/")):
+        if (
+            prefix == kind
+            and root
+            and (target == root or target.startswith(root.rstrip("/") + "/"))
+        ):
             return True
     return False
 

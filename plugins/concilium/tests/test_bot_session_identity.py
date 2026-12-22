@@ -23,8 +23,16 @@ from agent_mesh.store import PARENT, Team, iter_teams, new_agent_record
 
 ROOT = Path(__file__).resolve().parents[1]
 
-MESH_TOOL_NAMES = {"agent_spawn", "agent_send", "agent_wait", "agent_list", "agent_close",
-                   "agent_integrate", "agent_inbox", "agent_request"}
+MESH_TOOL_NAMES = {
+    "agent_spawn",
+    "agent_send",
+    "agent_wait",
+    "agent_list",
+    "agent_close",
+    "agent_integrate",
+    "agent_inbox",
+    "agent_request",
+}
 
 
 class _TitleHost:
@@ -48,8 +56,9 @@ def _team_with_agent(root: Path, agent_id: str = "lima", bot: str = "lima") -> T
     team = Team.create("k", root)
     with team.update() as state:
         state["acl"] = acl.normalize({"members": [bot]})
-        state["agents"][agent_id] = new_agent_record(agent_id=agent_id, bot=bot, task="t", budget={},
-                                                     workdir=None)
+        state["agents"][agent_id] = new_agent_record(
+            agent_id=agent_id, bot=bot, task="t", budget={}, workdir=None
+        )
     return team
 
 
@@ -136,9 +145,16 @@ def test_bot_identity_is_none_outside_a_mesh_session(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_MESH_ROOT", str(tmp_path / "mesh"))
     root = tmp_path / "mesh"
     team = _team_with_agent(root)
-    mesh = Mesh(host=_TitleHost({"plain": "a normal chat",
-                                 "no-team": "mesh:00000000-00000000:lima",
-                                 "no-agent": f"mesh:{team.id}:ghost"}), settings=dict)
+    mesh = Mesh(
+        host=_TitleHost(
+            {
+                "plain": "a normal chat",
+                "no-team": "mesh:00000000-00000000:lima",
+                "no-agent": f"mesh:{team.id}:ghost",
+            }
+        ),
+        settings=dict,
+    )
     assert mesh.bot_identity("plain") is None
     assert mesh.bot_identity("no-team") is None
     assert mesh.bot_identity("no-agent") is None
@@ -156,8 +172,9 @@ def test_bot_send_posts_to_the_mailbox_of_its_own_team(tmp_path, monkeypatch):
     root = tmp_path / "mesh"
     team = _team_with_agent(root)
     mesh = Mesh(host=_TitleHost({"sid": f"mesh:{team.id}:lima"}), settings=dict)
-    result = json.loads(mesh.bot_send({"to": "parent", "message": "found 2 issues so far"},
-                                       session_id="sid"))
+    result = json.loads(
+        mesh.bot_send({"to": "parent", "message": "found 2 issues so far"}, session_id="sid")
+    )
     assert result.get("sent") == [PARENT], result
     assert [m["body"] for m in team.messages(to=PARENT)] == ["found 2 issues so far"]
 
@@ -175,7 +192,10 @@ def test_bot_tools_refuse_outside_a_mesh_session(tmp_path, monkeypatch):
         assert "error" in result, call
     assert team.messages() == []
     assert mesh.bot_pre_llm_call(session_id="other") is None
-    assert mesh.bot_transform_tool_result(tool_name="terminal", result="ok", session_id="other") is None
+    assert (
+        mesh.bot_transform_tool_result(tool_name="terminal", result="ok", session_id="other")
+        is None
+    )
 
 
 # ------------------------------------------------------------------ 5. registration
@@ -216,8 +236,9 @@ class _Ctx:
 
 def _plugin():
     """The plugin entry point, loaded the way Hermes loads it (a package with relative imports)."""
-    spec = importlib.util.spec_from_file_location("agent_mesh_plugin", ROOT / "__init__.py",
-                                                  submodule_search_locations=[str(ROOT)])
+    spec = importlib.util.spec_from_file_location(
+        "agent_mesh_plugin", ROOT / "__init__.py", submodule_search_locations=[str(ROOT)]
+    )
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
@@ -258,8 +279,11 @@ def test_registered_tools_follow_the_type_of_the_session(tmp_path, monkeypatch):
     ctx = _Ctx({"members": ["lima"]})
     _plugin().register(ctx)
 
-    result = json.loads(ctx.tools["agent_send"]({"to": "parent", "message": "found 2 issues so far"},
-                                                 session_id="bot-session"))
+    result = json.loads(
+        ctx.tools["agent_send"](
+            {"to": "parent", "message": "found 2 issues so far"}, session_id="bot-session"
+        )
+    )
     assert "error" not in result, result
     assert [m["body"] for m in team.messages(to=PARENT)] == ["found 2 issues so far"]
 
@@ -278,7 +302,9 @@ def test_registered_tools_follow_the_type_of_the_session(tmp_path, monkeypatch):
 # ------------------------------------------------------------------ 6. runner without project plugins
 
 
-def test_runner_spawns_the_bot_without_project_plugins_and_without_the_team_cwd(tmp_path, monkeypatch):
+def test_runner_spawns_the_bot_without_project_plugins_and_without_the_team_cwd(
+    tmp_path, monkeypatch
+):
     """Covers: the runner's environment has no ``HERMES_ENABLE_PROJECT_PLUGINS``, the child does not
     run inside the team directory, and ``--in``/``-c`` and the mesh env stay.
     Failure path: the bot would depend on a project plugin copy the gateway never loads."""
@@ -286,8 +312,14 @@ def test_runner_spawns_the_bot_without_project_plugins_and_without_the_team_cwd(
     team = _team_with_agent(root)
     record = team.read()["agents"]["lima"]
     record["session_title"] = f"mesh:{team.id}:lima"
-    runner = Runner(team, "lima", hermes_cli="hermes", profile_home=None, env={"PATH": "/usr/bin"},
-                    park_minutes=1)
+    runner = Runner(
+        team,
+        "lima",
+        hermes_cli="hermes",
+        profile_home=None,
+        env={"PATH": "/usr/bin"},
+        park_minutes=1,
+    )
     captured: dict = {}
 
     class _Popen:
@@ -340,7 +372,11 @@ def test_review_command_refuses_without_a_reviewer_bot(monkeypatch):
 def test_review_command_names_the_bot_and_the_target(monkeypatch):
     """Covers: with the bot configured the reply cites it and the target; no target asks for one."""
     plugin = _plugin()
-    monkeypatch.setattr(plugin, "setting", lambda name, default=None: "revisor" if name == "CONCILIUM_REVIEW_BOT" else default)
+    monkeypatch.setattr(
+        plugin,
+        "setting",
+        lambda name, default=None: "revisor" if name == "CONCILIUM_REVIEW_BOT" else default,
+    )
     out = plugin.review_command(" owner/repo main..feat ")
     assert "'revisor'" in out and "ALVO: owner/repo main..feat" in out and "concilium:review" in out
     assert "ask the user for the target" in plugin.review_command("")

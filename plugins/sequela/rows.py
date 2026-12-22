@@ -1,4 +1,5 @@
 """Rows of ``docs/architecture/couplings.md`` (fixed columns) and the ``documents`` rows of ``lessons.md``."""
+
 from __future__ import annotations
 
 import re
@@ -71,8 +72,19 @@ def parse(path: Path, name: str = "") -> Tuple[List[Row], List[Violation]]:
             bad.append(Violation(name, n, f"unknown role {row.role!r}", row.resource))
         elif not row.resource or not row.component:
             bad.append(Violation(name, n, "resource and component are required", row.resource))
-        elif row.kind == "path" and row.role != "documents" and row.what.split(",")[0].strip() not in WHATS | {""}:
-            bad.append(Violation(name, n, f"what must start with any or build-output, not {row.what!r}", row.resource))
+        elif (
+            row.kind == "path"
+            and row.role != "documents"
+            and row.what.split(",")[0].strip() not in WHATS | {""}
+        ):
+            bad.append(
+                Violation(
+                    name,
+                    n,
+                    f"what must start with any or build-output, not {row.what!r}",
+                    row.resource,
+                )
+            )
         else:
             rows.append(row)
     return rows, bad

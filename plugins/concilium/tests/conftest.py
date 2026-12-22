@@ -36,7 +36,7 @@ class FakeHost:
         self._ids = itertools.count(1)
         self.cli = tmp / "hermes"
         fake = ROOT / "tests" / "fake_hermes.py"
-        self.cli.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {fake} \"$@\"\n")
+        self.cli.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {fake} "$@"\n')
         self.cli.chmod(0o755)
 
     def session_key(self) -> str:
@@ -64,17 +64,35 @@ class FakeHost:
         return self.continuation
 
     def runner_argv(self, *, team_dir, agent_id, profile_home, park_minutes) -> list[str]:
-        return [sys.executable, "-m", "agent_mesh.runner", "--team", str(team_dir), "--agent", agent_id,
-                "--hermes-cli", str(self.cli), "--plain-env", "--park-minutes", str(park_minutes),
-                "--profile-home", str(profile_home)]
+        return [
+            sys.executable,
+            "-m",
+            "agent_mesh.runner",
+            "--team",
+            str(team_dir),
+            "--agent",
+            agent_id,
+            "--hermes-cli",
+            str(self.cli),
+            "--plain-env",
+            "--park-minutes",
+            str(park_minutes),
+            "--profile-home",
+            str(profile_home),
+        ]
 
     def runner_command(self, **kwargs) -> str:
         return shlex.join(self.runner_argv(**kwargs))
 
     def spawn(self, command: str, *, task_id, result_chars) -> dict:
         process_id = f"proc_{next(self._ids)}"
-        self.processes[process_id] = subprocess.Popen(shlex.split(command), cwd=ROOT, stdout=subprocess.PIPE,
-                                                      stderr=subprocess.STDOUT, text=True)
+        self.processes[process_id] = subprocess.Popen(
+            shlex.split(command),
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
         return {"process_id": process_id, "notify": self.notify}
 
     def finish(self, process_id: str, timeout: float = 30) -> str:
@@ -121,8 +139,11 @@ def host(tmp_path, monkeypatch):
 
 @pytest.fixture
 def settings():
-    return {"members": ["lima", "pesquisa", "test-writer", "doc-writer"], "isolated": ["jogo"],
-            "worktree_root": None}
+    return {
+        "members": ["lima", "pesquisa", "test-writer", "doc-writer"],
+        "isolated": ["jogo"],
+        "worktree_root": None,
+    }
 
 
 @pytest.fixture

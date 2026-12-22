@@ -10,7 +10,9 @@ from test_mode_switch import audit_lines, regula_dir  # noqa: F401  (fixture)
 
 
 def changes(regula_dir):
-    return [(r["reason"], r["tool"]) for r in audit_lines(regula_dir) if r["reason"] == "outside_change"]
+    return [
+        (r["reason"], r["tool"]) for r in audit_lines(regula_dir) if r["reason"] == "outside_change"
+    ]
 
 
 def test_first_read_with_off_present_is_off(hooks, regula_dir):
@@ -77,8 +79,9 @@ def test_a_new_import_reads_the_disk_again(hooks, regula_dir):
     assert hooks.mode() == "on"
     (regula_dir / "OFF").write_text("")
     assert hooks.mode() == "on"
-    spec = importlib.util.spec_from_file_location("regula_pkg2", PLUGIN / "__init__.py",
-                                                  submodule_search_locations=[str(PLUGIN)])
+    spec = importlib.util.spec_from_file_location(
+        "regula_pkg2", PLUGIN / "__init__.py", submodule_search_locations=[str(PLUGIN)]
+    )
     fresh = importlib.util.module_from_spec(spec)
     sys.modules["regula_pkg2"] = fresh
     try:

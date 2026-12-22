@@ -28,7 +28,11 @@ def merge_budget(*sources: Mapping[str, Any] | None) -> dict[str, Any]:
             if key not in BUDGET_KEYS:
                 continue
             try:
-                number = None if value in (None, "") else (float(value) if key == "max_minutes" else int(value))
+                number = (
+                    None
+                    if value in (None, "")
+                    else (float(value) if key == "max_minutes" else int(value))
+                )
             except (TypeError, ValueError):
                 continue
             budget[key] = number if number and number > 0 else None
@@ -68,15 +72,22 @@ def pair_key(a: str, b: str) -> str:
     return "|".join(sorted((a, b)))
 
 
-def note_bot_message(state: dict[str, Any], sender: str, recipient: str, body: str,
-                     settings: Mapping[str, Any] | None = None) -> str | None:
+def note_bot_message(
+    state: dict[str, Any],
+    sender: str,
+    recipient: str,
+    body: str,
+    settings: Mapping[str, Any] | None = None,
+) -> str | None:
     """Record a bot-to-bot message; return a pause reason when the pair stopped making progress.
 
     No progress = the sender ran no other tool since its last message to this peer AND the text
     repeats what the pair already said. Long exchanges with real work in between never pause.
     """
     settings = {**LOOP_DEFAULTS, **(settings or {})}
-    pair = state["pairs"].setdefault(pair_key(sender, recipient), {"streak": 0, "paused": None, "last": {}})
+    pair = state["pairs"].setdefault(
+        pair_key(sender, recipient), {"streak": 0, "paused": None, "last": {}}
+    )
     if pair.get("paused"):
         return pair["paused"]
     agent = state["agents"][sender]
@@ -88,8 +99,10 @@ def note_bot_message(state: dict[str, Any], sender: str, recipient: str, body: s
     pair["last"][sender] = body[-4000:]
     pair["streak"] = 0 if worked or not repeated else pair["streak"] + 1
     if pair["streak"] >= int(settings["loop_rounds"]):
-        pair["paused"] = (f"{sender} and {recipient} exchanged {pair['streak']} messages with no tool work "
-                          "and no new content")
+        pair["paused"] = (
+            f"{sender} and {recipient} exchanged {pair['streak']} messages with no tool work "
+            "and no new content"
+        )
         return pair["paused"]
     return None
 

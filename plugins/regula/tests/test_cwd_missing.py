@@ -50,7 +50,9 @@ def deleted(tmp_path, hooks, monkeypatch):
     return root, ops
 
 
-@pytest.mark.parametrize("tool, args", [("terminal", {"command": "ls"}), ("read_file", {"path": "x"})])
+@pytest.mark.parametrize(
+    "tool, args", [("terminal", {"command": "ls"}), ("read_file", {"path": "x"})]
+)
 def test_deleted_session_folder_does_not_block_the_tool(tmp_path, hooks, monkeypatch, tool, args):
     _, ops = deleted(tmp_path, hooks, monkeypatch)
     assert pre(hooks, tool, **args) is None
@@ -89,7 +91,9 @@ def test_runner_without_cwd_does_not_pass_cwd_to_exec(hooks, monkeypatch):
     seen = []
 
     class Strict(ShOps):
-        def _exec(self, command, timeout=None):  # no cwd= in the signature: passing cwd raises TypeError
+        def _exec(
+            self, command, timeout=None
+        ):  # no cwd= in the signature: passing cwd raises TypeError
             seen.append(command)
             return super()._exec(command, timeout)
 
@@ -127,7 +131,9 @@ def test_load_in_missing_folder_returns_none(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
 
     def run(command, timeout):
-        done = subprocess.run(["sh", "-c", command], capture_output=True, text=True, timeout=timeout)
+        done = subprocess.run(
+            ["sh", "-c", command], capture_output=True, text=True, timeout=timeout
+        )
         return done.returncode, done.stdout
 
     assert project.load(run, str(tmp_path / "deleted")) is None

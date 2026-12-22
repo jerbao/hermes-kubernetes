@@ -13,8 +13,13 @@ from agent_mesh.store import PARENT, Team, new_agent_record, unique_agent_id
 
 
 def test_acl_members_isolated_and_peer_rules():
-    rules = acl.normalize({"members": ["lima", "pesquisa", "jogo"], "isolated": ["jogo"],
-                           "peers": {"lima->pesquisa": "deny", "bad": "allow"}})
+    rules = acl.normalize(
+        {
+            "members": ["lima", "pesquisa", "jogo"],
+            "isolated": ["jogo"],
+            "peers": {"lima->pesquisa": "deny", "bad": "allow"},
+        }
+    )
     assert rules["members"] == ["lima", "pesquisa"]
     assert acl.spawn_error(rules, "jogo") and "isolated" in acl.spawn_error(rules, "jogo")
     assert "not a mesh member" in acl.spawn_error(rules, "novo")
@@ -26,7 +31,9 @@ def test_acl_members_isolated_and_peer_rules():
 
 
 def test_budget_merge_and_limits():
-    budget = progress.merge_budget({"max_runs": 5}, {"max_minutes": 45, "max_messages": None, "junk": 1})
+    budget = progress.merge_budget(
+        {"max_runs": 5}, {"max_minutes": 45, "max_messages": None, "junk": 1}
+    )
     assert budget == {"max_runs": 5, "max_messages": None, "max_turns": None, "max_minutes": 45.0}
     record = {"budget": budget, "runs": 5, "sent": 10_000, "started_at": 1000.0}
     assert not progress.runs_left(record)
@@ -38,16 +45,19 @@ def _team_with(tmp_path, *agents):
     team = Team(tmp_path / "t")
     with team.update() as state:
         for agent_id in agents:
-            state["agents"][agent_id] = new_agent_record(agent_id=agent_id, bot=agent_id, task="x", budget={},
-                                                         workdir=None)
+            state["agents"][agent_id] = new_agent_record(
+                agent_id=agent_id, bot=agent_id, task="x", budget={}, workdir=None
+            )
     return team
 
 
 def test_loop_pauses_only_without_progress(tmp_path):
     team = _team_with(tmp_path, "a", "b")
     with team.update() as state:
-        reasons = [progress.note_bot_message(state, s, r, "can you check the config file again?", None)
-                   for s, r in [("a", "b"), ("b", "a")] * 3]
+        reasons = [
+            progress.note_bot_message(state, s, r, "can you check the config file again?", None)
+            for s, r in [("a", "b"), ("b", "a")] * 3
+        ]
     assert reasons[-1] and "no tool work" in reasons[-1]
     with team.update() as state:
         assert progress.resume_pairs(state, "b") == ["a|b"]
@@ -55,16 +65,28 @@ def test_loop_pauses_only_without_progress(tmp_path):
         for _ in range(6):
             state["agents"]["a"]["progress_tools"] += 1
             state["agents"]["b"]["progress_tools"] += 1
-            reasons.append(progress.note_bot_message(state, "a", "b", "can you check the config file again?", None))
-            reasons.append(progress.note_bot_message(state, "b", "a", "can you check the config file again?", None))
+            reasons.append(
+                progress.note_bot_message(
+                    state, "a", "b", "can you check the config file again?", None
+                )
+            )
+            reasons.append(
+                progress.note_bot_message(
+                    state, "b", "a", "can you check the config file again?", None
+                )
+            )
     assert not any(reasons), "work between messages is progress"
 
 
 def test_new_content_is_progress(tmp_path):
     team = _team_with(tmp_path, "a", "b")
     with team.update() as state:
-        reasons = [progress.note_bot_message(state, "a", "b", f"finding {i}: line {i * 37} uses {i}x memory", None)
-                   for i in range(8)]
+        reasons = [
+            progress.note_bot_message(
+                state, "a", "b", f"finding {i}: line {i * 37} uses {i}x memory", None
+            )
+            for i in range(8)
+        ]
     assert not any(reasons)
 
 
@@ -146,8 +168,12 @@ def test_keep_result_never_lets_an_empty_reply_erase_the_stored_result(tmp_path)
 
 def _argv_of(tmp_path, **record) -> list[str]:
     _, runner = _runner_with_team(tmp_path)
-    base = {"bot": "b", "session_title": "T", "session_id": None,
-            "budget": {"max_turns": 7, "max_minutes": 10}}
+    base = {
+        "bot": "b",
+        "session_title": "T",
+        "session_id": None,
+        "budget": {"max_turns": 7, "max_minutes": 10},
+    }
     return runner._argv({**base, **record}, tmp_path / "q.md")
 
 
@@ -173,10 +199,15 @@ def _query(monkeypatch, scratch, **extra) -> str:
     return initial_query({"id": "ag-1", "task": "do X", **extra})
 
 
-@pytest.mark.parametrize("extra", [{"worktree": _WORKTREE}, {"workdir": "/w/d"}, {}],
-                         ids=["worktree", "workdir", "bare"])
+@pytest.mark.parametrize(
+    "extra", [{"worktree": _WORKTREE}, {"workdir": "/w/d"}, {}], ids=["worktree", "workdir", "bare"]
+)
 def test_initial_query_points_scratch_folder_under_first_dir(monkeypatch, extra):
-    lines = [ln for ln in _query(monkeypatch, "/a/scratch", **extra).splitlines() if "/a/scratch/ag-1/" in ln]
+    lines = [
+        ln
+        for ln in _query(monkeypatch, "/a/scratch", **extra).splitlines()
+        if "/a/scratch/ag-1/" in ln
+    ]
     assert len(lines) == 1
 
 
@@ -186,7 +217,9 @@ def test_initial_query_uses_first_of_several_scratch_dirs(monkeypatch):
 
 
 @pytest.mark.parametrize("scratch", [None, ""], ids=["unset", "empty"])
-@pytest.mark.parametrize("extra", [{"worktree": _WORKTREE}, {"workdir": "/w/d"}], ids=["worktree", "workdir"])
+@pytest.mark.parametrize(
+    "extra", [{"worktree": _WORKTREE}, {"workdir": "/w/d"}], ids=["worktree", "workdir"]
+)
 def test_initial_query_without_scratch_dirs_adds_no_line(monkeypatch, scratch, extra):
     text = _query(monkeypatch, scratch, **extra)
     assert "ag-1/" not in text and text == _query(monkeypatch, None, **extra)
@@ -205,7 +238,9 @@ def _assert_host_argv(argv: list[str]) -> None:
 
 
 def test_argv_without_hermes_cli_runs_the_host_python(tmp_path):
-    runner = Runner(Team(tmp_path / "t"), "a", hermes_cli=None, profile_home=None, env={}, park_minutes=1)
+    runner = Runner(
+        Team(tmp_path / "t"), "a", hermes_cli=None, profile_home=None, env={}, park_minutes=1
+    )
     _assert_host_argv(runner._argv({"bot": "b", "session_title": "T"}, tmp_path / "q.md"))
 
 

@@ -1,4 +1,5 @@
 """A git commit rewrites no file content, so it is not a code change; a revert or an edit is."""
+
 from __future__ import annotations
 
 import subprocess

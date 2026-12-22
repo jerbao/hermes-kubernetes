@@ -2,6 +2,7 @@
 
 Callers pass counts and labels only. Telemetry must never break a turn: every failure is swallowed.
 """
+
 from __future__ import annotations
 
 import json

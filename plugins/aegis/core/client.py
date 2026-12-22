@@ -5,6 +5,7 @@ rubric) and ``noul`` (probability of yes). The model never writes text. Every re
 checked against the question that was asked; anything surprising becomes a ``DecisionError``
 so the caller takes its fallback instead of acting on junk.
 """
+
 from __future__ import annotations
 
 import http.client
@@ -32,9 +33,17 @@ MAX_SCORE_LEVELS = 10
 MIN_CRITERIA = 2
 QUESTION_TYPES = ("choice", "score", "noul")
 
-SUM_TOLERANCE = 0.02       # a distribution must add up to 1 within this
-ARGMAX_TOLERANCE = 0.02    # the chosen option may trail the top by this much
-RETRYABLE = {"rate_limited", "overloaded", "network", "http_500", "http_502", "http_503", "http_504"}
+SUM_TOLERANCE = 0.02  # a distribution must add up to 1 within this
+ARGMAX_TOLERANCE = 0.02  # the chosen option may trail the top by this much
+RETRYABLE = {
+    "rate_limited",
+    "overloaded",
+    "network",
+    "http_500",
+    "http_502",
+    "http_503",
+    "http_504",
+}
 
 State = Union[str, Mapping[str, Any], Sequence[Any]]
 Transport = Callable[[bytes, Dict[str, str], float], bytes]
@@ -51,6 +60,7 @@ class DecisionError(RuntimeError):
 
 
 # -- question builders and shape checks --------------------------------------------------
+
 
 def choice(instructions: Any, criteria: Mapping[str, Any]) -> Dict[str, Any]:
     if len(criteria) < MIN_CRITERIA:
@@ -93,7 +103,9 @@ def check_question(name: str, question: Any) -> Dict[str, Any]:
         raise ValueError(f"{label} must be an object with a type and instructions")
     kind = question.get("type")
     if kind not in QUESTION_TYPES:
-        raise ValueError(f"{label} has type {_clip(kind)!r}; use one of {', '.join(QUESTION_TYPES)}")
+        raise ValueError(
+            f"{label} has type {_clip(kind)!r}; use one of {', '.join(QUESTION_TYPES)}"
+        )
     text = question.get("instructions")
     if not _filled(text):
         raise ValueError(f"{label} has no instructions")
@@ -104,13 +116,20 @@ def check_question(name: str, question: Any) -> Dict[str, Any]:
     if kind == "noul":
         if criteria is None:
             return {"type": kind, "instructions": text}
-        if (not isinstance(criteria, Mapping) or not criteria
-                or not {str(k) for k in criteria} <= {"true", "false"}):
+        if (
+            not isinstance(criteria, Mapping)
+            or not criteria
+            or not {str(k) for k in criteria} <= {"true", "false"}
+        ):
             raise ValueError(f'{label}: noul criteria are {{"true": ..., "false": ...}} or nothing')
         for side, meaning in criteria.items():
             if not _filled(meaning):
                 raise ValueError(f"{label}: noul criterion {side!r} is empty")
-        return {"type": kind, "instructions": text, "criteria": {str(k): v for k, v in criteria.items()}}
+        return {
+            "type": kind,
+            "instructions": text,
+            "criteria": {str(k): v for k, v in criteria.items()},
+        }
 
     wanted = Mapping if kind == "choice" else list
     if not isinstance(criteria, wanted) or len(criteria) < MIN_CRITERIA:
@@ -189,6 +208,7 @@ def _status_error(status: int, retry_after: Optional[str]) -> DecisionError:
 
 # -- reply validation ---------------------------------------------------------------------
 
+
 def _contradiction(name: str, invariant: str, detail: str) -> DecisionError:
     error = DecisionError("invalid_response", f"{name}: {detail}")
     error.invariant = invariant
@@ -196,18 +216,26 @@ def _contradiction(name: str, invariant: str, detail: str) -> DecisionError:
 
 
 def _unit(value: Any, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
-            or not 0.0 <= value <= 1.0:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not 0.0 <= value <= 1.0
+    ):
         raise DecisionError("malformed", f"{what} is not a number in [0, 1]")
     return float(value)
 
 
 def _spread(name: str, raw: Any, keys: Sequence[str], invariant: str) -> Dict[str, float]:
     if not isinstance(raw, Mapping) or {str(k) for k in raw} != set(keys):
-        raise _contradiction(name, invariant, "the probabilities do not cover exactly the options asked")
+        raise _contradiction(
+            name, invariant, "the probabilities do not cover exactly the options asked"
+        )
     out = {str(k): _unit(v, f"{name}.probabilities[{k}]") for k, v in raw.items()}
     if abs(sum(out.values()) - 1.0) > SUM_TOLERANCE:
-        raise _contradiction(name, invariant, f"probabilities add up to {sum(out.values()):.3f}, not 1")
+        raise _contradiction(
+            name, invariant, f"probabilities add up to {sum(out.values()):.3f}, not 1"
+        )
     return out
 
 
@@ -226,8 +254,12 @@ def _check_answer(name: str, question: Mapping[str, Any], answer: Any) -> Dict[s
         spread = _spread(name, answer.get("probabilities"), options, "choice_probability_key_set")
         if spread[picked] < max(spread.values()) - ARGMAX_TOLERANCE:
             raise _contradiction(name, "choice_is_argmax", f"chose {picked} below the top option")
-        return {"type": kind, "choice": picked, "probabilities": spread,
-                "confidence": _unit(answer.get("confidence"), f"{name}.confidence")}
+        return {
+            "type": kind,
+            "choice": picked,
+            "probabilities": spread,
+            "confidence": _unit(answer.get("confidence"), f"{name}.confidence"),
+        }
 
     levels = len(question["criteria"])
     value = answer.get("score")
@@ -240,19 +272,29 @@ def _check_answer(name: str, question: Mapping[str, Any], answer: Any) -> Dict[s
     if isinstance(raw, Mapping) and raw:
         keys = [str(k) for k in raw]
         if not all(k.isdigit() and int(k) < levels for k in keys):
-            raise _contradiction(name, "score_distribution_on_rubric", "a level is outside the rubric")
+            raise _contradiction(
+                name, "score_distribution_on_rubric", "a level is outside the rubric"
+            )
         checked = _spread(name, raw, sorted(keys, key=int), "score_distribution_mass")
         spread = {int(k): v for k, v in checked.items()}
         mean = sum(level * p for level, p in spread.items())
         if abs(mean - value) > 0.05 * max(1, levels - 1):
-            raise _contradiction(name, "score_matches_its_distribution",
-                                 f"score {value} against a distribution averaging {mean:.2f}")
-    return {"type": kind, "score": float(value), "probabilities": spread,
-            "spread_reported": bool(spread), "confidence": _unit(answer.get("confidence", 1.0),
-                                                                f"{name}.confidence")}
+            raise _contradiction(
+                name,
+                "score_matches_its_distribution",
+                f"score {value} against a distribution averaging {mean:.2f}",
+            )
+    return {
+        "type": kind,
+        "score": float(value),
+        "probabilities": spread,
+        "spread_reported": bool(spread),
+        "confidence": _unit(answer.get("confidence", 1.0), f"{name}.confidence"),
+    }
 
 
 # -- the call ------------------------------------------------------------------------------
+
 
 def ask(
     state: State,
@@ -277,12 +319,16 @@ def ask(
     key = api_key or keystore.resolve()
     if not key and transport is None:
         raise DecisionError("no_key", f"set {keystore.ENV_VAR}")
-    encoded = state if isinstance(state, str) else json.dumps(state, separators=(",", ":"), default=str)
+    encoded = (
+        state if isinstance(state, str) else json.dumps(state, separators=(",", ":"), default=str)
+    )
     if len(encoded) > MAX_STATE_CHARS:
         raise DecisionError("state_too_large")
 
     primary = model or setting("AEGIS_MODEL") or PRIMARY_MODEL
-    fallback = backup_model or setting("AEGIS_BACKUP_MODEL") or (BACKUP_MODEL if model is None else None)
+    fallback = (
+        backup_model or setting("AEGIS_BACKUP_MODEL") or (BACKUP_MODEL if model is None else None)
+    )
     models_to_try = [primary]
     if fallback and fallback != primary:
         models_to_try.append(fallback)
@@ -292,20 +338,40 @@ def ask(
     raw = None
     last_error = None
 
-    MODEL_FALLBACK_ERRORS = {"timeout", "http_400", "http_404", "http_500", "http_502", "http_503", "overloaded", "rate_limited"}
+    MODEL_FALLBACK_ERRORS = {
+        "timeout",
+        "http_400",
+        "http_404",
+        "http_500",
+        "http_502",
+        "http_503",
+        "overloaded",
+        "rate_limited",
+    }
 
     for candidate_idx, candidate_model in enumerate(models_to_try):
-        if candidate_idx > 0 and (last_error is None or last_error.code not in MODEL_FALLBACK_ERRORS):
+        if candidate_idx > 0 and (
+            last_error is None or last_error.code not in MODEL_FALLBACK_ERRORS
+        ):
             break
-        body = json.dumps({"state": state, "model": candidate_model, "questions": checked},
-                          separators=(",", ":"), default=str).encode("utf-8")
-        headers = {"Content-Type": "application/json", "Accept": "application/json", "User-Agent": USER_AGENT}
+        body = json.dumps(
+            {"state": state, "model": candidate_model, "questions": checked},
+            separators=(",", ":"),
+            default=str,
+        ).encode("utf-8")
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "User-Agent": USER_AGENT,
+        }
         if key:
             headers["Authorization"] = f"Bearer {key}"
 
         # If we have a backup model queued, partition timeout so primary cannot starve backup
-        has_backup = (candidate_idx == 0 and len(models_to_try) > 1)
-        reserve_for_backup = 3.0 if has_backup and timeout >= 6.0 else (timeout * 0.5 if has_backup else 0.0)
+        has_backup = candidate_idx == 0 and len(models_to_try) > 1
+        reserve_for_backup = (
+            3.0 if has_backup and timeout >= 6.0 else (timeout * 0.5 if has_backup else 0.0)
+        )
 
         attempt = 0
         model_succeeded = False
@@ -314,7 +380,9 @@ def ask(
             if remaining_total <= 0.05:
                 raise last_error or DecisionError("timeout")
             # Cap primary attempt to leave room for the backup model
-            call_timeout = max(0.5, remaining_total - reserve_for_backup) if has_backup else remaining_total
+            call_timeout = (
+                max(0.5, remaining_total - reserve_for_backup) if has_backup else remaining_total
+            )
             try:
                 raw = send(body, headers, call_timeout)
                 model_succeeded = True
@@ -356,7 +424,11 @@ def ask(
         "usage": usage,
         "latency_ms": int((time.monotonic() - started) * 1000),
         "answered_by": model_seen if isinstance(model_seen, str) and model_seen else None,
-        "input_tokens": int(tokens) if isinstance(tokens, (int, float)) and not isinstance(tokens, bool)
-        and math.isfinite(tokens) and tokens >= 0 else None,
+        "input_tokens": int(tokens)
+        if isinstance(tokens, (int, float))
+        and not isinstance(tokens, bool)
+        and math.isfinite(tokens)
+        and tokens >= 0
+        else None,
         "provider": PROVIDER,
     }
