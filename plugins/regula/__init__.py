@@ -964,7 +964,7 @@ def _plan_hit(plan: Any, text: str, roots: set[str]) -> str | None:
     hit = next((t for t in targets if _hits(t, roots)), None)
     # a tree written into a folder that holds the state folder can create the switch or trust files
     trees = plan.trees + [p for a in plan.args if a.recursive for p in a.paths]
-    hit = hit or next((t for t in trees if _contains_state(t, roots)), None)
+    hit = hit or next((t for t in trees if _hits(t, roots) or _contains_state(t, roots)), None)
     # a write whose target only the shell knows is refused only when the text names the folder
     return hit or (text if plan.unresolved and "regula" in text else None)
 
