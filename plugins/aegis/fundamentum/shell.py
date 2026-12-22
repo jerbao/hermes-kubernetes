@@ -751,11 +751,12 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
 
 def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:
     plain, opts = _options(args, {"-C", "--directory", "-f", "--file"})
-    old = plain[0] if plain and re.fullmatch(r"[a-zA-Z]+", plain[0]) else ""
+    old = args[0] if args and re.fullmatch(r"[a-zA-Z]+", args[0]) else ""
     if not ("x" in old or "--extract" in opts or "--get" in opts
-            or any(o[:2] != "--" and "x" in o for o in opts)):
+            or any(re.fullmatch(r"-[a-zA-Z]+", o) and not o.startswith(("-C", "-f")) and "x" in o for o in opts)):
         return
-    for d in opts.get("-C", []) + opts.get("--directory", []) or ["."]:
+    glued = [o[2:] for o in opts if o.startswith("-C") and len(o) > 2]
+    for d in opts.get("-C", []) + opts.get("--directory", []) + glued or ["."]:
         plan.tree(d, cwd)
 
 
@@ -805,9 +806,11 @@ def _git(args: List[str], cwd: Optional[str], plan: Plan) -> None:
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
     if sub == "clone":
         plain, _ = _options(rest, {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", "--reference",
-                                   "--template", "-j", "--jobs", "--separate-git-dir", "-u", "--upload-pack"})
+                                   "--template", "-j", "--jobs", "--separate-git-dir", "-u", "--upload-pack",
+                                   "--filter", "--shallow-since", "--shallow-exclude", "--bundle-uri",
+                                   "--server-option", "--ref-format", "--reference-if-able"})
         if plain:
-            plan.tree(plain[1] if len(plain) > 1 else re.split(r"[/:]", plain[0].rstrip("/"))[-1].removesuffix(".git"), cwd)
+            plan.tree(plain[-1] if len(plain) > 1 else re.split(r"[/:]", plain[0].rstrip("/"))[-1].removesuffix(".git"), cwd)
     elif sub in ("apply", "am"):
         if not any(a in ("--check", "--stat", "--numstat", "--summary", "--cached") for a in rest):
             plan.unresolved = True                        # the patch decides which files change

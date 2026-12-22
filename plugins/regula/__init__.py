@@ -1159,18 +1159,17 @@ def _command_hit(command: str, cwd: str, roots: set[str], depth: int = 0) -> str
             cwd = posixpath.normpath(posixpath.join(cwd, posixpath.expanduser(args[0])))
             continue
         # the shell parse models writes, not metadata: chmod/chown open a file to later writes, a link to one aims a write at it
-        if cmd in _META_CMDS and (
-            hit := next(
-                (
-                    a
-                    for a in args
-                    if not a.startswith("-")
-                    and _hits(posixpath.join(cwd, posixpath.expanduser(a)), roots)
-                ),
+        if cmd in _META_CMDS:
+            targets = [a for a in args if not a.startswith("-")]
+            # a variable hides the path from this check, so naming regula is enough, as in _plan_hit
+            if any("$" in a for a in targets) and "regula" in command:
+                return command
+            hit = next(
+                (a for a in targets if _hits(posixpath.join(cwd, posixpath.expanduser(a)), roots)),
                 None,
             )
-        ):
-            return hit
+            if hit:
+                return hit
         inner = shell._shell_script(args) if cmd in shell._SHELLS else None
         if inner is not None:
             hit = _command_hit(inner, cwd, roots, depth + 1)
@@ -1307,9 +1306,8 @@ def _exposed() -> bool:
         local = _local()
     except Exception:
         local = False
-    return (
-        local or bool(os.environ.get("KUBERNETES_SERVICE_HOST")) or _confirm_where() == "local"
-    )  # process env
+    k8s = bool(os.environ.get("KUBERNETES_SERVICE_HOST"))  # process env
+    return local or k8s or _confirm_where() == "local"
 
 
 def _messaging() -> bool:
