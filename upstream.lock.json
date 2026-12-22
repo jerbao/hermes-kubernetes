@@ -140,10 +140,12 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "9220afb358c2143123563fadfc1e2394e56ad38aa76cffe791ad20d0d8669455",
-      "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire",
+      "sha256": "45cd8059efeea6b23153a89d3cf11b831d61ca1e7a2b2f633c1d4131c09d86be",
+      "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire; keep thinking on for Claude Opus 5.6 and Sonnet 5.6 (upstream PR #174277), which answer a disable with HTTP 400",
       "native_tests": [
-        "tests/agent/test_minimax_effort_thinking.py"
+        "tests/agent/test_minimax_effort_thinking.py",
+        "tests/agent/test_anthropic_thinking_disable.py",
+        "tests/agent/test_voice_turn_route.py"
       ]
     },
     {
@@ -293,7 +295,7 @@
     },
     {
       "path": "patches/0039-fallback-compaction-hook.patch",
-      "sha256": "90434d822d29345b81ff5973a47a3a22a1eeeef75b60c2adadafa87d8536a38d",
+      "sha256": "7e05ebe068ad60fba17f821634e26f040686800d725c4c7ba852a735758740d9",
       "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch, dropped when the primary is restored first",
       "native_tests": [
         "tests/agent/test_engine_preflight_wire.py",
@@ -396,6 +398,14 @@
         "tests/hermes_cli/test_web_delegation_routing.py",
         "tests/agent/test_subagent_lifecycle.py"
       ]
+    },
+    {
+      "path": "patches/0047-claude-5-6-pricing.patch",
+      "sha256": "7ada6ac3fc3c7502a4bd2782f3a65b08456e8ce8eb0d7d8c9ae9be8a12fb139e",
+      "description": "Backport Claude Opus 5.6 and Sonnet 5.6 prices (upstream PR #174277)",
+      "native_tests": [
+        "tests/agent/test_usage_pricing.py"
+      ]
     }
   ],
   "native_tests": [
@@ -419,6 +429,8 @@
     "tests/agent/test_skill_frontmatter_cache.py",
     "tests/terminal_backends/test_base_environment.py",
     "tests/agent/test_minimax_effort_thinking.py",
+    "tests/agent/test_anthropic_thinking_disable.py",
+    "tests/agent/test_voice_turn_route.py",
     "tests/agent/test_prompt_caching.py",
     "tests/agent/test_prompt_cache_ttl_propagation.py",
     "tests/agent/test_anthropic_adapter.py",
@@ -499,6 +511,7 @@
     "tests/agent/test_system_prompt.py",
     "tests/agent/subagents/test_delegation_route_fields.py",
     "tests/hermes_cli/test_web_delegation_routing.py",
-    "tests/agent/test_subagent_lifecycle.py"
+    "tests/agent/test_subagent_lifecycle.py",
+    "tests/agent/test_usage_pricing.py"
   ]
 }
