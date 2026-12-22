@@ -1013,10 +1013,12 @@ class WorkspaceTests(unittest.TestCase):
                 if name == "open file":
                     argv = ["sh", "-c", f"exec 3<{old / 'cmd'}; sleep 30"]
                 else:
-                    argv = ["sh", "-c", "sleep 30", str(old / "sub")]
+                    argv = ["sh", "-c", "sleep 30; :", str(old / "sub")]
                 child = subprocess.Popen(argv, cwd="/")
                 try:
                     time.sleep(0.3)
+                    # Aged last: creating files in the copy refreshes its mtime.
+                    self.age(old)
                     unpack_plugin(shipped, private)
                     self.assertTrue(old.is_dir())
                 finally:
