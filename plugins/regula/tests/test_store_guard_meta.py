@@ -14,6 +14,10 @@ BLOCKS = [
     "tar xf x.tar --directory={H}/{R}",
     "tar -xf x.tar -C {H}/{R}",
     "tar -xf x.tar -C {H}/{R}/sub",
+    "tar -xfx.tar -C {H}/{R}",
+    "tar -xvfx.tar -C {H}/{R}",
+    "tar -xzfx.tgz --directory={H}/{R}",
+    "tar -xfarchive -C {H}/{R}",
     "unzip x.zip -d {H}/{R}",
     "git clone url {H}/{R}",
     "mkfifo {H}/{R}/OFF",
@@ -36,6 +40,8 @@ PASSES = [
     "git clone url /tmp/other",
     "cd /tmp && chmod 666 x",
     "chmod 644 $HOME/x",
+    "tar -fx.tar -c -C {H}/{R}",
+    "tar -tvf a -C {H}/{R}",
 ]
 
 
