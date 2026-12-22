@@ -46,11 +46,19 @@ class AuthorizedKeysStepTests(unittest.TestCase):
     def test_blocks_while_another_process_holds_the_ssh_dir_lock(self):
         holder = subprocess.Popen(["flock", str(self.ssh), "sleep", "1.5"])
         self.addCleanup(holder.wait)
-        time.sleep(0.4)
+        deadline = time.monotonic() + 5
+        while subprocess.run(["flock", "-n", str(self.ssh), "true"]).returncode == 0:
+            self.assertLess(time.monotonic(), deadline, "holder never took the lock")
+            time.sleep(0.05)
         start = time.monotonic()
         result = self.run_step()
         self.assertGreater(time.monotonic() - start, 0.8)
         self.assertIn("added", result.stdout)
+
+    def test_existing_line_without_trailing_newline_keeps_key_on_its_own_line(self):
+        self.keys.write_text("other")
+        self.run_step()
+        self.assertEqual(self.keys.read_text(), "other\n" + KEY + "\n")
 
     def test_new_file_is_mode_0600(self):
         self.run_step()
