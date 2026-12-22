@@ -53,6 +53,9 @@ class TarGitFlagsTest(unittest.TestCase):
             ("tar -xvfx.tar -C /opt/data/regula", "/w", "/opt/data/regula"),
             ("tar -xzfx.tgz --directory=/opt/data/regula", "/w", "/opt/data/regula"),
             ("tar -xfarchive -C /opt/data/regula", "/w", "/opt/data/regula"),
+            ("tar -kxf a -C /opt/data/regula", "/w", "/opt/data/regula"),
+            ("tar -Jxf a -C /opt/data/regula", "/w", "/opt/data/regula"),
+            ("tar -xf/tmp/a.tar -C /opt/data/regula", "/w", "/opt/data/regula"),
         ]:
             with self.subTest(cmd):
                 self.assertEqual([t.rstrip("/") for t in parse(cmd, cwd).trees], [dest])
@@ -63,6 +66,11 @@ class TarGitFlagsTest(unittest.TestCase):
             "tar -czf out.tar box",
             "tar -fx.tar -c -C /opt/data/regula",
             "tar -tvf a -C /opt/data/regula",
+            "tar -c -Ixz -f out.tar dir",
+            "tar -c -Xexclude.txt -f out.tar .",
+            "tar -c -Tlist.txt -f out.tar",
+            "tar -c -Vxlabel -f out.tar d",
+            "tar -c -Nxmas -f out.tar d",
         ):
             with self.subTest(cmd):
                 self.assertEqual(parse(cmd, "/w").trees, [])
