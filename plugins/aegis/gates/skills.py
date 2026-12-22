@@ -1,6 +1,7 @@
 """Skill selector: BM25 over the running profile's skills, queried with the request's intent."""
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import math
@@ -169,7 +170,7 @@ def suggest(text: str, history: List[Tuple[str, str]], session: str, turn: str, 
     query, how = "", "fallback"
     if llm is not None:
         try:
-            query = _POOL.submit(intent, text, history, llm).result(INTENT_SECONDS)
+            query = _POOL.submit(contextvars.copy_context().run, intent, text, history, llm).result(INTENT_SECONDS)
             how = "intent" if query else "fallback"
         except Exception:
             query = ""
