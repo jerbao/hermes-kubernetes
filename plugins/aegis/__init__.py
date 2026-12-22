@@ -229,6 +229,8 @@ def post_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", 
         before = None
     if status != "ok" or not session_id or not turn_id or not isinstance(tool_name, str):
         return None
+    if tool_name == "skill_view" and isinstance(args, dict) and args.get("name"):
+        audit.write("skills", {"ev": "loaded", "name": str(args["name"]), "s": session_id, "t": turn_id})
     _record_evidence(tool_name, args, session_id, turn_id, task_id, result)
     if gaps.dispatches_tester(tool_name, args):
         with _LOCK:

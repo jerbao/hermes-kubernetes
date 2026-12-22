@@ -121,13 +121,19 @@
         group: "{{ terminal_user }}"
         mode: '0700'
     - name: Authorize only the installation runtime key
-      ansible.builtin.lineinfile:
-        path: "/home/{{ terminal_user }}/.ssh/authorized_keys"
-        line: "{{ terminal_public_key }}"
-        create: true
-        owner: "{{ terminal_user }}"
-        group: "{{ terminal_user }}"
-        mode: '0600'
+      ansible.builtin.command:
+        argv:
+          - flock
+          - "/home/{{ terminal_user }}/.ssh"
+          - sh
+          - -c
+          - 'umask 077; touch "$1"; chmod 600 "$1"; grep -qxF -- "$2" "$1" || { [ -z "$(tail -c1 "$1")" ] || echo >> "$1"; printf "%s\n" "$2" >> "$1"; echo added; }'
+          - _
+          - "/home/{{ terminal_user }}/.ssh/authorized_keys"
+          - "{{ terminal_public_key }}"
+      become_user: "{{ terminal_user }}"
+      register: authorized
+      changed_when: "'added' in authorized.stdout"
     - name: Preserve the host identity across OS replacement
       ansible.builtin.copy:
         src: "{{ terminal_host_key }}"
