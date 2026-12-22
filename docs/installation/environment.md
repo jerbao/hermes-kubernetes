@@ -68,7 +68,7 @@ MODEL_SERVICE_SELECTOR=app.kubernetes.io/name=cli-proxy-api
 TERMINAL_KIND=existing
 TERMINAL_HOST=192.0.2.10
 TERMINAL_USER=hermes
-TERMINAL_WORKSPACE=/home/hermes/.hermes
+TERMINAL_WORKSPACE=/home/hermes/.nyra
 TERMINAL_SSH_KEY_FILE=.local/credentials/terminal_ed25519
 TERMINAL_KNOWN_HOSTS_FILE=.local/credentials/terminal_known_hosts
 ```

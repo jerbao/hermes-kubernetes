@@ -22,7 +22,8 @@
           - terminal_user is match('^[a-z_][a-z0-9_-]*$')
     - name: Inspect an existing Hermes home
       ansible.builtin.stat:
-        path: "/home/{{ terminal_user }}/.hermes"
+        path: "/home/{{ terminal_user }}/{{ item }}"
+      loop: [.nyra, .hermes]
       register: existing
     - name: Inspect the current home filesystem
       ansible.builtin.command:
@@ -33,7 +34,7 @@
     - name: Refuse to hide existing local Hermes data
       ansible.builtin.assert:
         that:
-          - not existing.stat.exists or home_fs.stdout | trim == 'fuse.ceph-fuse'
+          - existing.results | selectattr('stat.exists') | list | length == 0 or home_fs.stdout | trim == 'fuse.ceph-fuse'
     - name: Install reconstructible terminal packages
       ansible.builtin.apt:
         name: [ceph-fuse, fuse3, git, gh, python3, python3-venv, rsync, sudo, openssh-server, docker.io, docker-compose-v2]
