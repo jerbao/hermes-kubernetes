@@ -46,7 +46,7 @@ NOTES_FLOOR = 4000
 _GLOB_TIMEOUT = 10
 _RESOLVED: dict[tuple[str, str], str] = {}
 _STATE_FILES = ("OFF", "SHADOW", "trust.json")
-_META_CMDS = {"chmod", "chown", "chgrp", "chattr", "setfacl", "ln", "link"}
+_META_CMDS = {"chmod", "chown", "chgrp", "chattr", "setfacl", "ln", "link", "mkfifo", "mknod"}
 _POD_HOME = "/opt/data"  # root of `runtime exec|put --scope state` (hermes_kubernetes/operations/server.py)
 _NO_CWD = "/.unknown-cwd"  # relative paths still resolve, so the by-name check sees them
 _SSH_VALUED = set("BbcDEeFIiJLlmOoPpQRSWw")
@@ -1033,8 +1033,11 @@ def _command_hit(command: str, cwd: str, roots: set[str], depth: int = 0) -> str
         if not rest:
             continue
         cmd, args = shell._name(rest[0]), rest[1:]
+        if cmd == "cd" and args and not args[0].startswith("-"):
+            cwd = posixpath.normpath(posixpath.join(cwd, posixpath.expanduser(args[0])))
+            continue
         # the shell parse models writes, not metadata: chmod/chown open a file to later writes, a link to one aims a write at it
-        if cmd in _META_CMDS and (hit := next((a for a in args if not a.startswith("-") and _hits(a if posixpath.isabs(a) else posixpath.join(cwd, a), roots)), None)):
+        if cmd in _META_CMDS and (hit := next((a for a in args if not a.startswith("-") and _hits(posixpath.join(cwd, posixpath.expanduser(a)), roots)), None)):
             return hit
         inner = shell._shell_script(args) if cmd in shell._SHELLS else None
         if inner is not None:
@@ -1062,7 +1065,7 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
         cwd = None
     cwd = cwd if isinstance(cwd, str) and posixpath.isabs(cwd) else _NO_CWD
     roots = _roots()
-    if tool_name in ("write_file", "patch", "read_file"):
+    if tool_name in ("write_file", "patch"):
         plan = shell.Plan()
         paths = [args.get("path")]
         if tool_name == "patch" and isinstance(args.get("patch"), str):
