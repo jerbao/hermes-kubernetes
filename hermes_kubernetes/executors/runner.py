@@ -85,6 +85,21 @@ def packaged_command(argv, prefix=Path("/opt/mcp/node_modules/.bin"), *, dynamic
     return [str(binary), *arguments]
 
 
+def working_directories():
+    """Current directories of every visible process, or None when /proc cannot tell."""
+    proc = Path("/proc")
+    if not (proc / "self" / "cwd").exists():
+        return None
+    found = set()
+    for entry in proc.iterdir():
+        if entry.name.isdigit():
+            try:
+                found.add(Path(os.readlink(entry / "cwd")))
+            except OSError:
+                continue
+    return found
+
+
 def unpack_plugin(definition, private):
     """Recreate the plugin folder the bridge shipped and point the definition at it."""
     archive = definition.get("plugin_archive")
@@ -116,8 +131,11 @@ def unpack_plugin(definition, private):
                 tar.extractall(stage, filter="data")
             stage.rename(root)
             # Only hash-named siblings go: a concurrent start's stage dir has a random name.
+            busy = working_directories()
             for old in plugins.iterdir():
                 if old != root and re.fullmatch(r"[0-9a-f]{64}", old.name) and old.is_dir():
+                    if busy is None or any(path.is_relative_to(old.resolve()) for path in busy):
+                        continue
                     shutil.rmtree(old, ignore_errors=True)
         except OSError:
             # A concurrent start may have renamed its own copy first (ENOTEMPTY).
