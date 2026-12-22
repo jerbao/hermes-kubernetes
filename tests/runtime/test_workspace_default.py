@@ -1,4 +1,4 @@
-"""Without a configured workspace the terminal folder defaults to ~/.nyra; a given workspace wins."""
+"""Without a configured workspace the terminal cwd is the home; the hint still names ~/.nyra."""
 
 import sys
 import tempfile
@@ -21,8 +21,8 @@ class WorkspaceDefaultTests(unittest.TestCase):
             config = ssh_workspace_configuration({}, root, root, instance)
         return config["terminal"]["cwd"]
 
-    def test_configuration_defaults_to_nyra(self):
-        self.assertEqual(self.cwd({}), "~/.nyra")
+    def test_configuration_defaults_to_home(self):
+        self.assertEqual(self.cwd({}), "~")
 
     def test_configuration_uses_given_workspace(self):
         self.assertEqual(self.cwd({"workspace": "/checkout"}), "/checkout")
