@@ -20,6 +20,9 @@ optional_env:
   - name: REGULA_ACCEPTANCE_STATUS
     description: "Commit status context the acceptance tester sets; required unless the agent folder's homologacao.md gate: globs exclude every changed file."
     default: "regula/acceptance"
+  - name: REGULA_CONFIRM
+    description: "Where /regula trust|revoke|off|shadow|on are approved: messaging (a confirm code sent from a messaging chat) or local (the session's own prompt; any process of the same OS user can answer it)"
+    default: "messaging"
   - name: REGULA_BOARD_NOTIFIER_PROFILE
     description: "Profile whose session is subscribed to every root Kanban card (wake mode); the board description holds `<profile>: <session id>`. Empty turns the hook off."
     default: ""

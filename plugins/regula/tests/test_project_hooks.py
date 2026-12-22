@@ -134,7 +134,6 @@ def test_store_only_accepts_literal_true(H, tmp_path):
     ("write_file", {"path": "/opt/data/regula/trust.json", "content": "{}"}),
     ("patch", {"path": "x", "patch": "*** Update File: ~/.hermes/regula/trust.json"}),
     ("terminal", {"command": "echo {} > $HERMES_HOME/regula/trust.json"}),
-    ("read_file", {"path": "regula/trust.json"}),
 ])
 def test_pre_tool_call_blocks_call_that_cites_the_store(hooks, tool, args):
     out = hooks.pre_tool_call(tool_name=tool, args=args, task_id="t")

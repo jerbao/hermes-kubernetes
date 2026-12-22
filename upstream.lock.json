@@ -320,8 +320,17 @@
       "native_tests": []
     },
     {
+      "path": "patches/0042-plugin-protected-subpaths.patch",
+      "sha256": "0c042974abd4a6d724ec55d7b3d8ae3029258f9f5adb94abb94b00950c8f8eb1",
+      "description": "register_protected_subpath lets a plugin deny write_file/patch under <every Hermes home>/<sub>, like HERMES_PROTECTED_SUBPATHS",
+      "native_tests": [
+        "tests/agent/test_file_safety_plugin_subpaths.py",
+        "tests/agent/test_file_safety_cross_profile.py"
+      ]
+    },
+    {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "6d2148f70bc2c2ba2a82285d136e2d67d873041d8b164a2de28e66de655947b8",
+      "sha256": "e0dac25dec9dbdfdb8b6a28fd8011f3459c13d1ba49e514eb4331e6e1dde5005",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -447,6 +456,8 @@
     "tests/hermes_cli/test_desktop_plugin_install.py",
     "tests/tui_gateway/test_plugins_manage_settings.py",
     "tests/tui_gateway/test_plugins_manage_remove.py",
+    "tests/agent/test_file_safety_plugin_subpaths.py",
+    "tests/agent/test_file_safety_cross_profile.py",
     "tests/approval/test_approval_hermes_home_spellings.py",
     "tests/hermes_platform/test_resolver_core.py",
     "tests/hermes_cli/test_post_update_expose_cli.py",

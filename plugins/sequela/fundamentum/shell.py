@@ -213,6 +213,7 @@ class Plan:
     files: List[str] = field(default_factory=list)                 # written, existing or not
     args: List[Args] = field(default_factory=list)
     copies: List[Tuple[str, List[str]]] = field(default_factory=list)   # (destination, sources)
+    trees: List[str] = field(default_factory=list)                 # destinations that receive a whole tree
     unresolved: bool = False
     pending: List[str] = field(default_factory=list)               # the pieces that made it unresolved
     blind: bool = False   # a recursive delete whose target path is unknown: it may land anywhere
@@ -220,7 +221,12 @@ class Plan:
     roots: List[str] = field(default_factory=list)                 # literal folders a find/rsync deletes under
 
     def empty(self) -> bool:
-        return not (self.files or self.args or self.copies or self.unresolved)
+        return not (self.files or self.args or self.copies or self.trees or self.unresolved)
+
+    def tree(self, raw: str, cwd: Optional[str]) -> None:
+        path = _path(raw, cwd)
+        if path is not None and path not in self.trees:
+            self.trees.append(path)
 
     def file(self, raw: str, cwd: Optional[str]) -> None:
         path = _path(raw, cwd)
@@ -261,6 +267,7 @@ class Plan:
                 self.files.append(path)
         self.args += other.args
         self.copies += other.copies
+        self.trees += [t for t in other.trees if t not in self.trees]
         self.unresolved = self.unresolved or other.unresolved
         self.blind = self.blind or other.blind
         self.roots += [r for r in other.roots if r not in self.roots]
@@ -548,6 +555,24 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
         plan.blind = plan.blind or (plan.unresolved and cmd in ("cp", "mv"))
         plan.unresolved = plan.unresolved or was
         return True
+    if cmd in ("tar", "bsdtar", "gtar"):
+        _tar(args, cwd, plan)
+        return True
+    if cmd == "unzip":
+        dest, i, reads = ".", 0, False
+        while i < len(args):
+            m = re.fullmatch(r"-[a-zA-Z]*?d(.*)", args[i])
+            if args[i] in ("-x", "-P"):
+                i += 1
+            elif m:
+                dest = m[1] or (args[i + 1] if i + 1 < len(args) else ".")
+                i += 0 if m[1] else 1
+            elif re.fullmatch(r"-[a-zA-Z]+", args[i]) and set(args[i]) & set("ltvzZpc"):
+                reads = True
+            i += 1
+        if not reads:                     # list/test/pipe modes write nothing
+            plan.tree(dest, cwd)
+        return True
     if cmd in ("rm", "unlink", "shred"):
         plain, opts = _options(args, {"-n", "--iterations", "-s", "--size"})
         recursive = _recursive(list(opts))
@@ -558,6 +583,15 @@ def _writes(cmd: str, args: List[str], cwd: Optional[str], plan: Plan, depth: in
         plain, _ = _options(args, {"-s", "--size", "-r", "--reference"})
         for a in plain:
             plan.file(a, cwd)
+        return True
+    if cmd == "touch":
+        plain, _ = _options(args, {"-d", "--date", "-r", "--reference", "-t"})
+        for a in plain:
+            plan.file(a, cwd)
+        return True
+    if cmd == "mkdir":
+        plain, _ = _options(args, {"-m", "--mode", "--context"})
+        plan.tool(plain, cwd, recursive=False, required=False)
         return True
     if cmd == "dd":
         for a in args:
@@ -704,11 +738,27 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     else:
         return
     plan.copy(dest, sources, cwd)
+    flags = [o for o in opts if o[:2] != "--"]
+    if cmd in ("mv", "rsync") or any(o in ("--recursive", "--archive") for o in opts) \
+            or any(set(o[1:]) & set("rRa") for o in flags):
+        plan.tree(dest, cwd)                           # a file or a folder: cannot tell
     if cmd == "mv":                                    # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
     if cmd == "rsync" and "--remove-source-files" in opts:          # a move: the sources go away
         if any(_blind(s, cwd) for s in sources):
             plan.unresolved = plan.blind = True
+
+
+def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:
+    plain, opts = _options(args, {"-C", "--directory", "-f", "--file"})
+    old = args[0] if args and re.fullmatch(r"[a-zA-Z]+", args[0]) else ""
+    if not ("x" in old or "--extract" in opts or "--get" in opts
+            # stop at the short options that take a value, so a glued value is not read as flags
+            or any(re.match(r"-[ac-eh-zABDEGJMOPRSUWZ]*x", o) for o in opts)):
+        return
+    glued = [o[2:] for o in opts if o.startswith("-C") and len(o) > 2]
+    for d in opts.get("-C", []) + opts.get("--directory", []) + glued or ["."]:
+        plan.tree(d, cwd)
 
 
 def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
@@ -755,7 +805,14 @@ def _git(args: List[str], cwd: Optional[str], plan: Plan) -> None:
                 cwd = _path(args[i].partition("=")[2], cwd)
             i += 1
     sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
-    if sub in ("apply", "am"):
+    if sub == "clone":
+        plain, _ = _options(rest, {"-b", "--branch", "--depth", "-o", "--origin", "-c", "--config", "--reference",
+                                   "--template", "-j", "--jobs", "--separate-git-dir", "-u", "--upload-pack",
+                                   "--filter", "--shallow-since", "--shallow-exclude", "--bundle-uri",
+                                   "--server-option", "--ref-format", "--reference-if-able"})
+        if plain:
+            plan.tree(plain[-1] if len(plain) > 1 else re.split(r"[/:]", plain[0].rstrip("/"))[-1].removesuffix(".git"), cwd)
+    elif sub in ("apply", "am"):
         if not any(a in ("--check", "--stat", "--numstat", "--summary", "--cached") for a in rest):
             plan.unresolved = True                        # the patch decides which files change
     elif sub == "restore":

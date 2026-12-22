@@ -1,0 +1,122 @@
+diff --git a/agent/file_safety.py b/agent/file_safety.py
+index 2f7289d7..ef370438 100644
+--- a/agent/file_safety.py
++++ b/agent/file_safety.py
+@@ -28,6 +28,17 @@ from hermes_platform.host.facts import os_family
+ # the skill declares in required_credential_files.
+ GOOGLE_WORKSPACE_CREDENTIAL_FILES = ("google_token.json", "google_client_secret.json", "google_oauth_pending.json")
+ 
++_PLUGIN_PROTECTED_SUBPATHS: list[str] = []
++
++
++def register_protected_subpath(sub: str) -> None:
++    """Deny generic file-tool writes to ``<every Hermes home>/<sub>``, like HERMES_PROTECTED_SUBPATHS."""
++    parts = sub.split("/")
++    if not sub or sub.startswith("/") or ".." in parts or "" in parts:
++        raise ValueError(f"protected subpath must be relative and plain: {sub!r}")
++    if sub not in _PLUGIN_PROTECTED_SUBPATHS:
++        _PLUGIN_PROTECTED_SUBPATHS.append(sub)
++
+ 
+ def _constants_path(getter_name: str) -> Path:
+     """Call ``hermes_constants.<getter_name>()`` (local import avoids cycles); ``~/.hermes`` on any failure."""
+@@ -36,7 +47,7 @@ def _constants_path(getter_name: str) -> Path:
+ 
+         return getattr(hermes_constants, getter_name)()
+     except Exception:
+-        return Path(os.path.expanduser("~/.hermes"))
++        return Path(os.path.expanduser("~/.nyra"))
+ 
+ 
+ def _hermes_home_path() -> Path:
+@@ -430,7 +441,7 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
+         return "credential"
+ 
+     for base in _credential_store_dirs():
+-        for sub in HERMES_PROTECTED_SUBPATHS:
++        for sub in (*HERMES_PROTECTED_SUBPATHS, *_PLUGIN_PROTECTED_SUBPATHS):
+             with suppress(Exception):
+                 if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
+                     return "credential"
+@@ -681,7 +692,7 @@ def classify_sandbox_mirror_target(path: str) -> Optional[dict]:
+     # Need at least: sandboxes / <backend> / <task> / home / .hermes / <thing>; inner_idx = the .hermes part.
+     inner_idx = next(
+         (i + 4 for i, part in enumerate(parts)
+-         if part == "sandboxes" and i + 5 < len(parts) and parts[i + 3] == "home" and parts[i + 4] == ".hermes"),
++         if part == "sandboxes" and i + 5 < len(parts) and parts[i + 3] == "home" and parts[i + 4] in (".hermes", ".nyra")),
+         None,
+     )
+     if inner_idx is None:
+diff --git a/tests/agent/test_file_safety_plugin_subpaths.py b/tests/agent/test_file_safety_plugin_subpaths.py
+new file mode 100644
+index 00000000..5ef968d4
+--- /dev/null
++++ b/tests/agent/test_file_safety_plugin_subpaths.py
+@@ -0,0 +1,67 @@
++"""register_protected_subpath: plugin-owned folders under a Hermes home are write-denied."""
++from __future__ import annotations
++
++import pytest
++
++import agent.file_safety as fs
++
++
++@pytest.fixture
++def home(tmp_path, monkeypatch):
++    h = tmp_path / "hermes"
++    (h / "regula").mkdir(parents=True)
++    (h / "regula" / "trust.json").write_text("{}")
++    monkeypatch.setenv("HERMES_HOME", str(h))
++    monkeypatch.delenv("HERMES_WRITE_SAFE_ROOT", raising=False)
++    import hermes_constants
++
++    monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: h)
++    monkeypatch.setattr(fs, "_PLUGIN_PROTECTED_SUBPATHS", [])
++    return h
++
++
++def test_unregistered_subpath_is_writable(home):
++    assert fs.is_write_denied(str(home / "regula" / "OFF")) is False
++
++
++def test_registered_subpath_denies_everything_under_it(home, tmp_path):
++    fs.register_protected_subpath("regula")
++    s = home / "regula"
++    for p in (s / "OFF", s / "SHADOW", s / "trust.json", s / "x" / "y", s):
++        assert fs.is_write_denied(str(p)) is True, p
++    assert fs.is_write_denied(f"{home}//regula/./OFF") is True
++    link = tmp_path / "outside-link"
++    link.symlink_to(s / "trust.json")
++    assert fs.is_write_denied(str(link)) is True
++
++
++def test_registered_subpath_covers_profiles(home):
++    fs.register_protected_subpath("regula")
++    other = home / "profiles" / "other"
++    other.mkdir(parents=True)
++    assert fs.is_write_denied(str(other / "regula" / "OFF")) is True
++
++
++def test_neighbours_stay_writable(home):
++    fs.register_protected_subpath("regula")
++    assert fs.is_write_denied(str(home / "regula-old" / "x")) is False
++    assert fs.is_write_denied(str(home / "regulax")) is False
++
++
++def test_denial_message(home):
++    fs.register_protected_subpath("regula")
++    msg = fs.get_write_denied_error(str(home / "regula" / "OFF"))
++    assert msg and "protected system/credential" in msg
++
++
++@pytest.mark.parametrize("bad", ["", "/abs", "../x", "a/../b", "a//b"])
++def test_invalid_subpath_raises(home, bad):
++    with pytest.raises(ValueError):
++        fs.register_protected_subpath(bad)
++    assert fs._PLUGIN_PROTECTED_SUBPATHS == []
++
++
++def test_registration_is_idempotent(home):
++    fs.register_protected_subpath("regula")
++    fs.register_protected_subpath("regula")
++    assert fs._PLUGIN_PROTECTED_SUBPATHS == ["regula"]

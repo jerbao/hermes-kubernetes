@@ -540,11 +540,22 @@
       "native_tests": []
     },
     {
+      "path": "patches/0042-plugin-protected-subpaths.patch",
+      "description": "register_protected_subpath lets a plugin deny write_file/patch under <every Hermes home>/<sub>, like HERMES_PROTECTED_SUBPATHS",
+      "files": [
+        "agent/file_safety.py",
+        "tests/agent/test_file_safety_plugin_subpaths.py"
+      ],
+      "native_tests": [
+        "tests/agent/test_file_safety_plugin_subpaths.py",
+        "tests/agent/test_file_safety_cross_profile.py"
+      ]
+    },
+    {
       "path": "patches/0043-nyra-identity.patch",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "files": [
         "agent/credential_pool.py",
-        "agent/file_safety.py",
         "agent/nous_rate_guard.py",
         "agent/redact.py",
         "agent/transports/codex_app_server.py",

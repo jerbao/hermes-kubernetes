@@ -37,3 +37,19 @@ python3 -m hermes_kubernetes.checks.plugins --sync
 `make validate` fails when a copy differs from the source or a manifest breaks a
 rule. `make test` validates every plugin with `hermes plugins validate` and runs
 its `tests/` against the pinned, patched Hermes checkout.
+
+## regula
+
+regula's owner-only state (the `trust.json`, `OFF` and `SHADOW` files in its folder under the Hermes home) changes only through `/regula`, approved by the user.
+
+| Install | What holds |
+| --- | --- |
+| Hermes with patch 0042 | `write_file`/`patch` into the folder are refused by core file safety |
+| any | the terminal guard reads the command (`cd`, variables, globs, `touch`/`mkdir`, `runtime exec`/`put`, `ssh`, `bash -c`) |
+| any | `OFF`/`SHADOW` are pinned at the first read; a change made any other way is ignored and logged to the refusal log |
+| messaging platform configured | `/regula trust\|revoke\|off\|shadow\|on` apply only after approval in the chat |
+| local backend or `runtime exec`, no messaging | the agent's OS user can reach the gateway and answer a local prompt; see the warning below |
+
+Confirm flow (`REGULA_CONFIRM=messaging`, the default): from a local session `/regula off` changes nothing and answers a 6-digit code valid for 10 minutes (8 open at most). `/regula confirm <code>` works only from a messaging chat, shows the exact action and applies it on `apply`. `REGULA_CONFIRM=local` asks in the session itself; any process of the same OS user can answer.
+
+Warning, logged at startup and added to `/regula list` when the terminal backend is `local`, `KUBERNETES_SERVICE_HOST` is set or `REGULA_CONFIRM=local`: this install lets the agent's OS user reach the gateway, so approvals hold only through a messaging chat. An isolated terminal backend closes this (Hermes security guide, "Container Isolation").

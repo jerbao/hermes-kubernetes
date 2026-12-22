@@ -20,6 +20,11 @@ try:
 except ImportError:
     from context import MAX_CHARS, _SALT
 
+try:
+    from .fundamentum import audit
+except ImportError:
+    from fundamentum import audit
+
 log = logging.getLogger(__name__)
 
 BUDGET = 8
@@ -69,10 +74,6 @@ def _cap(v: Any) -> Any:
     return v
 
 
-def touches_store(args: Any) -> bool:
-    return "regula/trust" in json.dumps(args, default=str)
-
-
 def _store_path() -> Path:
     from hermes_constants import get_hermes_home
 
@@ -100,6 +101,7 @@ def _read() -> dict[str, bool]:
         if sha != pinned[0]:
             if path not in _OUTSIDE:
                 log.warning("regula: %s", _OUTSIDE_NOTE)
+                audit.refusal("regula", "denied", "trust.json", "outside_change")
             _OUTSIDE.add(path)
         return pinned[1]
 
