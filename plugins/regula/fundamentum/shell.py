@@ -753,7 +753,8 @@ def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:
     plain, opts = _options(args, {"-C", "--directory", "-f", "--file"})
     old = args[0] if args and re.fullmatch(r"[a-zA-Z]+", args[0]) else ""
     if not ("x" in old or "--extract" in opts or "--get" in opts
-            or any(re.match(r"-[a-eg-zABD-Z]*x", o) for o in opts)):
+            # stop at the short options that take a value, so a glued value is not read as flags
+            or any(re.match(r"-[ac-eh-zABDEGJMOPRSUWZ]*x", o) for o in opts)):
         return
     glued = [o[2:] for o in opts if o.startswith("-C") and len(o) > 2]
     for d in opts.get("-C", []) + opts.get("--directory", []) + glued or ["."]:
