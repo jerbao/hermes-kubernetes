@@ -139,7 +139,7 @@ index 89dd01fb..ce5014d5 100644
      # only together with real fire-sites.
 diff --git a/tests/agent/test_fallback_compaction_hook.py b/tests/agent/test_fallback_compaction_hook.py
 new file mode 100644
-index 00000000..0cf5e759
+index 00000000..6e6582b8
 --- /dev/null
 +++ b/tests/agent/test_fallback_compaction_hook.py
 @@ -0,0 +1,259 @@
