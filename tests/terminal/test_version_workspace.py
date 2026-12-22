@@ -754,6 +754,65 @@ class VersioningTests(unittest.TestCase):
             self.assertEqual((restored / "plugins/own/credential.txt").read_text(), credential)
             self.assertEqual((restored / "skills/alias").resolve(), restored / "plugins/own")
 
+    def links(self, snapshot):
+        data = snapshot["files"]["customizations/default/installations.json"]["data"]
+        return json.loads(base64.b64decode(data)).get("links", {})
+
+    def test_capture_skips_dangling_alias_and_keeps_valid_alias(self):
+        with tempfile.TemporaryDirectory() as t:
+            home = self.home(Path(t).resolve() / "native")
+            (home / "plugins/superpowers").mkdir()
+            (home / "plugins/superpowers/AGENTS.md").symlink_to("CLAUDE.md")
+            (home / "skills/alias").symlink_to("../plugins/own", target_is_directory=True)
+            self.assertEqual(self.links(native.capture(home)), {"skills/alias": "plugins/own"})
+
+    def test_dangling_alias_left_in_home_does_not_return_to_checkout_or_stop_sync(self):
+        with tempfile.TemporaryDirectory() as t:
+            directory = Path(t).resolve()
+            root = directory / "project"
+            root.mkdir()
+            home = self.home(directory / "native")
+            (home / "plugins/superpowers").mkdir()
+            (home / "plugins/superpowers/CLAUDE.md").write_text("instructions")
+            alias = home / "plugins/superpowers/AGENTS.md"
+            alias.symlink_to("CLAUDE.md")
+            runtime = workspace.LocalRuntime(home, directory / "source")
+            workspace.reconcile(root, runtime)
+            recipe_path = root / "customizations/default/installations.json"
+            recipe = json.loads(recipe_path.read_text())
+            self.assertEqual(
+                recipe["links"], {"plugins/superpowers/AGENTS.md": "plugins/superpowers/CLAUDE.md"}
+            )
+            (home / "plugins/superpowers/CLAUDE.md").unlink()
+            self.assertTrue(alias.is_symlink() and not alias.exists())
+            del recipe["links"]["plugins/superpowers/AGENTS.md"]
+            recipe_path.write_bytes(native.dump(recipe))
+            config_path = root / "customizations/default/config.json"
+            config = json.loads(config_path.read_text())
+            config["model"]["default"] = "from checkout"
+            config_path.write_bytes(native.dump(config))
+            first = workspace.reconcile(root, runtime)
+            self.assertEqual(first["status"], "synchronized", first)
+            self.assertIn("from checkout", (home / "config.yaml").read_text())
+            self.assertTrue(alias.is_symlink() and not alias.exists())
+            self.assertEqual(workspace.reconcile(root, runtime)["status"], "synchronized")
+            self.assertNotIn(
+                "plugins/superpowers/AGENTS.md",
+                json.loads(recipe_path.read_text()).get("links", {}),
+            )
+
+    def test_alias_outside_skills_and_plugins_is_refused_even_when_destination_is_missing(self):
+        with tempfile.TemporaryDirectory() as t:
+            directory = Path(t).resolve()
+            home = self.home(directory / "native")
+            (home / "skills/own/gone").symlink_to(directory / "missing")
+            with self.assertRaises(ValueError):
+                native.capture(home)
+            (home / "skills/own/gone").unlink()
+            (home / "skills/own/gone").symlink_to(home / "config.yaml")
+            with self.assertRaises(ValueError):
+                native.capture(home)
+
     def test_failed_install_restores_native_files(self):
         with tempfile.TemporaryDirectory() as t:
             home = self.home(Path(t).resolve() / "native")

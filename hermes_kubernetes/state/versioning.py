@@ -392,6 +392,9 @@ def source_links(root):
                         "Source alias points outside versioned skills/plugins: "
                         + path.relative_to(root).as_posix()
                     )
+                # restore_links refuses an alias without a destination.
+                if not resolved.exists():
+                    continue
                 links[path.relative_to(root).as_posix()] = resolved.relative_to(root).as_posix()
     return links
 
