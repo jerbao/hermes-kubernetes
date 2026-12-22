@@ -26,9 +26,7 @@ def ssh_workspace_configuration(configuration, home, root, instance):
         return config
     terminal["backend"] = backend
     if not terminal.get("cwd"):
-        terminal["cwd"] = (
-            profile_env.get("TERMINAL_CWD") or instance.get("workspace") or "~/.hermes"
-        )
+        terminal["cwd"] = profile_env.get("TERMINAL_CWD") or instance.get("workspace") or "~/.nyra"
     defaults = {
         "ssh_host": "hermes-terminal",
         "ssh_user": instance.get("ssh_user"),

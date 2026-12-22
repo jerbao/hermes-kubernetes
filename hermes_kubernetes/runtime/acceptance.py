@@ -137,7 +137,7 @@ def worker(options):
                     result = environment._run_ssh(
                         "python3 -c "
                         + __import__("shlex").quote(
-                            'from pathlib import Path; assert (Path.home()/".hermes/hermes-agent/.git").is_dir(); assert (Path.home()/".hermes-workspace-id").is_file()'
+                            'from pathlib import Path; h = Path.home(); w = h/".nyra" if (h/".nyra").is_dir() or not (h/".hermes").is_dir() else h/".hermes"; assert (w/"hermes-agent/.git").is_dir(); assert (h/".hermes-workspace-id").is_file()'
                         ),
                         30,
                     )

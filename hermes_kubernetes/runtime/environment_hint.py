@@ -15,7 +15,7 @@ HINT_VARIABLE = "HERMES_ENVIRONMENT_HINT"
 def build(instance, home):
     """Return the topology text for *instance* (parsed ``instance.json``) and the state root *home*."""
     user = instance.get("ssh_user", "the terminal user")
-    workspace = instance.get("workspace", "~/.hermes")
+    workspace = instance.get("workspace", "~/.nyra")
     lines = [
         "Installation topology. This is NOT stock Hermes; verify it with "
         "`python3 hermes.py runtime info` in the terminal.",
