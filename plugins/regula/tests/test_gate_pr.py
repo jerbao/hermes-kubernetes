@@ -1331,8 +1331,13 @@ def test_where_inside_coproc_and_functions(command, kind, expected):
 
 @pytest.mark.parametrize(
     "text",
-    ['"a[1]=x " * 7000', '"".join(f"f{n}() {{ cd d; }}; " for n in range(3000))'],
-    ids=["subscript-assignments", "uncalled-functions"],
+    [
+        '"a[1]=x " * 7000',
+        '"".join(f"f{n}() {{ cd d; }}; " for n in range(3000))',
+        '">a " * 60000',
+        '"$(true) " + "env " * 900',
+    ],
+    ids=["subscript-assignments", "uncalled-functions", "redirections", "prefixes"],
 )
 def test_long_command_is_classified_and_located_in_bounded_time(text):
     code = (
@@ -1403,3 +1408,94 @@ NESTED = (
 )
 def test_costly_command_is_decided_within_two_seconds(code):
     subprocess.run([sys.executable, "-c", code], cwd=PLUGIN, check=True, timeout=2)
+
+
+# writes a script that moves the shell into d
+SCRIPT = "cat > r.sh <<'E'\ncd d\nE\n"
+# sources it once, then rewrites it through @ and sources it again
+TWICE = SCRIPT + ". ./r.sh\ncat @ ../r.sh <<'E'\ntrue\nE\n. ../r.sh\n"
+
+
+# the expected folder is where bash 5.3 runs the gated command, starting from /w
+@pytest.mark.parametrize(
+    "command",
+    [
+        SCRIPT + ". ./r.sh; @",
+        SCRIPT + "source r.sh; @",
+        "eval \"$(cat <<'E'\ncd d\nE\n)\"; @",
+        "source <(cat <<'E'\ncd d\nE\n); @",
+        "$(true) . /dev/stdin <<'E'\ncd d\nE\n@",
+        "{ . /dev/stdin; } <<'E'\ncd d\nE\n@",
+        "while read -r l; do $l; done <<'E'\ncd d\nE\n@",
+        ". /dev/stdin <<E\ncd d\nE\nls | cat\n@",
+        "S=$(cat <<'E'\ncd d\nE\n)\neval \"$S\"\n@",
+        # a function called by a name built when the command runs
+        "step_a() { cd d; }; for s in a; do step_$s; done; @",
+        "prep() { cd d; }; $'\\x70rep'; @",
+    ],
+    ids=[
+        "dot-written-file",
+        "source-written-file",
+        "eval-substitution",
+        "source-process-substitution",
+        "after-empty-substitution",
+        "block-input",
+        "read-loop",
+        "next-line-pipe",
+        "variable-then-eval",
+        "built-name",
+        "ansi-name",
+    ],
+)
+def test_where_follows_cd_run_from_text_or_an_indirect_call(command):
+    assert gate.where(command.replace("@", "git commit -m x"), "/w", "commit") == "/w/d"
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        (TWICE.replace("@", ">"), "/w/d"),
+        (TWICE.replace("@", ">>"), "/w/d/d"),
+        (SCRIPT + "cat >> r.sh <<'E'\ncd d\nE\n. ./r.sh\n", "/w/d/d"),
+    ],
+    ids=["rewritten", "appended", "appended-before-reading"],
+)
+def test_where_reads_a_sourced_file_as_last_written(command, expected):
+    assert gate.where(command + "git commit -m x", "/w", "commit") == expected
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("pushd d; popd -n; git push", "/w/d"),
+        ("pushd d; pushd d; popd +1; git push", "/w/d/d"),
+        ("pushd d; pushd d; popd +1; popd; git push", "/w"),
+        ("pushd d; pushd d; popd -n; popd; git push", "/w"),
+        ("/usr/bin/env cd d; git push", "/w"),
+    ],
+)
+def test_where_follows_the_folder_stack_and_prefixes_by_path(command, expected):
+    assert gate.where(command, "/w", "push") == expected
+
+
+def test_both_merges_of_an_unquoted_heredoc_script_are_refused(tmp_path):
+    command = "bash <<E\necho '$(gh pr merge 5)'\ngh pr merge 6\nE"
+    assert len(gate._prs(command)) == 2
+    assert "more than one" in _unrun(tmp_path, command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh issue create --title t --body \"$(cat <<'E'\ngit push\nE\n)\"",
+        "gh issue create --title t --body-file - <<'E'\ngit push\nE",
+        "gh pr comment 5 --body \"$(cat <<'E'\ngh pr merge 5\nE\n)\"",
+        "gh pr comment 5 --body-file - <<'E'\ngh pr merge 5\nE",
+    ],
+)
+def test_heredoc_text_of_an_issue_or_comment_is_not_a_command(command):
+    assert gate.kinds(command) == []
+
+
+def test_pr_merge_behind_a_variable_between_its_words_is_seen():
+    assert gate.kinds("gh pr $F merge 5") == ["pr"]
