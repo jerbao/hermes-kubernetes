@@ -493,3 +493,141 @@ class Jwt(unittest.TestCase):
                 start = time.perf_counter()
                 run(text)
                 self.assertLess(time.perf_counter() - start, 1)
+
+
+# split literals, so gitleaks reads no credential
+PW = "PASS" + "WORD"
+FLAG = "--pass" + "word"
+KEY = "pass" + "word"
+WORDS = ("zq9", "alpha", "bravo")
+VALUE = " ".join(WORDS)
+
+
+class QuotedSecrets(unittest.TestCase):
+    def masked(self, text, *kept):
+        out = privacy.redact(text)
+        for word in WORDS:
+            self.assertNotIn(word, out)
+        self.assertIn("[secret]", out)
+        for part in kept:
+            self.assertIn(part, out)
+
+    def test_quoted_value_with_spaces_is_masked_whole(self):
+        for form, kept in (
+            (PW + "={q}{v}{q} ./run", "./run"),
+            ("DB_" + PW + "={q}{v}{q} ./run", "./run"),
+            ("tool " + FLAG + " {q}{v}{q} ./run", "./run"),
+            ("curl " + USER + " {q}bob:{v}{q} http://h", "http://h"),
+            ("sshpass -p {q}{v}{q} ssh h", "ssh h"),
+            ("curl -H {q}X-Token: {v}{q} http://h", "http://h"),
+        ):
+            for q in ('"', "'"):
+                text = form.format(q=q, v=VALUE)
+                with self.subTest(text=text):
+                    self.masked(text, kept)
+
+    def test_json_value_with_spaces_is_masked_whole(self):
+        for q in ('"', "'"):
+            text = f"{{{q}{KEY}{q}: {q}{VALUE}{q}, {q}user{q}: {q}bob{q}}}"
+            with self.subTest(text=text):
+                self.masked(text, "bob")
+
+    def test_escaped_quote_inside_the_value(self):
+        value = 'zq9 \\"alpha bravo'
+        for text, kept in (
+            (f'{PW}="{value}" ./run', "./run"),
+            (f'DB_{PW}="{value}" ./run', "./run"),
+            (f'tool {FLAG} "{value}" ./run', "./run"),
+            (f'{{"{KEY}": "{value}", "user": "bob"}}', "bob"),
+        ):
+            with self.subTest(text=text):
+                self.masked(text, kept)
+
+    def test_unclosed_quote_is_masked_to_the_end(self):
+        for form in (
+            PW + '="{}',
+            "DB_" + PW + "='{}",
+            "tool " + FLAG + ' "{}',
+            "sshpass -p '{}",
+        ):
+            text = form.format(VALUE)
+            with self.subTest(text=text):
+                self.masked(text)
+
+    def test_next_query_parameter_stays(self):
+        out = privacy.redact("http://h/p?tok" + "en=zq9&x=1")
+        self.assertNotIn("zq9", out)
+        self.assertIn("&x=1", out)
+
+    def test_hostile_quoted_input_is_cheap(self):
+        for name, text in (
+            ("backslashes", PW + '="' + "\\" * 40000),
+            ("quoted assignments", ("DB_" + PW + '="\\') * 2500),
+            ("headers", '-H "' * 10000),
+            ("logins", "login -p '" * 4000),
+            ("users", (USER + ' "a:') * 6000),
+        ):
+            for run in (privacy.is_sensitive, privacy.redact):
+                with self.subTest(text=name, run=run.__name__):
+                    start = time.perf_counter()
+                    run(text)
+                    self.assertLess(time.perf_counter() - start, 10)
+
+
+class ForgeRepoFlag(unittest.TestCase):
+    def test_reads(self):
+        for command in (
+            "glab -R g/x ci status",
+            "glab ci -R g/x status",
+            "glab --repo g/x mr list",
+            "gh pr -R o/r view 1",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(effects.judge(command), (False, True))
+
+    def test_writes(self):
+        for command in (
+            "glab -R g/x mr merge 1",
+            "glab mr -R g/x merge 1",
+            "gh pr -R o/r merge 1",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(effects.judge(command), (True, False))
+
+
+class SpacedAssignments(unittest.TestCase):
+    def test_flag_with_a_spaced_separator_is_masked(self):
+        for flag in ("--db-" + KEY, "--api-tok" + "en"):
+            for sep in ("=", ":"):
+                for q in ("", '"', "'"):
+                    value = VALUE if q else WORDS[0]
+                    text = f"tool {flag} {sep} {q}{value}{q} ./run"
+                    with self.subTest(text=text):
+                        out = privacy.redact(text)
+                        for word in WORDS:
+                            self.assertNotIn(word, out)
+                        self.assertIn("[secret]", out)
+                        self.assertIn("./run", out)
+
+    def test_quote_that_closes_an_argument_does_not_swallow_the_next_command(self):
+        for q in ('"', "'"):
+            text = f"grep {q}DB_{PW}={q} .env; rm -rf /srv/x"
+            with self.subTest(text=text):
+                self.assertIn("rm -rf /srv/x", privacy.redact(text))
+
+
+class DashValueAfterSeparator(unittest.TestCase):
+    def test_value_that_starts_with_a_dash_is_masked(self):
+        for sep in ("=", " ="):
+            text = "tool --tok" + "en" + sep + " -V ./run"
+            with self.subTest(text=text):
+                self.assertTrue(privacy.is_sensitive(text))
+                out = privacy.redact(text)
+                self.assertNotIn("-V", out)
+                self.assertIn("[secret]", out)
+                self.assertIn("./run", out)
+
+    def test_next_flag_is_not_a_value(self):
+        text = "tool --tok" + "en --verbose"
+        self.assertFalse(privacy.is_sensitive(text))
+        self.assertEqual(privacy.redact(text), text)

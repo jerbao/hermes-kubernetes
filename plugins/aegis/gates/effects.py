@@ -345,12 +345,13 @@ def _judge(cmd: str, args: List[str]) -> Tuple[bool, bool]:
             return any(
                 a.split("=")[0] in _GH_API_WRITES or re.match(r"-[a-zA-Z]*[XfF]", a) for a in rest
             ), False
-        action = _subcommand(rest)[0]
+        action = _subcommand(rest, {"-R", "--repo"})[0]
         safe = group in _GH_GROUPS and action in _GH_SAFE
         return not safe, safe and group in ("pr", "run", "issue")
     if cmd == "glab":
-        group, rest = _subcommand(args)
-        safe = group in ("ci", "mr", "issue") and _subcommand(rest)[0] in _GLAB_SAFE
+        group, rest = _subcommand(args, {"-R", "--repo"})
+        action = _subcommand(rest, {"-R", "--repo"})[0]
+        safe = group in ("ci", "mr", "issue") and action in _GLAB_SAFE
         return not safe, safe
     if cmd == "nc":
         return not any(re.match(r"-[a-zA-Z]*z", a) for a in args), False
