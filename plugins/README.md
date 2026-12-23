@@ -53,3 +53,12 @@ regula's owner-only state (the `trust.json`, `OFF` and `SHADOW` files in its fol
 Confirm flow (`REGULA_CONFIRM=messaging`, the default): from a local session `/regula off` changes nothing and answers a 6-digit code valid for 10 minutes (8 open at most). `/regula confirm <code>` works only from a messaging chat, shows the exact action and applies it on `apply`. `REGULA_CONFIRM=local` asks in the session itself; any process of the same OS user can answer.
 
 Warning, logged at startup and added to `/regula list` when the terminal backend is `local`, `KUBERNETES_SERVICE_HOST` is set or `REGULA_CONFIRM=local`: this install lets the agent's OS user reach the gateway, so approvals hold only through a messaging chat. An isolated terminal backend closes this (Hermes security guide, "Container Isolation").
+
+Optional `gh` and `git` wrapper for the terminal host: the hook reads a command before the shell runs it, so it misses one held in a variable, a script or a subprocess. The wrapper runs the same commit, push and PR checks when `gh` or `git` starts, with the arguments expanded and the real folder. It acts only when `HERMES_AGENT` is set. Run it again after updating the plugin, since it installs a copy:
+
+```sh
+python3 plugins/regula/shim.py install <review status> <acceptance status>
+rm ~/.local/bin/gh ~/.local/bin/git   # turn off
+```
+
+It complements the hook and is not a security barrier: a full path (`/usr/bin/git`), a replaced `PATH`, `env -i` and `git send-pack` skip it, and commit statuses are checked only by the hook.
