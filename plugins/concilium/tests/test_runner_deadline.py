@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import os
+import signal
 import threading
 import time
 from pathlib import Path
 
 from agent_mesh import acl
-from agent_mesh.runner import Runner
+from agent_mesh.runner import INTERRUPTED_QUERY, Runner
 from agent_mesh.store import Team, new_agent_record
 
 BUDGET = {"max_runs": 30, "max_messages": 300, "max_turns": None, "max_minutes": 1}
@@ -61,3 +63,37 @@ def test_a_budget_raised_mid_turn_keeps_the_child_running(tmp_path):
     threading.Thread(target=raise_budget, daemon=True).start()
     code, _, _ = runner.run_turn(team.read()["agents"]["lima"], "go")
     assert code == 0
+
+
+def test_pipes_held_by_a_grandchild_do_not_block_past_the_timeouts(tmp_path):
+    team, runner = _runner(tmp_path, left=1)
+    pid_file = tmp_path / "grandchild"
+    Path(runner.hermes_cli).write_text(
+        f"#!/bin/sh\necho partial\nsleep 60 &\necho $! > {pid_file}\nexec sleep 60\n"
+    )
+    start = time.monotonic()
+    try:
+        code, out, _ = runner.run_turn(team.read()["agents"]["lima"], "go")
+        # 1s budget + 10s after terminate + 5s after kill
+        assert time.monotonic() - start < 30
+    finally:
+        os.kill(int(pid_file.read_text()), signal.SIGKILL)
+    assert code != 0
+    assert out == "partial\n"
+
+
+def test_a_turn_cut_by_max_minutes_resumes_as_interrupted_without_stacking(tmp_path):
+    team, runner = _runner(tmp_path, left=2)
+    seen = tmp_path / "query"
+    # $5 is the --query-file of the turn
+    Path(runner.hermes_cli).write_text(f'#!/bin/sh\ncp "$5" {seen}\nexec sleep 30\n')
+    assert runner.run() == 0
+    assert INTERRUPTED_QUERY not in seen.read_text()
+    carried = team.read()["agents"]["lima"]["carry_query"]
+    assert carried.startswith(INTERRUPTED_QUERY + "\n\n")
+    with team.update() as state:
+        state["agents"]["lima"]["started_at"] = time.time() - 58
+    assert runner.run() == 0
+    assert seen.read_text() == carried
+    assert team.read()["agents"]["lima"]["carry_query"] == carried
+    assert carried.count(INTERRUPTED_QUERY) == 1

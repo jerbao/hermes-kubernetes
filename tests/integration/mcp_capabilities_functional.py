@@ -39,9 +39,9 @@ def load_existing_servers():
 
 
 async def invoke(name, tool, arguments):
-    from tools.mcp_tool_discovery import _connect_server
-    from tools.mcp_tool_config import _load_mcp_config
-    from tools.mcp_tool_common import mcp_field
+    from tools.mcp.manager import _connect_server
+    from tools.mcp.models import mcp_field
+    from tools.mcp.transport import _load_mcp_config
 
     connection = await asyncio.wait_for(_connect_server(name, _load_mcp_config()[name]), 240)
     try:

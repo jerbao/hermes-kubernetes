@@ -724,6 +724,64 @@ class VersioningTests(unittest.TestCase):
             )
             self.assertEqual(usage.read_text(), '{"skill": 1}')
 
+    def diverged_counter(self, base, extra=()):
+        """Origin and the dirty local tree both change .usage.json (and ``extra`` files)."""
+        origin, root, other = base / "origin.git", base / "project", base / "other"
+        usage = "customizations/default/skills/.usage.json"
+        names = [usage, *extra]
+
+        def git(path, *args):
+            return subprocess.check_output(
+                ["git", "-C", str(path), *args], stderr=subprocess.PIPE, text=True
+            ).strip()
+
+        def clone(path):
+            subprocess.run(
+                ["git", "clone", "-q", str(origin), str(path)], check=True, stderr=subprocess.PIPE
+            )
+            git(path, "config", "user.name", "fixture")
+            git(path, "config", "user.email", "fixture@example.test")
+
+        def write(path, text):
+            for name in names:
+                (path / name).parent.mkdir(parents=True, exist_ok=True)
+                (path / name).write_text(text)
+
+        subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(origin)], check=True)
+        clone(root)
+        git(root, "switch", "-c", "main")
+        (root / "project-files.json").write_text(
+            json.dumps({"schema": 1, "runtime_files": [], "skills": []})
+        )
+        (root / ".gitignore").write_text("/*\n!project-files.json\n!customizations/\n")
+        write(root, "base")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "initial")
+        git(root, "push", "-u", "origin", "main")
+        clone(other)
+        write(other, "remote")
+        git(other, "commit", "-qam", "remote")
+        git(other, "push", "origin", "main")
+        write(root, "local")
+        return git, origin, root, usage
+
+    def test_dirty_counter_also_changed_on_origin_merges_with_the_local_value(self):
+        with tempfile.TemporaryDirectory() as t:
+            git, origin, root, usage = self.diverged_counter(Path(t).resolve())
+            result = workspace.publish(root, quiet_seconds=0)
+            self.assertEqual(result["status"], "published")
+            self.assertEqual((root / usage).read_text(), "local")
+            self.assertEqual(git(origin, "show", f"main:{usage}"), "local")
+            self.assertEqual(git(root, "status", "--porcelain"), "")
+
+    def test_counter_conflict_does_not_hide_a_conflict_in_another_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            skill = "customizations/default/skills/own/SKILL.md"
+            git, origin, root, usage = self.diverged_counter(Path(t).resolve(), [skill])
+            result = workspace.publish(root, quiet_seconds=0)
+            self.assertEqual(result, {"status": "git-conflict", "paths": [usage, skill]})
+            self.assertEqual(git(origin, "show", f"main:{skill}"), "remote")
+
     def test_private_key_body_stays_private_and_native_alias_restores(self):
         with tempfile.TemporaryDirectory() as t:
             home = self.home(Path(t).resolve() / "native")

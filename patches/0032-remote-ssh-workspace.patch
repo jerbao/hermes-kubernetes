@@ -1,8 +1,8 @@
 diff --git a/gateway/local_desktop_ui.py b/gateway/local_desktop_ui.py
-index 7b5aca0e..231b9e2f 100644
+index 7b5aca0e..0ce30872 100644
 --- a/gateway/local_desktop_ui.py
 +++ b/gateway/local_desktop_ui.py
-@@ -182,15 +182,20 @@ def _move_workspace(task_id, path):
+@@ -182,15 +182,23 @@ def _move_workspace(task_id, path):
      from gateway.config import Platform
      if live.source.platform != Platform.LOCAL:
          return None  # only a local chat's drain commits the move: a messaging chat keeps its folder
@@ -22,8 +22,11 @@ index 7b5aca0e..231b9e2f 100644
      if policy is not None and policy.source not in ("gui", "tui"):
          return None  # a CLI chat on the gateway keeps its folder: only the active project changes
 -    if policy is not None and os.path.realpath(policy.cwd) == os.path.realpath(resolved):
-+    if policy is not None and (policy.cwd == resolved if host is not None
-+                               else os.path.realpath(policy.cwd) == os.path.realpath(resolved)):
++    # On ssh the cwd may be the gateway's own folder, spelled like the host's: only TERMINAL_CWD says the
++    # terminal is already there.
++    if policy is not None and (
++            policy.cwd == resolved == json.loads(policy.terminal_json).get("TERMINAL_CWD") if host is not None
++            else os.path.realpath(policy.cwd) == os.path.realpath(resolved)):
          live.pending_workspace = None  # already there: an earlier call's pending move is taken back
          return True
      live.pending_workspace = resolved
@@ -41,7 +44,7 @@ index 7e1152d0..f6a34262 100644
          result = workspace_unavailable_result(policy)
          authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
 diff --git a/gateway/session_mutation_policy.py b/gateway/session_mutation_policy.py
-index bb6a7ded..20913390 100644
+index bb6a7ded..79525296 100644
 --- a/gateway/session_mutation_policy.py
 +++ b/gateway/session_mutation_policy.py
 @@ -34,6 +34,15 @@ async def prepare_reasoning(authority, live, payload, prepared):
@@ -65,11 +68,11 @@ index bb6a7ded..20913390 100644
      old = restore_policy(prepared['snapshot']['receipt']['policy'])
  
 +    from gateway.session_policy import session_host_fs
-+    host = session_host_fs(old, authority)
 +
      def probe():
 -        # Off-loop: a stat and up to three `git` spawns.
-+        # Off-loop: a stat and up to three `git` spawns (on the SSH host for an ssh session).
++        # Off-loop: the SSH dial, a stat and up to three `git` spawns (on the SSH host for an ssh session).
++        host = session_host_fs(old, authority)
 +        if host is not None:
 +            cwd = host.normalize(payload['cwd'])
 +            if not host.is_dir(cwd):
@@ -79,10 +82,10 @@ index bb6a7ded..20913390 100644
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
-index c27b439d..13d08d42 100644
+index c27b439d..ec3ab929 100644
 --- a/gateway/session_policy.py
 +++ b/gateway/session_policy.py
-@@ -456,7 +456,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+@@ -456,7 +456,15 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
      if 'model' in params and (not isinstance(model, str) or not model.strip()):
          _refuse('model', 'must be a non-empty string')
      cwd = params.get('cwd', str(resolve_agent_cwd()))
@@ -90,11 +93,16 @@ index c27b439d..13d08d42 100644
 +    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
 +        _refuse('cwd', 'must be an absolute path to an existing directory')
 +    terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
-+    if not Path(cwd).is_dir() and not (params.get('cwd_explicit') is True and _host_dir(terminal, cwd)):
++    # A folder picked for an ssh session is a folder on the host, even when the gateway has one of the same name.
++    # Without a host and user there is no host to ask: the local check stands.
++    on_host = (params.get('cwd_explicit') is True
++               and str(terminal.get('TERMINAL_ENV') or '').strip().lower() == 'ssh'
++               and all(str(terminal.get(key) or '').strip() for key in ('TERMINAL_SSH_HOST', 'TERMINAL_SSH_USER')))
++    if not (_host_dir(terminal, cwd, get_hermes_home()) if on_host else Path(cwd).is_dir()):
          _refuse('cwd', 'must be an absolute path to an existing directory')
      row_cwd = params.get('row_cwd')
      if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
-@@ -488,7 +491,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+@@ -488,7 +496,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
      named = workspace_posture and source != 'tool' and 'cwd' in params and 'toolsets' not in params
      coding_posture = named and _in_coding_workspace(config, source, cwd)
      enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
@@ -102,16 +110,17 @@ index c27b439d..13d08d42 100644
      # The client's launch folder is a path on THIS host: a remote or container backend keeps its own
      # configured cwd unless the user picked this folder for the session.
      if params.get('cwd_explicit') is True or terminal_uses_host_cwd(terminal):
-@@ -517,6 +519,42 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+@@ -517,6 +524,43 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
                                client_env_rules_json=rules)
  
  
-+def _host_dir(terminal, cwd):
++def _host_dir(terminal, cwd, home):
 +    """Whether *cwd* is a directory on the SSH host *terminal* selects (False for any other backend,
-+    or for an ssh profile without a host, which the terminal tool refuses at its own setup)."""
++    or for an ssh profile without a host, which the terminal tool refuses at its own setup).
++    *home* keys the adapter: profiles sharing one key would close each other's connection."""
 +    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError, workspace_fs_for_terminal
 +    try:
-+        fs = workspace_fs_for_terminal('session', terminal)
++        fs = workspace_fs_for_terminal(f'session:{home}', terminal)
 +    except SshWorkspaceFsError:
 +        return False
 +    return fs is not None and fs.is_dir(cwd)
@@ -145,7 +154,7 @@ index c27b439d..13d08d42 100644
  def terminal_uses_host_cwd(terminal):
      """Whether the terminal works in the session's host cwd: the local backend, or docker mounting it at
      ``/workspace``. ssh, modal and the other sandboxes resolve their own cwd."""
-@@ -1244,11 +1282,13 @@ def policy_for_source(runner, source):
+@@ -1244,11 +1288,13 @@ def policy_for_source(runner, source):
      return None
  
  
@@ -160,7 +169,7 @@ index c27b439d..13d08d42 100644
      cwd = Path(policy.cwd)
      return cwd.is_absolute() and cwd.is_dir()
  
-@@ -1261,7 +1301,10 @@ def recover_workspace(authority, session_id, policy) -> str | None:
+@@ -1261,7 +1307,10 @@ def recover_workspace(authority, session_id, policy) -> str | None:
      -> the recreated path, or None (folder present, or not a worktree Hermes can recreate: the
      turn is then refused ``workspace_unavailable`` as before).
      """
@@ -172,7 +181,7 @@ index c27b439d..13d08d42 100644
          return None
      from hermes_cli.tui_worktree_resume import recorded_tree_for, tree_rebuild_lock
      if (entry := recorded_tree_for(policy.cwd)) is None:
-@@ -1343,7 +1386,7 @@ def policy_scope(policy, *, authority=None, home=None):
+@@ -1343,7 +1392,7 @@ def policy_scope(policy, *, authority=None, home=None):
      if policy is None:
          yield
          return
@@ -290,7 +299,7 @@ index 008307ae..069b3d73 100644
      """Return a cached adapter when this profile selects the SSH backend."""
      if str(terminal_config.get("backend") or "local").strip().lower() != "ssh":
 diff --git a/hermes_cli/web_git.py b/hermes_cli/web_git.py
-index bd1b99fc..20887cbb 100644
+index bd1b99fc..22da79b2 100644
 --- a/hermes_cli/web_git.py
 +++ b/hermes_cli/web_git.py
 @@ -13,6 +13,8 @@ import json
@@ -351,19 +360,56 @@ index bd1b99fc..20887cbb 100644
      try:
          return Path(cwd).is_dir()
      except OSError:
-@@ -160,6 +183,11 @@ def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
+@@ -158,8 +181,25 @@ def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
+     return counts
  
+ 
++def _untracked_counts(cwd: str, rels: list[str]) -> list[int]:
++    """``_untracked_insertions`` of each path, in order; on the SSH host one round trip per batch."""
++    remote = _REMOTE.get()
++    if remote is None:
++        return [_untracked_insertions(cwd, rel) for rel in rels]
++    # -I: a binary file counts 0; the size cap and "-f" mirror the local checks.
++    script = ('for f do n=0; if [ -f "$f" ] && [ "$(wc -c <"$f")" -le %d ]; then n=$(grep -I -c "" -- "$f"); fi; '
++              'echo "${n:-0}"; done') % _UNTRACKED_LINE_MAX_BYTES
++    counts: list[int] = []
++    for start in range(0, len(rels), _UNTRACKED_SCAN_CAP):
++        batch = rels[start:start + _UNTRACKED_SCAN_CAP]
++        proc = remote.run_argv(["sh", "-c", script, "sh", *batch], cwd, timeout=_GIT_TIMEOUT)
++        lines = proc.stdout.split() if proc is not None else []
++        counts += [int(n) for n in lines] if len(lines) == len(batch) else [0] * len(batch)
++    return counts
++
++
  def _untracked_insertions(cwd: str, rel: str) -> int:
-     """Line count of an untracked file (+N for new files in the review tree). Binary/oversized → 0."""
-+    if _REMOTE.get() is not None:
-+        # -I: a binary file counts 0; the size cap and "-f" mirror the local checks.
-+        script = '[ -f "$1" ] && [ "$(wc -c <"$1")" -le %d ] && grep -I -c "" -- "$1"' % _UNTRACKED_LINE_MAX_BYTES
-+        proc = _REMOTE.get().run_argv(["sh", "-c", script, "sh", rel], cwd, timeout=_GIT_TIMEOUT)
-+        return int(proc.stdout.strip() or 0) if proc is not None and proc.stdout.strip().isdigit() else 0
+-    """Line count of an untracked file (+N for new files in the review tree). Binary/oversized → 0."""
++    """Line count of a local untracked file (+N for new files in the review tree). Binary/oversized → 0."""
      try:
          target = Path(cwd) / rel
          if not os.path.isfile(target) or target.stat().st_size > _UNTRACKED_LINE_MAX_BYTES:
-@@ -321,9 +349,12 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
+@@ -262,7 +302,7 @@ def repo_status(cwd: str) -> dict | None:
+     # new-file-only turn would read +0); bounded scan.
+     counts = _numstat(cwd, ["HEAD"]).values()
+     added = sum(a for a, _ in counts)
+-    added += sum(_untracked_insertions(cwd, f["path"]) for f in files[:_UNTRACKED_SCAN_CAP] if f["untracked"])
++    added += sum(_untracked_counts(cwd, [f["path"] for f in files[:_UNTRACKED_SCAN_CAP] if f["untracked"]]))
+     return {
+         "branch": branch, "defaultBranch": _default_branch_name(cwd), "detached": detached,
+         "ahead": ahead, "behind": behind,
+@@ -277,9 +317,9 @@ def repo_status(cwd: str) -> dict | None:
+ def _review_result(cwd: str, files: list[dict], base: str | None) -> dict:
+     """Sorted rows; untracked rows with no counts get their insertion count filled in."""
+     files.sort(key=lambda f: f["path"])
+-    for file in files:
+-        if file["status"] == "?" and file["added"] == 0 and file["removed"] == 0:
+-            file["added"] = _untracked_insertions(cwd, file["path"])
++    uncounted = [f for f in files if f["status"] == "?" and f["added"] == 0 and f["removed"] == 0]
++    for file, added in zip(uncounted, _untracked_counts(cwd, [f["path"] for f in uncounted])):
++        file["added"] = added
+     return {"files": files, "base": base}
+ 
+ 
+@@ -321,9 +361,12 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
  
  def _all_add_diff(cwd: str, file_path: str) -> str:
      """Synthesized all-add diff for an untracked file (``--no-index`` exits non-zero by design)."""
@@ -378,7 +424,7 @@ index bd1b99fc..20887cbb 100644
  
  
  def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
-@@ -333,8 +364,13 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
+@@ -333,8 +376,13 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
      if not names:
          return ""
      root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
@@ -394,7 +440,7 @@ index bd1b99fc..20887cbb 100644
          raise RuntimeError("Expected a single file, not a directory")
      return _git_out(cwd, ["diff", *args, "--no-renames", "--", literal])
  
-@@ -378,7 +414,7 @@ def review_unstage(cwd: str, file_path: str | None) -> dict:
+@@ -378,7 +426,7 @@ def review_unstage(cwd: str, file_path: str | None) -> dict:
  
  def review_revert(cwd: str, file_path: str | None) -> dict:
      """Discard changes back to the committed state (restore tracked, remove untracked)."""
@@ -403,7 +449,7 @@ index bd1b99fc..20887cbb 100644
          raise RuntimeError("git is not available")
      target = ["--", file_path or "."]
      _git_write(cwd, ["checkout", "HEAD", *target])
-@@ -386,6 +422,13 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
+@@ -386,6 +434,13 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
      return {"ok": True}
  
  
@@ -417,7 +463,7 @@ index bd1b99fc..20887cbb 100644
  def review_rev_parse(cwd: str, ref: str | None) -> str | None:
      return _git_line(cwd, ["rev-parse", ref or "HEAD"]) or None
  
-@@ -401,6 +444,8 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
+@@ -401,6 +456,8 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
      local/conditional config and author/committer environment precedence in *cwd*;
      status, staging and the commit itself retain all noninteractive isolation.
      """
@@ -426,7 +472,7 @@ index bd1b99fc..20887cbb 100644
      base = dict(os.environ)
      env = noninteractive_git_env(base)
      probe_env = dict(env)
-@@ -449,7 +494,7 @@ def _review_push(cwd: str) -> None:
+@@ -449,7 +506,7 @@ def _review_push(cwd: str) -> None:
  
  
  def review_push(cwd: str) -> dict:
@@ -435,7 +481,7 @@ index bd1b99fc..20887cbb 100644
          raise RuntimeError("git is not available")
      _review_push(cwd)
      return {"ok": True}
-@@ -492,7 +537,7 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None
+@@ -492,7 +549,7 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None
  def _gh(cwd: str, args: list[str]) -> tuple[bool, str, str]:
      """``(ok, stdout, stderr)`` of ``gh`` in ``cwd``. Never raises on non-zero exit —
      the caller decides what a failure means, and the real reason rides in stderr."""
@@ -444,7 +490,7 @@ index bd1b99fc..20887cbb 100644
          return False, "", ""
      # GH_PROMPT_DISABLED: gh's documented kill-switch for interactive prompts.
      env = noninteractive_git_env()
-@@ -518,7 +563,7 @@ def review_ship_info(cwd: str) -> dict:
+@@ -518,7 +575,7 @@ def review_ship_info(cwd: str) -> dict:
      """gh availability/auth + this branch's PR. ghReady false when gh missing/unauthed, or when git
      is macOS's CLT stub: gh reads the branch and repo with git, so neither the PR lookup nor
      Create PR (gated on ghReady) can run without launching it."""
@@ -453,7 +499,7 @@ index bd1b99fc..20887cbb 100644
          return {"ghReady": False, "pr": None}
      pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
      if pr and pr.get("url"):
-@@ -571,7 +616,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
+@@ -571,7 +628,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
          return not_ready
      wanted = list(dict.fromkeys(str(b) for b in (branches or []) if b))[:_PR_QUERY_BRANCH_CAP]
      by_number = list(dict.fromkeys(int(n) for n in (numbers or []) if n))[:_PR_QUERY_BRANCH_CAP]
@@ -462,7 +508,7 @@ index bd1b99fc..20887cbb 100644
          return not_ready
      repo_ok, repo_out, _repo_err = _gh(cwd, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
      owner, _, name = repo_out.strip().partition("/")
-@@ -596,7 +641,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
+@@ -596,7 +653,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
  
  def review_create_pr(cwd: str) -> dict:
      """Create a PR for the current branch (push first), letting gh fill title/body."""
@@ -471,7 +517,7 @@ index bd1b99fc..20887cbb 100644
          raise RuntimeError("git is not available")
      try:
          _review_push(cwd)
-@@ -697,7 +742,8 @@ def _ensure_repo(cwd: str) -> None:
+@@ -697,7 +754,8 @@ def _ensure_repo(cwd: str) -> None:
  
  def _unique_dir(base: str) -> str:
      candidates = itertools.chain([base], (f"{base}-{n}" for n in itertools.count(2)))
@@ -481,7 +527,7 @@ index bd1b99fc..20887cbb 100644
  
  
  def _remote_of_ref(cwd: str, name: str) -> str:
-@@ -768,7 +814,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
+@@ -768,7 +826,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
      options = options or {}
      if options.get("existingBranch"):
          result = _worktree_for_existing(root, options["existingBranch"])
@@ -490,7 +536,7 @@ index bd1b99fc..20887cbb 100644
              from hermes_cli.worktree_registry import record_worktree_repo
              record_worktree_repo(root)
          return result
-@@ -797,8 +843,9 @@ def worktree_add(cwd: str, options: dict) -> dict:
+@@ -797,8 +855,9 @@ def worktree_add(cwd: str, options: dict) -> dict:
          if "already exists" not in (err or "").lower():
              raise RuntimeError(err.strip() or "git worktree add failed")
          _git_ok(root, ["worktree", "add", target, branch])
@@ -817,10 +863,10 @@ index 60fbcad8..b614262d 100644
 +    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
 diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
 new file mode 100644
-index 00000000..ab18f83a
+index 00000000..eb4b493d
 --- /dev/null
 +++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,159 @@
 +"""An ssh session's folder is a folder on the host: build_policy accepts it and workspace_ready checks it there."""
 +import json
 +import shutil
@@ -882,6 +928,35 @@ index 00000000..ab18f83a
 +    with pytest.raises(AuthorityRefusal) as gone:
 +        build_policy(_params("/hostfs/proj", cwd_explicit=True), {})
 +    assert gone.value.field == "cwd"
++
++
++def test_ssh_explicit_cwd_refuses_a_gateway_folder_the_host_does_not_have(tmp_path, monkeypatch):
++    from gateway.session_policy import build_policy
++    from persistence.core.errors import AuthorityRefusal
++
++    install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, SSH)
++    here = tmp_path / "here"
++    here.mkdir()
++    # The fake host runs on this machine: answer for it, so the folder exists on the gateway only.
++    monkeypatch.setattr("hermes_cli.ssh_workspace_fs.SshWorkspaceFs.is_dir", lambda self, path: False)
++
++    with pytest.raises(AuthorityRefusal) as gone:
++        build_policy(_params(str(here), cwd_explicit=True), {})
++    assert gone.value.field == "cwd"
++
++
++@pytest.mark.parametrize("missing", ["ssh_host", "ssh_user"])
++def test_ssh_profile_without_host_or_user_keeps_the_local_check(tmp_path, monkeypatch, missing):
++    from gateway.session_policy import build_policy
++
++    host_env = install(monkeypatch, tmp_path / "host")
++    _home(tmp_path, monkeypatch, {key: value for key, value in SSH.items() if key != missing})
++    here = tmp_path / "here"
++    here.mkdir()
++
++    assert build_policy(_params(str(here), cwd_explicit=True), {}).cwd == str(here)
++    assert host_env.executed == []
 +
 +
 +def test_workspace_ready_asks_the_host_for_a_picked_ssh_folder(tmp_path, monkeypatch):
@@ -953,12 +1028,15 @@ index 00000000..ab18f83a
 +    assert probed == []  # a remote cwd has no local worktree to recover
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 00000000..96749461
+index 00000000..4d558ed1
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,161 @@
 +"""Move to project and ``desktop_project`` switch on an ssh session pick the folder on the host."""
++import asyncio
++import json
 +import subprocess
++import sys
 +
 +import pytest
 +
@@ -1055,6 +1133,49 @@ index 00000000..96749461
 +        assert authority.sessions[sid].pending_workspace == '/hostfs/proj'
 +        with pytest.raises(FileNotFoundError, match='folder does not exist: /hostfs/absent'):
 +            local_desktop_ui._move_workspace(sid, '/hostfs/absent')
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_desktop_project_switch_on_ssh_moves_when_only_the_terminal_is_elsewhere(tmp_path, monkeypatch):
++    from gateway.config import Platform
++    from gateway.session_local_recovery import local_adapter_map
++
++    store, authority, owner, sid = await _routed(tmp_path, monkeypatch, ssh=True)
++    try:
++        live = authority.sessions[sid]
++        policy = local_adapter_map(authority)[Platform.LOCAL].policies[live.source.chat_id]
++        assert policy.cwd == str(tmp_path / 'start')
++        assert json.loads(policy.terminal_json)['TERMINAL_CWD'] != policy.cwd
++
++        assert local_desktop_ui._move_workspace(sid, policy.cwd) == 'pending'
++        assert live.pending_workspace == policy.cwd
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_dials_the_host_off_the_event_loop(tmp_path, monkeypatch):
++    from gateway import session_policy
++
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    on_loop = []
++    real = session_policy.session_host_fs
++
++    def recording(policy, owning):
++        if sys._getframe(1).f_code.co_filename.endswith('session_mutation_policy.py'):
++            on_loop.append(asyncio._get_running_loop() is not None)
++        return real(policy, owning)
++
++    monkeypatch.setattr(session_policy, 'session_host_fs', recording)
++    try:
++        moved = await _move(owner, authority, sid, '/hostfs/proj')
++        assert moved['result']['cwd'] == '/hostfs/proj', moved
++        assert on_loop == [False]
 +    finally:
 +        await owner.close()
 +        store.close_all_db_handles()
@@ -1165,10 +1286,10 @@ index 00000000..9e8c827a
 +    assert secret not in env.argv_log.read_text() and "TOKEN" not in env.argv_log.read_text()
 diff --git a/tests/hermes_cli/test_web_git_ssh_routes.py b/tests/hermes_cli/test_web_git_ssh_routes.py
 new file mode 100644
-index 00000000..8143a5e4
+index 00000000..dda7465d
 --- /dev/null
 +++ b/tests/hermes_cli/test_web_git_ssh_routes.py
-@@ -0,0 +1,291 @@
+@@ -0,0 +1,320 @@
 +"""/api/git/review/{list,commit} with an ssh-backed profile run on the host, not on the gateway."""
 +import os
 +import subprocess
@@ -1313,6 +1434,35 @@ index 00000000..8143a5e4
 +def test_remote_single_file_diff_accepts_a_cwd_that_is_a_symlink_to_the_repo(remote_git, host_repo, tmp_path):
 +    (tmp_path / "alias").symlink_to(host_repo)
 +    assert "+two" in remote_git._single_file_diff("/hostfs/alias", [], "a.txt")
++
++
++def test_remote_untracked_counts_match_the_local_ones_in_one_call_per_batch(remote_git, host_repo, monkeypatch):
++    contents = {
++        "text.txt": (b"a\nb\n", 2),
++        "no-final-newline.txt": (b"a\nb", 2),
++        "empty.txt": (b"", 0),
++        "binary.bin": (b"a\0b\n", 0),
++        "oversized.txt": (b"x\n" * (remote_git._UNTRACKED_LINE_MAX_BYTES // 2 + 1), 0),
++        "with space.txt": (b"a\n", 1),
++        "-dash.txt": (b"a\nb\nc\n", 3),
++    }
++    for name, (data, _) in contents.items():
++        (host_repo / name).write_bytes(data)
++    rels = ["missing.txt", *contents]
++    expected = [0, *(count for _, count in contents.values())]
++    calls = []
++    real = ssh_workspace_fs.SshWorkspaceFs.run_argv
++    monkeypatch.setattr(ssh_workspace_fs.SshWorkspaceFs, "run_argv",
++                        lambda self, argv, cwd, **kw: calls.append(argv) or real(self, argv, cwd, **kw))
++    monkeypatch.setattr(remote_git, "_UNTRACKED_SCAN_CAP", 3)
++
++    assert remote_git._untracked_counts("/hostfs/repo", rels) == expected
++    assert len(calls) == 3  # 8 paths in batches of 3
++    token = remote_git._REMOTE.set(None)
++    try:
++        assert remote_git._untracked_counts(str(host_repo), rels) == expected
++    finally:
++        remote_git._REMOTE.reset(token)
 +
 +
 +@pytest.fixture

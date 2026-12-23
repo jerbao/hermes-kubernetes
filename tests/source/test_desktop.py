@@ -193,6 +193,7 @@ class InstallApp(unittest.TestCase):
                 calls.append(argv)
                 if argv[0] == "ditto":
                     Path(argv[2]).mkdir()
+                return subprocess.CompletedProcess(argv, 0, stdout="stopped\n")
 
             error = None
             with (
@@ -237,6 +238,8 @@ class InstallApp(unittest.TestCase):
                     Path(argv[2]).mkdir()
                 if argv[0] == "osascript" and kwargs.get("check"):
                     raise subprocess.CalledProcessError(1, argv)
+                # the state probe fails too: non-zero with nothing on stdout
+                return subprocess.CompletedProcess(argv, 1, stdout="")
 
             with (
                 patch.object(desktop.sys, "platform", "darwin"),
@@ -244,12 +247,41 @@ class InstallApp(unittest.TestCase):
                 patch.object(desktop, "sign_app", lambda *a: None),
             ):
                 desktop.install_app(source, destination)
-        quits = [c[2] for c in calls if c[0] == "osascript"]
+        quits = [c[2] for c in calls if c[0] == "osascript" and "to quit" in c[2]]
         self.assertEqual(
             [("Nyra" in q, "Hermes" in q) for q in quits], [(True, False), (False, True)]
         )
-        self.assertTrue(all("quit" in q for q in quits))
         self.assertEqual(calls[-1][0], "open")
+
+    def test_app_still_running_aborts_before_the_installed_bundle_moves(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src"
+            (source / "apps/desktop/release/mac-arm64/Nyra.app").mkdir(parents=True)
+            destination = Path(folder) / "Applications/Nyra.app"
+            destination.mkdir(parents=True)
+            (destination / "installed").touch()
+            moves = []
+            rename = Path.rename
+
+            def run(argv, **kwargs):
+                if argv[0] == "ditto":
+                    Path(argv[2]).mkdir()
+                return subprocess.CompletedProcess(argv, 0, stdout="running\n")
+
+            def spy(path, target):
+                moves.append(path)
+                return rename(path, target)
+
+            with (
+                patch.object(desktop.sys, "platform", "darwin"),
+                patch.object(desktop.subprocess, "run", run),
+                patch.object(desktop, "sign_app", lambda *a: None),
+                patch.object(Path, "rename", spy),
+                self.assertRaisesRegex(RuntimeError, "Nyra is still running"),
+            ):
+                desktop.install_app(source, destination)
+            self.assertNotIn(destination, moves)
+            self.assertTrue((destination / "installed").is_file())
 
 
 class PackFlags(unittest.TestCase):

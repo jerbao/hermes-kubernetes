@@ -373,6 +373,7 @@
       "description": "Backport NousResearch/hermes-agent#161348: cached pins are unverified until a server row answers, so a cold start no longer re-pins chats unpinned on another client (#152798)",
       "files": [
         "apps/desktop/src/store/gateway-switch.ts",
+        "apps/desktop/src/store/pinned-sessions.ts",
         "apps/desktop/src/store/session-pin-boot.test.ts",
         "apps/desktop/src/store/session-pin-sync.ts",
         "apps/desktop/src/store/session-pin-sync.test.ts"

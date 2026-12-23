@@ -56,9 +56,15 @@ def main():
                     "servers": len(record["servers"]),
                 }
         environment = backend.client.task("env-inventory", {}, timeout=30)
-        status = subprocess.check_output(
-            ["git", "-C", str(directory), "status", "--porcelain"], text=True
-        ).strip()
+        # Usage counters stay uncommitted until real work is published.
+        status = [
+            line
+            for line in subprocess.check_output(
+                ["git", "-C", str(directory), "status", "--porcelain", "--untracked-files=all"],
+                text=True,
+            ).splitlines()
+            if not line.endswith("/skills/.usage.json")
+        ]
         head = subprocess.check_output(
             ["git", "-C", str(directory), "rev-parse", "HEAD"], text=True
         ).strip()

@@ -63,15 +63,15 @@ sandbox and take `--id` when more than one exists.
 A scenario is YAML:
 
 ```yaml
-passos:
-  - terminal: {command: "mkdir -p sumiu && cd sumiu"}
-  - shell_host: "rm -rf {work}/sumiu"
+steps:
+  - terminal: {command: "mkdir -p gone && cd gone"}
+  - shell_host: "rm -rf {work}/gone"
   - terminal: {command: "pwd"}
-    espera: {nao_contem: "exit code 126"}
+    expect: {not_contains: "exit code 126"}
   - read_file: {path: "README.md"}
-    espera: {nao_contem: "exit code 126"}
-  - terminal: {command: "mkdir -p {work}/sumiu"}
-    espera: {exit_code: 0}
+    expect: {not_contains: "exit code 126"}
+  - terminal: {command: "mkdir -p {work}/gone"}
+    expect: {exit_code: 0}
 ```
 
 Tool steps run inside the container through `model_tools.handle_function_call`,

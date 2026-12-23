@@ -718,17 +718,26 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
         review = review_remote(root, head, remote)
         if review:
             return {"status": review, "files": len(names)}
-    if names and not usage_only:
+    received = set()
+    if incoming and usage_only:
+        # Git refuses to merge over a dirty file: commit a counter that origin also changed.
+        received.update(
+            git(root, "diff", "--name-only", "--no-renames", "-z", f"{head}...{remote}").split("\0")
+        )
+    if names and (not usage_only or names & received):
         git(root, "add", "--", *sorted(names))
         git(root, "commit", "-m", "Sync Hermes code and customizations")
     if incoming:
         merged = git(root, "merge", "--no-edit", remote, check=False)
         if merged.returncode:
-            # Keep the local commit, incoming revision and index stages for human review.
-            return {
-                "status": "git-conflict",
-                "paths": git(root, "diff", "--name-only", "--diff-filter=U").splitlines(),
-            }
+            conflicts = git(root, "diff", "--name-only", "--diff-filter=U").splitlines()
+            if not conflicts or any(not n.endswith("/skills/.usage.json") for n in conflicts):
+                # Keep the local commit, incoming revision and index stages for human review.
+                return {"status": "git-conflict", "paths": conflicts}
+            # Counters are telemetry: the live local value wins instead of blocking the sync.
+            git(root, "checkout", "--ours", "--", *conflicts)
+            git(root, "add", "--", *conflicts)
+            git(root, "commit", "--no-edit")
     if git(root, "rev-parse", "HEAD") != remote:
         # Push rejection preserves the local commit for a later review, never force pushes.
         result = git(root, "push", "origin", "HEAD:main", check=False)

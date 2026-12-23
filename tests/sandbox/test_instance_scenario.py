@@ -1,9 +1,12 @@
 """Verify sandbox scenario parsing/checking and instance key, teardown and profile handling."""
 
+import contextlib
+import io
 import json
 import multiprocessing
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -16,16 +19,16 @@ from hermes_kubernetes.sandbox import instance, scenario
 class ScenarioParseTest(unittest.TestCase):
     def test_valid(self):
         text = """
-passos:
+steps:
   - terminal: {command: ls}
-    espera: {contem: a, exit_code: 0}
+    expect: {contains: a, exit_code: 0}
   - read_file: {path: /x}
   - shell_host: echo hi
 """
         self.assertEqual(
             scenario.parse(text),
             [
-                ("terminal", {"command": "ls"}, {"contem": "a", "exit_code": 0}),
+                ("terminal", {"command": "ls"}, {"contains": "a", "exit_code": 0}),
                 ("read_file", {"path": "/x"}, {}),
                 ("shell_host", "echo hi", {}),
             ],
@@ -33,17 +36,17 @@ passos:
 
     def test_invalid(self):
         cases = {
-            "no passos": "outro: 1",
+            "no steps": "outro: 1",
             "empty text": "",
-            "empty list": "passos: []",
-            "no kind": "passos: [{espera: {}}]",
-            "two kinds": "passos: [{terminal: {a: 1}, shell_host: x}]",
-            "not dict": "passos: [abc]",
-            "unknown key": "passos: [{shell_host: x, foo: 1}]",
-            "unknown expectation": "passos: [{shell_host: x, espera: {foo: 1}}]",
-            "terminal not dict": "passos: [{terminal: ls}]",
-            "read_file not dict": "passos: [{read_file: /x}]",
-            "shell_host not str": "passos: [{shell_host: {a: 1}}]",
+            "empty list": "steps: []",
+            "no kind": "steps: [{expect: {}}]",
+            "two kinds": "steps: [{terminal: {a: 1}, shell_host: x}]",
+            "not dict": "steps: [abc]",
+            "unknown key": "steps: [{shell_host: x, foo: 1}]",
+            "unknown expectation": "steps: [{shell_host: x, expect: {foo: 1}}]",
+            "terminal not dict": "steps: [{terminal: ls}]",
+            "read_file not dict": "steps: [{read_file: /x}]",
+            "shell_host not str": "steps: [{shell_host: {a: 1}}]",
         }
         for name, text in cases.items():
             with self.subTest(name), self.assertRaises(ValueError):
@@ -59,12 +62,12 @@ class ScenarioCheckTest(unittest.TestCase):
         self.assertEqual(scenario.check("anything", {}), [])
 
     def test_contains(self):
-        self.assertEqual(scenario.check("hello", {"contem": "ell"}), [])
-        self.assertEqual(scenario.check("hello", {"contem": "xyz"}), ["missing 'xyz'"])
+        self.assertEqual(scenario.check("hello", {"contains": "ell"}), [])
+        self.assertEqual(scenario.check("hello", {"contains": "xyz"}), ["missing 'xyz'"])
 
     def test_not_contains(self):
-        self.assertEqual(scenario.check("hello", {"nao_contem": "xyz"}), [])
-        self.assertEqual(scenario.check("hello", {"nao_contem": "ell"}), ["contains 'ell'"])
+        self.assertEqual(scenario.check("hello", {"not_contains": "xyz"}), [])
+        self.assertEqual(scenario.check("hello", {"not_contains": "ell"}), ["contains 'ell'"])
 
     def test_exit_code(self):
         ok = json.dumps({"exit_code": 0})
@@ -77,7 +80,7 @@ class ScenarioCheckTest(unittest.TestCase):
         self.assertEqual(scenario.check("[1]", {"exit_code": 0}), ["exit_code None != 0"])
 
     def test_multiple_failures(self):
-        self.assertEqual(len(scenario.check("a", {"contem": "b", "nao_contem": "a"})), 2)
+        self.assertEqual(len(scenario.check("a", {"contains": "b", "not_contains": "a"})), 2)
 
 
 class ScenarioSubstituteTest(unittest.TestCase):
@@ -87,6 +90,29 @@ class ScenarioSubstituteTest(unittest.TestCase):
             scenario.substitute({"command": "ls {work}", "path": "{work}/{work}"}, "/w"),
             {"command": "ls /w", "path": "/w//w"},
         )
+
+
+class ScenarioContractTest(unittest.TestCase):
+    def test_substitute_walks_lists_and_keeps_scalars(self):
+        self.assertEqual(
+            scenario.substitute({"a": ["{work}/x", {"b": "{work}"}], "n": 3, "f": True}, "/w"),
+            {"a": ["/w/x", {"b": "/w"}], "n": 3, "f": True},
+        )
+
+    def test_non_string_contains_is_refused(self):
+        for key in ("contains", "not_contains"):
+            with self.subTest(key), self.assertRaisesRegex(ValueError, f"{key} must be a string"):
+                scenario.parse(f"steps: [{{shell_host: x, expect: {{{key}: 1}}}}]")
+
+    def test_shell_host_output_keeps_accents(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = tmp / "s.yaml"
+        path.write_text("steps: [{shell_host: echo ação, expect: {contains: ação}}]")
+        out = io.StringIO()
+        with patch.object(scenario, "subprocess") as fake, contextlib.redirect_stdout(out):
+            fake.run = subprocess.run  # only the docker session is faked
+            self.assertEqual(scenario.run(tmp, "abcdef12", path), 0)
+        self.assertIn("ação", out.getvalue())
 
 
 class KeyLineTest(unittest.TestCase):
@@ -201,16 +227,23 @@ class DownWithoutSshTest(unittest.TestCase):
 
 
 class UpSubnetBeforeLockTest(unittest.TestCase):
-    def test_bridge_subnet_before_flock(self):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(__import__("shutil").rmtree, tmp, True)
+    def up(self, existing=None):
+        """Run up() with docker and the host faked; return (events, sandbox, authorized_keys)."""
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         home = tmp / "home"
         (home / ".ssh").mkdir(parents=True)
-        locked_when_subnet_read = []
+        if existing is not None:
+            (home / ".ssh/authorized_keys").write_text(existing)
+        events = []
+        keys_locked = instance.keys_locked
 
         def subnet():
-            locked_when_subnet_read.append(flock.called)
+            events.append("subnet")
             return "172.17.0.0/16"
+
+        def locked():
+            events.append("keys lock")
+            return keys_locked()
 
         with (
             patch.object(instance, "docker"),
@@ -221,15 +254,23 @@ class UpSubnetBeforeLockTest(unittest.TestCase):
             patch.object(instance, "make_key", return_value="ssh-ed25519 AAAA c\n"),
             patch.object(instance, "subprocess"),
             patch.object(instance, "bridge_subnet", side_effect=subnet),
-            patch.object(instance.fcntl, "flock") as flock,
+            patch.object(instance, "keys_locked", side_effect=locked),
             patch.object(Path, "home", return_value=home),
         ):
             sandbox = instance.up(tmp / "root", "default", [], None)
+        return events, sandbox, (home / ".ssh/authorized_keys").read_text()
 
-        self.assertEqual(locked_when_subnet_read, [False])
-        self.assertEqual(len(flock.call_args_list), 1)
-        keys = (home / ".ssh/authorized_keys").read_text()
+    def test_bridge_subnet_before_keys_lock(self):
+        events, sandbox, keys = self.up()
+        self.assertEqual(events, ["subnet", "keys lock"])
         self.assertEqual(keys, instance.key_line("ssh-ed25519 AAAA c", "172.17.0.0/16", sandbox))
+
+    def test_key_without_final_newline_stays_on_its_own_line(self):
+        user = "ssh-rsa BBBB user"
+        _, sandbox, keys = self.up(existing=user)
+        entry = instance.key_line("ssh-ed25519 AAAA c", "172.17.0.0/16", sandbox)
+        self.assertEqual(keys, f"{user}\n{entry}")
+        self.assertEqual(instance.drop_key(keys, sandbox), f"{user}\n")
 
 
 class ImageReferenceTest(unittest.TestCase):
@@ -302,6 +343,71 @@ class MaterializeTest(unittest.TestCase):
                     instance.materialize(self.root, profile, home, plugins)
 
 
+class MaterializeRefusalTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.tmp / "root"
+        self.source = self.root / "customizations/p"
+        self.source.mkdir(parents=True)
+        (self.source / "config.json").write_text("{}")
+        self.plugin = self.tmp / "plugin"
+        self.plugin.mkdir()
+        (self.plugin / "new.py").write_text("new")
+        # an empty cwd: an empty directory in the spec would otherwise copy the cwd
+        (self.tmp / "cwd").mkdir()
+        self.enterContext(contextlib.chdir(self.tmp / "cwd"))
+
+    def test_dot_names_and_empty_directory_are_refused(self):
+        specs = (f".={self.plugin}", f"..={self.plugin}", "foo", "foo=")
+        for number, spec in enumerate(specs):
+            with self.subTest(spec):
+                home = self.tmp / f"home{number}"
+                with self.assertRaisesRegex(ValueError, "NAME=DIRECTORY"):
+                    instance.materialize(self.root, "p", home, [spec])
+                self.assertEqual((home / "config.yaml").read_text(), "{}")
+
+    def test_plugin_env_files_are_not_copied(self):
+        for name in (".env", ".env.local"):
+            (self.plugin / name).write_text("SECRET=1")
+        home = self.tmp / "home"
+        instance.materialize(self.root, "p", home, [f"foo={self.plugin}"])
+        self.assertEqual([p.name for p in (home / "plugins/foo").iterdir()], ["new.py"])
+
+    def test_only_the_plugin_map_of_the_recipe_is_written(self):
+        recipe = {"schema": 1, "plugins": {"foo": {"source": "git"}}}
+        (self.source / "installations.json").write_text(json.dumps(recipe))
+        home = self.tmp / "home"
+        instance.materialize(self.root, "p", home, [])
+        written = json.loads((home / "plugins/.install-metadata.json").read_text())
+        self.assertEqual(written, recipe["plugins"])
+
+
+class BridgeSubnetTest(unittest.TestCase):
+    def test_two_subnets_are_joined_by_comma(self):
+        with patch.object(instance, "docker") as docker:
+            docker.return_value.stdout = "172.17.0.0/16 fd00::/64 \n"
+            self.assertEqual(instance.bridge_subnet(), "172.17.0.0/16,fd00::/64")
+        self.assertIn("{{range .IPAM.Config}}{{.Subnet}} {{end}}", docker.call_args.args)
+
+
+class DownWithoutIdTest(unittest.TestCase):
+    def test_cleans_a_workspace_whose_container_is_gone(self):
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        workspace = tmp / "root/.local/sandbox/sandbox-abcdef12"
+        workspace.mkdir(parents=True)
+        (tmp / ".ssh").mkdir()
+        keys = tmp / ".ssh/authorized_keys"
+        keys.write_text(instance.key_line("k", "s", "abcdef12"))
+        with (
+            patch.object(instance, "docker"),
+            patch.object(instance, "sandboxes", return_value={}),
+            patch.object(Path, "home", return_value=tmp),
+        ):
+            self.assertEqual(instance.dispatch(tmp / "root", "down"), 0)
+        self.assertFalse(workspace.exists())
+        self.assertEqual(keys.read_text(), "")
+
+
 class WriteConfigPluginsTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -349,6 +455,10 @@ class WriteConfigPluginsTest(unittest.TestCase):
                 section = self.run_write(initial, ["a=/d"])["plugins"]
                 self.assertIn("a", section["enabled"])
                 self.assertNotIn("a", section["disabled"])
+
+    def test_terminal_null_is_replaced(self):
+        config = self.run_write({"terminal": None}, [])
+        self.assertEqual(config["terminal"]["backend"], "ssh")
 
     def test_same_name_twice_written_once(self):
         config = self.run_write({}, ["a=X", "a=Y"])
