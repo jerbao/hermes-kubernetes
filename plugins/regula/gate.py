@@ -11,8 +11,10 @@ from typing import Any
 
 try:
     from . import project
+    from .fundamentum import shell
 except ImportError:
     import project
+    from fundamentum import shell
 
 INFRA = "regula: could not evaluate the gate"
 
@@ -241,7 +243,7 @@ _REPO = ("-R", "--repo")
 _GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 # used only when execute_code is not valid Python
 _LOOSE = (
-    ("pr", re.compile(r"\bgh\W+pr\W+(?:create|merge)\b")),
+    ("pr", re.compile(r"\bgh\W+pr\W+(?:create|new|merge)\b")),
     ("commit", re.compile(r"\bgit\W+(?:-C\W+\S+\W+)?(?:hermes-)?commit\b")),
     ("push", re.compile(r"\bgit\W+(?:-C\W+\S+\W+)?push\b")),
 )
@@ -469,12 +471,42 @@ out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0
 '''
 
 
-def _segments(command: str) -> list[list[str]]:
+# Characters the shell reads as text here (quoted or escaped) are swapped for private-use ones, so what is
+# left of `$`, a backquote or an operator is live.
+_OPS = {ord(c): 0xE000 + i for i, c in enumerate(";&|()<>\n")}
+_LITERAL = {**_OPS, ord("$"): 0xE010, ord("`"): 0xE011}
+_BACK = {v: k for k, v in _LITERAL.items()}
+# an escape, a quoted string, a comment, the fd number of a redirect
+_QUOTED = re.compile(
+    r"""\\.|\$?'[^']*'|\$?"(?:\\.|[^"\\])*"|(?<![^\s;&|()])\#[^\n]*|(?<!\S)\d+(?=[<>])""", re.S
+)
+
+
+def _hide(m: re.Match[str]) -> str:
+    text = m.group()
+    if text[0] == "#" or text[0].isdigit():
+        return ""
+    text = text.lstrip("$")
+    if text[0] != '"':
+        return text.translate(_LITERAL)
+    text = re.sub(
+        r"\\(.)", lambda e: e[1].translate(_LITERAL) if e[1] in "$`" else e[0], text, flags=re.S
+    )
+    return text.translate(_OPS)
+
+
+def _split(command: str) -> list[list[str]]:
+    """The simple commands of a shell command, with the literal characters still swapped."""
     try:
         # a newline outside quotes ends a command; inside quotes (a multi-line --body) it is kept
-        lex = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars="();<>|&\n")
+        lex = shlex.shlex(
+            _QUOTED.sub(_hide, command.replace("\\\n", "")),
+            posix=True,
+            punctuation_chars="();<>|&\n",
+        )
         lex.whitespace = " \t\r"
         lex.whitespace_split = True
+        lex.commenters = ""
         toks = list(lex)
     except ValueError:
         toks = command.split()
@@ -488,18 +520,27 @@ def _segments(command: str) -> list[list[str]]:
     out: list[list[str]] = []
     for s in segs:
         bare = _strip(s)
+        script = None
         if bare[:1] == ["eval"]:
-            out += _segments(" ".join(bare[1:]))
-        elif (
-            bare[:1]
-            and posixpath.basename(bare[0]) in _SHELLS
-            and len(bare) > 2
-            and re.match(r"^-\w*c\w*$", bare[1])
-        ):
-            out += _segments(bare[2])
+            script = " ".join(bare[1:])
+        elif bare and posixpath.basename(bare[0]) in _SHELLS:
+            script = shell._shell_script(bare[1:])
+        if script is not None:
+            out += _split(script.translate(_BACK))
         elif s:
             out.append(s)
+    try:
+        subs = shell.tokenize(shell._strip_heredocs(command)[0])[1]
+    except ValueError:
+        subs = []
+    for sub in subs:
+        # an unquoted $(...) was already split above
+        out += [s for s in _split(sub) if s not in out]
     return out
+
+
+def _segments(command: str) -> list[list[str]]:
+    return [[t.translate(_BACK) for t in s] for s in _split(command)]
 
 
 def _writes(seg: list[str]) -> bool:
@@ -514,15 +555,19 @@ def _writes(seg: list[str]) -> bool:
 
 
 def _gh(seg: list[str]) -> tuple[list[str], str]:
-    """gh with its global -R/--repo removed, and the repo it named."""
+    """gh with the -R/--repo before its subcommand removed, and the repo it named."""
     out, repo, skip = [], "", False
     for i, t in enumerate(seg):
         if skip:
             skip = False
+        elif len(out) == 3:
+            out.append(t)
         elif t in _REPO:
             repo, skip = (seg[i + 1] if i + 1 < len(seg) else ""), True
         elif t.startswith("--repo="):
             repo = t.split("=", 1)[1]
+        elif t.startswith("-R"):
+            repo = t[2:].removeprefix("=")
         else:
             out.append(t)
     return out, repo
@@ -559,11 +604,11 @@ def _one(seg: list[str]) -> str | None:
     seg = _strip(seg)
     if len(seg) < 2:
         return None
-    if seg[0] == "gh":
+    if posixpath.basename(seg[0]) == "gh":
         seg = _gh(seg)[0]
         if len(seg) < 2:
             return None
-        if seg[1] == "pr" and len(seg) > 2 and seg[2] in ("create", "merge"):
+        if seg[1] == "pr" and len(seg) > 2 and seg[2] in ("create", "new", "merge"):
             return "pr"
         if seg[1] == "api" and any("/statuses/" in t for t in seg) and _writes(seg):
             return "status"
@@ -644,81 +689,99 @@ def signed(text: Any) -> str | None:
     return sign_message() if isinstance(text, str) and _signed_rx().search(text) else None
 
 
+# flags of `gh pr create` and `gh pr merge` that take a value
+_CREATE = {
+    "a": "--assignee",
+    "B": "--base",
+    "b": "--body",
+    "F": "--body-file",
+    "H": "--head",
+    "l": "--label",
+    "m": "--milestone",
+    "p": "--project",
+    "r": "--reviewer",
+    "T": "--template",
+    "t": "--title",
+    "R": "--repo",
+}
+_MERGE = {
+    "A": "--author-email",
+    "b": "--body",
+    "F": "--body-file",
+    "t": "--subject",
+    "R": "--repo",
+}
+_LONG_VALUED = {"--attach", "--recover", "--match-head-commit"}
+
+
+def _flags(args: list[str], valued: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+    """Positional words and flags, read as gh does: `-bTEXT`, `-db TEXT`, `--body=TEXT`."""
+    plain: list[str] = []
+    got: dict[str, str] = {}
+    rest = iter(args)
+    for t in rest:
+        if t == "--":
+            plain += rest
+        elif t.startswith("--"):
+            name, eq, value = t.partition("=")
+            takes = name in _LONG_VALUED or name in valued.values()
+            got[name] = value if eq or not takes else next(rest, "")
+        elif t.startswith("-") and t != "-":
+            for i, c in enumerate(t[1:], 2):
+                if c in valued:
+                    got[valued[c]] = t[i:].removeprefix("=") or next(rest, "")
+                    break
+                got["-" + c] = ""
+        else:
+            plain.append(t)
+    return plain, got
+
+
+def _prs(command: str) -> list[list[str]]:
+    return [_strip(s) for s in _split(command) if _one(s) == "pr"]
+
+
 def _pr_args(command: str) -> dict[str, Any]:
-    for seg in _segments(command):
-        if _one(seg) != "pr":
-            continue
-        seg, repo = _gh(_strip(seg))
-        rest = seg[3:]
-        base, head, number, body, body_file, template, fill = "", "", "", None, None, None, False
-        for i, t in enumerate(rest):
-            nxt = rest[i + 1] if i + 1 < len(rest) else None
-            if t in ("--base", "-B") and nxt is not None:
-                base = nxt
-            elif t.startswith("--base="):
-                base = t.split("=", 1)[1]
-            elif t in ("--head", "-H") and nxt is not None:
-                head = nxt
-            elif t.startswith("--head="):
-                head = t.split("=", 1)[1]
-            elif t in ("--body", "-b") and nxt is not None:
-                body = nxt
-            elif t.startswith("--body="):
-                body = t.split("=", 1)[1]
-            elif t in ("--body-file", "-F") and nxt is not None:
-                body_file = nxt
-            elif t.startswith("--body-file="):
-                body_file = t.split("=", 1)[1]
-            elif t in ("--template", "-T") and nxt is not None:
-                template = nxt
-            elif t.startswith("--template="):
-                template = t.split("=", 1)[1]
-            elif t in ("--fill", "-f", "--fill-first", "--fill-verbose"):
-                fill = True
-            elif (
-                not number and not t.startswith("-") and (i == 0 or not rest[i - 1].startswith("-"))
-            ):
-                number = t
-        if seg[2] == "merge":  # the merge commit body is not where a PR announces its pending items
-            body, body_file, template, fill = None, None, None, False
-        return {
-            "merge": seg[2] == "merge",
-            "base": base,
-            "head": head,
-            "number": number,
-            "repo": repo,
-            "body": body,
-            "body_file": body_file,
-            "template": template,
-            "fill": fill,
-        }
+    """What the first `gh pr create/merge` names, with the literal characters still swapped."""
+    seg, repo = _gh(next(iter(_prs(command)), []))
+    merge = seg[2] == "merge" if seg else "merge" in command
+    words: list[str] = []
+    rest = iter(seg[3:])
+    for t in rest:
+        if t and set(t) <= set("<>&|"):
+            next(rest, None)  # a redirect and its target are not arguments
+        else:
+            words.append(t)
+    plain, got = _flags(words, _MERGE if merge else _CREATE)
+    # the merge commit body is not where a PR announces its pending items
+    read = {} if merge else got
     return {
-        "merge": "merge" in command,
-        "base": "",
-        "head": "",
-        "number": "",
-        "repo": "",
-        "body": None,
-        "body_file": None,
-        "template": None,
-        "fill": False,
+        "merge": merge,
+        "base": read.get("--base", ""),
+        "head": read.get("--head", ""),
+        "number": plain[0] if merge and plain else "",
+        "repo": got.get("--repo", repo),
+        "body": read.get("--body"),
+        "body_file": read.get("--body-file"),
+        "template": read.get("--template"),
+        "fill": any(f in read for f in ("--fill", "-f", "--fill-first", "--fill-verbose")),
+        "cut": bool(words) and words[-1].endswith("$"),
     }
 
 
 # shortcut: a --body with $(...) or with text around $VAR is read as typed; upgrade by checking in a gh wrapper
-_ONLY_VARS = re.compile(r"\s*(?:\$(?:\w+|[@*]|\{[^}]*\})\s*)+")
+_ONLY_VARS = re.compile(r"\s*(?:\$(?:\w+|[@*]|\{(?:[^{}]|\{[^{}]*\})*\})\s*)+")
 
 
 def _unexpanded(args: dict[str, Any]) -> str | None:
     """The first argument this gate reads whose value only exists after the shell expands it."""
-    # `create` takes no number: there the parser may pick up a redirect target instead
-    names = (
-        ("repo", "number") if args["merge"] else ("repo", "base", "head", "body_file", "template")
-    )
-    for name in names:
+    for name in ("repo", "number", "base", "head", "body_file", "template"):
         if re.search(r"[$`]", args[name] or ""):
             return "the PR number" if name == "number" else "--" + name.replace("_", "-")
-    return "--body" if _ONLY_VARS.fullmatch(args["body"] or "") else None
+    if _ONLY_VARS.fullmatch(args["body"] or ""):
+        return "--body"
+    # the split ends the command at an unquoted $(...), so the arguments after it are lost
+    return "an argument outside quotes" if args["cut"] else None
 
 
 _VALUED = {
@@ -768,9 +831,11 @@ def _wide(command: str) -> str:
 def _remote(
     run: project.Runner, found: project.Project, mode: str, command: str, cwd: str | None = None
 ) -> dict[str, Any]:
-    extra = (
-        _pr_args(command) if mode == "pr" else {"wide": _wide(command)} if mode == "commit" else {}
-    )
+    extra: dict[str, Any] = {"wide": _wide(command)} if mode == "commit" else {}
+    if mode == "pr":
+        extra = {
+            k: v.translate(_BACK) if isinstance(v, str) else v for k, v in _pr_args(command).items()
+        }
     args = {
         "root": found.root,
         "mode": mode,
@@ -922,6 +987,11 @@ def check(
             r"context=", command
         )
         return sign_message() if unread or _signed_rx(r"context=['\"]?").search(command) else None
+    if kind == "pr" and len(_prs(command)) > 1:
+        return (
+            "regula: PR blocked: the command has more than one `gh pr create/merge` and this check reads "
+            "one; run them one at a time"
+        )
     if kind == "pr" and (arg := _unexpanded(_pr_args(command))):
         return (
             f"regula: PR blocked: {arg} holds a shell variable or substitution, and this check reads the "

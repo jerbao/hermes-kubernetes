@@ -892,6 +892,15 @@ def _unrun(tmp_path, command):
         ("gh pr create --template $T", "--template"),
         ("gh pr merge $N -R o/r --merge", "the PR number"),
         ("gh -R $R pr merge 5", "--repo"),
+        ("gh pr create -R$R", "--repo"),
+        ("gh pr create -B$B", "--base"),
+        ("gh pr create -F$F", "--body-file"),
+        ('gh pr create -b"$T"', "--body"),
+        ('gh pr create -db "$T"', "--body"),
+        ('gh pr create --body "${A:-${B}}"', "--body"),
+        ("gh pr merge --squash $N", "the PR number"),
+        ("bash -c 'gh pr merge $N'", "the PR number"),
+        ('gh pr create --title $(date) --body "$T"', "an argument outside quotes"),
     ],
 )
 def test_pr_with_unexpanded_argument_blocks_without_runner(tmp_path, command, field):
@@ -913,6 +922,10 @@ def test_pr_create_body_made_only_of_variables_blocks_and_suggests_body_file(tmp
         "gh pr create --fill > $LOG 2>&1",
         'gh pr merge 5 --merge --body "$T"',
         "gh pr merge 5 --match-head-commit $SHA",
+        "gh pr create --fill --body '$HOME'",
+        'gh pr create --fill --body "\\$HOME"',
+        "gh pr create --fill --body $'Resumo'",
+        'gh pr create --fill --title "a; gh pr merge 9"',
     ],
 )
 def test_pr_with_shell_text_the_gate_does_not_read_allows(tmp_path, command):
@@ -920,6 +933,76 @@ def test_pr_with_shell_text_the_gate_does_not_read_allows(tmp_path, command):
     statuses(root, sha, reviewer="success", acceptor="success")
     _fixture(tmp_path, pr={"5": {"headRefOid": sha, "baseRefName": "main"}})
     assert pr(root, command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 5 && gh pr merge 999",
+        'gh pr create --fill && gh pr create --body "$T"',
+        'gh pr merge 5; X="$(gh pr merge 9)"',
+    ],
+)
+def test_more_than_one_pr_in_a_command_blocks_without_runner(tmp_path, command):
+    assert "more than one" in _unrun(tmp_path, command)
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("gh pr new --fill", ["pr"]),
+        ("bash -e -c 'gh pr merge 5'", ["pr"]),
+        ('URL="$(gh pr create --fill)"', ["pr"]),
+        ("/usr/bin/gh pr merge 5", ["pr"]),
+        ("echo 'gh pr merge 5'", []),
+        ("ls # gh pr merge 5", []),
+        ("gh pr view $N", []),
+    ],
+)
+def test_kinds_of_pr_spellings(command, expected):
+    assert gate.kinds(command) == expected
+
+
+@pytest.mark.parametrize("command", ["gh pr create --base 'rel/$x'", "gh pr merge --squash > $LOG"])
+def test_literal_dollar_and_redirect_target_are_not_unexpanded(command):
+    assert gate._unexpanded(gate._pr_args(command)) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge --squash 5",
+        "gh pr merge --merge --delete-branch 5",
+        "gh pr merge -R o/r --merge 5",
+        "gh pr merge --match-head-commit abc 5",
+        "gh pr merge -sd 5 > log",
+    ],
+)
+def test_pr_number_after_a_flag_is_read(command):
+    assert gate._pr_args(command)["number"] == "5"
+
+
+@pytest.mark.parametrize("body", ['-b"known issues: x"', '--body "known issues: x"'])
+def test_pending_wording_in_the_body_blocks_in_attached_and_spaced_forms(tmp_path, body):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, reviewer="success", acceptor="success")
+    msg = pr(root, f"gh pr create {body}")
+    assert msg and "the body names a pending item" in msg, msg
+
+
+def test_remote_program_receives_the_literal_characters(tmp_path):
+    calls = []
+
+    def run(command, timeout):
+        calls.append(command)
+        return 1, ""
+
+    command = "gh pr create --base 'rel/$x' --body 'a; b (c) | `d` <e>'"
+    gate.check("pr", command, run, found(tmp_path))
+    assert len(calls) == 1
+    sent = json.loads(shlex.split(calls[0])[-1])
+    assert sent["base"] == "rel/$x"
+    assert sent["body"] == "a; b (c) | `d` <e>"
 
 
 def test_long_runner_error_keeps_the_last_line_in_the_message(tmp_path):
