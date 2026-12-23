@@ -705,6 +705,22 @@ def _pr_args(command: str) -> dict[str, Any]:
     }
 
 
+# shortcut: a --body with $(...) or with text around $VAR is read as typed; upgrade by checking in a gh wrapper
+_ONLY_VARS = re.compile(r"\s*(?:\$(?:\w+|[@*]|\{[^}]*\})\s*)+")
+
+
+def _unexpanded(args: dict[str, Any]) -> str | None:
+    """The first argument this gate reads whose value only exists after the shell expands it."""
+    # `create` takes no number: there the parser may pick up a redirect target instead
+    names = (
+        ("repo", "number") if args["merge"] else ("repo", "base", "head", "body_file", "template")
+    )
+    for name in names:
+        if re.search(r"[$`]", args[name] or ""):
+            return "the PR number" if name == "number" else "--" + name.replace("_", "-")
+    return "--body" if _ONLY_VARS.fullmatch(args["body"] or "") else None
+
+
 _VALUED = {
     "-m",
     "-F",
@@ -774,7 +790,8 @@ def _remote(
         project.TIMEOUT,
     )
     if code:
-        raise project.ProjectError(f"exit code {code}: {(out or '').strip()[:200]}")
+        # a traceback names its cause on the last line
+        raise project.ProjectError(f"exit code {code}: {(out or '').strip()[-200:]}")
     line = next(l for l in (out or "").splitlines() if l.startswith("REGULA-GATE "))
     return json.loads(line[len("REGULA-GATE ") :])
 
@@ -905,6 +922,12 @@ def check(
             r"context=", command
         )
         return sign_message() if unread or _signed_rx(r"context=['\"]?").search(command) else None
+    if kind == "pr" and (arg := _unexpanded(_pr_args(command))):
+        return (
+            f"regula: PR blocked: {arg} holds a shell variable or substitution, and this check reads the "
+            "command before the shell expands it; write the literal value"
+            + (", or put the text in a file and pass --body-file" if arg == "--body" else "")
+        )
     try:
         data = _remote(run, found, kind, command, cwd)
     except Exception as exc:

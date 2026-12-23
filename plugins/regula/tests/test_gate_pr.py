@@ -867,3 +867,62 @@ def test_null_ancestor_and_no_status_do_not_crash_and_block(tmp_path):
     _fixture(tmp_path, absent=[old])
     msg = pr(root)
     assert msg and "regula/review (missing)" in msg and "do not carry over" not in msg
+
+
+def _unrun(tmp_path, command):
+    run = Run(tmp_path)
+    msg = gate.check("pr", command, run, found(tmp_path))
+    assert run.calls == []
+    assert msg and msg.startswith("regula: PR blocked"), msg
+    return msg
+
+
+@pytest.mark.parametrize(
+    "command, field",
+    [
+        ("gh pr create --repo $R", "--repo"),
+        ("gh pr create --repo=$R", "--repo"),
+        ("gh pr create -R ${R}", "--repo"),
+        ("gh pr create -R $(cat repo)", "--repo"),
+        ("gh pr create --base $B", "--base"),
+        ("gh pr create --head $H", "--head"),
+        ("gh pr create --head me:$H", "--head"),
+        ("gh pr create --body-file $F", "--body-file"),
+        ("gh pr create -F $D/pr.md", "--body-file"),
+        ("gh pr create --template $T", "--template"),
+        ("gh pr merge $N -R o/r --merge", "the PR number"),
+        ("gh -R $R pr merge 5", "--repo"),
+    ],
+)
+def test_pr_with_unexpanded_argument_blocks_without_runner(tmp_path, command, field):
+    assert f"PR blocked: {field} holds" in _unrun(tmp_path, command)
+
+
+@pytest.mark.parametrize("body", ['--body "$T"', '--body "${T}"', '--body="$A $B"'])
+def test_pr_create_body_made_only_of_variables_blocks_and_suggests_body_file(tmp_path, body):
+    msg = _unrun(tmp_path, f"gh pr create {body}")
+    assert "PR blocked: --body holds" in msg and "--body-file" in msg
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'gh pr create --title "$T"',
+        "gh pr create --fill --body 'costs $5 per run'",
+        "gh pr create --fill --body 'run `make` then read $R here'",
+        "gh pr create --fill > $LOG 2>&1",
+        'gh pr merge 5 --merge --body "$T"',
+        "gh pr merge 5 --match-head-commit $SHA",
+    ],
+)
+def test_pr_with_shell_text_the_gate_does_not_read_allows(tmp_path, command):
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, reviewer="success", acceptor="success")
+    _fixture(tmp_path, pr={"5": {"headRefOid": sha, "baseRefName": "main"}})
+    assert pr(root, command) is None
+
+
+def test_long_runner_error_keeps_the_last_line_in_the_message(tmp_path):
+    out = "Traceback (most recent call last):\n" + "  frame\n" * 60 + "ValueError: boom\n"
+    msg = gate.check("pr", "gh pr create", lambda c, t: (1, out), found(tmp_path))
+    assert msg and msg.startswith(INFRA) and "ValueError: boom" in msg, msg
