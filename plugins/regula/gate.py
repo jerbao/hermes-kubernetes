@@ -266,6 +266,9 @@ _PR_VALUED = {
 }
 _GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 _MERGE_PATH = re.compile(r"/pulls/[^/?]+/merge/?(?:\?.*)?$")
+_PR_URL = re.compile(
+    r"(?i)https?://(?P<host>[^/]+)/(?P<repo>[^/]+/[^/]+)/pull/(?P<number>\d+)(?:[/?#].*)?$"
+)
 _MERGE_TARGET = re.compile(
     r"(?:https?://[^/]+/(?:api/v3/)?|/)?repos/"
     r"(?P<repo>[\w.-]+/[\w.-]+|\{owner\}/\{repo\}|:owner/:repo)/pulls/(?P<number>\d+)/merge/?(?:\?.*)?$"
@@ -913,6 +916,16 @@ def _pr_args(command: str) -> dict[str, Any]:
         if repo.count("/") > 1:  # [HOST/]OWNER/REPO
             host, repo = repo.split("/", 1)
             hosts.append(host)
+        url = next((t for t in seg[3:] if re.match(r"(?i)https?:", t)), "")
+        if url and not api and seg[2] == "merge":  # gh takes the repo from the URL, not from -R
+            named = _PR_URL.match(url)
+            if not named:
+                raise ValueError(
+                    "this PR URL cannot be read; use `gh pr merge <number> -R <owner/repo>`"
+                )
+            hosts.append(named.group("host"))
+            repo = named.group("repo")
+            seg = [named.group("number") if t == url else t for t in seg]
         # the verdicts are read from the default host, where the same repo and number is another PR
         if any(
             h.lower().removesuffix(":443") not in ("github.com", "api.github.com") for h in hosts
@@ -949,6 +962,13 @@ def _pr_args(command: str) -> dict[str, Any]:
                 fill = True
             elif not number and not t.startswith("-"):
                 number = t
+        plain = re.sub(r"\\\n|[\\'\"]", "", command)
+        # in `merge 5>/dev/null 6` the shell takes the 5 as a file descriptor and gh merges 6
+        if seg[2] == "merge" and number and re.search(rf"(?<!\S){re.escape(number)}[<>]", plain):
+            raise ValueError(
+                "a redirection is glued to the PR number, so the shell may not pass it to gh; "
+                "put the number first and a space before the redirection"
+            )
         if seg[2] == "merge":  # the merge commit body is not where a PR announces its pending items
             body, body_file, template, fill = None, None, None, False
         return {

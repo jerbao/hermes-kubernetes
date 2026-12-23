@@ -307,6 +307,10 @@ def test_repo_reads_do_not_ask(hooks, command):  # noqa: F811
         ("gh pr merge 5 -dRo/r", "o/r"),
         ("gh pr merge -dR o/r 5", "o/r"),
         ("gh pr merge -s 5 -R o/r", "o/r"),
+        ("gh pr merge 5 2>&1", ""),
+        ("gh pr merge 5 -R o/r --squash 2>/dev/null", "o/r"),
+        ("gh pr merge 5 >/tmp/out 2>&1", ""),
+        ("gh pr merge https://github.com/o/r/pull/5 2>&1", "o/r"),
     ],
 )
 def test_merge_with_clustered_and_valued_flags(command, repo):
@@ -482,18 +486,48 @@ def test_each_pr_create_in_execute_code_is_checked_on_its_own(hooks, monkeypatch
 
 
 @pytest.mark.parametrize(
-    "command,repo",
+    "command,repo,number",
     [
-        ("gh pr merge 7", ""),
-        ("GH_REPO=o/other gh pr merge 7 -R o/r", "o/r"),
-        ("GH_REPO=ghe.x/o/other gh pr merge 7 -R o/r", "o/r"),
-        ("gh pr merge 7 -R github.com/o/r", "o/r"),
-        ("gh pr merge 7 -R https://github.com/o/r", "o/r"),
+        ("gh pr merge 7", "", "7"),
+        ("GH_REPO=o/other gh pr merge 7 -R o/r", "o/r", "7"),
+        ("GH_REPO=ghe.x/o/other gh pr merge 7 -R o/r", "o/r", "7"),
+        ("gh pr merge 7 -R github.com/o/r", "o/r", "7"),
+        ("gh pr merge 7 -R https://github.com/o/r", "o/r", "7"),
+        ("gh pr merge https://github.com/o/r/pull/6", "o/r", "6"),
+        ("gh pr merge https://github.com/o/r/pull/6/files --squash", "o/r", "6"),
+        ("gh pr merge -R o/other https://github.com/o/r/pull/6", "o/r", "6"),
+        ("gh pr merge 6 -R o/r --body https://ghe.x/o/r/pull/9", "o/r", "6"),
     ],
 )
-def test_terminal_merge_names_the_repo_gh_would_use(command, repo):
+def test_terminal_merge_names_the_repo_gh_would_use(command, repo, number):
     got = gate._pr_args(command)
-    assert (got["repo"], got["number"]) == (repo, "7")
+    assert (got["repo"], got["number"]) == (repo, number)
+
+
+def test_url_that_is_not_a_pr_is_refused():
+    with pytest.raises(ValueError, match="this PR URL cannot be read"):
+        gate._pr_args("gh pr merge https://github.com/o/r/issues/6")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 5>/dev/null 6",
+        "gh pr merge 5>&1 6",
+        "gh pr merge 5</dev/null 6",
+        "gh pr merge --squash 5>/dev/null 6 -R o/r",
+        "gh pr merge 5>/dev/null https://github.com/o/r/pull/6",
+        "bash -c 'gh pr merge 5>/dev/null 6'",
+    ],
+)
+def test_redirection_glued_to_the_pr_number_is_refused(command):
+    with pytest.raises(ValueError, match="a redirection is glued to the PR number"):
+        gate._pr_args(command)
+
+
+def test_url_in_a_pr_create_body_does_not_name_a_host():
+    got = gate._pr_args("gh pr create -t x --body https://ghe.x/o/r/pull/9")
+    assert (got["merge"], got["repo"], got["number"]) == (False, "", "")
 
 
 @pytest.mark.parametrize(
@@ -536,6 +570,8 @@ def test_terminal_gh_repo_beside_a_repo_flag_does_not_matter(command):
         "GH_HOST=ghe.x gh auth status; gh pr merge 7 -R o/r",
         "gh pr merge 7 -R ghe.x/o/r",
         "gh pr merge 7 -R https://ghe.x/o/r",
+        "gh pr merge https://ghe.x/o/r/pull/6",
+        "gh pr merge https://github.com@ghe.x/o/r/pull/6",
         f"GH_HOST=ghe.x bash -c '{MERGE}'",
         "GH_HOST=ghe.x bash -c 'gh pr merge 7 -R o/r'",
         f"env GH_HOST=ghe.x sh -c '{MERGE}'",
@@ -620,7 +656,7 @@ def two_repos(tmp_path, hooks, monkeypatch):  # noqa: F811
     fixture = tmp_path / "gh.json"
     data = json.loads(fixture.read_text())
     mine, other = ({"headRefOid": sha, "baseRefName": "main"} for sha in (good, bad))
-    data["pr"] = {"5": mine, "o/r#5": mine, "o/other#5": other}
+    data["pr"] = {"5": mine, "o/r#5": mine, "6": other, "o/other#5": other}
     fixture.write_text(json.dumps(data))
     hooks.state.cwd = str(root)
     hooks._runner = lambda task, cwd: Run(root)
@@ -628,10 +664,27 @@ def two_repos(tmp_path, hooks, monkeypatch):  # noqa: F811
     return hooks
 
 
-def test_terminal_merge_reads_the_verdicts_of_the_repo_it_names(two_repos):
-    assert pre(two_repos, "terminal", command="gh pr merge 5 -R o/r") is None
-    out = pre(two_repos, "terminal", command="gh pr merge 5 -R o/other")
+@pytest.mark.parametrize(
+    "good,bad",
+    [
+        ("5 -R o/r", "5 -R o/other"),
+        ("https://github.com/o/r/pull/5 -R o/other", "https://github.com/o/other/pull/5 -R o/r"),
+    ],
+    ids=["flag", "url"],
+)
+def test_terminal_merge_reads_the_verdicts_of_the_repo_it_names(two_repos, good, bad):
+    assert pre(two_repos, "terminal", command=f"gh pr merge {good}") is None
+    out = pre(two_repos, "terminal", command=f"gh pr merge {bad}")
     assert out and "regula/review" in out["message"], out
+
+
+def test_redirected_number_does_not_borrow_the_verdicts_of_another_pr(two_repos):
+    assert pre(two_repos, "terminal", command="gh pr merge 5") is None
+    out = pre(two_repos, "terminal", command="gh pr merge 6")
+    assert out and "regula/review" in out["message"], out
+    out = pre(two_repos, "terminal", command="gh pr merge 5>/dev/null 6")
+    assert out and out["action"] == "block", out
+    assert "a redirection is glued to the PR number" in out["message"], out
 
 
 def test_execute_code_pr_create_with_variable_text_is_not_refused(two_repos):
@@ -714,6 +767,25 @@ def test_execute_code_merge_is_refused(approving, code):
     out = pre(approving, "execute_code", code=code)
     assert out and out["action"] == "block", out
     assert "run the merge in the terminal" in out["message"], out
+
+
+# the trailing ")" keeps the source invalid on a Python that knows `lazy import`
+@pytest.mark.parametrize(
+    "code",
+    [
+        'lazy import os\nos.system("gh pr merge 6")\n)',
+        'lazy import subprocess\nsubprocess.run(["gh", "pr", "merge", "6"])\n)',
+    ],
+    ids=["string", "list"],
+)
+def test_execute_code_that_does_not_parse_here_blocks_a_pr_command(approving, code):
+    out = pre(approving, "execute_code", code=code)
+    assert out and out["action"] == "block", out
+    assert "run the command in the terminal" in out["message"], out
+
+
+def test_execute_code_that_does_not_parse_without_a_gated_command_passes(approving):
+    assert pre(approving, "execute_code", code="lazy import os\nprint(os.sep)\n)") is None
 
 
 @pytest.mark.parametrize(

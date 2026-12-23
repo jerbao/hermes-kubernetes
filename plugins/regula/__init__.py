@@ -767,6 +767,12 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                 continue
             # each PR command in the code names its own PR, repository and host
             named = [c for c in commands if k == "pr" and "pr" in gate.kinds(c)]
+            if k == "pr" and tool_name == "execute_code" and not named:
+                # the terminal's Python can be newer than the one running this hook
+                raise ValueError(
+                    "this code does not parse here, so its PR command cannot be read; "
+                    "run the command in the terminal"
+                )
             for command in named or [text]:
                 if k == "pr" and tool_name == "execute_code":
                     gate.code_pr(command)
