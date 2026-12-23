@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fnmatch
+import functools
 import hashlib
 import json
 import logging
@@ -47,8 +48,14 @@ def _shell_match(name: str, pattern: str) -> bool:
     )
 
 
+@functools.lru_cache(maxsize=4)
+def _rule_spec(names: tuple[str, ...]):
+    return GitIgnoreSpec.from_lines(["/" + n for n in names])
+
+
 def _rule_files():
-    return GitIgnoreSpec.from_lines(["/" + n for n in _rule_names()]) if GitIgnoreSpec else None
+    # called for every word of a command; keyed by name because the agent folder can change
+    return _rule_spec(tuple(_rule_names())) if GitIgnoreSpec else None
 
 
 _RULE = re.compile(r"^(Read|Edit|Bash)(?:\((.*)\))?$")
@@ -424,7 +431,8 @@ class Rules:
         # returns (verdict, rule-file hit) for the path pieces of a command or code
         deny = [d for d in self.deny if d[1] != "Bash" and d[2] is not None]
         ruled = False
-        for piece, wd, lost, glob in pieces:
+        # each path costs disk lookups, and nested substitutions repeat the same ones
+        for piece, wd, lost, glob in dict.fromkeys(pieces):
             try:
                 if lost and deny and not posixpath.isabs(piece) and not piece.startswith("~"):
                     return (

@@ -2,6 +2,7 @@
 
 import pytest
 
+import permissions
 from test_permissions import rules
 
 
@@ -24,3 +25,30 @@ def test_shell_glob_into_nyra_skills_asks_without_deny(target):
 
 def test_shell_glob_into_nyra_non_skill_files_stays_free():
     assert rules({}).decide("terminal", {"command": "cp x .nyra/*.md"}) is None
+
+
+def test_many_word_command_builds_the_rule_file_spec_once(monkeypatch):
+    r = rules({})
+    if cached := getattr(permissions, "_rule_spec", None):
+        cached.cache_clear()
+    calls = []
+    build = permissions.GitIgnoreSpec.from_lines
+
+    def spy(lines, *args, **kwargs):
+        calls.append(lines)
+        return build(lines, *args, **kwargs)
+
+    monkeypatch.setattr(permissions.GitIgnoreSpec, "from_lines", spy)
+    command = "echo " + " ".join(f"w{i}" for i in range(200))
+    assert r.decide("terminal", {"command": command}) is None
+    assert len(calls) == 1, len(calls)
+
+
+def test_changing_the_own_folder_after_a_decision_protects_the_new_rule_file(monkeypatch):
+    monkeypatch.delenv("REGULA_AGENT_DIR", raising=False)
+    r = rules({})
+    edit = {"path": ".agentx/settings.json"}
+    assert r.decide("write_file", edit) is None
+    monkeypatch.setenv("REGULA_AGENT_DIR", ".agentx")
+    out = r.decide("write_file", edit)
+    assert out and out[0] == "approve" and "rule files" in out[1], out
