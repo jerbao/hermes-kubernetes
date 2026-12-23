@@ -32,15 +32,16 @@ concurrency:
 jobs:
   # Packed on Linux by the cluster runner (patch 0036 + osxcross + rcodesign); the Apple SDK lives
   # only in the private toolchain image. Public pull requests never reach the self-hosted runner.
+  # Without HARBOR_REGISTRY the login would send the Harbor credentials to Docker Hub.
   macos:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.HARBOR_REGISTRY != ''
     runs-on: [self-hosted, hermes-kubernetes-ci]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: docker/login-action@v3
         with:
-          registry: harbor.jerb.net
+          registry: ${{ vars.HARBOR_REGISTRY }}
           username: ${{ secrets.HARBOR_USERNAME }}
           password: ${{ secrets.HARBOR_PASSWORD }}
       # The cluster runner is persistent, so the builder from an earlier job is still registered.
@@ -51,7 +52,7 @@ jobs:
         run: |
           name="hermes-desktop-macos-arm64-${GITHUB_SHA::7}"
           docker buildx build -f containers/desktop-macos.Dockerfile --target artifact \
-            --build-arg TOOLCHAIN=harbor.jerb.net/apps/desktop-macos-toolchain:26.5@sha256:d3511295770367e0648c8c34f4450615102dd748a97d4fb2ac70f3394999cb74 \
+            --build-arg TOOLCHAIN=${{ vars.HARBOR_REGISTRY }}/apps/desktop-macos-toolchain:26.5@sha256:d3511295770367e0648c8c34f4450615102dd748a97d4fb2ac70f3394999cb74 \
             --build-arg NAME="$name" --build-arg PLATFORM_REVISION="$GITHUB_SHA" -o type=local,dest=out .
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
