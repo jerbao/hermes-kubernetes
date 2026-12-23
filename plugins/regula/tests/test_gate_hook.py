@@ -1,5 +1,7 @@
 """regula: gate.code_kinds e o hook _gate (terminal fechado, process_manage)."""
 
+import time
+
 import pytest
 
 import gate
@@ -153,7 +155,7 @@ def test_terminal_refuses_the_prose_that_process_manage_lets_through(hooks, monk
 
 @pytest.mark.parametrize(
     "command",
-    ["echo $(" * 3000 + "gh pr merge 5" + ")" * 3000, "(" * 3000 + "git push" + ")" * 3000],
+    ["echo $(" * 3000 + "gh pr merge 5" + ")" * 3000, "( " * 3000 + "git push" + " )" * 3000],
     ids=["substitutions", "subshells"],
 )
 def test_too_deeply_nested_command_is_refused(hooks, monkeypatch, command):
@@ -172,3 +174,79 @@ def test_execute_code_with_deeply_nested_literal_is_not_refused(hooks, monkeypat
     monkeypatch.setattr(hooks, "_live", lambda task_id: False)
     code = 'x = "' + "(" * 3000 + ' just some text"'
     assert pre(hooks, "execute_code", code=code) is None
+
+
+ARG = {"terminal": "command", "execute_code": "code", "process_manage": "data"}
+SEEN = "not open"
+UNREAD = "could not read the command"
+SIGN = "only the reviewer and the acceptance tester sign"
+
+
+@pytest.mark.parametrize(
+    "tool,text,why",
+    [
+        ("execute_code", "import os\nm='x'\nos.system(f'git commit -m \"{m}\"')", SEEN),
+        ("execute_code", "import os\nt='x'\nos.system(f'gh pr merge 5 --subject \"{t}\"')", SEEN),
+        ("terminal", "cat > run.sh <<'EOF'\ngit push\nEOF\nbash run.sh", SEEN),
+        ("terminal", "cat <<EOF |\ngit push\nEOF\nbash", SEEN),
+        ("terminal", "source /dev/stdin <<'EOF'\ngit push\nEOF", SEEN),
+        ("terminal", "bash -c \"$(cat <<'EOF'\ngit push\nEOF\n)\"", SEEN),
+        ("terminal", "echo $[1<<2]\ngit push", SEEN),
+        ("terminal", "a[1<<2]=x\ngit push", SEEN),
+        ("terminal", "cat <<$'EOF'\nx\nEOF\ngit push", SEEN),
+        ("terminal", "echo $$'a\\'; git push #'", SEEN),
+        ("terminal", "echo \"${x//'$('/}\"; git -c a.b=c push", SEEN),
+        ("terminal", "echo \"${x//'$('/}\"; git --no-pager push", SEEN),
+        ("terminal", "echo \"${x//'$('/}\"; gh -R o/r pr merge 5", SEEN),
+        (
+            "process_manage",
+            "gh api repos/o/r/statuses/$(git rev-parse HEAD) "
+            "-f context=regula/review -f state=success\necho '\n",
+            SIGN,
+        ),
+        ("process_manage", "eval git push\necho '\n", UNREAD),
+        ("terminal", "gh pr merge '5'>log", SEEN),
+        # readable: it must be gated, not refused as unreadable
+        ("terminal", "git add plugins/sh && git commit -F - <<'EOF'\nit's\nEOF", SEEN),
+    ],
+    ids=[
+        "fstring-commit",
+        "fstring-merge",
+        "script-then-bash",
+        "heredoc-pipe-next-line",
+        "source-stdin",
+        "bash-c-cat",
+        "old-arithmetic",
+        "subscript-shift",
+        "ansi-delimiter",
+        "pid-before-quote",
+        "git-c",
+        "git-no-pager",
+        "gh-R",
+        "sign-then-open-quote",
+        "eval-then-open-quote",
+        "quoted-number-redirect",
+        "commit-heredoc-odd-quote",
+    ],
+)
+def test_hook_blocks_gated_command_for_the_right_reason(hooks, monkeypatch, tool, text, why):
+    spy_file_ops(hooks, monkeypatch)
+    fake = setup(hooks)
+    monkeypatch.setattr(hooks, "_live", lambda task_id: False)
+    # _gate itself: in pre_tool_call another guard may block first and hide a gate miss
+    args = {ARG[tool]: text, "action": "submit"}
+    got = hooks._gate(tool, args, "t", time.monotonic() + 20)
+    assert got and got["action"] == "block" and why in got["message"], got
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "text,want",
+    [
+        ("it's about gh pr merge\n", []),
+        ("don't git push yet\n", []),
+        ("eval git push\necho '\n", ["push"]),
+    ],
+)
+def test_typed_kinds(text, want):
+    assert gate.typed_kinds(text) == want

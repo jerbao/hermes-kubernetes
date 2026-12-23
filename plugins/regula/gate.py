@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import base64
 import fnmatch
+import functools
 import json
 import posixpath
 import re
@@ -185,69 +186,59 @@ LEDGER_LINE = "`- [ ] YYYY-MM-DD <file>:<line>: <pending>. limit: â€¦ trigger: â
 PENDING_REPLY = re.compile(
     r"\bshortcut\b|" + _alt(_BODY_TERMS, _BODY_CJK) + "|" + _alt(_REPLY_TERMS, _REPLY_CJK)
 )
+_KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"}
+# programs that run the command after them, and their short options that take a value
 _PREFIX = {
-    "sudo",
-    "env",
-    "command",
-    "exec",
-    "time",
-    "nohup",
-    "xargs",
-    "nice",
-    "ionice",
-    "timeout",
-    "stdbuf",
-    "doas",
-    "then",
-    "do",
-    "else",
-    "elif",
-    "if",
-    "while",
-    "until",
-    "!",
-    "{",
-    "}",
+    "sudo": "ugChprtTDRU",
+    "doas": "uC",
+    "env": "uC",
+    "command": "",
+    "builtin": "",
+    "exec": "a",
+    "time": "fo",
+    "nohup": "",
+    "setsid": "",
+    "xargs": "adEILnPs",
+    "nice": "n",
+    "ionice": "cnpPu",
+    "chrt": "TPD",
+    "timeout": "ks",
+    "stdbuf": "ioe",
+    "flock": "wE",
 }
-# options of those prefixes that take a value (`sudo -u x`, `timeout -s KILL`, `nice -n 5`, `xargs -n1` needs none)
-_PREFIX_ARG = {
-    "-u",
-    "-g",
-    "-C",
-    "-h",
-    "-p",
-    "-r",
-    "-t",
-    "-s",
-    "-k",
-    "-n",
-    "-c",
-    "-I",
-    "-L",
-    "-P",
-    "-d",
-    "-E",
-    "-a",
-    "-i",
-    "-o",
-    "-e",
+_IN_SHELL = {"command", "builtin", "time"}
+_PREFIX_LONG = {
     "--user",
     "--group",
     "--signal",
     "--kill-after",
     "--adjustment",
     "--max-args",
+    "--max-procs",
+    "--max-lines",
+    "--arg-file",
+    "--delimiter",
+    "--unset",
+    "--chdir",
+    "--class",
+    "--classdata",
+    "--input",
+    "--output",
+    "--error",
 }
+# the duration, the priority and the lock file come before the command
+_PREFIX_OPERAND = {"timeout", "chrt", "flock"}
+_ASSIGN = re.compile(r"\w+(?:\[.*\])?\+?=", re.S)
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 _REPO = ("-R", "--repo")
 _GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
-# used only when execute_code is not valid Python
+# used only on text that cannot be parsed; options may stand between the program and its subcommand
+_OPTIONS = r"""(?:[\s"',]+-[^\s"',]+(?:[\s"',]+[^\s"',-][^\s"',]*)?)*?\W+"""
 _LOOSE = (
-    ("pr", re.compile(r"\bgh\W+pr\W+(?:create|new|merge)\b")),
-    ("commit", re.compile(r"\bgit\W+(?:-C\W+\S+\W+)?(?:hermes-)?commit\b")),
-    ("push", re.compile(r"\bgit\W+(?:-C\W+\S+\W+)?push\b")),
+    ("pr", re.compile(rf"\bgh{_OPTIONS}pr{_OPTIONS}(?:create|new|merge)\b")),
+    ("commit", re.compile(rf"\bgit{_OPTIONS}(?:hermes-)?commit\b")),
+    ("push", re.compile(rf"\bgit{_OPTIONS}push\b")),
 )
-
 _REMOTE = r'''
 import json, os, re, subprocess, sys
 a = json.loads(sys.argv[1])
@@ -475,10 +466,36 @@ out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0
 # left of `$`, a backquote or an operator is live.
 _OPS = {ord(c): 0xE000 + i for i, c in enumerate(";&|()<>\n")}
 _LITERAL = {**_OPS, ord("$"): 0xE010, ord("`"): 0xE011}
-_BACK = {v: k for k, v in _LITERAL.items()}
+# ends the text of a command substitution, whose commands were already read
+_END = "\ue012"
+_BACK = {**{v: k for k, v in _LITERAL.items()}, ord(_END): None}
+_READ = re.compile(rf"[$`][^$`{_END}]*{_END}")
+# first word of the pseudo-commands for a here-document body and for text run as a script
+_DOC, _RUN = "\ue020", "\ue021"
 _REDIRECT = re.compile(r"&>>?|<<<|<>|>>|>\||[<>]&?")
-_HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|()<>'"\\])+)""")
+_CONTROL = re.compile(r"\|\||&&|\|&|[;&|()\n]")
+_HEREDOC = re.compile(
+    r"""<<(-?)[ \t]*((?:\\.|\$?'[^'\n]*'|\$?"[^"\n]*"|[^\s;&|()<>'"\\])+)""", re.S
+)
 _ANSI_QUOTED = re.compile(r"\$'((?:\\.|[^'\\])*)'", re.S)
+_ESCAPE = re.compile(
+    r"\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c.|.)", re.S
+)
+_PLAIN = re.compile(r"""[^\s\\'"$`<>#;&|()\[}]+""")
+_PLAIN_QUOTED = re.compile(r'[^\\$`"]+')
+# `${x/a/b}`, `${x#a}` and the like: single quotes in the pattern quote even inside double quotes
+_PATTERN = re.compile(r"!?(?:\w+|[@*])(?:\[[^\]]*\])?[/#%^,]")
+
+
+def _ansi(m: re.Match[str]) -> str:
+    c = m[1]
+    if c[0] in "xuU" and len(c) > 1:
+        return chr(min(int(c[1:], 16), 0x10FFFF))
+    if c[0] in "01234567":
+        return chr(int(c, 8) & 255)
+    if len(c) > 1:
+        return chr(ord(c[1]) & 31)
+    return "?" if c == "?" else shell._ANSI.get(c, "\\" + c)
 
 
 def _scoped(segs: list[list[str]]) -> list[list[str]]:
@@ -486,24 +503,78 @@ def _scoped(segs: list[list[str]]) -> list[list[str]]:
     return [["("], *segs, [")"]] if segs else []
 
 
-def _braces(s: str, i: int) -> tuple[list[list[str]], int]:
-    """The commands run by the `${...}` whose text starts at s[i], and the index after it."""
+def _single(s: str, i: int) -> int:
+    end = s.find("'", i + 1)
+    if end < 0:
+        raise ValueError("unbalanced '")
+    return end
+
+
+def _index(s: str, i: int) -> tuple[list[list[str]], int]:
+    """The commands run by the arithmetic text from s[i] to its `]`, and the index after it."""
     segs: list[list[str]] = []
-    while i < len(s) and s[i] != "}":
+    depth = 0
+    while i < len(s):
+        if s[i] == "]" and not depth:
+            return segs, i + 1
         if s[i] == "\\":
             i += 2
         elif s[i] == "'":
-            end = s.find("'", i + 1)
-            if end < 0:
-                raise ValueError("unbalanced '")
-            # when the whole ${...} is in double quotes, bash still expands what is between these
-            segs += _quoted(s[i + 1 : end])[1]
-            i = end + 1
+            i = _single(s, i) + 1
         elif s[i] == '"':
             _, sub, i = _quoted(s, i + 1, '"')
             segs += sub
         elif s[i] in "$`":
             _, sub, i = _dollar(s, i)
+            segs += sub
+        else:
+            depth += (s[i] == "[") - (s[i] == "]")
+            i += 1
+    raise ValueError("unbalanced [")
+
+
+@functools.lru_cache(maxsize=256)
+def _arithmetic(s: str, i: int) -> tuple[list[list[str]], int] | None:
+    """Like _index, for the text after `((`; None when it is a subshell inside another."""
+    segs: list[list[str]] = []
+    depth = 0
+    try:
+        while i < len(s):
+            if s[i] == ")" and not depth:
+                return (segs, i + 2) if s.startswith("))", i) else None
+            if s[i] == "\\":
+                i += 2
+            elif s[i] == '"':
+                _, sub, i = _quoted(s, i + 1, '"')
+                segs += sub
+            elif s[i] in "$`":
+                _, sub, i = _dollar(s, i)
+                segs += sub
+            else:
+                depth += (s[i] == "(") - (s[i] == ")")
+                i += 1
+    except ValueError:
+        pass
+    return None
+
+
+def _braces(s: str, i: int, quoted: bool) -> tuple[list[list[str]], int]:
+    """The commands run by the `${...}` whose text starts at s[i], and the index after it."""
+    segs: list[list[str]] = []
+    literal = not quoted or bool(_PATTERN.match(s, i))
+    while i < len(s) and s[i] != "}":
+        if s[i] == "\\":
+            i += 2
+        elif s[i] == "'":
+            end = _single(s, i)
+            if not literal:
+                segs += _quoted(s[i + 1 : end])[1]
+            i = end + 1
+        elif s[i] == '"':
+            _, sub, i = _quoted(s, i + 1, '"')
+            segs += sub
+        elif s[i] in "$`":
+            _, sub, i = _dollar(s, i, quoted)
             segs += sub
         else:
             i += 1
@@ -512,71 +583,95 @@ def _braces(s: str, i: int) -> tuple[list[list[str]], int]:
     return segs, i + 1
 
 
-def _dollar(s: str, i: int) -> tuple[str, list[list[str]], int]:
+def _dollar(s: str, i: int, quoted: bool = False) -> tuple[str, list[list[str]], int]:
     """The `$` or backquote at s[i] as typed, the commands it runs, and the index after it."""
     segs: list[list[str]] = []
-    end = i + 1
+    end, mark = i + 1, ""
     if s[i] == "`":
         while end < len(s) and s[end] != "`":
             end += 2 if s[end] == "\\" else 1
         if end >= len(s):
             raise ValueError("unbalanced `")
-        segs = _commands(re.sub(r"\\([\\`$])", r"\1", s[i + 1 : end]))[0]
-        end += 1
+        segs = _scoped(_commands(re.sub(r"\\([\\`$])", r"\1", s[i + 1 : end]))[0])
+        end, mark = end + 1, _END
+    elif s.startswith("$((", i) and (found := _arithmetic(s, i + 3)):
+        (segs, end), mark = found, _END
     elif s.startswith("$(", i):
         segs, end = _commands(s, i + 2, ")")
+        segs, mark = _scoped(segs), _END
+    elif re.compile(r"\$\{[ \t\n|]").match(s, i):
+        # `${ command; }` runs in the current shell
+        segs, end = _commands(s, i + 3, "}")
+        mark = _END
     elif s.startswith("${", i):
-        segs, end = _braces(s, i + 2)
-    return s[i] + s[i + 1 : end].translate(_LITERAL), _scoped(segs), end
+        segs, end = _braces(s, i + 2, quoted)
+    elif s.startswith("$[", i):
+        segs, end = _index(s, i + 2)
+    elif s.startswith("$$", i):
+        end = i + 2
+    return s[i] + s[i + 1 : end].translate(_LITERAL) + mark, segs, end
 
 
 def _quoted(s: str, i: int = 0, close: str = "") -> tuple[str, list[list[str]], int]:
     """Double-quoted text from s[i], the commands it runs, and the index after it."""
-    out, segs = "", []
+    out, segs = [], []
     while i < len(s) and s[i] != close:
-        if s[i] == "\\" and i + 1 < len(s):
+        if m := _PLAIN_QUOTED.match(s, i):
+            out.append(m.group().translate(_OPS))
+            i = m.end()
+        elif s[i] == "\\" and i + 1 < len(s):
             pair = s[i : i + 2]
             if pair[1] in '$`"\\':
-                out += pair[1].translate(_LITERAL)
+                out.append(pair[1].translate(_LITERAL))
             elif pair[1] != "\n":
-                out += pair.translate(_OPS)
+                out.append(pair.translate(_OPS))
             i += 2
         elif s[i] in "$`":
-            text, sub, i = _dollar(s, i)
-            out += text
+            text, sub, i = _dollar(s, i, True)
+            out.append(text)
             segs += sub
         else:
-            out += s[i].translate(_OPS)
+            out.append(s[i])
             i += 1
     if close and i >= len(s):
         raise ValueError("unbalanced " + close)
-    return out, segs, i + 1
+    return "".join(out), segs, i + 1
 
 
-def _heredoc(s: str, i: int, delim: str, tabs: bool) -> tuple[str, int]:
+def _heredoc(s: str, i: int, delim: str, tabs: bool, literal: bool) -> tuple[str, int]:
     body = []
     while i < len(s):
-        end = s.find("\n", i)
-        end = len(s) if end < 0 else end
-        text = s[i:end].lstrip("\t") if tabs else s[i:end]
-        i = end + 1
+        text = ""
+        while True:
+            end = s.find("\n", i)
+            end = len(s) if end < 0 else end
+            text += s[i:end].lstrip("\t") if tabs else s[i:end]
+            i = end + 1
+            # an unquoted delimiter joins continued lines before it is looked for
+            if literal or i >= len(s) or (len(text) - len(text.rstrip("\\"))) % 2 == 0:
+                break
+            text = text[:-1]
         if text == delim:
-            break
+            # the newline after the delimiter still ends the command
+            return "\n".join(body), min(i, len(s))
         body.append(text)
-    # the newline after the delimiter still ends the command
-    return "\n".join(body), min(i, len(s))
+    raise ValueError(f"here-document without its end {delim!r}")
 
 
 def _simple(seg: list[str]) -> list[list[str]]:
     bare = _strip(seg)
+    name = posixpath.basename(bare[0]) if bare else ""
     script = None
-    if bare[:1] == ["eval"]:
+    if name == "eval":
         script = " ".join(bare[1:])
-    elif bare and posixpath.basename(bare[0]) in _SHELLS:
-        script = shell._shell_script(bare[1:])
-    if script is not None:
-        return _commands(script.translate(_BACK))[0]
-    return [seg] if seg else []
+    elif name == "trap" or (name == "-c" and "flock" in seg):
+        script = " ".join(bare[1:2])
+    elif name in _SHELLS:
+        script = shell._shell_script([a for a in bare[1:] if a != "--"])
+    if script is None:
+        return [seg] if seg else []
+    segs = _commands(_READ.sub("$_", script).translate(_BACK))[0]
+    return [[_RUN], *(segs if name == "eval" else _scoped(segs))]
 
 
 def _commands(s: str, i: int = 0, close: str = "") -> tuple[list[list[str]], int]:
@@ -587,23 +682,29 @@ def _commands(s: str, i: int = 0, close: str = "") -> tuple[list[list[str]], int
     seg: list[str] = []
     word: str | None = None
     docs: list[tuple[str, bool, bool]] = []
-    line = 0
-    while i < len(s) and s[i] != close:
+    begin = cases = 0
+    piped = closed = False
+    while i < len(s):
         ch = s[i]
-        if s.startswith("\\\n", i):
+        if word is None:
+            begin = i
+            if ch == close == "}" and not seg:
+                closed = True
+                break
+        if m := _PLAIN.match(s, i):
+            word = (word or "") + m.group()
+            i = m.end()
+        elif s.startswith("\\\n", i):
             i += 2
         elif ch == "\\":
             word = (word or "") + s[i + 1 : i + 2].translate(_LITERAL)
             i += 2
         elif ch == "'":
-            end = s.find("'", i + 1)
-            if end < 0:
-                raise ValueError("unbalanced '")
+            end = _single(s, i)
             word = (word or "") + s[i + 1 : end].translate(_LITERAL)
             i = end + 1
         elif m := _ANSI_QUOTED.match(s, i):
-            text = re.sub(r"\\(.)", lambda e: shell._ANSI.get(e[1], e[1]), m[1], flags=re.S)
-            word = (word or "") + text.translate(_LITERAL)
+            word = (word or "") + _ESCAPE.sub(_ansi, m[1]).translate(_LITERAL)
             i = m.end()
         elif ch == '"' or s.startswith('$"', i):
             text, sub, i = _quoted(s, i + (2 if ch == "$" else 1), '"')
@@ -621,16 +722,29 @@ def _commands(s: str, i: int = 0, close: str = "") -> tuple[list[list[str]], int
         elif ch == "#" and word is None:
             end = s.find("\n", i)
             i = len(s) if end < 0 else end
+        elif ch == "[" and word and word.isidentifier() and not _strip(seg):
+            # `a[1<<2]=x`: what is between the brackets is arithmetic
+            try:
+                sub, end = _index(s, i + 1)
+            except ValueError:
+                sub, end = [], i
+            if not s.startswith(("=", "+="), end):
+                sub, end = [], i + 1
+            word += s[i:end].translate(_LITERAL)
+            segs += sub
+            i = end
         elif ch not in " \t\r\n;&|()<>":
             word = (word or "") + ch
             i += 1
         else:
-            if word is not None and not (ch in "<>" and word.isdigit()):
+            fd = ch in "<>" and re.fullmatch(r"\d+|\{\w+\}", s[begin:i])
+            if word is not None and not fd:
                 seg.append(word)
             word = None
             if not s.startswith("<<<", i) and (m := _HEREDOC.match(s, i)):
-                delim = re.sub(r"['\"\\]", "", m[2])
-                docs.append((delim, bool(m[1]), delim != m[2]))
+                raw = m[2].replace("\\\n", "")
+                delim = re.sub(r"\$(?=['\"])|['\"\\]", "", raw)
+                docs.append((delim, bool(m[1]), delim != raw))
                 seg += ["<<", delim]
                 i = m.end()
             elif m := _REDIRECT.match(s, i):
@@ -639,31 +753,78 @@ def _commands(s: str, i: int = 0, close: str = "") -> tuple[list[list[str]], int
             elif ch in " \t\r":
                 i += 1
             else:
-                segs += _simple(seg)
+                m = _CONTROL.match(s, i)
+                op = m.group() if m else ch
+                first = _strip(seg)[:1]
+                cases += (first == ["case"]) - (first == ["esac"])
+                new = _simple(seg)
+                # each side of a pipe, and a command sent to the background, runs in a subshell
+                segs += _scoped(new) if piped or op in ("|", "|&", "&") else new
+                piped = op in ("|", "|&") or (piped and op == "\n" and not seg)
                 seg = []
-                i += 1
-                if ch == "(":
-                    sub, i = _commands(s, i, ")")
+                i += len(op)
+                if op == close and not cases:
+                    closed = True
+                    i -= 1
+                    break
+                if op == "(":
+                    math = s.startswith("(", i) and first in ([], ["for"])
+                    if math and (found := _arithmetic(s, i + 1)):
+                        sub, i = found
+                    else:
+                        sub, i = _commands(s, i, ")")
                     segs += _scoped(sub)
-                elif ch == "\n":
-                    fed = any(posixpath.basename(w) in _SHELLS for g in segs[line:] for w in g)
+                elif op == "\n":
                     for delim, tabs, literal in docs:
-                        body, i = _heredoc(s, i, delim, tabs)
-                        if fed:
-                            segs += _commands(body)[0]
-                        elif not literal:
-                            segs += _scoped(_quoted(body)[1])
-                    docs, line = [], len(segs)
-    if close and i >= len(s):
+                        body, i = _heredoc(s, i, delim, tabs, literal)
+                        segs.append([_DOC, body, "literal" if literal else ""])
+                    docs = []
+    if close and not closed:
         raise ValueError("unbalanced " + close)
+    if docs:
+        raise ValueError(f"here-document without its end {docs[0][0]!r}")
     if word is not None:
         seg.append(word)
-    return segs + _simple(seg), i + 1
+    new = _simple(seg)
+    return segs + (_scoped(new) if piped else new), i + 1
+
+
+def _runs(seg: list[str]) -> bool:
+    """Whether the command can run text it is given: a shell, `source`, a script or a variable."""
+    name = next(iter(_strip(seg)), "")
+    return (
+        name in (_RUN, "source", ".")
+        or posixpath.basename(name) in _SHELLS
+        or "/" in name
+        or name[:1] in ("$", "`")
+    )
+
+
+def _rough(text: str) -> list[list[str]]:
+    """Commands of text that is not valid shell: whatever starts a line or follows an operator."""
+    return [p.split() for p in re.split(r"[;&|()`\n]+", text)]
+
+
+def _documents(segs: list[list[str]], run: bool = False) -> list[list[str]]:
+    """Here-document bodies are text, unless something in the command can run them."""
+    run = run or any(map(_runs, segs))
+    out: list[list[str]] = []
+    for seg in segs:
+        if seg[0] != _DOC:
+            out.append(seg)
+        elif run:
+            try:
+                out += _scoped(_documents(_commands(seg[1])[0], True))
+            except ValueError:
+                out += _scoped([p for p in _rough(seg[1]) if p])
+        elif not seg[2]:
+            out += _documents(_quoted(seg[1])[1])
+    return out
 
 
 def _parse(command: str) -> list[list[str]]:
     try:
-        return _commands(command)[0]
+        return _documents(_commands(command)[0])
     except RecursionError:
         raise ValueError("nested too deeply") from None
 
@@ -706,29 +867,31 @@ def _gh(seg: list[str]) -> tuple[list[str], str]:
 
 
 def _strip(seg: list[str]) -> list[str]:
-    while seg and (seg[0] in _PREFIX or re.match(r"^\w+=", seg[0])):
-        head, seg = seg[0], seg[1:]
-        if head not in _PREFIX or head in (
-            "then",
-            "do",
-            "else",
-            "elif",
-            "if",
-            "while",
-            "until",
-            "!",
-            "{",
-            "}",
-        ):
-            continue
-        while seg and seg[0].startswith("-") and seg[0] != "--":
-            flag, seg = seg[0], seg[1:]
-            if flag in _PREFIX_ARG and head != "env" and seg:
+    """The command without what may stand before its program."""
+    while seg:
+        head = seg[0]
+        if head and set(head) <= set("<>&|"):
+            seg = seg[2:]
+        elif head in _KEYWORDS or _ASSIGN.match(head):
+            seg = seg[1:]
+        elif head == "function":
+            seg = seg[2:]
+        elif head == "coproc":
+            seg = seg[2:] if seg[2:3] == ["{"] else seg[1:]
+        elif head in _PREFIX:
+            seg = seg[1:]
+            while seg and seg[0].startswith("-") and seg[0] != "--":
+                flag, seg = seg[0], seg[1:]
+                at = next((i for i, c in enumerate(flag) if i and c in _PREFIX[head]), 0)
+                short = not flag.startswith("--") and at and at == len(flag) - 1
+                if short or flag in _PREFIX_LONG:
+                    seg = seg[1:]
+            if seg[:1] == ["--"]:
                 seg = seg[1:]
-        if seg and seg[0] == "--":
-            seg = seg[1:]
-        if head == "timeout" and seg and re.match(r"^\d+(?:\.\d+)?[smhd]?$", seg[0]):
-            seg = seg[1:]
+            if head in _PREFIX_OPERAND:
+                seg = seg[1:]
+        else:
+            break
     return seg
 
 
@@ -754,20 +917,37 @@ def _one(seg: list[str]) -> str | None:
     return "commit" if sub in ("commit", "hermes-commit") else "push" if sub == "push" else None
 
 
+def _kinds(segs: list[list[str]]) -> list[str]:
+    return list(dict.fromkeys(k for k in map(_one, segs) if k))
+
+
 def kinds(command: str, loose: bool = False) -> list[str]:
-    if loose:
-        loose_rx = (_LOOSE[0], ("status", _signed_rx(r"/statuses/.*")), *_LOOSE[1:])
-        return [k for k, rx in loose_rx if rx.search(command)]
+    if not loose:
+        try:
+            return _kinds(_parse(command))
+        except ValueError:
+            pass
+    loose_rx = (_LOOSE[0], ("status", _signed_rx(r"/statuses/.*")), *_LOOSE[1:])
+    return [k for k, rx in loose_rx if rx.search(command)]
+
+
+def _lines(text: str) -> list[list[str]]:
+    """Commands of text whose quoting does not close: line by line, roughly where a line fails too."""
+    segs = []
+    for line in text.replace("\\\n", "").split("\n"):
+        try:
+            segs += _parse(line)
+        except ValueError:
+            segs += _rough(line)
+    return segs
+
+
+def typed_kinds(text: str) -> list[str]:
+    """What is typed into a running program may be prose, so only a command position counts."""
     try:
-        segs = _parse(command)
+        return _kinds(_parse(text))
     except ValueError:
-        return kinds(command, loose=True)
-    out: list[str] = []
-    for seg in segs:
-        k = _one(seg)
-        if k and k not in out:
-            out.append(k)
-    return out
+        return _kinds(_lines(text))
 
 
 def code_kinds(code: str) -> list[str]:
@@ -781,19 +961,17 @@ def code_kinds(code: str) -> list[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             texts.append(node.value)
+        elif isinstance(node, ast.JoinedStr):
+            texts.append(
+                "".join(str(v.value) if isinstance(v, ast.Constant) else "_" for v in node.values)
+            )
         elif (
             isinstance(node, (ast.List, ast.Tuple))
             and node.elts
             and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts)
         ):
             texts.append(shlex.join(e.value for e in node.elts))
-    out: list[str] = []
-    for t in texts:
-        # most literals are prose: one that is not valid shell runs nothing
-        for k in map(_one, _segments(t)):
-            if k and k not in out:
-                out.append(k)
-    return out
+    return list(dict.fromkeys(k for t in texts for k in typed_kinds(t)))
 
 
 def kind(command: str) -> str | None:
@@ -803,15 +981,28 @@ def kind(command: str) -> str | None:
 
 def where(command: str, cwd: str, kind: str) -> str:
     """The directory the gated part of a shell command runs in: `cd` before it, then `git -C`."""
-    here, outer = cwd, []
+    here, last, outer, stack = cwd, cwd, [], []
     for seg in _segments(command):
+        # `env cd x` and the like run in another process and leave the shell where it was
+        moves = not any(
+            t in _PREFIX.keys() - _IN_SHELL | {"coproc"} for t in seg[: -len(_strip(seg)) or None]
+        )
         seg = _strip(seg)
         if seg == ["("]:
-            outer.append(here)
+            outer.append((here, last, stack[:]))
         elif seg == [")"] and outer:
-            here = outer.pop()
-        elif seg[:1] in (["cd"], ["pushd"]) and len(seg) > 1:
-            here = _join(here, seg[1])
+            here, last, stack = outer.pop()
+        elif seg[:1] in (["cd"], ["pushd"], ["popd"]) and not moves:
+            continue
+        elif seg[:1] in (["cd"], ["pushd"]):
+            path = next((a for a in seg[1:] if a == "-" or not a.startswith("-")), None)
+            if path is None:
+                continue
+            if seg[0] == "pushd":
+                stack.append(here)
+            here, last = last if path == "-" else _join(here, path), here
+        elif seg[:1] == ["popd"] and stack:
+            here, last = stack.pop(), here
         elif _one(seg) == kind:
             if seg[0] == "git" and "-C" in seg[:-1]:
                 return _join(here, seg[seg.index("-C") + 1])

@@ -1087,3 +1087,114 @@ def test_moderately_nested_command_is_still_read():
     assert gate.kinds(command) == ["pr"]
     assert len(gate._prs(command)) == 1
     assert gate.unreadable(command) is None
+
+
+def test_pr_number_is_read_when_a_redirect_is_glued_to_its_quotes():
+    assert gate._pr_args("gh pr merge '5'>log")["number"] == "5"
+
+
+# @ stands for the gated command; the expected value is what bash 5.3 runs
+@pytest.mark.parametrize("cmd,kind", [("git push", "push"), ("gh pr merge 5", "pr")])
+@pytest.mark.parametrize(
+    "form",
+    [
+        # quoting
+        "echo \\' ; @",
+        "echo 'a\\' ; @",
+        "echo $'a\\'b' ; @",
+        'echo $"a\'b" ; @',
+        "echo $$'a\\'; @ #'",
+        # comments
+        "# it's\n@",
+        "(# it's )\n@)",
+        "X=$( # it's )\n@\n)",
+        # redirection before the command
+        ">log @",
+        "2>/dev/null A=1 @",
+        "{fd}>log @",
+        "&>log @",
+        # coproc, function
+        "coproc @\nwait",
+        "coproc N { @; }\nwait",
+        "function f { @; }; f",
+        "function f\n{\n@\n}\nf",
+        # case inside "$(...)", ${ cmd; }
+        'X="$(case a in a) @;; esac)"',
+        'X="$(case a in b) :;; esac; @)"',
+        "echo ${ @; }",
+        'echo "${ @; }"',
+        # arithmetic
+        "echo $((1<<2)); @",
+        "echo $[1<<2]\n@",
+        "((x=1)) && @",
+        "for ((i=0;i<1<<1;i+=2)); do @; done",
+        "echo $(( $(@; echo 1) ))",
+        "echo $((@); true)",
+        "((@); true)",
+        # here-documents
+        "cat <<'EOF'\nit's\nEOF\n@",
+        "cat <<-EOF\n\tit's\n\tEOF\n@",
+        "cat <<A <<B\nit's\nA\nit's\nB\n@",
+        "cat <<EOF\n$(@)\nEOF",
+        "X=\"$(cat <<'EOF'\nit's )\nEOF\n)\"\n@",
+        "cat <<E\\\nOF\nx\nEOF\n@",
+        # text run as a script
+        "bash <<'EOF'\n@\nEOF",
+        "cat <<'EOF' | bash\n@\nEOF",
+        "bash <(cat <<'EOF'\n@\nEOF\n)",
+        "eval \"$(cat <<'EOF'\n@\nEOF\n)\"",
+        # programs that run another
+        "time -p @",
+        "env -u FOO @",
+        "flock lock @",
+        "flock lock -c '@'",
+        "trap '@' EXIT",
+        "bash -c -- '@'",
+        "bash -o pipefail -c '@'",
+    ],
+)
+def test_kinds_sees_what_bash_runs(form, cmd, kind):
+    assert gate.kinds(form.replace("@", cmd)) == [kind]
+
+
+@pytest.mark.parametrize("cmd", ["git push", "git commit -m x", "gh pr merge 5"])
+@pytest.mark.parametrize(
+    "form",
+    [
+        "echo '@'",
+        'echo "@"',
+        "echo @",
+        "# @",
+        "grep '@' f",
+        "cat > n.md <<'EOF'\nrun @ now\nEOF",
+        "cat > n.md <<'EOF'\n@\nEOF",
+        "cat > r.sh <<'EOF'\n@\nEOF\nls r.sh",
+        "cat <<'EOF'\n$(@)\nEOF",
+        "printf '%s' '@ (it'",
+        # glued `((` is arithmetic, not two subshells
+        "((@))",
+    ],
+)
+def test_kinds_ignores_what_bash_does_not_run(form, cmd):
+    assert gate.kinds(form.replace("@", cmd)) == []
+
+
+# where bash runs the push, starting from /w with a folder d
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("cd -- d; git push", "/w/d"),
+        ("cd -P d; git push", "/w/d"),
+        ("cd d | cat; git push", "/w"),
+        ("(cd d); git push", "/w"),
+        ("cd d & wait; git push", "/w"),
+        ("bash -c 'cd d'; git push", "/w"),
+        ("pushd d; popd; git push", "/w"),
+        ("cd d; cd -; git push", "/w"),
+        ("env cd d; git push", "/w"),
+        ("coproc cd d\nwait\ngit push", "/w"),
+        ("builtin cd d; git push", "/w/d"),
+    ],
+)
+def test_where_follows_only_the_cd_that_moves_the_shell(command, expected):
+    assert gate.where(command, "/w", "push") == expected
