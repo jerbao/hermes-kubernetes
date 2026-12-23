@@ -23,6 +23,8 @@ TESTS = [
     "src/store/browser-tab-title.test.ts",
     "src/components/assistant-ui/thread/turn-work-fold.test.ts",
     "src/components/assistant-ui/thread/response-group-background-fold.test.ts",
+    "src/store/session-pin-boot.test.ts",
+    "src/store/session-pin-sync.test.ts",
 ]
 
 
