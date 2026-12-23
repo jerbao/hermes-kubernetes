@@ -381,6 +381,13 @@ class MaterializeRefusalTest(unittest.TestCase):
         written = json.loads((home / "plugins/.install-metadata.json").read_text())
         self.assertEqual(written, recipe["plugins"])
 
+    def test_recipe_without_plugins_writes_an_empty_plugin_map(self):
+        (self.source / "installations.json").write_text(json.dumps({"schema": 1}))
+        home = self.tmp / "home"
+        instance.materialize(self.root, "p", home, [])
+        written = json.loads((home / "plugins/.install-metadata.json").read_text())
+        self.assertEqual(written, {})
+
 
 class BridgeSubnetTest(unittest.TestCase):
     def test_two_subnets_are_joined_by_comma(self):

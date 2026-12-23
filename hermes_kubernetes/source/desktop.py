@@ -188,6 +188,9 @@ def install_app(source, destination):
             ).stdout.strip()
             if state == "running":
                 raise RuntimeError(f"{name} is still running; quit it before installing")
+            # The probe also fails for an app that is not installed; only the bundle being replaced matters.
+            if state != "stopped" and destination.stem == name and destination.exists():
+                raise RuntimeError(f"Could not confirm that {name} quit; quit it before installing")
         if destination.exists():
             destination.rename(previous)
         try:

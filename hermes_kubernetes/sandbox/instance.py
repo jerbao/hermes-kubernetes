@@ -86,7 +86,7 @@ def materialize(root, profile, home, plugins):
             if name == "installations.json":
                 # Hermes reads only the plugin map here, not the whole recipe.
                 recipe = json.loads((source / name).read_text())
-                (home / target).write_text(json.dumps(recipe["plugins"]))
+                (home / target).write_text(json.dumps(recipe.get("plugins", {})))
             else:
                 shutil.copyfile(source / name, home / target)
     for name in PERSONA:

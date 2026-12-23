@@ -661,6 +661,71 @@ def git(root, *args, check=True):
     return result.stdout.strip() if check else result
 
 
+USAGE_LATEST = {
+    "use_count",
+    "view_count",
+    "patch_count",
+    "patch_generation",
+    "last_reused_patch_generation",
+    "last_used_at",
+    "last_viewed_at",
+    "last_patched_at",
+}
+USAGE_EARLIEST = {"created_at", "first_seen_at"}
+
+
+def merge_usage(root, name):
+    """Merge a conflicted .usage.json by field; None when a person has to decide."""
+    stages = [git(root, "show", f":{n}:{name}", check=False) for n in (1, 2, 3)]
+    base, ours, theirs = (s.stdout if s.returncode == 0 else None for s in stages)
+    if ours is None or theirs is None:
+        # Deleted on one side: the surviving file loses nothing.
+        return theirs if ours is None else ours
+    try:
+        base, ours, theirs = (json.loads(text or "{}") for text in (base, ours, theirs))
+    except ValueError:
+        return None
+    if not all(isinstance(data, dict) for data in (base, ours, theirs)):
+        return None
+
+    absent = object()
+
+    def pick(old, local, remote, field=None):
+        if local == remote or remote == old:
+            return local
+        if local == old:
+            return remote
+        if field is None:
+            if local is absent or remote is absent:
+                return remote if local is absent else local
+            if not isinstance(local, dict) or not isinstance(remote, dict):
+                raise ValueError("Conflicting usage records")
+            old = old if isinstance(old, dict) else {}
+            merged = {
+                key: pick(
+                    old.get(key, absent), local.get(key, absent), remote.get(key, absent), key
+                )
+                for key in {*local, *remote}
+            }
+            return {key: value for key, value in merged.items() if value is not absent}
+        if field not in USAGE_LATEST | USAGE_EARLIEST:
+            raise ValueError("Conflicting usage field: " + field)
+        values = [value for value in (local, remote) if value is not absent and value is not None]
+        if not values:
+            return None
+        return max(values) if field in USAGE_LATEST else min(values)
+
+    try:
+        merged = {
+            key: pick(base.get(key, absent), ours.get(key, absent), theirs.get(key, absent))
+            for key in {*ours, *theirs}
+        }
+    except (TypeError, ValueError):
+        return None
+    merged = {key: value for key, value in merged.items() if value is not absent}
+    return json.dumps(merged, indent=2, sort_keys=True, ensure_ascii=False)
+
+
 def publish(root, *, quiet_seconds=120, now=None, code_only=False):
     if git(root, "branch", "--show-current") != "main":
         return {"status": "development-branch"}
@@ -734,10 +799,17 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
             if not conflicts or any(not n.endswith("/skills/.usage.json") for n in conflicts):
                 # Keep the local commit, incoming revision and index stages for human review.
                 return {"status": "git-conflict", "paths": conflicts}
-            # Counters are telemetry: the live local value wins instead of blocking the sync.
-            git(root, "checkout", "--ours", "--", *conflicts)
-            git(root, "add", "--", *conflicts)
-            git(root, "commit", "--no-edit")
+            resolved = {name: merge_usage(root, name) for name in conflicts}
+            if None in resolved.values():
+                return {"status": "git-conflict", "paths": conflicts}
+            try:
+                for name, text in resolved.items():
+                    atomic(root / name, text.encode())
+                git(root, "add", "--", *conflicts)
+                git(root, "commit", "--no-edit")
+            except (OSError, RuntimeError):
+                git(root, "merge", "--abort", check=False)
+                raise
     if git(root, "rev-parse", "HEAD") != remote:
         # Push rejection preserves the local commit for a later review, never force pushes.
         result = git(root, "push", "origin", "HEAD:main", check=False)

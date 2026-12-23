@@ -284,6 +284,52 @@ class InstallApp(unittest.TestCase):
             self.assertTrue((destination / "installed").is_file())
 
 
+class InstallAppUnknownQuitState(unittest.TestCase):
+    """The quit probe answers neither "running" nor "stopped" (rc 1, empty stdout)."""
+
+    def install(self, folder, destination, stopped=()):
+        source = Path(folder) / "src"
+        (source / "apps/desktop/release/mac-arm64/Nyra.app").mkdir(parents=True)
+
+        def run(argv, **kwargs):
+            if argv[0] == "ditto":
+                Path(argv[2]).mkdir()
+                (Path(argv[2]) / "new").touch()
+            if argv[0] == "osascript" and any(f'"{name}"' in argv[2] for name in stopped):
+                return subprocess.CompletedProcess(argv, 0, stdout="stopped\n")
+            return subprocess.CompletedProcess(argv, 1, stdout="")
+
+        with (
+            patch.object(desktop.sys, "platform", "darwin"),
+            patch.object(desktop.subprocess, "run", run),
+            patch.object(desktop, "sign_app", lambda *a: None),
+        ):
+            desktop.install_app(source, destination)
+
+    def test_refuses_to_replace_an_installed_bundle(self):
+        for name, stopped in (("Nyra", ()), ("Hermes", ("Nyra",))):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                destination = Path(folder) / f"Applications/{name}.app"
+                destination.mkdir(parents=True)
+                (destination / "installed").touch()
+                with self.assertRaisesRegex(RuntimeError, f"Could not confirm that {name} quit"):
+                    self.install(folder, destination, stopped)
+                self.assertEqual([p.name for p in destination.iterdir()], ["installed"])
+
+    def test_installs_when_the_unconfirmed_app_is_not_installed(self):
+        for label, installed, stopped in (
+            ("nothing installed", False, ()),
+            ("legacy Hermes absent", True, ("Nyra",)),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                destination = Path(folder) / "Applications/Nyra.app"
+                destination.parent.mkdir()
+                if installed:
+                    destination.mkdir()
+                self.install(folder, destination, stopped)
+                self.assertEqual([p.name for p in destination.iterdir()], ["new"])
+
+
 class PackFlags(unittest.TestCase):
     def pack(self, *flags):
         run = Recorder()
