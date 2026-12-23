@@ -29,6 +29,27 @@ PUBLISH = [
     "xargs --eof gh repo create y",
     "sudo -u gh repo create x",
     "sudo echo gh repo create",
+    "glab repo delete g/x --yes",
+    "glab -R g/x repo delete --yes",
+    "glab project delete g/x --yes",
+    "glab repo create x",
+    "glab repo new x",
+    "glab repo fork g/x",
+    "glab repo transfer g/x",
+    "glab api -X DELETE projects/1",
+    "glab api --method=DELETE projects/g%2Fx",
+    "glab api -X DELETE projects/:fullpath",
+    "glab api -X DELETE groups/7",
+    "glab api -X DELETE https://gitlab.com/api/v4/projects/1",
+    "glab api projects -f name=x",
+    "glab api projects/user/3 -f name=x",
+    "glab api -X POST projects/1/fork",
+    "glab api -X PUT projects/1/transfer",
+    "glab api -X PUT projects/1 -f visibility=public",
+    "glab api -X PUT projects/1 --input b.json",
+    "xargs glab repo delete",
+    "gh repo delete o/r --yes",
+    "gh repo new x",
 ]
 
 # None = the message ends with the command itself (shlex.join keeps it unchanged)
@@ -73,6 +94,9 @@ NORMALIZE = [
     ("env -S 'gh repo create x'", None),
     ('env --split-string="gh repo create x --public"', None),
     ('env --split-string "gh repo create x"', None),
+    ("glab api -X PUT 'projects/1?visibility=public'", None),
+    ("gh api -X PATCH 'repos/o/r?private=false'", None),
+    ("sudo bash -c 'glab repo delete g/x --yes'", "glab repo delete g/x --yes"),
 ]
 
 READ_ONLY = [
@@ -93,6 +117,19 @@ READ_ONLY = [
     "gh issue list --search 'visibility=public'",
     "gh api graphql -f query='{viewer{login}}'",
     "ls repos",
+    "glab repo view g/x",
+    "glab repo list",
+    "glab repo clone g/x",
+    "glab repo update g/x --description y",
+    "glab api projects",
+    "glab api projects/1",
+    "glab api 'projects?visibility=public'",
+    "glab api -X GET projects -f visibility=public",
+    "glab api groups/7/projects",
+    "glab api -X PUT projects/1 -f description=y",
+    "glab api -X DELETE projects/1/repository/branches/old",
+    "glab mr create -t t",
+    "gh project delete 1 --owner o",
 ]
 
 

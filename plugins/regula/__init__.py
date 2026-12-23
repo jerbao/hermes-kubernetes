@@ -68,10 +68,16 @@ _STAMP = (
     r'm=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") ; '
     r'find {dirs} -type f -printf "%p %T@ %s\n" 2>/dev/null ; }} | sort | cksum'
 )
-_GH_CREATES = re.compile(
+_REPO_VERBS = {
+    "gh": {"create", "fork", "rename", "delete"},
+    "glab": {"create", "fork", "transfer", "delete"},
+}
+_API_CREATES = re.compile(
     r"^/?(?:user|orgs/[^/]+)/repos/?$|^/?repos/[^/]+/[^/]+/(?:forks|generate|transfer)/?$"
+    r"|^/?(?:api/v4/)?projects(?:/user/[^/]+|/[^/]+/(?:fork|transfer))?/?$"
 )
-_GH_REPO = re.compile(r"^/?repos/[^/]+/[^/]+/?$")
+# deleting a GitLab group deletes its projects
+_API_REPO = re.compile(r"^/?(?:repos/[^/]+/[^/]+|(?:api/v4/)?(?:projects|groups)/[^/]+)/?$")
 _GH_MUTATION = re.compile(
     r"\b(?:createRepository|updateRepository|cloneTemplateRepository|transferRepository)\b"
 )
@@ -203,24 +209,25 @@ def _posts(prog: str, w: list[str]) -> bool:
     return writes and bool(named) and named[-1] in _CONTENT
 
 
-def _gh_publishes(w: list[str]) -> bool:
-    if w[:1] == ["repo"] and w[1:2] in (["create"], ["fork"], ["rename"], ["delete"]):
-        return True
-    if w[:2] == ["repo", "edit"]:
-        return any(x.startswith("--visibility") for x in w)
+def _publishes(prog: str, w: list[str]) -> bool:
+    if w[:1] == ["repo"] or (prog == "glab" and w[:1] == ["project"]):
+        if w[1:2] == ["edit"]:
+            return any(x.startswith("--visibility") for x in w)
+        return len(w) > 1 and w[1] in _REPO_VERBS[prog]
     if w[:1] != ["api"]:
         return False
-    endpoint, writes, fields, unseen, method = gate._api(["gh", *w])
-    endpoint = endpoint.split("?")[0]
+    endpoint, writes, fields, unseen, method = gate._api([prog, *w])
+    endpoint, _, query = endpoint.partition("?")
+    fields = fields + query.split("&")  # GitLab also reads the fields of a write from the URL
     if endpoint.rstrip("/").split("/")[-1] == "graphql":
         # a query or body read from a file cannot be inspected, so it is treated as a possible mutation
         return unseen or any(_GH_MUTATION.search(v) or v.startswith("query=@") for v in fields)
     if not writes:
         return False
-    if _GH_CREATES.search(endpoint):
+    if _API_CREATES.search(endpoint):
         return True
     sets_visibility = any(re.match(r"(?:private|visibility)=", v) for v in fields)
-    return bool(_GH_REPO.search(endpoint) and (sets_visibility or unseen or method == "DELETE"))
+    return bool(_API_REPO.search(endpoint) and (sets_visibility or unseen or method == "DELETE"))
 
 
 def _publication(tool_name: str, args: Any) -> str | None:
@@ -260,7 +267,7 @@ def _publication(tool_name: str, args: Any) -> str | None:
             continue
         w = _gh_args(head)
         if w is not None:
-            if posixpath.basename(head[0]) == "gh" and _gh_publishes(w):
+            if _publishes(posixpath.basename(head[0]), w):
                 return _REPO_MSG + shlex.join(part)
             if _posts(posixpath.basename(head[0]), w):
                 return _POST_MSG + shlex.join(part)
@@ -274,7 +281,7 @@ def _publication(tool_name: str, args: Any) -> str | None:
                 if g is None:
                     continue
                 prog = posixpath.basename(bare[i])
-                if prog == "gh" and _gh_publishes(g):
+                if _publishes(prog, g):
                     return _REPO_MSG + shlex.join(part)
                 if _posts(prog, g):
                     return _POST_MSG + shlex.join(part)
