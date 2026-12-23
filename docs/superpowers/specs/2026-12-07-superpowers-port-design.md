@@ -41,11 +41,10 @@ read-only, and listed in the system prompt's skill index (`agent/prompt_builder.
 ## Migration
 
 1. Before porting a skill, diff every private copy against the plugin and keep what the private
-   copy adds (the three heavily diverged ones first).
+   copy adds (the most diverged ones first).
 2. Port per owner, in the owner's monorepo card. Each ported skill drops its private copies in the
    same change, so no name exists twice.
-3. Remove the `superpowers` plugin and the bootstrap from the private instance in the adoption card
-   (monorepo 9/9).
+3. Remove the `superpowers` plugin and the bootstrap from any instance that adopts the port.
 4. Text taken from upstream keeps attribution in `NOTICE` (MIT).
 
 ## Testing
@@ -58,5 +57,6 @@ read-only, and listed in the system prompt's skill index (`agent/prompt_builder.
 
 - The upstream `SessionStart` hook script is not in the vendored copy (`hooks/` holds only
   `hooks.json` and `hooks-cursor.json`); where the Hermes bootstrap block is injected today was not
-  traced. The adoption card must find and remove it.
+  traced. Any instance that adopts the port must find and
+  remove it.
 - Upstream updates after the port are not tracked; the port is a fork of the text.

@@ -311,7 +311,7 @@ def _check_shell(
     top = (facts.get("repos") or {}).get(cwd)
     if not top or evidence.covers(entries, "codegraph", top):
         return ALLOW  # outside a repo, or the agent looked at this one this turn
-    if privacy.is_sensitive(command):  # redact misses a bare `PASSWORD=x`, so nothing is sent
+    if privacy.is_sensitive(command):  # a command with a secret is not sent even redacted
         is_write, p = True, 1.0
     else:
         is_write, p = disambiguate_unresolved(

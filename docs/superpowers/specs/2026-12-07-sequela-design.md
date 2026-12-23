@@ -120,7 +120,8 @@ The private instance repo has no copy of the package and has not adopted the che
 checks out this repository at a pinned commit and runs
 `PYTHONPATH=<checkout>/plugins python3 -m sequela check --repo .`. In CI only the current repo is
 available, so the check runs rules that need one repo and the declared rows of others are not read.
-Cross-repo rules run in the session and on the terminal host.
+Cross-repo rules run in the session and on the terminal host. A generator whose cleaner is declared
+only in another repo fails in CI; add a `cleans` row for it to the same `couplings.md`.
 
 ### Hermes plugin (session)
 
