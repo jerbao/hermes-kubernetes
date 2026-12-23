@@ -9,7 +9,7 @@ if [ "$name" = git ]; then
   for a in "$@"; do
     if [ -n "$skip" ]; then skip=; continue; fi
     case $a in
-      -C|-c|--git-dir|--work-tree|--namespace|--config-env) skip=1 ;;
+      -C|-c|--git-dir|--work-tree|--namespace|--config-env|--attr-source) skip=1 ;;
       -*) ;;
       # git ignores an alias named like a builtin, so these can never be a commit or a push
       add|blame|branch|cat-file|check-ignore|checkout|clone|config|describe|diff|fetch|for-each-ref|hash-object|init|log|ls-files|ls-remote|ls-tree|merge|merge-base|pull|rebase|remote|reset|restore|rev-list|rev-parse|show|stash|status|switch|symbolic-ref|tag|worktree) break ;;

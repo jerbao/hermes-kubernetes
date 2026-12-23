@@ -6,6 +6,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1499,3 +1500,54 @@ def test_heredoc_text_of_an_issue_or_comment_is_not_a_command(command):
 
 def test_pr_merge_behind_a_variable_between_its_words_is_seen():
     assert gate.kinds("gh pr $F merge 5") == ["pr"]
+
+
+# the sizes make a quadratic reader take far longer than the limit, in CPU seconds of this process
+@pytest.mark.parametrize(
+    ("build", "limit"),
+    [
+        (lambda: "bash " + "-x " * 40000 + "; git push", 5),
+        (lambda: "$(a) " * 20000 + "git push", 12),
+        (lambda: "cat " + ">f " * 8000 + "<<a " * 8000 + "\n. ./f; git push", 5),
+        (lambda: "".join(f"f.{i}() {{ cd d; }};" for i in range(6000)) + "git push", 5),
+        (lambda: "pushd d;" * 8000 + "(a);" * 60000 + "git push", 13),
+    ],
+    ids=["shell-options", "empty-substitutions", "heredocs", "dotted-functions", "pushd-subshells"],
+)
+def test_reading_a_long_command_stays_fast_and_finds_the_push(build, limit):
+    command = build()
+    start = time.process_time()
+    kinds, refusal = gate.kinds(command), gate.unreadable(command)
+    gate.where(command, "/w", "push")
+    assert time.process_time() - start < limit
+    assert kinds == ["push"]
+    # that many dotted function names are refused on purpose, after the push is seen
+    if command.startswith("f.0()"):
+        assert "too many functions" in refusal
+    else:
+        assert refusal is None
+
+
+# counted, not timed: reading a nested text again only doubles the time, too little for a clock
+@pytest.mark.parametrize("nesting", ["substitutions", "heredocs"])
+def test_nested_siblings_are_read_once(monkeypatch, nesting: str):
+    width, depth = 260, 6
+    command = "git push"
+    for i in range(depth):
+        if nesting == "substitutions":
+            command = f"$({command}) " + "".join(f"$(a{i}_{j}) " for j in range(width))
+        else:
+            docs = "".join(f"bash <<E{i}\necho {i}_{j}\nE{i}\n" for j in range(width))
+            command = f"bash <<X{i}\n{command}\nX{i}\n{docs}"
+    reads = []
+    real = gate._commands
+
+    def counted(*args):
+        reads.append(None)
+        return real(*args)
+
+    monkeypatch.setattr(gate, "_commands", counted)
+    assert gate.kinds(command) == ["push"]
+    assert gate.unreadable(command) is None
+    assert gate.where(command, "/w", "push") == "/w"
+    assert len(reads) < 1.5 * width * depth

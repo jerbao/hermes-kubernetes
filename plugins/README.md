@@ -61,4 +61,4 @@ python3 plugins/regula/shim.py install <review status> <acceptance status>
 rm ~/.local/bin/gh ~/.local/bin/git   # turn off
 ```
 
-It complements the hook and is not a security barrier: a full path (`/usr/bin/git`), a replaced `PATH`, `env -i` and `git send-pack` skip it, and commit statuses are checked only by the hook.
+It complements the hook and is not a security barrier: a full path (`/usr/bin/git`), a replaced `PATH`, `env -i`, `git send-pack`, a mistyped command that `help.autocorrect` runs and a `git` started by git itself (`git rebase -x`, a hook file) skip it, and commit statuses are checked only by the hook. It refuses a `gh api graphql` query read from a pipe, since reading it would leave `gh` with nothing: pass the query as an argument or in a regular file.

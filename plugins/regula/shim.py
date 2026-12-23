@@ -15,9 +15,33 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
-VALUED = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+VALUED = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+    "--attr-source",
+}
+API_VALUED = {
+    "X": "--method",
+    "f": "--raw-field",
+    "F": "--field",
+    "H": "--header",
+    "q": "--jq",
+    "t": "--template",
+    "p": "--preview",
+}
+API_LONG = {*API_VALUED.values(), "--input", "--cache", "--hostname"}
+# strings and comments of a GraphQL query
+GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*', re.S)
+GRAPHQL_PR = re.compile(
+    r"\b(?:(?:merge|create|enqueue|revert)PullRequest|enablePullRequestAutoMerge)\b"
+)
 
 
 def _out(*cmd: str) -> str:
@@ -36,7 +60,8 @@ def _git(real: str, args: list[str]) -> tuple[list[str], str]:
             return opts, shlex.join(["git", *args])
         alias = _out(real, *opts, "config", "--get", "alias." + sub[0])
         if alias.startswith("!"):
-            return opts, alias[1:] + " " + shlex.join(rest)
+            given = shlex.join(rest)
+            return opts, alias[1:].replace('"$@"', given) + " " + given
         # git itself refuses an alias loop
         if not alias or sub[0] in seen:
             return opts, ""
@@ -44,14 +69,85 @@ def _git(real: str, args: list[str]) -> tuple[list[str], str]:
         args = [*opts, *shlex.split(alias), *rest]
 
 
-def _gh(real: str, args: list[str]) -> list[str]:
-    if args[0] not in ("pr", "api") and not args[0].startswith("-"):
-        for line in _out(real, "alias", "list").splitlines():
-            key, _, value = line.partition(":")
-            words = key.split()
-            if words and args[: len(words)] == words:
-                return [*shlex.split(value), *args[len(words) :]]
+def _alias(real: str, args: list[str]) -> list[str] | None:
+    """args with a gh alias expanded as gh does; None when the alias cannot be read."""
+    for line in _out(real, "alias", "list").splitlines():
+        key, _, value = line.partition(": ")
+        words = key.rstrip(":").split()
+        if line[:1].isspace() or not words or args[: len(words)] != words:
+            continue
+        # the list is YAML: a value may be quoted or start a block
+        if value[:1] in ("", "|", ">"):
+            return None
+        if value[0] == "'":
+            value = value[1:-1].replace("''", "'")
+        elif value[0] == '"':
+            value = json.loads(value)
+        if value.startswith("!"):
+            # a shell alias finds this wrapper again through PATH
+            return args
+        extra = []
+        for i, arg in enumerate(args[len(words) :], 1):
+            if "$" in value:
+                value = value.replace(f"${i}", arg)
+            else:
+                extra.append(arg)
+        return [*shlex.split(value), *extra]
     return args
+
+
+def _api(args: list[str]) -> str | None:
+    """The refusal for a `gh api` call that opens or merges a PR."""
+    plain: list[str] = []
+    got: list[tuple[str, str]] = []
+    rest = iter(args)
+    for t in rest:
+        if t == "--":
+            plain += rest
+        elif t.startswith("--"):
+            name, eq, value = t.partition("=")
+            got.append((name, value if eq or name not in API_LONG else next(rest, "")))
+        elif t.startswith("-") and t != "-":
+            for i, c in enumerate(t[1:], 2):
+                if c in API_VALUED:
+                    got.append((API_VALUED[c], t[i:].removeprefix("=") or next(rest, "")))
+                    break
+        else:
+            plain.append(t)
+    path = re.sub("/+", "/", unquote(urlsplit("".join(plain[:1])).path)).strip("/")
+    refusal = (
+        "regula: PR blocked: use gh pr create or gh pr merge, which this gate checks, not gh api"
+    )
+    if path.split("/")[-1] != "graphql":
+        sends = any(name in ("--raw-field", "--field", "--input") for name, _ in got)
+        methods = [value for name, value in got if name == "--method"]
+        method = methods[-1] if methods else "POST" if sends else "GET"
+        opens = re.search(r"(?:^|/)pulls(?:/\d+/merge)?$", path) and method.upper() != "GET"
+        return refusal if opens else None
+    for name, value in got:
+        key, _, query = value.partition("=")
+        if name == "--input":
+            file = value
+        elif name in ("--raw-field", "--field") and key == "query":
+            file = query[1:] if name == "--field" and query.startswith("@") else ""
+        else:
+            continue
+        if file:
+            # a pipe can be read only once, and gh needs it
+            if not Path(file).is_file():
+                return (
+                    "regula: PR blocked: this gate reads a GraphQL query only from an argument or a "
+                    f"regular file, not from {'stdin' if file == '-' else file}"
+                )
+            query = Path(file).read_text()
+        if name == "--input":
+            try:
+                query = str(json.loads(query)["query"])
+            except (ValueError, KeyError, TypeError):
+                pass
+        if GRAPHQL_PR.search(GRAPHQL_TEXT.sub(" ", query)):
+            return refusal
+    return None
 
 
 def _run(cmd: str, timeout: int) -> tuple[int, str]:
@@ -74,40 +170,53 @@ def check(real: str, name: str, args: list[str]) -> str | None:
     path = os.environ.get("PATH", "")  # process env
     os.environ["PATH"] = os.path.dirname(real) + ":" + path  # process env
     if name == "git":
-        where = _out(real, *opts, "rev-parse", "--show-toplevel")
+        # --git-dir and --work-tree may name two clones: one has the index and history, one the files
+        folder, base = os.path.split(_out(real, *opts, "rev-parse", "--absolute-git-dir"))
+        places = [_out(real, *opts, "rev-parse", "--show-toplevel")]
+        if base == ".git":
+            places.append(_out(real, "-C", folder, "rev-parse", "--show-toplevel"))
     else:
-        args, where = _gh(real, args), os.getcwd()
-        words = gate._gh(["gh", *args])[0]
-        joined = " ".join(args)
-        if words[1:2] == ["api"] and "graphql" in words:
-            for m in re.finditer(r"(?:=@|--input[ =])(\S+)", joined):
-                if m[1] == "-":
-                    return "regula: PR blocked: this gate cannot read a GraphQL query from stdin; pass it as an argument or a file"
-                joined += " " + Path(m[1]).read_text()
-        if words[1:2] == ["api"] and (
-            (gate._writes(words) and re.search(r"/pulls(/\d+/merge)?/?(\?\S*)?(\s|$)", joined))
-            or ("graphql" in words and re.search(r"\b(merge|create)PullRequest\b", joined))
-        ):
-            return "regula: PR blocked: use gh pr create or gh pr merge, which this gate checks, not gh api"
-        repo = os.environ.get("GH_REPO")  # process env
-        if repo and not gate._pr_args(shlex.join(["gh", *args]))["repo"]:
-            args = [*args, "--repo", repo]
-        text = shlex.join(["gh", *args])
+        places = [os.getcwd()]
+        words, repo = gate._gh(["gh", *args])
+        if words[1:2] != ["api"] and not (words[1:2] == ["pr"] and "".join(words[2:3]) in gate._PR):
+            expanded = _alias(real, words[1:])
+            if expanded is None:
+                return (
+                    f"regula: PR blocked: this gate cannot read the gh alias {words[1]}; run the "
+                    "command it stands for"
+                )
+            words, named = gate._gh(["gh", *expanded])
+            repo = named or repo
+        if words[1:2] == ["api"]:
+            return _api(words[2:])
+        text = shlex.join(words)
+        repo = repo or os.environ.get("GH_REPO")  # process env
+        if repo and not gate._pr_args(text)["repo"]:
+            text = shlex.join([*words[:3], "--repo", repo, *words[3:]])
     # who signs a verdict is not known here, so commit statuses stay with the hook
     kinds = [k for k in gate.kinds(text) if k != "status"]
-    if not kinds or not where:
+    if not kinds:
         return None
-    found = project.load(_run, where)
-    if found is None:
-        return None
-    return next((got for k in kinds if (got := gate.check(k, text, _run, found, where))), None)
+    if refusal := gate.unreadable(text):
+        return refusal
+    for where in filter(None, dict.fromkeys(places)):
+        found = project.load(_run, where)
+        if found is None:
+            if "pr" in kinds:
+                return "regula: PR blocked: this gate checks the verdicts in a clone; run it inside one"
+            continue
+        for kind in kinds:
+            if refusal := gate.check(kind, text, _run, found, where):
+                return refusal
+    return None
 
 
 def install(review: str, acceptance: str) -> None:
     home = Path.home() / ".local/share/regula-shim"
     links = [Path.home() / ".local/bin" / n for n in ("gh", "git")]
     for link in links:
-        if (link.exists() or link.is_symlink()) and link.resolve() != home / "shim.sh":
+        ours = link.resolve() == (home / "shim.sh").resolve()
+        if (link.exists() or link.is_symlink()) and not ours:
             sys.exit(f"{link} exists and is not this wrapper")
     new = home.with_name("regula-shim.new")
     shutil.rmtree(new, ignore_errors=True)
@@ -116,9 +225,10 @@ def install(review: str, acceptance: str) -> None:
         shutil.copy(HERE / f, new / f)
     shutil.copytree(HERE / "fundamentum", new / "fundamentum")
     (new / "shim.sh").chmod(0o755)
-    (new / "shim.json").write_text(
-        json.dumps({"REGULA_REVIEW_STATUS": review, "REGULA_ACCEPTANCE_STATUS": acceptance})
-    )
+    conf = {"REGULA_REVIEW_STATUS": review, "REGULA_ACCEPTANCE_STATUS": acceptance}
+    for key in ("REGULA_AGENT_DIR", "REGULA_OWNERS"):
+        conf[key] = os.environ.get(key, "")  # process env
+    (new / "shim.json").write_text(json.dumps(conf))
     # while the folder is swapped the links dangle and PATH falls through to the real programs
     shutil.rmtree(home, ignore_errors=True)
     new.rename(home)

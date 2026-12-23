@@ -30,7 +30,7 @@ body = sys.stdin.read() if os.environ.get("GH_STDIN") else ""
 if os.environ.get("GH_BROKEN"):
     sys.exit("gh is broken")
 if args[:2] == ["alias", "list"]:
-    print("m: pr merge")
+    print("m: pr merge\\nmm: pr merge $1 --squash")
 elif args[:2] == ["pr", "view"] and "--json" in args:
     head = subprocess.run(["/usr/bin/git", "rev-parse", "HEAD"], capture_output=True, text=True)
     print(json.dumps({"headRefOid": head.stdout.strip(), "baseRefName": "main"}))
@@ -40,6 +40,9 @@ elif args[:2] == ["api", "graphql"] and any("contexts" in a for a in args):
     print(json.dumps({"data": {"repository": {"c0": {"status": {"contexts": contexts}}}}}))
 else:
     log("RAN")
+    if os.environ.get("GH_FIELD"):
+        with open(args[-1].partition("=@")[2]) as src, open(os.environ["GH_FIELD"], "w") as fh:
+            fh.write(src.read())
     if body:
         with open(os.environ["GH_STDIN"], "w") as fh:
             fh.write(body)
@@ -92,10 +95,10 @@ class Box:
     def refs(self) -> str:
         return self.out("git rev-parse HEAD; git ls-remote origin")
 
-    def install(self, home: Path | None = None) -> subprocess.CompletedProcess:
+    def install(self, home: Path | None = None, **env: str) -> subprocess.CompletedProcess:
         return subprocess.run(
             [sys.executable, str(PLUGIN / "shim.py"), "install", "t/review", "t/accept"],
-            env={**self.env, "HOME": str(home or self.home)},
+            env={**self.env, "HOME": str(home or self.home), **env},
             capture_output=True,
             text=True,
             timeout=60,
@@ -364,3 +367,147 @@ def test_install_keeps_a_foreign_dangling_link(box: Box, tmp_path: Path):
     assert "is not this wrapper" in result.stderr
     assert link.readlink() == tmp_path / "nowhere"
     assert not (home / ".local/share/regula-shim").exists()
+
+
+READ_QUERY = "query{viewer{login}}"
+
+
+@pytest.mark.parametrize("option", ["--input ", "-F query=@"])
+def test_graphql_query_from_a_pipe_is_refused(box: Box, option: str):
+    error = box.refused(f"gh api graphql {option}<(echo '{READ_QUERY}')", GREEN="1")
+    assert "only from an argument or a regular file, not from /dev/fd/" in error
+
+
+def test_graphql_field_other_than_the_query_arrives_intact(box: Box):
+    seen = box.home / "field"
+    box.passes(
+        f"gh api graphql -f query='{READ_QUERY}' -F b=@<(echo the-field)", GH_FIELD=str(seen)
+    )
+    assert seen.read_text() == "the-field\n"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"gh api graphql -f query='{READ_QUERY}' -f q=@me",
+        "gh api graphql -F query=@'my query'",
+        """gh api graphql -f query='mutation{addComment(input:{body:"mergePullRequest"}){x}}'""",
+        f"gh api graphql -f query=$'# mergePullRequest\\n{READ_QUERY}'",
+        "gh api repos/o/r/issues/5/comments -f body=mergePullRequest",
+        "gh api -X GET repos/o/r/pulls -f state=open",
+        "gh api repos/o/r/issues/5/comments -f body='see https://github.com/o/r/pulls'",
+    ],
+    ids=[
+        "at-sign-raw-field",
+        "file-name-with-space",
+        "graphql-string",
+        "graphql-comment",
+        "rest-comment-mutation-name",
+        "rest-get-with-field",
+        "rest-comment-pulls-url",
+    ],
+)
+def test_gh_api_read_or_comment_passes(box: Box, command: str):
+    (box.work / "my query").write_text(READ_QUERY)
+    box.passes(command)
+    assert box.ran.exists()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *(
+            f"gh api graphql -f query='mutation{{{name}(input:{{}}){{clientMutationId}}}}'"
+            for name in ("mergePullRequest", "createPullRequest", "enablePullRequestAutoMerge")
+        ),
+        "gh api -X PUT repos/o/r/pulls/5/merge",
+        "gh api -X=PUT repos/o/r/pulls/5/merge",
+        "gh api -iXPUT repos/o/r/pulls/5/merge",
+    ],
+)
+def test_gh_api_pr_write_is_refused(box: Box, command: str):
+    assert "not gh api" in box.refused(command, GREEN="1")
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["gh pr merge 5 -b $'\\ue000'", "echo c >> a.py && git commit -qam $'\\ue000'"],
+    ids=["pr-merge", "commit"],
+)
+def test_private_use_character_is_refused(box: Box, command: str):
+    error = box.refused(command, GREEN="1", LC_ALL="C.UTF-8")
+    assert "private-use characters" in error
+
+
+def test_alias_after_repo_option_is_checked_as_pr_merge(box: Box):
+    assert "t/review" in box.refused("gh -R o/r m 5")
+
+
+def test_alias_with_a_positional_parameter_is_checked_as_pr_merge(box: Box):
+    assert "t/review" in box.refused("gh mm 5")
+    box.calls.unlink()
+    box.passes("gh mm 5", GREEN="1")
+    assert '["pr", "view", "5"' in box.calls.read_text()
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -q -m x",
+        "git commit -qm x",
+        "git hermes-commit -q -m x",
+        "git hermes-commit -qm x",
+    ],
+)
+def test_commit_ignores_a_marker_left_out_of_the_stage(box: Box, command: str):
+    (box.work / "a.py").write_text(MARKER)
+    (box.work / "clean.py").write_text("x = 1\n")
+    box.out("git add clean.py")
+    box.passes(command)
+    assert box.out("git log -1 --format=%s").strip() == "x"
+
+
+@pytest.mark.parametrize(
+    "command", ["git commit -qam x", "git commit -qm x n.py", "git commit -mt n.py"]
+)
+def test_commit_that_takes_the_working_tree_sees_the_marker(box: Box, command: str):
+    (box.work / "n.py").write_text("x = 1\n")
+    box.out("git add n.py && git commit -qm clean")
+    (box.work / "n.py").write_text(MARKER)
+    assert "commit blocked" in box.refused(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git --attr-source HEAD push -q",
+        "git -C .git push -q",
+        'cd / && git --git-dir="$OLDPWD/.git" push -q',
+        'git clone -q ../remote.git ../other && cd ../other && git --git-dir="$OLDPWD/.git" push -q',
+    ],
+    ids=["attr-source", "inside-git-dir", "git-dir-from-outside", "git-dir-from-another-clone"],
+)
+def test_push_with_unbooked_marker_is_refused_through_git_options(box: Box, command: str):
+    (box.work / "n.py").write_text(MARKER)
+    box.out("git add n.py && git commit -qm marked")
+    # a relative remote would not resolve from outside the clone, hiding a push that got through
+    box.out('git remote set-url origin "$PWD/../remote.git"')
+    assert "push blocked" in box.refused(command)
+
+
+def test_install_can_be_repeated_under_a_symlinked_home(box: Box, tmp_path: Path):
+    real, home = tmp_path / "real-home", tmp_path / "linked-home"
+    real.mkdir()
+    home.symlink_to(real)
+    for _ in range(2):
+        result = box.install(home)
+        assert result.returncode == 0, result.stderr
+    assert (home / ".local/bin/git").resolve() == real / ".local/share/regula-shim/shim.sh"
+
+
+def test_install_keeps_the_agent_dir(box: Box):
+    assert box.install(REGULA_AGENT_DIR=".zed").returncode == 0
+    (box.work / "n.py").write_text(MARKER)
+    (box.work / ".zed").mkdir()
+    (box.work / ".zed/pending.md").write_text("- [ ] 2026-01-01 n.py:1: later\n")
+    box.passes("git add . && git commit -qm booked && git push -q")
