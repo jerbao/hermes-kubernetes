@@ -32,7 +32,7 @@ _BARE = re.compile(
 )
 _JSON = re.compile(
     r"([\"'][\w-]{0,40}(?:token|secret|password|passwd|pass|pwd)\\{0,3}[\"']\s*:\s*"
-    r"(?P<e>\\{1,3})?(?P<q>[\"']))"
+    r"(?P<e>\\{1,3})?(?P<q>[\"'])(?!\s))"
     # JSON inside a string closes with the same escaped quote that opened the value
     r"(?(e)(?:(?!(?<!\\)(?P=e)(?P=q))[^\n])+|(?:\\.|(?!(?P=q))[^\\\n])+)",
     re.IGNORECASE,
@@ -42,7 +42,7 @@ _NAMED = re.compile(
     r"((?<!\S)(?:--(?:[\w-]{0,40}-)?(?:token|secret|password|passwd|pass)"
     r"(?:[ \t]{0,8}[=:][ \t]{0,8}|[ \t]{1,8}(?![=:-]))"
     r"|(?:-H|--header)[ \t=]{0,8}(?P<h>[\"'])?(?:[\w-]{0,40}-)?(?:token|secret|key)[ \t]{0,8}:[ \t]{0,8})"
-    r"[\"']?)(?:(?(h)(?:(?!(?P=h))[^\n])+|(?!))"
+    r"(?:[\"'](?!\s))?)(?:(?(h)(?:(?!(?P=h))[^\n])+|(?!))"
     r"|(?<=\")(?:\\[\s\S]|[^\"\\])+|(?<=')[^']+|[^\s\"']+)",
     re.IGNORECASE,
 )

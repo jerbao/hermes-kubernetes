@@ -554,6 +554,31 @@ class QuotedSecrets(unittest.TestCase):
             with self.subTest(text=text):
                 self.masked(text)
 
+    def test_quote_that_closes_a_flag_keeps_the_later_commands(self):
+        tail = 'rm -rf build; echo "done"'
+        for q in ('"', "'"):
+            text = f"grep {q}mysql {FLAG}={q} deploy.sh; {tail}"
+            with self.subTest(text=text):
+                self.assertIn(tail, privacy.redact(text))
+
+    def test_quoted_flag_value_after_equals_is_masked_whole(self):
+        for text, kept in (
+            (f'tool {FLAG}="{VALUE}" run', " run"),
+            (f"sh -c \"tool {FLAG}='{VALUE}'\" ; rm b", " ; rm b"),
+        ):
+            with self.subTest(text=text):
+                self.masked(text, kept)
+
+    def test_quote_that_closes_a_key_does_not_swallow_the_next_command(self):
+        for form in (
+            "grep '\"{}\":' f; rm -rf build",
+            "grep \"'{}':\" f; rm -rf build",
+            'grep "\\"{}\\":" f; rm -rf build',
+        ):
+            text = form.format(KEY)
+            with self.subTest(text=text):
+                self.assertIn("rm -rf build", privacy.redact(text))
+
     def test_next_query_parameter_stays(self):
         out = privacy.redact("http://h/p?tok" + "en=zq9&x=1")
         self.assertNotIn("zq9", out)
