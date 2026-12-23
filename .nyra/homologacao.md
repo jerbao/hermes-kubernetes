@@ -2,7 +2,7 @@
 
 Read by the acceptance bot in addition to the fixed scenarios of its own persona.
 
-gate: hermes_kubernetes/** plugins/** fundamentum/** containers/** dependencies/** deploy/** config/** patches/** systemd/** scripts/** pyproject.toml Makefile upstream.lock.json
+gate: hermes_kubernetes/** plugins/** fundamentum/** containers/** dependencies/** deploy/** config/** patches/** systemd/** scripts/** examples/instance/** project-files.json pyproject.toml Makefile upstream.lock.json
 
 ## Running without production
 

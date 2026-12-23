@@ -1,7 +1,8 @@
 # Nyra identity: own command, app id and data folder
 
-**Status:** draft for review, not implemented. Decisions 1-5 below were taken by the owner on
-2026-12-10.
+**Status:** patch, plugin and distribution changes implemented (`patches/0043-nyra-identity.patch`).
+Unlike decision 1, the shipped default uses an existing `~/.hermes` when `~/.nyra` is absent. The
+terminal migration was not checked. Decisions 1-5 below were taken by the owner on 2026-12-10.
 
 ## Problem
 
