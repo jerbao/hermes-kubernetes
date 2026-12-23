@@ -5,10 +5,12 @@ import base64
 import contextlib
 import fnmatch
 import functools
+import itertools
 import json
 import posixpath
 import re
 import shlex
+from collections import Counter
 from typing import Any
 
 try:
@@ -482,6 +484,10 @@ _BACK = {**{v: k for k, v in _LITERAL.items()}, ord(_END): None, ord(_SPLIT): No
 # these become several words even inside double quotes
 _MANY = re.compile(r"\$(?:@|\{!?(?:@|\w+\[@\]))")
 _READ = re.compile(rf"[$`][^$`{_END}]*{_END}")
+# a word that is only the output of unquoted command substitutions
+_OUTPUT = re.compile(rf"(?:{_SPLIT}[$`][^{_END}]*{_END})+")
+# where a sourced here-document is read from
+_STDIN = {"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
 # first word of the pseudo-commands for a here-document body and for text run as a script
 _DOC, _RUN = "\ue020", "\ue021"
 _MARKS = re.compile("[\ue000-\ue021]")
@@ -716,6 +722,10 @@ def _simple(seg: list[str]) -> list[list[str]]:
     elif name in _SHELLS:
         script = _script(args)
     if script is None:
+        rest = list(itertools.dropwhile(_OUTPUT.fullmatch, bare))
+        if rest and len(rest) < len(bare):
+            # a substitution that prints nothing leaves the next word as the program
+            return [seg, *_simple(seg[: len(seg) - len(bare)] + rest)]
         return [seg] if seg else []
     segs = _commands(_READ.sub("$_", script).translate(_BACK))[0]
     return [[_RUN], *(segs if name == "eval" else _scoped(segs))]
@@ -730,16 +740,17 @@ def _takes_text(seg: list[str], inner: list[list[str]]) -> bool:
     )
 
 
-@functools.lru_cache(maxsize=8)
-def _last_words(s: str) -> dict[str, int]:
-    return {m.group(): m.start() for m in re.finditer(r"[\w-]+", s)}
+def _uncalled(segs: list[list[str]], command: str) -> list[list[str]]:
+    """Scope the body of each function named only where it is defined: it never runs, so its `cd` moves nothing."""
+    if not any(s[:1] == ["("] and len(s) == 2 for s in segs):
+        return segs
+    bare = re.sub(r"\\\n|['\"\\]", "", command)
+    words = Counter(re.findall(r"[\w-]+", command)) | Counter(re.findall(r"[\w-]+", bare))
 
+    def once(name: str) -> bool:
+        return (words[name] if re.fullmatch(r"[\w-]+", name) else command.count(name)) == 1
 
-def _again(name: str, s: str, end: int) -> bool:
-    """Whether the function is named after s[end]."""
-    if re.fullmatch(r"[\w-]+", name):
-        return _last_words(s).get(name, -1) >= end
-    return name in s[end:]
+    return [s[:1] if s[:1] in (["("], [")"]) and len(s) == 2 and once(s[1]) else s for s in segs]
 
 
 def _named(seg: list[str]) -> bool:
@@ -747,10 +758,8 @@ def _named(seg: list[str]) -> bool:
     return seg[1:2] != [] and seg[1] not in _OPENERS and seg[2:3] != [] and seg[2] in _OPENERS
 
 
-def _blocks(
-    seg: list[str], frames: list[list[Any]], segs: list[list[str]], fn: str, s: str, end: int
-) -> None:
-    """Open and close the compound commands named at the start of seg, which ends at s[end].
+def _blocks(seg: list[str], frames: list[list[Any]], segs: list[list[str]], fn: str) -> None:
+    """Open and close the compound commands named at the start of seg.
 
     A frame is its keyword, where its current list and pipeline element start, whether that element
     runs in a subshell, the function it is the body of, and where it starts."""
@@ -760,9 +769,9 @@ def _blocks(
         if t in _CLOSERS:
             if len(frames) > 1:
                 *_, name, start = frames.pop()
-                # the body of a function that is not named again never runs, so its `cd` moves nothing
-                if name and not _again(name, s, end):
-                    segs[start:] = _scoped(segs[start:])
+                # `_uncalled` decides on the whole command whether this body is ever run
+                if name and segs[start:]:
+                    segs[start:] = [["(", name], *segs[start:], [")", name]]
                     at = len(segs)
         elif t == "{" and frames[-1][0] in ("for", "select"):
             frames[-1][0] = t
@@ -807,7 +816,7 @@ def _commands(
             if ch == close == "}" and not seg and len(frames) == 1:
                 closed = True
                 break
-        while assigned < len(seg) and _ASSIGN.match(seg[assigned]):
+        while assigned < len(seg) and (seg[assigned] in _KEYWORDS or _ASSIGN.match(seg[assigned])):
             assigned += 1
         if m := _PLAIN.match(s, i):
             word = (word or "") + m.group()
@@ -875,7 +884,7 @@ def _commands(
                 if _takes_text(seg, segs[fresh:]):
                     segs[fresh:] = [[*x[:3], "text"] if x[0] == _DOC else x for x in segs[fresh:]]
                 if not array:
-                    _blocks(seg, frames, segs, fn, s, i)
+                    _blocks(seg, frames, segs, fn)
                 segs += _simple(seg)
                 frame = frames[-1]
                 # a newline right after an operator does not end the list
@@ -896,15 +905,17 @@ def _commands(
                     i -= 1
                     break
                 if op == "(":
+                    fn = ""
                     math = s.startswith("(", i) and first in ([], ["for"])
                     if math and s.startswith("(" * 64, i):
                         raise ValueError("nested too deeply")
                     if math and (found := _arithmetic(s, i + 1)):
                         sub, i = found
                     else:
-                        if last and re.compile(r"[ \t]*\)").match(s, i):
+                        values = bool(_ASSIGN.fullmatch(last))
+                        if last and not values and re.compile(r"[ \t]*\)").match(s, i):
                             fn = last
-                        sub, i = _commands(s, i, ")", docs, bool(_ASSIGN.fullmatch(last)))
+                        sub, i = _commands(s, i, ")", docs, values)
                         if math:
                             # bash runs the body of a here-document opened after a `((` that is not arithmetic
                             sub = [[*x[:3], "run"] if x[0] == _DOC else x for x in sub]
@@ -913,6 +924,9 @@ def _commands(
                     for delim, tabs, literal, owner in docs:
                         body, i, ended = _heredoc(s, i, delim, tabs, literal)
                         text = "run" if not ended else "text" if _takes_text(owner, []) else ""
+                        bare = _strip(owner)
+                        if bare[:1] in (["."], ["source"]) and _STDIN & set(bare):
+                            text = "source"
                         segs.append([_DOC, body, "literal" if literal else "", text])
                     docs = []
                 fresh = len(segs)
@@ -927,7 +941,7 @@ def _commands(
     if _takes_text(seg, segs[fresh:]):
         segs[fresh:] = [[*x[:3], "text"] if x[0] == _DOC else x for x in segs[fresh:]]
     if not array:
-        _blocks(seg, frames, segs, fn, s, i)
+        _blocks(seg, frames, segs, fn)
     segs += _simple(seg)
     if frames[-1][3]:
         segs[frames[-1][2] :] = _scoped(segs[frames[-1][2] :])
@@ -950,27 +964,37 @@ def _rough(text: str) -> list[list[str]]:
     return [p.split() for p in re.split(r"[;&|()`\n]+", text)]
 
 
-def _documents(segs: list[list[str]], run: bool = False) -> list[list[str]]:
+@functools.lru_cache(maxsize=256)
+def _body(text: str, literal: bool, depth: int) -> list[list[str]]:
+    """The commands of a here-document that is run. Cached: an unquoted one is read twice at each level."""
+    if depth > 32:
+        raise RecursionError
+    try:
+        sub = _documents(_commands(text)[0], True, depth)
+    except ValueError:
+        sub = [p for p in _rough(text) if p]
+    if not literal:
+        # single quotes in the body do not stop the substitutions of an unquoted here-document
+        with contextlib.suppress(ValueError):
+            expanded = _documents(_quoted(text)[1], False, depth)
+            if not set(_kinds(expanded)) <= set(_kinds(sub)):
+                sub += expanded
+    return sub
+
+
+def _documents(segs: list[list[str]], run: bool = False, depth: int = 0) -> list[list[str]]:
     """Here-document bodies are text, unless something in the command can run them."""
     run = run or any(map(_runs, segs))
     out: list[list[str]] = []
     for seg in segs:
         if seg[0] != _DOC:
             out.append(seg)
+        elif seg[3] == "source":
+            out += _body(seg[1], bool(seg[2]), depth + 1)
         elif seg[3] == "run" or (run and not seg[3]):
-            try:
-                sub = _documents(_commands(seg[1])[0], True)
-            except ValueError:
-                sub = [p for p in _rough(seg[1]) if p]
-            if not seg[2]:
-                # single quotes in the body do not stop the substitutions of an unquoted here-document
-                with contextlib.suppress(ValueError):
-                    expanded = _documents(_quoted(seg[1])[1])
-                    if not set(_kinds(expanded)) <= set(_kinds(sub)):
-                        sub += expanded
-            out += _scoped(sub)
+            out += _scoped(_body(seg[1], bool(seg[2]), depth + 1))
         elif not seg[2]:
-            out += _documents(_quoted(seg[1])[1])
+            out += _documents(_quoted(seg[1])[1], False, depth)
     return out
 
 
@@ -978,7 +1002,7 @@ def _parse(command: str) -> list[list[str]]:
     if _MARKS.search(command):
         raise ValueError("private-use characters")
     try:
-        return _documents(_commands(command)[0])
+        return _uncalled(_documents(_commands(command)[0]), command)
     except RecursionError:
         raise ValueError("nested too deeply") from None
 

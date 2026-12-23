@@ -1340,3 +1340,66 @@ def test_long_command_is_classified_and_located_in_bounded_time(text):
         "assert gate.kinds(t) == ['push']; assert gate.where(t, '/w', 'push') == '/w'"
     )
     subprocess.run([sys.executable, "-c", code], cwd=PLUGIN, check=True, timeout=5)
+
+
+# the expected folder is where bash runs the gated command, starting from /w with a folder d
+@pytest.mark.parametrize(
+    "command, kind, expected",
+    [
+        # an array assignment does not define a function
+        ("args=()\nif [ -d d ]; then cd d; fi\ngit push", "push", "/w/d"),
+        ("a+=()\nif [ -d d ]; then cd d; fi\ngit push", "push", "/w/d"),
+        ("declare -a a=()\nif [ -d d ]; then cd d; fi\ngit push", "push", "/w/d"),
+        ("f() ( true )\nif true; then cd d; fi\ngit push", "push", "/w/d"),
+        # functions called indirectly
+        ("go() { prep; }\nprep() { cd d; }\ngo\ngit commit -m x", "commit", "/w/d"),
+        ("fs=(f)\nf() { cd d; }\nfor x in ${fs[@]}; do $x; done; git push", "push", "/w/d"),
+        ("$(true) cd d; git push", "push", "/w/d"),
+        # a sourced here-document moves the current shell
+        (". /dev/stdin <<'E'\ncd d\nE\ngit commit -m x", "commit", "/w/d"),
+        ("source /dev/stdin <<'E'\ncd d\nE\ngit commit -m x", "commit", "/w/d"),
+        # never called, or run in another shell
+        ("f() { cd d; }; git push", "push", "/w"),
+        ("function f { cd d; }; git push", "push", "/w"),
+        ("bash /dev/stdin <<'E'\ncd d\nE\ngit push", "push", "/w"),
+        ("(. /dev/stdin <<'E'\ncd d\nE\n); git push", "push", "/w"),
+    ],
+)
+def test_where_follows_functions_substitutions_and_sourced_heredocs(command, kind, expected):
+    assert gate.where(command, "/w", kind) == expected
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("$(true) git push", ["push"]),
+        ("$(:) gh pr merge 5", ["pr"]),
+        ("sudo $(true) git push", ["push"]),
+        ("`true` git commit -m x", ["commit"]),
+        ("$(true) bash -c 'git push'", ["push"]),
+        # quoted, the empty word is the program
+        ('"$(true)" git push', []),
+    ],
+)
+def test_kinds_past_a_substitution_that_prints_nothing(command, expected):
+    assert gate.kinds(command) == expected
+
+
+# each level is an unquoted here-document holding the previous command in a substitution
+NESTED = (
+    "import functools, gate; t = functools.reduce("
+    "lambda c, i: f'bash <<A{{i}}\\n$({{c}}\\n)\\nA{{i}}', range({n}), 'git push'); "
+)
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        NESTED.format(n=18) + "assert 'push' in gate.kinds(t)",
+        NESTED.format(n=60) + "assert gate.unreadable(t)",
+        "import gate; assert gate.kinds('! ' + 'a[1]=x ' * 4000 + 'git push') == ['push']",
+    ],
+    ids=["nested-heredocs", "nested-heredocs-refused", "negated-subscript-assignments"],
+)
+def test_costly_command_is_decided_within_two_seconds(code):
+    subprocess.run([sys.executable, "-c", code], cwd=PLUGIN, check=True, timeout=2)
