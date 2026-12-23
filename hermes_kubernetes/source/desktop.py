@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import shutil
 from pathlib import Path
 import subprocess
@@ -64,11 +65,27 @@ def brand(source):
         shutil.copyfile(ICONS / icon, target)
 
 
-def unbrand(source):
-    """Restore upstream's icons: a dirty checkout blocks later source updates."""
-    present = [str(icon) for icon in icon_paths() if (source / icon).is_file()]
-    if present:
-        subprocess.run(["git", "-C", str(source), "checkout", "--", *present], check=True)
+def unbranded(source):
+    """The icon bytes to put back after a build, the user's own edits included."""
+    originals = {}
+    for icon in icon_paths():
+        target = source / icon
+        if not target.is_file():
+            continue
+        data = target.read_bytes()
+        if data == (ICONS / icon).read_bytes():  # an interrupted build left our art behind
+            head = subprocess.run(
+                ["git", "-C", str(source), "show", f"HEAD:{icon.as_posix()}"], capture_output=True
+            )
+            data = head.stdout if head.returncode == 0 else data
+        originals[target] = data
+    return originals
+
+
+def unbrand(originals):
+    """Put back the pre-brand bytes: a dirty checkout blocks later source updates."""
+    for target, data in originals.items():
+        target.write_bytes(data)
 
 
 def build(root, source, target=None):
@@ -86,10 +103,13 @@ def build(root, source, target=None):
     # Editable checkouts have synthetic patch commits which do not exist in
     # upstream. Bootstrap must pin the real upstream base, with local changes
     # explicitly declared and the distribution revision recorded separately.
+    revision = project_revision(root)
+    if revision == "local-uncommitted":  # the container build has no .git
+        revision = os.environ.get("PLATFORM_REVISION") or revision
     stamp.update(
         commit=specification(root)["revision"],
         dirty=True,
-        platformRevision=project_revision(root),
+        platformRevision=revision,
     )
     stamp_path.write_text(json.dumps(stamp, indent=2) + "\n")
     brand(source)
@@ -118,9 +138,16 @@ def sign_app(source, app):
     entitlements = source / "apps/desktop/electron/entitlements.mac.plist"
     if sys.platform != "darwin":
         # rcodesign signs nested code before the bundle, as codesign --deep does.
+        # Settings without a path scope reach only the main binary, not the Electron helpers.
+        inherited = entitlements.with_name("entitlements.mac.inherit.plist")
+        scoped = []
+        for helper in sorted(app.glob("Contents/Frameworks/*Helper*.app")):
+            path = helper.relative_to(app).as_posix()
+            scoped += ["--code-signature-flags", f"{path}:runtime"]
+            scoped += ["--entitlements-xml-file", f"{path}:{inherited}"]
         subprocess.run(
             ["rcodesign", "sign", "--code-signature-flags", "runtime"]
-            + ["--entitlements-xml-file", str(entitlements), str(app)],
+            + ["--entitlements-xml-file", str(entitlements), *scoped, str(app)],
             check=True,
         )
         return
@@ -198,6 +225,8 @@ def main():
             check=True,
         )
     if args.build or args.pack:
+        # Not `git checkout`: that would also discard the user's own icon edits.
+        originals = unbranded(source)
         try:
             build(root, source, args.target)
             if args.pack:
@@ -218,7 +247,7 @@ def main():
                     check=True,
                 )
         finally:
-            unbrand(source)
+            unbrand(originals)
     if args.sign_app:
         sign_app(source, args.sign_app.resolve())
     if args.install_app:

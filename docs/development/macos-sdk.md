@@ -32,7 +32,7 @@ project; the SDK must never reach a public registry:
 
 ```bash
 docker build -f containers/desktop-macos.Dockerfile --target toolchain \
-  -t harbor.jerb.net/apps/desktop-macos-toolchain:26.5 /path/to/sdk-dir
+  -t registry.example.com/desktop-macos-toolchain:26.5 /path/to/sdk-dir
 docker build -f containers/desktop-macos.Dockerfile --target artifact \
-  --build-arg TOOLCHAIN=harbor.jerb.net/apps/desktop-macos-toolchain:26.5 -o type=local,dest=out .
+  --build-arg TOOLCHAIN=registry.example.com/desktop-macos-toolchain:26.5 -o type=local,dest=out .
 ```

@@ -9,7 +9,8 @@ ROOT = Path(__file__).resolve().parents[2]
 UPSTREAM = ROOT / "hermes-agent"
 GROUP = "patches/0035-dashboard-nyra-favicon.patch"
 ICO = "web/public/favicon.ico"
-OLD_REVISION = "2e0157dd930767521e3f9ed1a7f61a7b59a0576d"
+# read from the lock: the shallow checkout only holds the pinned commit
+OLD_REVISION = json.loads((ROOT / "upstream.lock.json").read_text())["revision"]
 GENERATE = "generate_icons.py"
 COPY = f"COPY {ICO} /tmp/hermes-icons/{ICO}"
 NEXT_STAGE = "FROM runtime_base AS frontend_build"
@@ -29,7 +30,7 @@ def line_of(lines, text, startswith=False):
     hits = [
         i for i, line in enumerate(lines) if (line.startswith(text) if startswith else text in line)
     ]
-    assert len(hits) == 1, f"{text!r}: {len(hits)} linhas"
+    assert len(hits) == 1, f"{text!r}: {len(hits)} lines"
     return hits[0]
 
 

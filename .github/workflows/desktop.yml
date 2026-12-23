@@ -7,6 +7,7 @@ on:
       - upstream.lock.json
       - hermes_kubernetes/source/**
       - .github/workflows/desktop.yml
+      - containers/desktop-macos.Dockerfile*
   pull_request:
     paths:
       - patches/**
@@ -50,8 +51,8 @@ jobs:
         run: |
           name="hermes-desktop-macos-arm64-${GITHUB_SHA::7}"
           docker buildx build -f containers/desktop-macos.Dockerfile --target artifact \
-            --build-arg TOOLCHAIN=harbor.jerb.net/apps/desktop-macos-toolchain:26.5 \
-            --build-arg NAME="$name" -o type=local,dest=out .
+            --build-arg TOOLCHAIN=harbor.jerb.net/apps/desktop-macos-toolchain:26.5@sha256:d3511295770367e0648c8c34f4450615102dd748a97d4fb2ac70f3394999cb74 \
+            --build-arg NAME="$name" --build-arg PLATFORM_REVISION="$GITHUB_SHA" -o type=local,dest=out .
           echo "name=$name" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:

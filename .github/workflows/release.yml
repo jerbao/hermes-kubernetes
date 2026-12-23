@@ -129,9 +129,9 @@ jobs:
           VERSION: ${{ inputs.version || github.ref_name }}
         run: |
           for f in dist/*; do mv "$f" "${f/-${GITHUB_SHA::7}/-$VERSION}"; done
-          gh release upload "$VERSION" dist/* --repo "$GITHUB_REPOSITORY"
+          gh release upload "$VERSION" dist/* --clobber --repo "$GITHUB_REPOSITORY"
   notify:
-    needs: [hermes, mcp, publish]
+    needs: [hermes, mcp, publish, desktop, desktop-assets]
     if: always()
     permissions:
       contents: read

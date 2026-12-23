@@ -16,11 +16,11 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def readable(data):
-    # Binary files (icons) still get scanned: latin-1 maps every byte, so embedded text matches.
+    # Binary files (icons) still get scanned: UTF-8 matches accented markers, latin-1 keeps every byte.
     try:
         return data.decode()
     except UnicodeDecodeError:
-        return data.decode("latin-1")
+        return data.decode("utf-8", "replace") + data.decode("latin-1")
 
 
 PRIVATE_PATHS = {
