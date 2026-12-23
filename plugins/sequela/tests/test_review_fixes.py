@@ -116,3 +116,35 @@ class MissingRepository(unittest.TestCase):
             for _ in range(3):
                 sequela.build("")
         self.assertEqual(len([line for line in logs.output if "/gone" in line]), 1, logs.output)
+
+
+class PatchText(unittest.TestCase):
+    def started(self, header):
+        patch = f"*** Begin Patch\n{header}\n@@\n-a\n+b\n*** End Patch"
+        with (
+            mock.patch.object(sequela, "_start") as start,
+            mock.patch.object(sequela, "_index", None),
+        ):
+            sequela.transform_tool_result(
+                tool_name="patch", args={"mode": "patch", "patch": patch}, result="ok"
+            )
+        return start.call_args_list
+
+    def headers(self, path):
+        return (
+            f"*** Update File: {path}",
+            f"*** Add File: {path}",
+            f"*** Delete File: {path}",
+            f"*** Move File: a -> {path}",
+            f"*** Move File: {path} -> b",
+        )
+
+    def test_a_patch_on_couplings_rebuilds_the_index(self):
+        for header in self.headers(COUPLINGS):
+            with self.subTest(header=header):
+                self.assertEqual(self.started(header), [mock.call(changed=True)])
+
+    def test_a_patch_on_another_file_does_not(self):
+        for header in self.headers("docs/architecture/other.md"):
+            with self.subTest(header=header):
+                self.assertEqual(self.started(header), [])

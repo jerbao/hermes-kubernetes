@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import posixpath
+import re
 import shlex
 import threading
 import zipfile
@@ -27,6 +28,9 @@ logger = logging.getLogger(__name__)
 
 STATE = "~/.cache/sequela"
 MARKER = "SEQUELA-INDEX "
+_PATCHED = re.compile(
+    r"^[ \t]*\*\*\*[ \t]*(?:(?:Update|Add|Delete)[ \t]+File:(.+)|Move[ \t]+File:(.+?)->(.+))$", re.M
+)
 _HERE = Path(__file__).resolve().parent
 _lock = threading.Lock()
 _index: Optional[dict] = None
@@ -144,7 +148,11 @@ def _mkdirs(command: str) -> list:
 
 def touched(tool_name: str, args: dict) -> list:
     if tool_name in ("write_file", "patch"):
-        return [args["path"]] if args.get("path") else []
+        paths = [args["path"]] if args.get("path") else []
+        if tool_name == "patch":  # mode=patch names its files in the patch text
+            for m in _PATCHED.finditer(str(args.get("patch") or "")):
+                paths += [p.strip() for p in m.groups() if p]
+        return paths
     if tool_name != "terminal" or not args.get("command"):
         return []
     plan = shell.parse(args["command"], args.get("workdir") or None)
