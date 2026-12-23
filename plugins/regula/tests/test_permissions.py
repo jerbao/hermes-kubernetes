@@ -114,18 +114,23 @@ def test_read_ask_does_not_affect_write():
     assert decide(rules({"ask": ["Read(a)"]}), "write_file", "a") is None
 
 
-def test_malformed_json_does_not_raise_and_other_sources_apply():
-    r = mk(
-        {
-            ".claude/settings.json": "{not json",
-            ".claude/settings.local.json": "[1,2]",
-            ".claudeignore": "x",
-        }
-    )
-    assert decide(r, "read_file", "x")[0] == "block"
+def test_broken_settings_are_recorded_naming_the_file_and_the_readable_rules_stay():
+    for name, body in (
+        (".claude/settings.json", "{not json"),
+        (".claude/settings.local.json", "[1,2]"),
+    ):
+        r = mk({name: body, ".claudeignore": "x"})
+        assert name in r.broken and decide(r, "read_file", "x")[0] == "block"
+    for body in (" \n", "\ufeff{}"):
+        r = mk({".claude/settings.json": body, ".claudeignore": "x"})
+        assert r.broken == "" and decide(r, "read_file", "x")[0] == "block"
+
+
+def test_odd_shapes_inside_an_object_do_not_raise():
     for body in (
         '{"permissions": 3}',
         '{"permissions": {"deny": "Read(x)"}}',
+        '{"permissions": {"deny": 3}}',
         '{"permissions": {"deny": [1, null]}}',
     ):
         mk({"settings.json": body})

@@ -1,6 +1,6 @@
 # Disposable Hermes sandbox
 
-**Status:** approved design, not implemented.
+**Status:** implemented; operator reference in `docs/operations/sandbox.md`.
 
 ## Problem
 

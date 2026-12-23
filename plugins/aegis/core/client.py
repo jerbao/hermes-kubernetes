@@ -181,7 +181,8 @@ def _http(body: bytes, headers: Dict[str, str], timeout: float, url: str = ENDPO
             data = response.read(MAX_REPLY_BYTES + 1)
         except (OSError, http.client.HTTPException) as exc:
             conn.close()
-            if reused:
+            # a timeout already spent the caller's budget, and the server may have billed the request
+            if reused and not isinstance(exc, TimeoutError):
                 continue
             raise DecisionError("timeout" if isinstance(exc, TimeoutError) else "network") from None
         if len(data) > MAX_REPLY_BYTES:

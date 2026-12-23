@@ -88,6 +88,32 @@ class BuildTarget(unittest.TestCase):
         self.assertNotIn("--arch", argv)
 
 
+class StampRevision(unittest.TestCase):
+    def stamped(self, revision, env):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src"
+            stamp = source / "apps/desktop/build/install-stamp.json"
+            stamp.parent.mkdir(parents=True)
+            stamp.write_text("{}")
+            with (
+                patch.object(desktop.subprocess, "run", Recorder()),
+                patch.object(desktop, "specification", lambda root: {"revision": "up"}),
+                patch.object(desktop, "project_revision", lambda root: revision),
+                patch.object(desktop, "brand", lambda source: None),
+                patch.dict("os.environ", env),
+            ):
+                desktop.build(Path(folder), source)
+            return json.loads(stamp.read_text())["platformRevision"]
+
+    def test_platform_revision_env_only_replaces_an_uncommitted_revision(self):
+        env = {"PLATFORM_REVISION": "abc"}
+        self.assertEqual(self.stamped("local-uncommitted", env), "abc")
+        self.assertEqual(self.stamped("rev", env), "rev")
+        self.assertEqual(
+            self.stamped("local-uncommitted", {"PLATFORM_REVISION": ""}), "local-uncommitted"
+        )
+
+
 class SignApp(unittest.TestCase):
     def sign(self, platform):
         run = Recorder()
@@ -117,6 +143,31 @@ class SignApp(unittest.TestCase):
                 )
             ],
         )
+
+    def test_linux_scopes_runtime_and_entitlements_to_each_electron_helper(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / "Nyra.app"
+            helpers = ["Nyra Helper (GPU).app", "Nyra Helper.app"]
+            for name in helpers:
+                (app / "Contents/Frameworks" / name).mkdir(parents=True)
+            run = Recorder()
+            with (
+                patch.object(desktop.sys, "platform", "linux"),
+                patch.object(desktop.subprocess, "run", run),
+            ):
+                desktop.sign_app(Path("/s"), app)
+        argv = run.calls[0][0]
+        folder = "/s/apps/desktop/electron"
+        paths = [f"Contents/Frameworks/{name}" for name in helpers]
+        values = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--entitlements-xml-file"]
+        self.assertEqual(
+            values,
+            [f"{folder}/entitlements.mac.plist"]
+            + [f"{path}:{folder}/entitlements.mac.inherit.plist" for path in paths],
+        )
+        for path in paths:
+            self.assertIn(f"{path}:runtime", argv)
+        self.assertEqual(argv[-1], str(app))
 
     def test_darwin_uses_codesign_not_rcodesign(self):
         calls = self.sign("darwin")

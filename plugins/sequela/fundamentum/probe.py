@@ -138,7 +138,7 @@ def inspect(request):
     cwd = request.get("cwd") or os.getcwd()
     suffixes = set(request.get("suffixes") or ())
     names = set(request.get("names") or ())
-    scratch = [os.path.realpath(d) for d in request.get("scratch") or ()]
+    scratch = [os.path.realpath(os.path.expanduser(d)) for d in request.get("scratch") or ()]
 
     def absolute(path):
         if path == "~" or path.startswith("~/"):

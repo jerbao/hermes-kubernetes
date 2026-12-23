@@ -965,6 +965,8 @@ def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:
 
 def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     out_flag, out_long = ("o", "--output") if cmd == "curl" else ("O", "--output-document")
+    # short options without a value, which may share a word with the output one: -qO-, -sofile
+    alone = "aBfgGiIjJkLlMnNOpqRsSvVZ0-9#" if cmd == "curl" else "bcdEFhHkKLmnNpqrSvVx46"
     named = False
     i = 0
     while i < len(args):
@@ -973,10 +975,10 @@ def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None
             value, i = args[i + 1], i + 1
         elif a.startswith(out_long + "="):
             value = a.partition("=")[2]
-        elif re.fullmatch(r"-[a-zA-Z#]*", a) and a.endswith(out_flag) and i + 1 < len(args):
+        elif m := re.fullmatch(rf"-[{alone}]*{out_flag}(.+)", a, re.S):
+            value = m.group(1)  # -ofile, -qO-
+        elif re.fullmatch(r"-[a-zA-Z0-9#]*", a) and a.endswith(out_flag) and i + 1 < len(args):
             value, i = args[i + 1], i + 1  # -o f, -so f, -qO f
-        elif a.startswith("-" + out_flag) and len(a) > 2 and not a.startswith("--"):
-            value = a[2:]  # -ofile
         else:
             i += 1
             continue
@@ -985,7 +987,7 @@ def _download(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None
             plan.file(value, cwd)
         i += 1
     remote_name = cmd == "wget" or any(
-        a in ("-O", "--remote-name", "--remote-name-all") for a in args
+        a in ("--remote-name", "--remote-name-all") or re.match(rf"-[{alone}]*O", a) for a in args
     )
     if not named and remote_name:
         for url in (a for a in args if re.match(r"^[a-z]+://", a)):

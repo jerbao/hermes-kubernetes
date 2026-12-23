@@ -65,12 +65,12 @@ def create(
         f"commit -qm {_q(SNAPSHOT_SUBJECT)}\n"
         "fi\n"
         'base=$(git -C "$dest" rev-parse HEAD)\n'
-        'printf \'MESH %s %s %s\\n\' "$repo" "$base" "$(cd "$dest" && pwd)"\n'
+        'printf \'MESH\\t%s\\t%s\\t%s\\n\' "$repo" "$base" "$(cd "$dest" && pwd)"\n'
     )
     # Checking a repo out is one create/write per file, so on network storage it can take minutes.
     result = host.terminal(f"bash -c {_q(script)}", task_id=task_id, timeout=timeout)
-    line = next((ln for ln in result["output"].splitlines() if ln.startswith("MESH ")), "")
-    parts = line.split(" ")
+    line = next((ln for ln in result["output"].splitlines() if ln.startswith("MESH\t")), "")
+    parts = line.split("\t")
     if result["exit_code"] != 0 or len(parts) != 4:
         return {
             "error": f"could not create a worktree for {repo}: {result['output'].strip()[-800:]}"
@@ -104,7 +104,12 @@ def apply(host: Any, *, task_id: str | None, worktree: dict[str, Any]) -> dict[s
         f"git -C {wt} add -A\n"
         f'git -C {wt} diff --cached --binary {base} > "$patch"\n'
         "if [ ! -s \"$patch\" ]; then echo 'MESH empty'; exit 0; fi\n"
-        f'git -C {repo} apply --3way "$patch"\n'
+        # --3way needs the file and the index to match; the base snapshot already holds the checkout's
+        # unstaged and untracked edits, so with those the patch goes to the working tree alone
+        f"dirty=$(git -C {wt} diff --cached --name-only --no-renames -z {base} "
+        f"| xargs -0 git --literal-pathspecs -C {repo} ls-files -m -o --)\n"
+        'if [ -n "$dirty" ]; then three=; else three=--3way; fi\n'
+        f'git -C {repo} apply $three "$patch"\n'
         f"git -C {repo} status --short\n"
         "echo 'MESH applied'\n"
     )

@@ -432,9 +432,9 @@ class PluginEndToEndTest(PluginBase):
         self.assertTrue(removed[0]["path"].endswith("proj/target"))
         self.assertFalse((moved / "target").exists())
         text = plug._command("")
-        self.assertTrue(text.startswith("aedilis: disco") and "proj/target" in text)
+        self.assertTrue(text.startswith("aedilis: disk") and "proj/target" in text)
         first = plug.pre_llm_call()
-        self.assertTrue(first and "aedilis: disco" in first["context"])
+        self.assertTrue(first and "aedilis: disk" in first["context"])
         self.assertIsNone(plug.pre_llm_call())
 
     def test_run_with_lock_held_reports_busy_and_stays_not_pending(self):
@@ -478,7 +478,7 @@ class PluginEndToEndTest(PluginBase):
         self.assertEqual(len(reads), 1)  # within LOOK_EVERY_S: no second read
         plug._last_look = time.monotonic() - plug.LOOK_EVERY_S - 1
         ctx = plug.pre_llm_call()
-        self.assertTrue(ctx and "aedilis: disco" in ctx["context"])
+        self.assertTrue(ctx and "aedilis: disk" in ctx["context"])
         self.assertEqual(len(reads), 2)
         self.assertFalse(plug._pending.is_set())
 
@@ -525,7 +525,7 @@ class PluginSshTest(PluginBase):
         self.assertEqual(plug._last_look, -1e9)
         self.active = object()
         ctx = plug.pre_llm_call(task_id="t")
-        self.assertTrue(ctx and "aedilis: disco" in ctx["context"])
+        self.assertTrue(ctx and "aedilis: disk" in ctx["context"])
         self.assertEqual(self.file_ops, ["t"])
         self.assertFalse(plug._pending.is_set())
 
@@ -547,7 +547,7 @@ class PluginSshTest(PluginBase):
             ),
         )
         ctx = plug.pre_llm_call(task_id="t")
-        self.assertTrue(ctx and "aedilis: disco" in ctx["context"])
+        self.assertTrue(ctx and "aedilis: disk" in ctx["context"])
         self.assertFalse(plug._pending.is_set())
         started = []
         self.patch(

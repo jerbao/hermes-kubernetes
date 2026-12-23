@@ -28,7 +28,7 @@ index 7b5aca0e..231b9e2f 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_managed_worker.py b/gateway/session_managed_worker.py
-index 7e1152d0..4c1f19a0 100644
+index 7e1152d0..f6a34262 100644
 --- a/gateway/session_managed_worker.py
 +++ b/gateway/session_managed_worker.py
 @@ -642,7 +642,7 @@ async def admit_managed(authority, ref, row, policy):
@@ -36,7 +36,7 @@ index 7e1152d0..4c1f19a0 100644
      (``unknown``) and parks every follower behind it."""
      from gateway.session_policy import recover_workspace, workspace_ready, workspace_unavailable_result
 -    if not workspace_ready(policy) and await asyncio.to_thread(
-+    if not workspace_ready(policy, authority) and await asyncio.to_thread(
++    if not await asyncio.to_thread(workspace_ready, policy, authority) and await asyncio.to_thread(
              recover_workspace, authority, ref.session_id, policy) is None:
          result = workspace_unavailable_result(policy)
          authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}

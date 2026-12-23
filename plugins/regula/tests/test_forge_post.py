@@ -139,7 +139,7 @@ def test_chained_command_brings_only_the_snippet_that_posts(hooks, sep):
 def test_repo_keeps_the_repo_message(hooks):
     assert (
         hooks._publication("terminal", {"command": "gh repo create x"})
-        == "Creating or publishing a repository needs the user: gh repo create x"
+        == "Creating, publishing or deleting a repository needs the user: gh repo create x"
     )
 
 

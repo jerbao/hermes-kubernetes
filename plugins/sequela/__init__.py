@@ -7,10 +7,12 @@ repositories are, and kept in memory; the hook only reads it, so it stays far un
 from __future__ import annotations
 
 import base64
+import contextvars
 import io
 import json
 import logging
 import posixpath
+import re
 import shlex
 import threading
 import zipfile
@@ -19,16 +21,21 @@ from typing import Any, Optional
 
 from .fundamentum import shell
 from .fundamentum.config import setting
+from .rows import COUPLINGS
 from .scan import DISPOSABLE, norm
 
 logger = logging.getLogger(__name__)
 
 STATE = "~/.cache/sequela"
 MARKER = "SEQUELA-INDEX "
+_PATCHED = re.compile(
+    r"^[ \t]*\*\*\*[ \t]*(?:(?:Update|Add|Delete)[ \t]+File:(.+)|Move[ \t]+File:(.+?)->(.+))$", re.M
+)
 _HERE = Path(__file__).resolve().parent
 _lock = threading.Lock()
 _index: Optional[dict] = None
 _building = False
+_again = False
 _warned: set = set()
 
 
@@ -78,7 +85,7 @@ def _run(command: str, task_id: str, timeout: int = 120) -> str:
 
 
 def build(task_id: str = "") -> None:
-    global _index, _building
+    global _index, _building, _again
     try:
         out = _run(_command(), task_id)
         line = next(
@@ -88,22 +95,40 @@ def build(task_id: str = "") -> None:
             raise RuntimeError(f"no index: {(out or '').strip()[-120:]}")
         index = json.loads(line[len(MARKER) :])
         for repo in index.get("missing") or []:
-            logger.warning("sequela: repository %s not found, skipped", repo)
+            if repo not in _warned:
+                _warned.add(repo)
+                logger.warning("sequela: repository %s not found, skipped", repo)
         with _lock:
             _index = index
     except Exception as exc:
         logger.warning("sequela: index not built: %s", exc)
     finally:
-        _building = False
+        with _lock:
+            _building = False
+            rerun, _again = _again, False
+        if rerun:
+            _start()
 
 
 def on_session_start(session_id: str = "", **_: Any) -> None:
-    global _building
+    _start()
+
+
+def _start(changed: bool = False) -> None:
+    """Build in the background; a change during a build runs one more after it."""
+    global _building, _again
     with _lock:
         if _building:
+            _again = _again or changed
             return
         _building = True
-    threading.Thread(target=build, args=("",), daemon=True, name="sequela-index").start()
+    # the copied context carries the profile, so SEQUELA_REPOS and the terminal resolve as in the turn
+    threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(build, ""),
+        daemon=True,
+        name="sequela-index",
+    ).start()
 
 
 def _mkdirs(command: str) -> list:
@@ -123,7 +148,11 @@ def _mkdirs(command: str) -> list:
 
 def touched(tool_name: str, args: dict) -> list:
     if tool_name in ("write_file", "patch"):
-        return [args["path"]] if args.get("path") else []
+        paths = [args["path"]] if args.get("path") else []
+        if tool_name == "patch":  # mode=patch names its files in the patch text
+            for m in _PATCHED.finditer(str(args.get("patch") or "")):
+                paths += [p.strip() for p in m.groups() if p]
+        return paths
     if tool_name != "terminal" or not args.get("command"):
         return []
     plan = shell.parse(args["command"], args.get("workdir") or None)
@@ -159,15 +188,16 @@ def transform_tool_result(
     tool_name: str = "", args: Any = None, result: Any = None, **_: Any
 ) -> Optional[str]:
     try:
+        if tool_name not in ("write_file", "patch", "terminal"):
+            return None
+        paths = touched(tool_name, args or {})
+        if any(f"/{path}".endswith(f"/{COUPLINGS}") for path in paths):
+            _start(changed=True)
         with _lock:
             index = _index
-        if (
-            index is None
-            or not isinstance(result, str)
-            or tool_name not in ("write_file", "patch", "terminal")
-        ):
+        if index is None or not isinstance(result, str):
             return None
-        line = line_for(touched(tool_name, args or {}), index)
+        line = line_for(paths, index)
         return f"{result}\n{line}" if line else None
     except Exception as exc:
         if type(exc).__name__ not in _warned:
