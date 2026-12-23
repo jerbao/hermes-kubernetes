@@ -221,7 +221,9 @@ SIGN = "only the reviewer and the acceptance tester sign"
         ),
         # bash ends the here-document at `EOF)`; this gate cannot, so it must refuse
         ("terminal", 'git -c user.name="A B" commit -m "$(cat <<\'EOF\'\nx\nEOF)"', UNREAD),
-        ("terminal", 'git -C "/tmp/a b" push <<EOF\nx', UNREAD),
+        ("terminal", '(git -C "/tmp/a b" push <<EOF\nx', UNREAD),
+        # bash reads a here-document without its end up to the end of the text
+        ("terminal", 'git -C "/tmp/a b" push <<EOF\nx', SEEN),
         ("terminal", 'bash -c "echo $HOME && git push && echo \ue012"', UNREAD),
         ("terminal", "\ue020; git push", UNREAD),
     ],
@@ -246,6 +248,7 @@ SIGN = "only the reviewer and the acceptance tester sign"
         "sign-in-sudo-heredoc",
         "unreadable-commit-heredoc",
         "unreadable-push-heredoc",
+        "open-heredoc-push",
         "private-use-in-script",
         "private-use-command",
     ],

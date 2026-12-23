@@ -930,7 +930,7 @@ def test_pr_create_body_made_only_of_variables_blocks_and_suggests_body_file(tmp
         "gh pr create --fill --body 'run `make` then read $R here'",
         "gh pr create --fill > $LOG 2>&1",
         'gh pr merge 5 --merge --body "$T"',
-        "gh pr merge 5 --match-head-commit $SHA",
+        'gh pr merge 5 --match-head-commit "$SHA"',
         "gh pr create --fill --body '$HOME'",
         'gh pr create --fill --body "\\$HOME"',
         "gh pr create --fill --body $'Resumo'",
@@ -986,12 +986,39 @@ def test_kinds_of_pr_spellings(command, expected):
         "gh pr create --base 'rel/$x'",
         "gh pr merge --squash > $LOG",
         'gh pr create --title "cost in US$"',
-        "gh pr merge 5 --squash --match-head-commit $(git rev-parse HEAD)",
-        "gh pr merge 5 --match-head-commit $S",
+        'gh pr merge 5 --squash --match-head-commit "$(git rev-parse HEAD)"',
+        'gh pr merge 5 --match-head-commit "$S"',
     ],
 )
 def test_literal_dollar_and_redirect_target_are_not_unexpanded(command):
     assert gate._unexpanded(gate._pr_args(command)) is None
+
+
+# unquoted, or "$@" and "${a[@]}" even quoted, one argument may become several, --repo among them
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 5 --match-head-commit $SHA",
+        "gh pr merge 5 --squash --match-head-commit $(git rev-parse HEAD)",
+        "gh pr merge 5 --match-head-commit $S",
+        'gh pr merge 5 --match-head-commit "$@"',
+        'gh pr merge 5 --match-head-commit "${a[@]}"',
+    ],
+)
+def test_argument_that_may_split_into_several_is_unexpanded(command):
+    assert gate._unexpanded(gate._pr_args(command)) == "an unquoted or extra argument"
+
+
+@pytest.mark.parametrize(
+    "command, fill",
+    [
+        ("gh pr create --fill=false", False),
+        ("gh pr create --fill", True),
+        ("gh pr create -f", True),
+    ],
+)
+def test_fill_flag_value_is_read(command, fill):
+    assert gate._pr_args(command)["fill"] is fill
 
 
 @pytest.mark.parametrize(
@@ -1259,4 +1286,57 @@ def test_wide_sees_git_add_called_by_path():
 )
 def test_pathological_text_is_read_in_bounded_time(text):
     code = f"import gate; t = {text}; gate.kinds(t); gate.unreadable(t)"
+    subprocess.run([sys.executable, "-c", code], cwd=PLUGIN, check=True, timeout=5)
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        # a file or text that something may run later
+        (
+            "cat > r.sh <<'E'\ngit push origin HEAD:main\nE\ngit rebase -x 'sh ./r.sh' HEAD~1",
+            ["push"],
+        ),
+        ("git -c alias.r='!sh' r <<'E'\ngit push\nE", ["push"]),
+        ("cat > .git/hooks/post-commit <<'E'\ngit push\nE\ngit commit -m x", ["push", "commit"]),
+        # text stays text
+        ("cat > n.md <<'E'\ngit push\nE", []),
+        ("git commit -F - <<'E'\ngit push isn't here\nE", ["commit"]),
+        # a here-document without its end runs to the end of the text
+        ('g"it" push <<EOF\nx', ["push"]),
+        ("g'h' pr merge 5 <<EOF\nx", ["pr"]),
+        ("gi\\\nt push <<EOF\nx", ["push"]),
+        # unreadable text, with the name quoted
+        ('g"it" push; echo "', ["push"]),
+        ("g'h' pr merge 5; echo \"", ["pr"]),
+    ],
+)
+def test_kinds_of_heredocs_and_quoted_names(command, expected):
+    assert gate.kinds(command) == expected
+
+
+@pytest.mark.parametrize(
+    "command, kind, expected",
+    [
+        ("coproc { { true; cd d; }; git push; }", "push", "/w/d"),
+        ("coproc N { { true; cd d; }; gh pr merge 5; }", "pr", "/w/d"),
+        ("function f { cd d; }; git push", "push", "/w"),
+        ("f() { cd d; }; git push", "push", "/w"),
+        ("f() { cd d; }; f; git push", "push", "/w/d"),
+    ],
+)
+def test_where_inside_coproc_and_functions(command, kind, expected):
+    assert gate.where(command, "/w", kind) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['"a[1]=x " * 7000', '"".join(f"f{n}() {{ cd d; }}; " for n in range(3000))'],
+    ids=["subscript-assignments", "uncalled-functions"],
+)
+def test_long_command_is_classified_and_located_in_bounded_time(text):
+    code = (
+        f"import gate; t = {text} + 'git push'; "
+        "assert gate.kinds(t) == ['push']; assert gate.where(t, '/w', 'push') == '/w'"
+    )
     subprocess.run([sys.executable, "-c", code], cwd=PLUGIN, check=True, timeout=5)

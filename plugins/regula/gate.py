@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import contextlib
 import fnmatch
 import functools
 import json
@@ -238,9 +239,9 @@ _LOOSE = (
     ("commit", ("git", "(?:hermes-)?commit")),
     ("push", ("git", "push")),
 )
-# programs that never run the text they are given; a here-document next to any other may be a script
+# programs that never run a file or the text they are given; a here-document next to any other may be a script
 _READERS = set(
-    "cat tee echo printf git gh cd pushd popd ls grep egrep fgrep rg head tail sort uniq wc cut tr mkdir cp mv rm "
+    "cat tee echo printf cd pushd popd ls grep egrep fgrep head tail uniq wc cut tr mkdir cp mv rm "
     "touch test [ [[ true false : pwd export local read set unset sleep date diff cmp stat wait exit return jq "
     "base64 basename dirname for select case esac done fi break continue ( )".split()
 )
@@ -475,7 +476,11 @@ _OPS = {ord(c): 0xE000 + i for i, c in enumerate(";&|()<>\n")}
 _LITERAL = {**_OPS, ord("$"): 0xE010, ord("`"): 0xE011}
 # ends the text of a command substitution, whose commands were already read
 _END = "\ue012"
-_BACK = {**{v: k for k, v in _LITERAL.items()}, ord(_END): None}
+# before an expansion outside double quotes, which may become several words
+_SPLIT = "\ue013"
+_BACK = {**{v: k for k, v in _LITERAL.items()}, ord(_END): None, ord(_SPLIT): None}
+# these become several words even inside double quotes
+_MANY = re.compile(r"\$(?:@|\{!?(?:@|\w+\[@\]))")
 _READ = re.compile(rf"[$`][^$`{_END}]*{_END}")
 # first word of the pseudo-commands for a here-document body and for text run as a script
 _DOC, _RUN = "\ue020", "\ue021"
@@ -665,7 +670,8 @@ def _quoted(s: str, i: int = 0, close: str = "") -> tuple[str, list[list[str]], 
     return "".join(out), segs, i + 1
 
 
-def _heredoc(s: str, i: int, delim: str, tabs: bool, literal: bool) -> tuple[str, int]:
+def _heredoc(s: str, i: int, delim: str, tabs: bool, literal: bool) -> tuple[str, int, bool]:
+    """The body from s[i], the index after it, and whether its end was found; bash runs it either way."""
     body = []
     while i < len(s):
         text = ""
@@ -680,9 +686,9 @@ def _heredoc(s: str, i: int, delim: str, tabs: bool, literal: bool) -> tuple[str
             text = text[:-1]
         if text == delim:
             # the newline after the delimiter still ends the command
-            return "\n".join(body), min(i, len(s))
+            return "\n".join(body), min(i, len(s)), True
         body.append(text)
-    raise ValueError(f"here-document without its end {delim!r}")
+    return "\n".join(body), len(s), False
 
 
 def _script(args: list[str]) -> str | None:
@@ -724,48 +730,75 @@ def _takes_text(seg: list[str], inner: list[list[str]]) -> bool:
     )
 
 
-def _blocks(seg: list[str], frames: list[list[Any]], at: int) -> None:
-    """Open and close the compound commands named at the start of seg.
+@functools.lru_cache(maxsize=8)
+def _last_words(s: str) -> dict[str, int]:
+    return {m.group(): m.start() for m in re.finditer(r"[\w-]+", s)}
 
-    A frame is its keyword, where its current list and pipeline element start, and whether that element
-    runs in a subshell."""
-    i = 0
+
+def _again(name: str, s: str, end: int) -> bool:
+    """Whether the function is named after s[end]."""
+    if re.fullmatch(r"[\w-]+", name):
+        return _last_words(s).get(name, -1) >= end
+    return name in s[end:]
+
+
+def _named(seg: list[str]) -> bool:
+    """Whether `coproc` at the start of seg is followed by a name and then a compound command."""
+    return seg[1:2] != [] and seg[1] not in _OPENERS and seg[2:3] != [] and seg[2] in _OPENERS
+
+
+def _blocks(
+    seg: list[str], frames: list[list[Any]], segs: list[list[str]], fn: str, s: str, end: int
+) -> None:
+    """Open and close the compound commands named at the start of seg, which ends at s[end].
+
+    A frame is its keyword, where its current list and pipeline element start, whether that element
+    runs in a subshell, the function it is the body of, and where it starts."""
+    i, at = 0, len(segs)
     while i < len(seg):
         t = seg[i]
         if t in _CLOSERS:
             if len(frames) > 1:
-                frames.pop()
+                *_, name, start = frames.pop()
+                # the body of a function that is not named again never runs, so its `cd` moves nothing
+                if name and not _again(name, s, end):
+                    segs[start:] = _scoped(segs[start:])
+                    at = len(segs)
         elif t == "{" and frames[-1][0] in ("for", "select"):
             frames[-1][0] = t
         elif t in _OPENERS:
             if t != "case" or seg[-1] != "esac":
-                frames.append([t, at, at, False])
+                frames.append([t, at, at, False, fn, at])
+                fn = ""
             if t in ("for", "select", "case"):
                 return
         elif t == "do":
             frames[-1][0] = t
         elif t == "coproc":
             frames[-1][3] = True
-            i += seg[i + 2 : i + 3] == ["{"]
+            i += _named(seg[i:])
         elif t == "function":
             i += 1
+            fn = "".join(seg[i : i + 1])
         elif t not in ("then", "else", "elif", "!", "time", "-p"):
             return
         i += 1
 
 
 def _commands(
-    s: str, i: int = 0, close: str = "", outer: list[Any] | None = None
+    s: str, i: int = 0, close: str = "", outer: list[Any] | None = None, array: bool = False
 ) -> tuple[list[list[str]], int]:
     """The simple commands of s from i up to an unquoted `close`, in order, and the index after it.
 
-    A here-document still without its body at `close` goes to `outer`. Raises ValueError on unbalanced quoting."""
+    A here-document still without its body at `close` goes to `outer`. `array` is the text of `a=(...)`, whose
+    words may be run later as `"${a[@]}"`. Raises ValueError on unbalanced quoting."""
     segs: list[list[str]] = []
     seg: list[str] = []
     word: str | None = None
     docs: list[Any] = []
-    frames: list[list[Any]] = [["", 0, 0, False]]
-    begin = fresh = 0
+    frames: list[list[Any]] = [["", 0, 0, False, "", 0]]
+    fn = ""
+    begin = fresh = assigned = 0
     closed = False
     while i < len(s):
         ch = s[i]
@@ -774,6 +807,8 @@ def _commands(
             if ch == close == "}" and not seg and len(frames) == 1:
                 closed = True
                 break
+        while assigned < len(seg) and _ASSIGN.match(seg[assigned]):
+            assigned += 1
         if m := _PLAIN.match(s, i):
             word = (word or "") + m.group()
             i = m.end()
@@ -795,7 +830,7 @@ def _commands(
             segs += sub
         elif ch in "$`":
             text, sub, i = _dollar(s, i)
-            word = (word or "") + text
+            word = (word or "") + _SPLIT + text
             segs += sub
         elif ch in "<>" and s.startswith("(", i + 1):
             sub, end = _commands(s, i + 2, ")")
@@ -805,10 +840,13 @@ def _commands(
         elif ch == "#" and word is None:
             end = s.find("\n", i)
             i = len(s) if end < 0 else end
-        elif ch == "[" and word and word.isidentifier() and not _strip(seg):
-            # `a[1<<2]=x`: what is between the brackets is arithmetic
+        elif ch == "[" and (
+            (array and word is None)
+            or (word and word.isidentifier() and not _strip(seg[assigned:]))
+        ):
+            # `a[1<<2]=x` and `a=([1<<2]=x)`: what is between the brackets is arithmetic
             sub, end = _index(s, i + 1)
-            word += s[i:end].translate(_LITERAL)
+            word = (word or "") + s[i:end].translate(_LITERAL)
             segs += sub
             i = end
         elif ch not in " \t\r\n;&|()<>":
@@ -836,7 +874,8 @@ def _commands(
                 first = _strip(seg)[:1]
                 if _takes_text(seg, segs[fresh:]):
                     segs[fresh:] = [[*x[:3], "text"] if x[0] == _DOC else x for x in segs[fresh:]]
-                _blocks(seg, frames, len(segs))
+                if not array:
+                    _blocks(seg, frames, segs, fn, s, i)
                 segs += _simple(seg)
                 frame = frames[-1]
                 # a newline right after an operator does not end the list
@@ -846,10 +885,11 @@ def _commands(
                         segs[frame[2] :] = _scoped(segs[frame[2] :])
                     if op == "&":
                         segs[frame[1] :] = _scoped(segs[frame[1] :])
-                    frame[2:] = [len(segs), op in ("|", "|&")]
+                    frame[2:4] = [len(segs), op in ("|", "|&")]
                     if op not in ("|", "|&", "&&", "||"):
                         frame[1] = len(segs)
-                seg = []
+                fn = "" if seg else fn
+                last, seg, assigned = "".join(seg[-1:]), [], 0
                 i += len(op)
                 if op == close and frame[0] != "case":
                     closed = True
@@ -862,30 +902,32 @@ def _commands(
                     if math and (found := _arithmetic(s, i + 1)):
                         sub, i = found
                     else:
-                        sub, i = _commands(s, i, ")", docs)
+                        if last and re.compile(r"[ \t]*\)").match(s, i):
+                            fn = last
+                        sub, i = _commands(s, i, ")", docs, bool(_ASSIGN.fullmatch(last)))
                         if math:
                             # bash runs the body of a here-document opened after a `((` that is not arithmetic
-                            sub = [[*x[:3], ""] if x[0] == _DOC else x for x in sub]
-                            sub = _documents(sub, True)
+                            sub = [[*x[:3], "run"] if x[0] == _DOC else x for x in sub]
                     segs += _scoped(sub)
                 elif op == "\n":
                     for delim, tabs, literal, owner in docs:
-                        body, i = _heredoc(s, i, delim, tabs, literal)
-                        text = "text" if _takes_text(owner, []) else ""
+                        body, i, ended = _heredoc(s, i, delim, tabs, literal)
+                        text = "run" if not ended else "text" if _takes_text(owner, []) else ""
                         segs.append([_DOC, body, "literal" if literal else "", text])
                     docs = []
                 fresh = len(segs)
     if close and not closed:
         raise ValueError("unbalanced " + close)
-    if docs:
-        if outer is None:
-            raise ValueError(f"here-document without its end {docs[0][0]!r}")
+    if docs and outer is not None:
         outer += docs
+    elif docs and close:
+        raise ValueError(f"here-document without its end {docs[0][0]!r}")
     if word is not None:
         seg.append(word)
     if _takes_text(seg, segs[fresh:]):
         segs[fresh:] = [[*x[:3], "text"] if x[0] == _DOC else x for x in segs[fresh:]]
-    _blocks(seg, frames, len(segs))
+    if not array:
+        _blocks(seg, frames, segs, fn, s, i)
     segs += _simple(seg)
     if frames[-1][3]:
         segs[frames[-1][2] :] = _scoped(segs[frames[-1][2] :])
@@ -896,6 +938,8 @@ def _runs(seg: list[str]) -> bool:
     """Whether the command may run text it is given: anything but a known reader."""
     if seg[0] == _DOC:
         return False
+    if any(t.startswith("PATH=") for t in seg):
+        return True
     name = _strip(seg)[:1]
     # `sudo -s` and the like, with no program after them, start a shell
     return name[0] not in _READERS if name else any(t in _PREFIX for t in seg)
@@ -913,11 +957,18 @@ def _documents(segs: list[list[str]], run: bool = False) -> list[list[str]]:
     for seg in segs:
         if seg[0] != _DOC:
             out.append(seg)
-        elif run and not seg[3]:
+        elif seg[3] == "run" or (run and not seg[3]):
             try:
-                out += _scoped(_documents(_commands(seg[1])[0], True))
+                sub = _documents(_commands(seg[1])[0], True)
             except ValueError:
-                out += _scoped([p for p in _rough(seg[1]) if p])
+                sub = [p for p in _rough(seg[1]) if p]
+            if not seg[2]:
+                # single quotes in the body do not stop the substitutions of an unquoted here-document
+                with contextlib.suppress(ValueError):
+                    expanded = _documents(_quoted(seg[1])[1])
+                    if not set(_kinds(expanded)) <= set(_kinds(sub)):
+                        sub += expanded
+            out += _scoped(sub)
         elif not seg[2]:
             out += _documents(_quoted(seg[1])[1])
     return out
@@ -977,12 +1028,14 @@ def _strip(seg: list[str]) -> list[str]:
             head = posixpath.basename(head)
         if head and set(head) <= set("<>&|"):
             seg = seg[2:]
-        elif head in _KEYWORDS or _ASSIGN.match(head):
+        elif head in _KEYWORDS:
             seg = seg[1:]
+        elif _ASSIGN.match(head):
+            seg = seg[next((i for i, t in enumerate(seg) if not _ASSIGN.match(t)), len(seg)) :]
         elif head == "function":
             seg = seg[2:]
         elif head == "coproc":
-            seg = seg[2:] if seg[2:3] == ["{"] else seg[1:]
+            seg = seg[2:] if _named(seg) else seg[1:]
         elif head in _PREFIX:
             seg = seg[1:]
             while seg and seg[0].startswith("-") and seg[0] != "--":
@@ -1042,8 +1095,11 @@ def kinds(command: str, loose: bool = False) -> list[str]:
             return _kinds(_parse(command))
         except ValueError:
             pass
-    found = [k for k, words in _LOOSE if _mentions(command, words)]
-    return found + ["status"] * bool(_signed_rx(r"/statuses/.*").search(command))
+    bare = _ANSI_QUOTED.sub(lambda m: _ESCAPE.sub(_ansi, m[1]), command)
+    bare = re.sub(r"\\\n|\$(?=['\"])|['\"\\]", "", bare)
+    found = [k for k, words in _LOOSE if any(_mentions(c, words) for c in (command, bare))]
+    signs = any(_signed_rx(r"/statuses/.*").search(c) for c in (command, bare))
+    return found + ["status"] * signs
 
 
 def _lines(text: str) -> list[list[str]]:
@@ -1206,12 +1262,14 @@ def _pr_args(command: str) -> dict[str, Any]:
     seg, repo = _gh(next(iter(_prs(command)), []))
     merge = seg[2] == "merge" if seg else "merge" in command
     words: list[str] = []
+    split = False
     rest = iter(seg[3:])
     for t in rest:
         if t and set(t) <= set("<>&|"):
             next(rest, None)  # a redirect and its target are not arguments
         else:
-            words.append(t)
+            words.append(t.replace(_SPLIT, ""))
+            split |= _SPLIT in t or bool(_MANY.search(t))
     plain, got = _flags(words, _MERGE if merge else _CREATE)
     # the merge commit body is not where a PR announces its pending items
     read = {} if merge else got
@@ -1221,11 +1279,15 @@ def _pr_args(command: str) -> dict[str, Any]:
         "head": read.get("--head", ""),
         "number": plain[0] if merge and plain else "",
         "extra": " ".join(plain[1:] if merge else plain),
+        "split": split,
         "repo": got.get("--repo", repo),
         "body": read.get("--body"),
         "body_file": read.get("--body-file"),
         "template": read.get("--template"),
-        "fill": any(f in read for f in ("--fill", "-f", "--fill-first", "--fill-verbose")),
+        "fill": any(
+            read.get(f, "false").lower() not in ("false", "f", "0")
+            for f in ("--fill", "-f", "--fill-first", "--fill-verbose")
+        ),
     }
 
 
@@ -1241,7 +1303,9 @@ def _unexpanded(args: dict[str, Any]) -> str | None:
     if _ONLY_VARS.fullmatch(args["body"] or ""):
         return "--body"
     # `gh pr merge 5 $F`: the variable may hold flags
-    return "an extra argument" if re.search(r"[$`]", args["extra"]) else None
+    if args["split"] or re.search(r"[$`]", args["extra"]):
+        return "an unquoted or extra argument"
+    return None
 
 
 _VALUED = {
@@ -1450,12 +1514,13 @@ def check(
     if kind == "pr" and len(_prs(command)) > 1:
         return (
             "regula: PR blocked: the command has more than one `gh pr create/merge` and this check reads "
-            "one; run them one at a time"
+            "one; run them one at a time, and write a file that mentions them in a separate command"
         )
     if kind == "pr" and (arg := _unexpanded(_pr_args(command))):
         return (
             f"regula: PR blocked: {arg} holds a shell variable or substitution, and this check reads the "
             "command before the shell expands it; write the literal value"
+            + (", or quote the variable if it is a flag's value" if "unquoted" in arg else "")
             + (", or put the text in a file and pass --body-file" if arg == "--body" else "")
         )
     try:
