@@ -712,6 +712,11 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
     if not isinstance(text, str):
         return None
     found_kinds = gate.code_kinds(text) if tool_name == "execute_code" else gate.kinds(text)
+    unread = gate.unreadable(text) if found_kinds and tool_name != "execute_code" else None
+    if unread and tool_name == "process_manage":
+        # what is typed into a running program may be prose: only a command position counts
+        parts = (gate._one(p.split()) for p in re.split(r"[;&|()`\n]+", text))
+        found_kinds = list(dict.fromkeys(k for k in parts if k))
     if not found_kinds:
         return None
     if "status" in found_kinds and (
@@ -720,6 +725,8 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
         return {"action": "block", "message": gate.sign_message()}
     if found_kinds == ["status"]:
         return None
+    if unread:
+        return {"action": "block", "message": unread}
     if not _live(task_id):
         # opening the remote terminal here can outlast the 30 s hook limit
         return {
@@ -930,6 +937,7 @@ _REASONS = (
     ("regula: only the reviewer and the acceptance tester sign", "sign"),
     ("regula: the terminal is not open yet", "terminal_not_open"),
     ("regula: PR blocked", "pr"),
+    ("regula: blocked: this check could not read the command", "unreadable"),
     ("regula: glob expansion failed", "rule_glob"),
     ("regula: could not evaluate permissions", "permissions_load"),
     ("regula: project permissions could not be loaded", "permissions_load"),

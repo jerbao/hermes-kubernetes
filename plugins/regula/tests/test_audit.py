@@ -27,6 +27,7 @@ TABLE = [
     (f"{gate.INFRA} (ProjectError: boom {SECRET})", "gate_infra", "ProjectError"),
     (f"{gate.INFRA} (no parens)", "gate_infra", ""),
     ("regula: PR blocked: commit abc1234 lacks regula/review.", "pr", ""),
+    (gate.unreadable('git push "'), "unreadable", ""),
     ("regula: commit blocked: a shortcut needs a ledger line", "ledger", "commit"),
     ("regula: push blocked: x has only `shortcut: [t_…]`", "ledger", "push"),
     ("regula: add blocked: y", "ledger", "add"),

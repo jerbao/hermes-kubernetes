@@ -476,71 +476,203 @@ out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0
 _OPS = {ord(c): 0xE000 + i for i, c in enumerate(";&|()<>\n")}
 _LITERAL = {**_OPS, ord("$"): 0xE010, ord("`"): 0xE011}
 _BACK = {v: k for k, v in _LITERAL.items()}
-# an escape, a quoted string, a comment, the fd number of a redirect
-_QUOTED = re.compile(
-    r"""\\.|\$?'[^']*'|\$?"(?:\\.|[^"\\])*"|(?<![^\s;&|()])\#[^\n]*|(?<!\S)\d+(?=[<>])""", re.S
-)
+_REDIRECT = re.compile(r"&>>?|<<<|<>|>>|>\||[<>]&?")
+_HEREDOC = re.compile(r"""<<(-?)[ \t]*((?:\\.|'[^'\n]*'|"[^"\n]*"|[^\s;&|()<>'"\\])+)""")
+_ANSI_QUOTED = re.compile(r"\$'((?:\\.|[^'\\])*)'", re.S)
 
 
-def _hide(m: re.Match[str]) -> str:
-    text = m.group()
-    if text[0] == "#" or text[0].isdigit():
-        return ""
-    text = text.lstrip("$")
-    if text[0] != '"':
-        return text.translate(_LITERAL)
-    text = re.sub(
-        r"\\(.)", lambda e: e[1].translate(_LITERAL) if e[1] in "$`" else e[0], text, flags=re.S
-    )
-    return text.translate(_OPS)
+def _scoped(segs: list[list[str]]) -> list[list[str]]:
+    # a `cd` in a subshell does not move the commands after it
+    return [["("], *segs, [")"]] if segs else []
 
 
-def _split(command: str) -> list[list[str]]:
-    """The simple commands of a shell command, with the literal characters still swapped."""
-    try:
-        # a newline outside quotes ends a command; inside quotes (a multi-line --body) it is kept
-        lex = shlex.shlex(
-            _QUOTED.sub(_hide, command.replace("\\\n", "")),
-            posix=True,
-            punctuation_chars="();<>|&\n",
-        )
-        lex.whitespace = " \t\r"
-        lex.whitespace_split = True
-        lex.commenters = ""
-        toks = list(lex)
-    except ValueError:
-        toks = command.split()
-    segs, seg = [], []
-    for t in toks + [";"]:
-        if t and set(t) <= set(";&|()\n"):
-            segs.append(seg)
-            seg = []
+def _braces(s: str, i: int) -> tuple[list[list[str]], int]:
+    """The commands run by the `${...}` whose text starts at s[i], and the index after it."""
+    segs: list[list[str]] = []
+    while i < len(s) and s[i] != "}":
+        if s[i] == "\\":
+            i += 2
+        elif s[i] == "'":
+            end = s.find("'", i + 1)
+            if end < 0:
+                raise ValueError("unbalanced '")
+            # when the whole ${...} is in double quotes, bash still expands what is between these
+            segs += _quoted(s[i + 1 : end])[1]
+            i = end + 1
+        elif s[i] == '"':
+            _, sub, i = _quoted(s, i + 1, '"')
+            segs += sub
+        elif s[i] in "$`":
+            _, sub, i = _dollar(s, i)
+            segs += sub
         else:
-            seg.append(t)
-    out: list[list[str]] = []
-    for s in segs:
-        bare = _strip(s)
-        script = None
-        if bare[:1] == ["eval"]:
-            script = " ".join(bare[1:])
-        elif bare and posixpath.basename(bare[0]) in _SHELLS:
-            script = shell._shell_script(bare[1:])
-        if script is not None:
-            out += _split(script.translate(_BACK))
-        elif s:
-            out.append(s)
+            i += 1
+    if i >= len(s):
+        raise ValueError("unbalanced ${")
+    return segs, i + 1
+
+
+def _dollar(s: str, i: int) -> tuple[str, list[list[str]], int]:
+    """The `$` or backquote at s[i] as typed, the commands it runs, and the index after it."""
+    segs: list[list[str]] = []
+    end = i + 1
+    if s[i] == "`":
+        while end < len(s) and s[end] != "`":
+            end += 2 if s[end] == "\\" else 1
+        if end >= len(s):
+            raise ValueError("unbalanced `")
+        segs = _commands(re.sub(r"\\([\\`$])", r"\1", s[i + 1 : end]))[0]
+        end += 1
+    elif s.startswith("$(", i):
+        segs, end = _commands(s, i + 2, ")")
+    elif s.startswith("${", i):
+        segs, end = _braces(s, i + 2)
+    return s[i] + s[i + 1 : end].translate(_LITERAL), _scoped(segs), end
+
+
+def _quoted(s: str, i: int = 0, close: str = "") -> tuple[str, list[list[str]], int]:
+    """Double-quoted text from s[i], the commands it runs, and the index after it."""
+    out, segs = "", []
+    while i < len(s) and s[i] != close:
+        if s[i] == "\\" and i + 1 < len(s):
+            pair = s[i : i + 2]
+            if pair[1] in '$`"\\':
+                out += pair[1].translate(_LITERAL)
+            elif pair[1] != "\n":
+                out += pair.translate(_OPS)
+            i += 2
+        elif s[i] in "$`":
+            text, sub, i = _dollar(s, i)
+            out += text
+            segs += sub
+        else:
+            out += s[i].translate(_OPS)
+            i += 1
+    if close and i >= len(s):
+        raise ValueError("unbalanced " + close)
+    return out, segs, i + 1
+
+
+def _heredoc(s: str, i: int, delim: str, tabs: bool) -> tuple[str, int]:
+    body = []
+    while i < len(s):
+        end = s.find("\n", i)
+        end = len(s) if end < 0 else end
+        text = s[i:end].lstrip("\t") if tabs else s[i:end]
+        i = end + 1
+        if text == delim:
+            break
+        body.append(text)
+    # the newline after the delimiter still ends the command
+    return "\n".join(body), min(i, len(s))
+
+
+def _simple(seg: list[str]) -> list[list[str]]:
+    bare = _strip(seg)
+    script = None
+    if bare[:1] == ["eval"]:
+        script = " ".join(bare[1:])
+    elif bare and posixpath.basename(bare[0]) in _SHELLS:
+        script = shell._shell_script(bare[1:])
+    if script is not None:
+        return _commands(script.translate(_BACK))[0]
+    return [seg] if seg else []
+
+
+def _commands(s: str, i: int = 0, close: str = "") -> tuple[list[list[str]], int]:
+    """The simple commands of s from i up to an unquoted `close`, in order, and the index after it.
+
+    Raises ValueError on unbalanced quoting."""
+    segs: list[list[str]] = []
+    seg: list[str] = []
+    word: str | None = None
+    docs: list[tuple[str, bool, bool]] = []
+    line = 0
+    while i < len(s) and s[i] != close:
+        ch = s[i]
+        if s.startswith("\\\n", i):
+            i += 2
+        elif ch == "\\":
+            word = (word or "") + s[i + 1 : i + 2].translate(_LITERAL)
+            i += 2
+        elif ch == "'":
+            end = s.find("'", i + 1)
+            if end < 0:
+                raise ValueError("unbalanced '")
+            word = (word or "") + s[i + 1 : end].translate(_LITERAL)
+            i = end + 1
+        elif m := _ANSI_QUOTED.match(s, i):
+            text = re.sub(r"\\(.)", lambda e: shell._ANSI.get(e[1], e[1]), m[1], flags=re.S)
+            word = (word or "") + text.translate(_LITERAL)
+            i = m.end()
+        elif ch == '"' or s.startswith('$"', i):
+            text, sub, i = _quoted(s, i + (2 if ch == "$" else 1), '"')
+            word = (word or "") + text
+            segs += sub
+        elif ch in "$`":
+            text, sub, i = _dollar(s, i)
+            word = (word or "") + text
+            segs += sub
+        elif ch in "<>" and s.startswith("(", i + 1):
+            sub, end = _commands(s, i + 2, ")")
+            word = (word or "") + s[i:end].translate(_LITERAL)
+            segs += _scoped(sub)
+            i = end
+        elif ch == "#" and word is None:
+            end = s.find("\n", i)
+            i = len(s) if end < 0 else end
+        elif ch not in " \t\r\n;&|()<>":
+            word = (word or "") + ch
+            i += 1
+        else:
+            if word is not None and not (ch in "<>" and word.isdigit()):
+                seg.append(word)
+            word = None
+            if not s.startswith("<<<", i) and (m := _HEREDOC.match(s, i)):
+                delim = re.sub(r"['\"\\]", "", m[2])
+                docs.append((delim, bool(m[1]), delim != m[2]))
+                seg += ["<<", delim]
+                i = m.end()
+            elif m := _REDIRECT.match(s, i):
+                seg.append(m.group())
+                i = m.end()
+            elif ch in " \t\r":
+                i += 1
+            else:
+                segs += _simple(seg)
+                seg = []
+                i += 1
+                if ch == "(":
+                    sub, i = _commands(s, i, ")")
+                    segs += _scoped(sub)
+                elif ch == "\n":
+                    fed = any(posixpath.basename(w) in _SHELLS for g in segs[line:] for w in g)
+                    for delim, tabs, literal in docs:
+                        body, i = _heredoc(s, i, delim, tabs)
+                        if fed:
+                            segs += _commands(body)[0]
+                        elif not literal:
+                            segs += _scoped(_quoted(body)[1])
+                    docs, line = [], len(segs)
+    if close and i >= len(s):
+        raise ValueError("unbalanced " + close)
+    if word is not None:
+        seg.append(word)
+    return segs + _simple(seg), i + 1
+
+
+def _parse(command: str) -> list[list[str]]:
     try:
-        subs = shell.tokenize(shell._strip_heredocs(command)[0])[1]
-    except ValueError:
-        subs = []
-    for sub in subs:
-        # an unquoted $(...) was already split above
-        out += [s for s in _split(sub) if s not in out]
-    return out
+        return _commands(command)[0]
+    except RecursionError:
+        raise ValueError("nested too deeply") from None
 
 
 def _segments(command: str) -> list[list[str]]:
-    return [[t.translate(_BACK) for t in s] for s in _split(command)]
+    try:
+        return [[t.translate(_BACK) for t in s] for s in _parse(command)]
+    except ValueError:
+        return []
 
 
 def _writes(seg: list[str]) -> bool:
@@ -626,8 +758,12 @@ def kinds(command: str, loose: bool = False) -> list[str]:
     if loose:
         loose_rx = (_LOOSE[0], ("status", _signed_rx(r"/statuses/.*")), *_LOOSE[1:])
         return [k for k, rx in loose_rx if rx.search(command)]
+    try:
+        segs = _parse(command)
+    except ValueError:
+        return kinds(command, loose=True)
     out: list[str] = []
-    for seg in _segments(command):
+    for seg in segs:
         k = _one(seg)
         if k and k not in out:
             out.append(k)
@@ -653,8 +789,9 @@ def code_kinds(code: str) -> list[str]:
             texts.append(shlex.join(e.value for e in node.elts))
     out: list[str] = []
     for t in texts:
-        for k in kinds(t):
-            if k not in out:
+        # most literals are prose: one that is not valid shell runs nothing
+        for k in map(_one, _segments(t)):
+            if k and k not in out:
                 out.append(k)
     return out
 
@@ -666,10 +803,14 @@ def kind(command: str) -> str | None:
 
 def where(command: str, cwd: str, kind: str) -> str:
     """The directory the gated part of a shell command runs in: `cd` before it, then `git -C`."""
-    here = cwd
+    here, outer = cwd, []
     for seg in _segments(command):
         seg = _strip(seg)
-        if seg[:1] in (["cd"], ["pushd"]) and len(seg) > 1:
+        if seg == ["("]:
+            outer.append(here)
+        elif seg == [")"] and outer:
+            here = outer.pop()
+        elif seg[:1] in (["cd"], ["pushd"]) and len(seg) > 1:
             here = _join(here, seg[1])
         elif _one(seg) == kind:
             if seg[0] == "git" and "-C" in seg[:-1]:
@@ -732,13 +873,18 @@ def _flags(args: list[str], valued: dict[str, str]) -> tuple[list[str], dict[str
                     got[valued[c]] = t[i:].removeprefix("=") or next(rest, "")
                     break
                 got["-" + c] = ""
+                if t[i : i + 1] == "=":
+                    break
         else:
             plain.append(t)
     return plain, got
 
 
 def _prs(command: str) -> list[list[str]]:
-    return [_strip(s) for s in _split(command) if _one(s) == "pr"]
+    try:
+        return [_strip(s) for s in _parse(command) if _one(s) == "pr"]
+    except ValueError:
+        return []
 
 
 def _pr_args(command: str) -> dict[str, Any]:
@@ -765,7 +911,6 @@ def _pr_args(command: str) -> dict[str, Any]:
         "body_file": read.get("--body-file"),
         "template": read.get("--template"),
         "fill": any(f in read for f in ("--fill", "-f", "--fill-first", "--fill-verbose")),
-        "cut": bool(words) and words[-1].endswith("$"),
     }
 
 
@@ -780,8 +925,7 @@ def _unexpanded(args: dict[str, Any]) -> str | None:
             return "the PR number" if name == "number" else "--" + name.replace("_", "-")
     if _ONLY_VARS.fullmatch(args["body"] or ""):
         return "--body"
-    # the split ends the command at an unquoted $(...), so the arguments after it are lost
-    return "an argument outside quotes" if args["cut"] else None
+    return None
 
 
 _VALUED = {
@@ -1005,3 +1149,15 @@ def check(
     if "error" in data:
         return f"{INFRA} ({data['error']})"
     return _pr(data) if kind == "pr" else _ledger(kind, data)
+
+
+def unreadable(command: str) -> str | None:
+    """The refusal for a gated command whose quoting this gate cannot follow."""
+    try:
+        _parse(command)
+    except ValueError as exc:
+        return (
+            f"regula: blocked: this check could not read the command ({exc}), so it cannot tell which PR "
+            "or folder it acts on; run the gh or git command alone, with simpler quoting"
+        )
+    return None

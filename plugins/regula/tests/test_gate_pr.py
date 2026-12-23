@@ -900,7 +900,8 @@ def _unrun(tmp_path, command):
         ('gh pr create --body "${A:-${B}}"', "--body"),
         ("gh pr merge --squash $N", "the PR number"),
         ("bash -c 'gh pr merge $N'", "the PR number"),
-        ('gh pr create --title $(date) --body "$T"', "an argument outside quotes"),
+        ('gh pr create --title $(date) --body "$T"', "--body"),
+        ('gh pr create > $(mktemp) --body "$T"', "--body"),
     ],
 )
 def test_pr_with_unexpanded_argument_blocks_without_runner(tmp_path, command, field):
@@ -957,13 +958,26 @@ def test_more_than_one_pr_in_a_command_blocks_without_runner(tmp_path, command):
         ("echo 'gh pr merge 5'", []),
         ("ls # gh pr merge 5", []),
         ("gh pr view $N", []),
+        ("cat <<'EOF'\nit's done\nEOF\ngh pr merge 5", ["pr"]),
+        ("cat <<'EOF'\nit's done\nEOF\ngit commit -m x", ["commit"]),
+        ("cat <<'EOF'\nit's done\nEOF\ngit push", ["push"]),
+        ("echo $'it\\'s'; gh pr merge 5", ["pr"]),
+        ('gh pr merge 5 "', ["pr"]),
     ],
 )
 def test_kinds_of_pr_spellings(command, expected):
     assert gate.kinds(command) == expected
 
 
-@pytest.mark.parametrize("command", ["gh pr create --base 'rel/$x'", "gh pr merge --squash > $LOG"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr create --base 'rel/$x'",
+        "gh pr merge --squash > $LOG",
+        'gh pr create --title "cost in US$"',
+        "gh pr merge 5 --squash --match-head-commit $(git rev-parse HEAD)",
+    ],
+)
 def test_literal_dollar_and_redirect_target_are_not_unexpanded(command):
     assert gate._unexpanded(gate._pr_args(command)) is None
 
@@ -982,7 +996,10 @@ def test_pr_number_after_a_flag_is_read(command):
     assert gate._pr_args(command)["number"] == "5"
 
 
-@pytest.mark.parametrize("body", ['-b"known issues: x"', '--body "known issues: x"'])
+@pytest.mark.parametrize(
+    "body",
+    ['-b"known issues: x"', '--body "known issues: x"', '-d=t --body "known issues: x"'],
+)
 def test_pending_wording_in_the_body_blocks_in_attached_and_spaced_forms(tmp_path, body):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
@@ -1009,3 +1026,64 @@ def test_long_runner_error_keeps_the_last_line_in_the_message(tmp_path):
     out = "Traceback (most recent call last):\n" + "  frame\n" * 60 + "ValueError: boom\n"
     msg = gate.check("pr", "gh pr create", lambda c, t: (1, out), found(tmp_path))
     assert msg and msg.startswith(INFRA) and "ValueError: boom" in msg, msg
+
+
+HEREDOC_PR = """gh pr create --title x --body "$(cat <<'EOF'
+known issues: x, it's (odd
+EOF
+)\""""
+
+
+@pytest.mark.parametrize("command", [f"URL=$({HEREDOC_PR})", f'URL="$({HEREDOC_PR})"'])
+def test_pr_inside_substitution_keeps_the_heredoc_body_and_blocks_on_it(tmp_path, command):
+    assert len(gate._prs(command)) == 1
+    assert "known issues: x, it's (odd" in gate._pr_args(command)["body"].translate(gate._BACK)
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, reviewer="success", acceptor="success")
+    msg = pr(root, command)
+    assert msg and "the body names a pending item" in msg, msg
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'gh pr create --title "$(echo "a; gh pr merge 9")" --body b',
+        'echo "${X:-$(gh pr merge 5)}"',
+        "diff <(gh pr merge 5) b",
+        "bash <<'EOF'\ngh pr merge 5\nEOF",
+        "echo \"${NOPE:-$(gh pr create --body $'a\\'b' -t x)}\"",
+        "echo \"${NOPE:-'$(gh pr merge 5)'}\"",
+        'echo "${NOPE:-\'}"\'}"; gh pr merge 5',
+        'echo ${NOPE:-"a } $(gh pr merge 5)"}',
+    ],
+)
+def test_nested_command_counts_as_exactly_one_pr(command):
+    assert len(gate._prs(command)) == 1
+
+
+def test_heredoc_written_to_a_file_is_not_a_pr():
+    assert gate._prs("cat > f <<'EOF'\ngh pr create --body \"$T\"\nEOF") == []
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ('U="$(git push)"; cd /tmp', "/w"),
+        ('U="$(cd /x && git push)"', "/x"),
+        ("(cd /x && ls); git push", "/w"),
+        ("cd /x && (git push)", "/x"),
+    ],
+)
+def test_where_follows_cd_only_inside_its_own_shell(command, expected):
+    assert gate.where(command, "/w", "push") == expected
+
+
+def test_code_kinds_ignores_prose_with_an_apostrophe():
+    assert gate.code_kinds('x = "it\'s about gh pr merge"') == []
+
+
+def test_moderately_nested_command_is_still_read():
+    command = "echo $(" * 50 + "gh pr merge 5" + ")" * 50
+    assert gate.kinds(command) == ["pr"]
+    assert len(gate._prs(command)) == 1
+    assert gate.unreadable(command) is None
