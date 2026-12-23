@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import http.client
+import json
 import os
 import time
 import unittest
@@ -578,6 +579,18 @@ class QuotedSecrets(unittest.TestCase):
             text = form.format(KEY)
             with self.subTest(text=text):
                 self.assertIn("rm -rf build", privacy.redact(text))
+
+    def test_json_value_that_starts_with_a_space_is_masked(self):
+        data = {"tok" + "en": " " + VALUE, "a": "KEEP"}
+        for text in (
+            json.dumps(data),
+            json.dumps(data, separators=(",", ":")),
+            repr(data),
+            json.dumps({"body": json.dumps(data)}),
+        ):
+            with self.subTest(text=text):
+                self.masked(text, "KEEP")
+                self.assertTrue(privacy.is_sensitive(text))
 
     def test_next_query_parameter_stays(self):
         out = privacy.redact("http://h/p?tok" + "en=zq9&x=1")

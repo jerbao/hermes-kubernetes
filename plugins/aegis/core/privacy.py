@@ -31,8 +31,9 @@ _BARE = re.compile(
     re.IGNORECASE,
 )
 _JSON = re.compile(
-    r"([\"'][\w-]{0,40}(?:token|secret|password|passwd|pass|pwd)\\{0,3}[\"']\s*:\s*"
-    r"(?P<e>\\{1,3})?(?P<q>[\"'])(?!\s))"
+    r"([\"'][\w-]{0,40}(?:token|secret|password|passwd|pass|pwd)(?P<k>\\{0,3}[\"'])\s*:\s*"
+    # a quote unlike the key's, before a space, closes a shell argument: grep '"password":' f
+    r"(?:(?=(?P=k))|(?!\\{0,3}[\"']\s))(?P<e>\\{1,3})?(?P<q>[\"']))"
     # JSON inside a string closes with the same escaped quote that opened the value
     r"(?(e)(?:(?!(?<!\\)(?P=e)(?P=q))[^\n])+|(?:\\.|(?!(?P=q))[^\\\n])+)",
     re.IGNORECASE,
