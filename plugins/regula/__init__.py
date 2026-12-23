@@ -714,9 +714,32 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
     text = a.get({"terminal": "command", "execute_code": "code"}.get(tool_name, "data"))
     if not isinstance(text, str):
         return None
+    commands = gate.code_commands(text) if tool_name == "execute_code" else []
+    if any("graphql" in c and gate.unread_query(c) for c in commands):
+        # in the terminal the same call asks the user (`_publication`)
+        return {
+            "action": "block",
+            "message": (
+                "regula: this GraphQL query is in a file or stdin, so a merge in it cannot be checked; "
+                "pass it inline (`-f query='...'`) or run the call in the terminal. "
+                "If it is only text for a file, use write_file"
+            ),
+        }
     found_kinds = gate.code_kinds(text) if tool_name == "execute_code" else gate.kinds(text)
     if not found_kinds:
         return None
+    if (
+        tool_name == "execute_code"
+        and "pr" in found_kinds
+        and re.search(r"([\"'])GH_(?:HOST|REPO)\1|\bGH_(?:HOST|REPO)\s*=", text)
+    ):
+        return {
+            "action": "block",
+            "message": (
+                "regula: this code creates or merges a PR and sets GH_HOST or GH_REPO, so the PR cannot "
+                "be told; run the command in the terminal with `-R <owner/repo>`"
+            ),
+        }
     if "status" in found_kinds and (
         gate.signed(text) if tool_name == "execute_code" else gate.check("status", text, None, None)
     ):
@@ -742,9 +765,14 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
             found = project.load(run, where, _COLD_TIMEOUT)
             if found is None:
                 continue
-            got = gate.check(k, text, run, found, where)
-            if got:
-                return {"action": "block", "message": got}
+            # each PR command in the code names its own PR, repository and host
+            named = [c for c in commands if k == "pr" and "pr" in gate.kinds(c)]
+            for command in named or [text]:
+                if k == "pr" and tool_name == "execute_code":
+                    gate.code_pr(command)
+                got = gate.check(k, command, run, found, where)
+                if got:
+                    return {"action": "block", "message": got}
     except Exception as exc:
         return {"action": "block", "message": f"{gate.INFRA} ({exc})"}
     return None

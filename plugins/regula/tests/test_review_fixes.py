@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import socket
 import subprocess
@@ -18,7 +19,7 @@ import pytest
 
 from test_context import proj
 from test_gate import pre, setup
-from test_gate_pr import Run, feature, found
+from test_gate_pr import CODE, Run, commit, feature, found, git, statuses
 from test_hooks import call, hooks, make_repo  # noqa: F401  (fixture)
 
 SERVER = Path(__file__).resolve().parents[1] / "skills/brainstorming/scripts/server.cjs"
@@ -391,3 +392,354 @@ def test_empty_values_and_repo_flags_still_ask_the_user(hooks, command):  # noqa
 def test_pr_create_attachment_is_neither_number_nor_body():
     got = gate._pr_args("gh pr create --attach ./a.png -b y -B dev")
     assert (got["base"], got["body"], got["number"]) == ("dev", "y", "")
+
+
+# merges and queries the gate cannot read from the command
+
+UNREAD = ["-F query=@m.graphql", "--input q.json", "--input -"]
+
+
+@pytest.mark.parametrize("as_list", [False, True], ids=["string", "list"])
+@pytest.mark.parametrize("source", UNREAD)
+def test_execute_code_with_an_unread_graphql_query_is_blocked(hooks, source, as_list):  # noqa: F811
+    setup(hooks)
+    command = f"gh api graphql {source}"
+    out = pre(hooks, "execute_code", code=f"run({command.split() if as_list else command!r})")
+    assert out and out["action"] == "block" and "query is in a file or stdin" in out["message"], out
+
+
+@pytest.mark.parametrize("extra", [[], ["-F", "body=@reply.txt"]], ids=["query", "body-file"])
+def test_execute_code_with_an_inline_read_query_passes(hooks, extra):  # noqa: F811
+    setup(hooks)
+    argv = ["gh", "api", "graphql", "-f", "query={viewer{login}}", *extra]
+    for command in (argv, shlex.join(argv)):
+        assert pre(hooks, "execute_code", code=f"run({command!r})") is None, command
+
+
+@pytest.mark.parametrize("source", UNREAD)
+def test_terminal_with_an_unread_graphql_query_asks_the_user(hooks, source):  # noqa: F811
+    setup(hooks)
+    out = pre(hooks, "terminal", command=f"gh api graphql {source}")
+    assert out and out["action"] == "approve", out
+
+
+MERGE = "gh api -X PUT repos/o/r/pulls/7/merge"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api --hostname ghe.example -X PUT repos/o/r/pulls/7/merge",
+        "gh api --hostname=ghe.example -X PUT repos/o/r/pulls/7/merge",
+        "gh --hostname ghe.example api -X PUT repos/o/r/pulls/7/merge",
+        "gh api -X PUT https://ghe.example/api/v3/repos/o/r/pulls/7/merge",
+        f"GH_HOST=ghe.example {MERGE}",
+        "GH_HOST=ghe.example gh pr merge 7 -R o/r",
+    ],
+)
+def test_merge_on_another_host_is_refused(tmp_path, command):
+    def run(*_):
+        raise AssertionError("verdicts were read from the default host")
+
+    with pytest.raises(ValueError, match="host other than github.com"):
+        gate._pr_args(command)
+    msg = gate.check("pr", command, run, found(tmp_path))
+    assert msg and "host other than github.com" in msg, msg
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api --hostname github.com -X PUT repos/o/r/pulls/7/merge",
+        "gh api --hostname=api.github.com -X PUT repos/o/r/pulls/7/merge",
+        "gh api -X PUT https://api.github.com/repos/o/r/pulls/7/merge",
+        f"GH_HOST=github.com {MERGE}",
+        "GH_HOST=github.com gh pr merge 7 -R o/r",
+    ],
+)
+def test_merge_on_github_com_names_the_pr(command):
+    got = gate._pr_args(command)
+    assert (got["merge"], got["repo"], got["number"]) == (True, "o/r", "7")
+
+
+def test_each_pr_create_in_execute_code_is_checked_on_its_own(hooks, monkeypatch):  # noqa: F811
+    setup(hooks)
+    monkeypatch.setattr(hooks.project, "load", lambda *a, **k: found("/repo"))
+    seen = []
+
+    def check(kind, command, *_):
+        seen.append(hooks.gate._pr_args(command)["repo"])
+
+    monkeypatch.setattr(hooks.gate, "check", check)
+    code = (
+        'run("gh pr create -R o/a -B main")\nrun(["gh", "pr", "create", "-R", "o/b", "-B", "main"])'
+    )
+    assert pre(hooks, "execute_code", code=code) is None
+    assert sorted(seen) == ["o/a", "o/b"]
+
+
+# second round: which repo and host a terminal merge names
+
+
+@pytest.mark.parametrize(
+    "command,repo",
+    [
+        ("gh pr merge 7", ""),
+        ("GH_REPO=o/other gh pr merge 7 -R o/r", "o/r"),
+        ("GH_REPO=ghe.x/o/other gh pr merge 7 -R o/r", "o/r"),
+        ("gh pr merge 7 -R github.com/o/r", "o/r"),
+        ("gh pr merge 7 -R https://github.com/o/r", "o/r"),
+    ],
+)
+def test_terminal_merge_names_the_repo_gh_would_use(command, repo):
+    got = gate._pr_args(command)
+    assert (got["repo"], got["number"]) == (repo, "7")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "GH_REPO=o/other gh pr merge 7",
+        "env GH_REPO=o/other gh pr merge 7",
+        "export GH_REPO=o/other; gh pr merge 7",
+        "GH_REPO=o/other; gh pr merge 7",
+        "GH_REPO=o/other bash -c 'gh pr merge 7'",
+        "GH_REPO=ghe.x/o/r gh pr merge 7",
+        "GH_REPO=o/r; gh pr merge 5",
+        "export GH_REPO=o/r; unset GH_REPO; gh pr merge 5",
+        "(export GH_REPO=o/r); gh pr merge 5",
+        "bash -c 'export GH_REPO=o/r'; gh pr merge 5",
+    ],
+)
+def test_terminal_gh_repo_without_a_repo_flag_is_refused(command):
+    with pytest.raises(ValueError, match="sets GH_REPO"):
+        gate._pr_args(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "export GH_REPO=o/other; unset GH_REPO; gh pr merge 5 -R o/r",
+        "(export GH_REPO=o/other); gh pr merge 5 -R o/r",
+        "bash -c 'export GH_REPO=o/other'; gh pr merge 5 -R o/r",
+    ],
+)
+def test_terminal_gh_repo_beside_a_repo_flag_does_not_matter(command):
+    got = gate._pr_args(command)
+    assert (got["repo"], got["number"]) == ("o/r", "5")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo GH_HOST=x; gh pr merge 7",
+        "GH_HOST=ghe.x gh auth status; gh pr merge 7 -R o/r",
+        "gh pr merge 7 -R ghe.x/o/r",
+        "gh pr merge 7 -R https://ghe.x/o/r",
+        f"GH_HOST=ghe.x bash -c '{MERGE}'",
+        "GH_HOST=ghe.x bash -c 'gh pr merge 7 -R o/r'",
+        f"env GH_HOST=ghe.x sh -c '{MERGE}'",
+        f"GH_HOST=ghe.x eval '{MERGE}'",
+    ],
+)
+def test_terminal_merge_on_a_host_set_outside_is_refused(command):
+    with pytest.raises(ValueError, match="host other than github.com"):
+        gate._pr_args(command)
+
+
+@pytest.mark.parametrize(
+    "command,repo",
+    [
+        (f"GH_HOST= {MERGE}", "o/r"),
+        ("gh api -X PUT https://api.github.com:443/repos/o/r/pulls/7/merge", "o/r"),
+    ],
+)
+def test_host_text_that_does_not_reach_the_merge_is_not_refused(command, repo):
+    got = gate._pr_args(command)
+    assert (got["repo"], got["number"]) == (repo, "7")
+
+
+@pytest.mark.parametrize("joint", [" && ", "; "])
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        ("gh pr merge 7 -R o/r", "gh pr merge 8 -R o/other"),
+        ("gh pr merge 8 -R o/other", "gh pr merge 7 -R o/r"),
+        ("gh pr merge 7", MERGE),
+        (MERGE, "gh pr merge 7"),
+    ],
+)
+def test_two_pr_calls_in_one_command_are_refused(first, second, joint):
+    with pytest.raises(ValueError, match="more than one PR"):
+        gate._pr_args(first + joint + second)
+
+
+# second round: merges inside execute_code
+
+
+@pytest.mark.parametrize("name", ["GH_REPO", "GH_HOST"])
+@pytest.mark.parametrize(
+    "code",
+    [
+        'os.environ["{}"] = "x"\nrun(["gh", "pr", "merge", "5", "-R", "o/r"])',
+        'run("gh pr merge 5", shell=True, env={{**os.environ, "{}": "x"}})',
+        'run(["gh", "pr", "create", "-B", "main"], env={{"{}": x}})',
+        'run("{}=x gh pr create -B main -t t -b b", shell=True)',
+    ],
+)
+def test_execute_code_that_sets_the_gh_target_beside_a_pr_is_blocked(hooks, code, name):  # noqa: F811
+    setup(hooks)
+    out = pre(hooks, "execute_code", code=code.format(name))
+    assert out and out["action"] == "block" and "sets GH_HOST or GH_REPO" in out["message"], out
+
+
+def test_execute_code_pr_create_with_variable_text_reaches_the_check(hooks, monkeypatch):  # noqa: F811
+    setup(hooks)
+    monkeypatch.setattr(hooks.project, "load", lambda *a, **k: found("/repo"))
+    seen = []
+
+    def check(kind, command, *_):
+        got = hooks.gate._pr_args(command)
+        seen.append((got["repo"], got["number"]))
+
+    monkeypatch.setattr(hooks.gate, "check", check)
+    code = 'run(["gh", "pr", "create", "-B", "main", "-t", title, "-b", body])'
+    assert pre(hooks, "execute_code", code=code) is None
+    assert seen == [("", "")]
+
+
+@pytest.fixture
+def two_repos(tmp_path, hooks, monkeypatch):  # noqa: F811
+    """PR 5 of the local repo is approved; PR 5 of o/other has no verdict."""
+    root, good = feature(tmp_path, CODE)
+    statuses(root, good, reviewer="success", acceptor="success")
+    git(root, "checkout", "-q", "-b", "bad", "main")
+    bad = commit(root, {"internal/y.go": "package y\n"})
+    git(root, "push", "-q", "origin", "bad")
+    git(root, "checkout", "-q", "feat")
+    fixture = tmp_path / "gh.json"
+    data = json.loads(fixture.read_text())
+    mine, other = ({"headRefOid": sha, "baseRefName": "main"} for sha in (good, bad))
+    data["pr"] = {"5": mine, "o/r#5": mine, "o/other#5": other}
+    fixture.write_text(json.dumps(data))
+    hooks.state.cwd = str(root)
+    hooks._runner = lambda task, cwd: Run(root)
+    monkeypatch.setattr(hooks.project, "load", lambda *a, **k: found(root))
+    return hooks
+
+
+def test_terminal_merge_reads_the_verdicts_of_the_repo_it_names(two_repos):
+    assert pre(two_repos, "terminal", command="gh pr merge 5 -R o/r") is None
+    out = pre(two_repos, "terminal", command="gh pr merge 5 -R o/other")
+    assert out and "regula/review" in out["message"], out
+
+
+def test_execute_code_pr_create_with_variable_text_is_not_refused(two_repos):
+    code = 'run(["gh", "pr", "create", "-B", "main", "-t", title, "-b", body])'
+    assert pre(two_repos, "execute_code", code=code) is None
+
+
+def test_execute_code_pr_create_that_only_mentions_the_gh_variables_passes(two_repos):
+    body = "Set GH_HOST or GH_REPO to pick another target"
+    code = f'run(["gh", "pr", "create", "-B", "main", "-t", "t", "-b", "{body}"])'
+    assert pre(two_repos, "execute_code", code=code) is None
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        '"--body-file", path',
+        '"-R", repo',
+        '"--base", base',
+        '"--head", head',
+        "flag",
+    ],
+)
+def test_execute_code_pr_create_with_a_variable_target_or_option_is_blocked(two_repos, option):
+    code = f'run(["gh", "pr", "create", "-t", "t", "-b", "b", {option}])'
+    out = pre(two_repos, "execute_code", code=code)
+    assert out and out["action"] == "block" and "with a variable" in out["message"], out
+
+
+def test_terminal_gh_repo_is_not_taken_as_the_repo(two_repos):
+    assert pre(two_repos, "terminal", command="gh pr merge 5") is None
+    out = pre(two_repos, "terminal", command="GH_REPO=o/other gh pr merge 5")
+    assert out and out["action"] == "block" and "sets GH_REPO" in out["message"], out
+
+
+# third round: no merge in code passes, literal or not
+
+
+@pytest.fixture
+def approving(hooks, monkeypatch):  # noqa: F811
+    """Every verdict is green, so only the gate's own reading of the code can block."""
+    setup(hooks)
+    monkeypatch.setattr(hooks.project, "load", lambda *a, **k: found("/repo"))
+    monkeypatch.setattr(hooks.gate, "check", lambda *a, **k: None)
+    return hooks
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        'run(["gh", "pr", "merge", "5"])',
+        'run(["gh", "pr", "merge", "5", "-R", "o/r"])',
+        'run("gh pr merge 5 " "-R o/r", shell=True)',
+        'run("gh pr merge 5 " + "-R o/r", shell=True)',
+        'run("gh pr merge 1 -R o/a")\nrun(["gh", "pr", "merge", "2", "-R", "o/b"])',
+        'run(["gh", "api", "-X", "PUT", "repos/o/r/pulls/7/merge"])',
+        'run(f"gh pr merge 5 -R {repo}", shell=True)',
+        'run(f"gh pr merge {n} -R o/r", shell=True)',
+        'run("gh pr merge 5 -R " + repo, shell=True)',
+        'run(["gh", "pr", "merge", "5", "-R", repo])',
+        'run(["gh", "pr", "merge", n, "-R", "o/r"])',
+        'run(["gh", "pr", "merge", "5"] + extra)',
+        'for c in ["git fetch", "gh pr merge 6"]:\n    run(c, shell=True)',
+        'run(["bash", "-e", "-c", "gh pr merge 6"])',
+        'run(PRE + "gh pr merge 6", shell=True)',
+        'run(PRE + ["gh", "pr", "merge", "6"])',
+        'run([*PRE, "gh", "pr", "merge", "6"])',
+        'run("; ".join(["cd /x", "gh pr merge 6"]), shell=True)',
+        'cmd = ["gh", "pr", "merge", "5"]\ncmd += ["-R", "o/other"]\nrun(cmd)',
+        'cmd = ["gh", "pr", "merge", "5"]\ncmd.extend(["-R", "o/other"])\nrun(cmd)',
+        'cmd = ["gh", "pr", "merge", "5", "-R", "o/r"]\ncmd += ["-R", "o/other"]\nrun(cmd)',
+        'cmd = ["gh", "pr", "merge", "5", "-R", "o/r"]\ncmd[3] = "6"\nrun(cmd)',
+        'run("gh pr merge 5 {}".format(x), shell=True)',
+        'run("gh pr merge 5 %s" % x, shell=True)',
+        'run("gh pr merge 5 -R o/r".replace("5", n), shell=True)',
+        'run(f"gh pr merge 5 -R o/r --{flag}", shell=True)',
+    ],
+)
+def test_execute_code_merge_is_refused(approving, code):
+    out = pre(approving, "execute_code", code=code)
+    assert out and out["action"] == "block", out
+    assert "run the merge in the terminal" in out["message"], out
+
+
+@pytest.mark.parametrize(
+    "code,kind",
+    [
+        ('for c in ["git add -A", "git commit -m x"]:\n    run(c, shell=True)', "commit"),
+        ('for c in ["git fetch", "git push"]:\n    run(c, shell=True)', "push"),
+        ('run(PRE + "git push", shell=True)', "push"),
+        ('run(PRE + ["git", "push"])', "push"),
+        ('run(["bash", "-e", "-c", "git commit -m x"])', "commit"),
+        ('run(["git", "commit", "-m", msg])', "commit"),
+        ('run(("git commit" + "{}").format(" -m x"), shell=True)', "commit"),
+    ],
+)
+def test_commit_and_push_are_still_seen_in_code(code, kind):
+    assert kind in gate.code_kinds(code)
+
+
+def test_a_long_concatenation_before_a_merge_does_not_raise():
+    code = "x = " + " + ".join(['"a"'] * 3000) + '\nrun("gh pr merge 5 -R o/r", shell=True)'
+    assert gate.code_kinds(code) == ["pr"]
+
+
+def test_a_large_data_list_is_not_read_as_a_command():
+    assert gate.code_commands(f"x = {list(range(20000))}") == []
+
+
+def test_env_unset_does_not_hide_the_merge():
+    assert gate.kinds("env -u X gh pr merge 5") == ["pr"]

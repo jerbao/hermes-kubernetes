@@ -546,15 +546,17 @@ def _segments(command: str) -> list[list[str]]:
     out: list[list[str]] = []
     for s in segs:
         bare = _strip(s)
+        # `GH_REPO=o/r bash -c '...'` sets the variable for every command inside
+        env = [t for t in s[: len(s) - len(bare)] if re.match(r"^\w+=", t)]
         if bare[:1] == ["eval"]:
-            out += _segments(" ".join(bare[1:]))
+            out += [env + inner for inner in _segments(" ".join(bare[1:]))]
         elif (
             bare[:1]
             and posixpath.basename(bare[0]) in _SHELLS
             and len(bare) > 2
             and re.match(r"^-\w*c\w*$", bare[1])
         ):
-            out += _segments(bare[2])
+            out += [env + inner for inner in _segments(bare[2])]
         elif s:
             out.append(s)
     return out
@@ -647,7 +649,8 @@ def _strip(seg: list[str]) -> list[str]:
             continue
         while seg and seg[0].startswith("-") and seg[0] != "--":
             flag, seg = seg[0], seg[1:]
-            if flag in _PREFIX_ARG and head != "env" and seg:
+            valued = {"-u", "-C", "--unset", "--chdir"} if head == "env" else _PREFIX_ARG
+            if flag in valued and seg:
                 seg = seg[1:]
         if seg and seg[0] == "--":
             seg = seg[1:]
@@ -735,25 +738,92 @@ def kinds(command: str, loose: bool = False) -> list[str]:
     return out
 
 
-def code_kinds(code: str) -> list[str]:
-    """Shell commands inside Python: each string literal, and each list of string literals joined, parsed as shell."""
-    # shortcut: a command built from variables or concatenation is not seen; upgrade by gating the subprocess layer
+def unread_query(command: str) -> bool:
+    """A `gh api graphql` call whose query is in a file or stdin, so a merge in it is not seen."""
+    for seg in _segments(command):
+        seg = _strip(seg)
+        if seg[:1] != ["gh"] or (seg := _gh(seg)[0])[1:2] != ["api"]:
+            continue
+        endpoint, _, fields, body, _ = _api(seg)
+        if endpoint.rstrip("/").split("/")[-1] == "graphql" and (
+            body or any(f.startswith("query=@") for f in fields)
+        ):
+            return True
+    return False
+
+
+_UNKNOWN = "\0"  # stands for a value only known when the code runs
+
+
+def code_commands(code: str) -> list[str]:
+    """Shell commands inside Python: each string and list, whole, with `_UNKNOWN` for what is not literal.
+
+    Unless a whole literal text is a gated command, its parts are read on their own too.
+    """
+    # shortcut: a command held in a variable is not seen; upgrade by gating the subprocess layer
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError):
-        return kinds(code, loose=True)
+        return []
+    covered: set[int] = set()
+
+    def leaves(node: ast.AST) -> list[ast.AST]:
+        out, todo = [], [node]
+        while todo:  # a loop, because a long `+` chain is as deep as it is long
+            n = todo.pop()
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+                inner = [n.left, n.right]
+            elif isinstance(n, ast.JoinedStr):
+                inner = n.values
+            else:
+                out.append(n)
+                continue
+            covered.add(id(n))
+            todo += reversed(inner)
+        return out
+
+    def text(parts: list[ast.AST]) -> str:
+        return "".join(
+            p.value if isinstance(p, ast.Constant) and isinstance(p.value, str) else _UNKNOWN
+            for p in parts
+        )
+
     texts = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            texts.append(node.value)
-        elif (
-            isinstance(node, (ast.List, ast.Tuple))
-            and node.elts
-            and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts)
+    for node in ast.walk(tree):  # parents come before their parts
+        if id(node) in covered or not isinstance(
+            node, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.List, ast.Tuple)
         ):
-            texts.append(shlex.join(e.value for e in node.elts))
+            continue
+        parts = leaves(node)
+        if any(isinstance(p, (ast.List, ast.Tuple)) for p in parts):
+            words: list[str] = []
+            for p in parts:
+                if isinstance(p, (ast.List, ast.Tuple)):
+                    words += [text(leaves(e)) for e in p.elts]
+                    covered.difference_update(id(e) for e in p.elts)  # each may be a command
+                else:
+                    words.append(_UNKNOWN)
+            # [*prefix, "gh", ...]
+            start = next((i for i, w in enumerate(words) if w != _UNKNOWN), len(words))
+            got = shlex.join(words[start:])
+        else:
+            got = text(parts)
+        # parsing every text of a large data literal would outlast the hook limit
+        if not re.search("git|gh", re.sub(r"\\\n|[\\'\"]", "", got)):
+            continue
+        if _UNKNOWN not in got and kinds(got):
+            covered.update(id(p) for p in parts)
+        texts.append(got)
+    return texts
+
+
+def code_kinds(code: str) -> list[str]:
+    try:
+        ast.parse(code)
+    except (SyntaxError, ValueError):
+        return kinds(code, loose=True)
     out: list[str] = []
-    for t in texts:
+    for t in code_commands(code):
         for k in kinds(t):
             if k not in out:
                 out.append(k)
@@ -790,22 +860,77 @@ def signed(text: Any) -> str | None:
     return sign_message() if isinstance(text, str) and _signed_rx().search(text) else None
 
 
-def _pr_args(command: str) -> dict[str, Any]:
+def _hosts(seg: list[str]) -> list[str]:
+    """Hosts a `gh api` call names, in `--hostname` or in the URL of the endpoint."""
+    named = [v for t, v in zip(seg, seg[1:]) if t == "--hostname"]
+    named += [t.partition("=")[2] for t in seg if t.startswith("--hostname=")]
+    urls = (re.match(r"(?i)https?://([^/]+)/.*/pulls/", t) for t in seg)
+    return named + [m.group(1) for m in urls if m]
+
+
+def code_pr(command: str) -> None:
+    """Refuse a PR command that cannot be checked by reading the code that builds it."""
     for seg in _segments(command):
         if _one(seg) != "pr":
             continue
         seg, repo = _gh(_strip(seg))
+        if seg[1] == "api" or seg[2] == "merge":
+            raise ValueError(
+                "code can change a merge command before running it, so its PR cannot be checked; "
+                "run the merge in the terminal"
+            )
+        checked = ("--base=", "--head=", "--body-file=")
+        if _UNKNOWN in repo or any(
+            _UNKNOWN in (t if t.startswith(checked) else t.split("=", 1)[0]) for t in seg[3:]
+        ):
+            raise ValueError(
+                "this code sets the repo, branch, body file or an option of the PR with a variable; "
+                "write it as a literal, or run the command in the terminal"
+            )
+
+
+def _pr_args(command: str) -> dict[str, Any]:
+    outside: list[str] = []  # words that can change which PR gh reads
+    calls = []
+    for seg in _segments(command):
+        if _one(seg) == "pr":
+            bare = _strip(seg)
+            outside += seg[: len(seg) - len(bare)]
+            calls.append(_gh(bare))
+        else:
+            outside += seg
+    if len(calls) > 1:
+        raise ValueError("this command creates or merges more than one PR; run one per call")
+    for seg, repo in calls:
         api = _api_merge(seg)
+        target = _MERGE_TARGET.match(api) if api else None
+        hosts = _hosts(seg) if api else []
+        if target:
+            named = target.group("repo")
+            # gh fills {owner}/{repo} from the current folder, as an empty repo does here
+            repo = "" if named[0] in "{:" else named
+        repo = re.sub(r"(?i)^https?://", "", repo)
+        if repo.count("/") > 1:  # [HOST/]OWNER/REPO
+            host, repo = repo.split("/", 1)
+            hosts.append(host)
+        # the verdicts are read from the default host, where the same repo and number is another PR
+        if any(
+            h.lower().removesuffix(":443") not in ("github.com", "api.github.com") for h in hosts
+        ) or any(re.search(r"\bGH_HOST\b(?!=(?:github\.com)?$)", t) for t in outside):
+            raise ValueError(
+                "this command names a host other than github.com, or sets GH_HOST; "
+                "its verdicts are not read"
+            )
+        if not repo and any(re.search(r"\bGH_REPO\b", t) for t in outside):
+            raise ValueError(
+                "this command sets GH_REPO, which may not reach gh; name the repo with `-R <owner/repo>`"
+            )
         if api:
-            target = _MERGE_TARGET.match(api)
             if not target:
                 raise ValueError(
                     "this API merge does not name a literal repo and PR; "
                     "use `gh pr merge <number> -R <owner/repo>`"
                 )
-            named = target.group("repo")
-            # gh fills {owner}/{repo} from the current folder, as an empty repo does here
-            repo = "" if named[0] in "{:" else named
             seg = ["gh", "pr", "merge", target.group("number")]
         rest = seg[3:]
         base, head, number, body, body_file, template, fill = "", "", "", None, None, None, False
