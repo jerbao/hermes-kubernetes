@@ -528,6 +528,10 @@ def test_each_pr_create_in_execute_code_is_checked_on_its_own(hooks, monkeypatch
         ('gh pr merge 5 -t "fix (#5)"', "", "5"),
         ('gh pr merge 5 -t "fix #5"', "", "5"),
         ("gh pr merge 5 \\\n --squash", "", "5"),
+        ("gh pr merge 5 --squash", "", "5"),
+        ('gh pr merge 5 --body "it\'s ok"', "", "5"),
+        ("\\bash -c 'gh pr merge 5 --squash'", "", "5"),
+        ('cat <<EOF\nits\nEOF\ngh pr merge 5 -t "a b"', "", "5"),
     ],
 )
 def test_terminal_merge_names_the_repo_gh_would_use(command, repo, number):
@@ -601,6 +605,12 @@ LOOSE = "this merge has more than one PR argument, an unquoted expansion or `xar
         # a removed comment holding `)"` or `}"` may have been quoted text
         'gh pr merge 5 # see (the "note)"',
         'gh pr merge 5 # see {the "note}"',
+        "\\bash -c 'gh pr merge 5 -t $X'",
+        "\"bash\" -c 'gh pr merge 5 -t $X'",
+        "b'a'sh -c 'gh pr merge 5 -t $X'",
+        "ba\\\nsh -c 'gh pr merge 5 -t $X'",
+        "/bin/\"sh\" -c 'gh pr merge 5 -t $X'",
+        "\\eval 'gh pr merge 5 -t $X'",
     ],
 )
 def test_merge_with_a_loose_argument_is_refused(command):
@@ -615,7 +625,6 @@ def test_merge_with_a_loose_argument_is_refused(command):
         "gh pr merge 5 ;2>x gh pr merge 6",
         "gh pr merge 5\n>x gh pr merge 6",
         "gh pr merge 5 && 2>/dev/null gh pr merge 6",
-        "gh pr merge 5\ncat <<EOF\nit's\nEOF\ngh pr merge 6",
         "gh pr merge 5 # note\ngh pr merge 6",
     ],
 )
@@ -669,6 +678,38 @@ def test_many_merge_lines_are_read_within_the_hook_limit():
     with pytest.raises(ValueError, match="more than one PR; run one per call"):
         gate._pr_args("gh pr merge 5\n" * 1000)
     assert time.monotonic() - start < 10
+
+
+UNPAIRED = "the quotes in this command do not pair"
+HERE = "cat <<EOF\nit's\nEOF\n"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 5\n" + HERE + "gh pr merge 6",
+        HERE + 'gh pr merge 5 -t "x -R o/good -t y"',
+        'gh pr merge 5 -t "x -R o/good -t y";\\',
+        HERE + "gh pr merge 5",
+    ],
+)
+def test_merge_in_a_command_with_unpaired_quotes_is_refused(command):
+    with pytest.raises(ValueError, match=UNPAIRED):
+        gate._pr_args(command)
+
+
+@pytest.mark.parametrize(
+    "command,kinds",
+    [
+        (HERE + "git push", ["push"]),
+        (HERE + 'gh pr create --title "a b" --body-file f', ["pr"]),
+        (HERE + 'gh pr create --title "x --head other -t y" --body-file f', ["pr"]),
+    ],
+)
+def test_unpaired_quotes_do_not_hide_a_push_or_a_pr_create(command, kinds):
+    assert gate.kinds(command) == kinds
+    if kinds == ["pr"]:
+        assert gate._pr_args(command)["merge"] is False
 
 
 def test_redirection_glued_to_the_only_number_is_refused():
@@ -867,12 +908,33 @@ def test_apostrophe_in_a_comment_does_not_hide_or_refuse_a_merge(two_repos):
 
 
 @pytest.mark.parametrize(
-    "command", ["gh pr merge 6;\\", "echo \\\\\n# x\ngh pr merge 6"], ids=["end", "pair"]
+    "command,why",
+    [
+        ("gh pr merge 6;\\", "the quotes in this command do not pair"),
+        ("echo \\\\\n# x\ngh pr merge 6", "regula/review"),
+    ],
+    ids=["end", "pair"],
 )
-def test_backslashes_do_not_hide_a_merge_from_the_hook(two_repos, command):
+def test_backslashes_do_not_hide_a_merge_from_the_hook(two_repos, command, why):
     out = pre(two_repos, "terminal", command=command)
     assert out and out["action"] == "block", out
-    assert "regula/review" in out["message"], out
+    assert why in out["message"], out
+
+
+def test_quoted_repo_flag_after_an_apostrophe_does_not_borrow_verdicts(two_repos, tmp_path):
+    # swap the fixture: here PR 5 of the current repo is the unapproved one
+    fixture = tmp_path / "gh.json"
+    data = json.loads(fixture.read_text())
+    prs = data["pr"]
+    prs["5"], prs["o/other#5"] = prs["o/other#5"], prs["5"]
+    fixture.write_text(json.dumps(data))
+    assert pre(two_repos, "terminal", command="gh pr merge 5 -R o/other") is None
+    out = pre(two_repos, "terminal", command="gh pr merge 5")
+    assert out and "regula/review" in out["message"], out
+    command = HERE + 'gh pr merge 5 -t "x -R o/other -t y"'
+    out = pre(two_repos, "terminal", command=command)
+    assert out and out["action"] == "block", out
+    assert UNPAIRED in out["message"], out
 
 
 def test_execute_code_pr_create_with_variable_text_is_not_refused(two_repos):

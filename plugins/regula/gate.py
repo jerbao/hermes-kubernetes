@@ -546,7 +546,8 @@ def _uncomment(command: str) -> str:
     return _WORD_OR_COMMENT.sub(lambda m: m.group(1) or "", command)
 
 
-def _segments(command: str) -> list[list[str]]:
+def _segments(command: str, unpaired: list[str] | None = None) -> list[list[str]]:
+    """The simple commands in `command`; texts whose quotes do not pair are added to `unpaired`."""
     # in pairs: the second backslash of `\\` does not continue the line
     command = re.sub(
         r"(?s)\\.", lambda m: "" if m.group() == "\\\n" else m.group(), _uncomment(command)
@@ -565,7 +566,8 @@ def _segments(command: str) -> list[list[str]]:
             toks = list(lex)
             break
         except ValueError:
-            continue
+            if unpaired is not None:
+                unpaired.append(command)
     segs, seg = [], []
     for tok in toks + [";"]:
         # shlex joins neighbours: `;>` is a separator and then a redirection
@@ -586,14 +588,14 @@ def _segments(command: str) -> list[list[str]]:
         # `GH_REPO=o/r bash -c '...'` sets the variable for every command inside
         env = [t for t in s[: len(s) - len(bare)] if re.match(r"^\w+=", t)]
         if bare[:1] == ["eval"]:
-            out += [env + inner for inner in _segments(" ".join(bare[1:]))]
+            out += [env + inner for inner in _segments(" ".join(bare[1:]), unpaired)]
         elif (
             bare[:1]
             and posixpath.basename(bare[0]) in _SHELLS
             and len(bare) > 2
             and re.match(r"^-\w*c\w*$", bare[1])
         ):
-            out += [env + inner for inner in _segments(bare[2])]
+            out += [env + inner for inner in _segments(bare[2], unpaired)]
         elif s:
             out.append(s)
     return out
@@ -929,8 +931,10 @@ def code_pr(command: str) -> None:
 def _hide_quoted(command: str) -> str:
     """The command with quoted and escaped expansions hidden, so the ones left can split a word."""
     # an inner shell expands its quoted text again, and `$'...'` has its own escapes
+    # `\bash` and `"bash"` run bash too
+    plain = re.sub(r"\\\n|[\\'\"]", "", command)
     if "$'" in command or any(
-        _tool(w) in {*_SHELLS, "eval"} for w in re.split(r"[\s;&|()]+", command)
+        _tool(w) in {*_SHELLS, "eval"} for w in re.split(r"[\s;&|()]+", f"{command}\n{plain}")
     ):
         return command
     return re.sub(
@@ -962,13 +966,19 @@ def _pr_args(command: str) -> dict[str, Any]:
     )
     # in `5 1 > y` the 1 is an argument; only a digit glued to the `>` is a descriptor
     spaced = re.search(r"(?<!\S)[012]\s+[<>]", command)
-    for seg in _segments(command):
+    unpaired: list[str] = []
+    for seg in _segments(command, unpaired):
         if _one(seg) == "pr":
             bare = _strip(seg)
             outside += seg[: len(seg) - len(bare)]
             calls.append(_gh(bare))
             if calls[-1][0][2:3] != ["merge"] and not _api_merge(calls[-1][0]):
                 continue
+            if unpaired:  # read without quotes, a quoted text can look like `-R`
+                raise ValueError(
+                    "the quotes in this command do not pair (an apostrophe in a here-document, or a "
+                    "`\\` at the end), so the PR of its merge cannot be read; run the merge alone"
+                )
             # `_segments` ends the command at `<(` and `$(`, and a redirection can hide an argument
             ops = [i for i, t in enumerate(bare) if re.fullmatch(r"[<>&|()]*[<>][<>&|()]*", t)]
             tail = " ".join(bare[ops[0] :]) if ops else ""
