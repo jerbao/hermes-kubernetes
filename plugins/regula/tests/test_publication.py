@@ -98,7 +98,9 @@ READ_ONLY = [
 
 def assert_asks_user(out, snippet):
     assert out["action"] == "approve" and "rule_key" not in out
-    assert out["message"] == f"Creating or publishing a repository needs the user: {snippet}"
+    assert (
+        out["message"] == f"Creating, publishing or deleting a repository needs the user: {snippet}"
+    )
 
 
 @pytest.mark.parametrize("cmd", PUBLISH)
@@ -162,7 +164,9 @@ def test_disguised_forms_ask_the_user_with_normalized_command(hooks, cmd, snippe
     setup(hooks)
     out = pre(hooks, "terminal", command=cmd)
     assert out["action"] == "approve" and "rule_key" not in out
-    assert out["message"].startswith("Creating or publishing a repository needs the user: ")
+    assert out["message"].startswith(
+        "Creating, publishing or deleting a repository needs the user: "
+    )
     assert out["message"].endswith(snippet or hooks.shlex.join(hooks.shlex.split(cmd)))
 
 

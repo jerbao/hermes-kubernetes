@@ -22,11 +22,13 @@ import json, os, re, sys
 f = json.load(open(os.environ["GH_FIXTURE"]))
 a = sys.argv[1:]
 open(os.environ["GH_LOG"], "a").write(json.dumps(a) + "\\n")
+repo = ""
 while "-R" in a or "--repo" in a:
     i = a.index("-R" if "-R" in a else "--repo")
+    repo = a[i + 1]
     del a[i:i + 2]
 if a[:2] == ["pr", "view"]:
-    print(json.dumps(f["pr"][a[2]]))
+    print(json.dumps(f["pr"].get(repo + "#" + a[2]) or f["pr"][a[2]]))
     sys.exit(0)
 if a[:2] == ["api", "graphql"]:
     if f.get("graphql_reply"):
@@ -867,3 +869,61 @@ def test_null_ancestor_and_no_status_do_not_crash_and_block(tmp_path):
     _fixture(tmp_path, absent=[old])
     msg = pr(root)
     assert msg and "regula/review (missing)" in msg and "do not carry over" not in msg
+
+
+def test_clustered_repo_flag_checks_the_pr_of_that_repo(tmp_path):
+    root, green = feature(tmp_path, CODE)
+    statuses(root, green, reviewer="success", acceptor="success")
+    unsigned = commit(root, {"internal/y.go": "package y\n"})
+    git(root, "push", "-q", "origin", "feat")
+    git(root, "checkout", "-q", "main")
+    fixture = tmp_path / "gh.json"
+    data = json.loads(fixture.read_text())
+    data["pr"]["5"] = {"headRefOid": green, "baseRefName": "main"}
+    data["pr"]["o/r#5"] = {"headRefOid": unsigned, "baseRefName": "main"}
+    fixture.write_text(json.dumps(data))
+    assert pr(root, "gh pr merge 5") is None
+    msg = pr(root, "gh pr merge 5 -dR o/r")
+    assert msg and unsigned[:7] in msg and not msg.startswith(INFRA), msg
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["gh -R good/x pr merge 5 -R o/r", 'gh pr merge 5 -R o/r --body "-Rgood/x"'],
+)
+def test_the_last_repo_flag_picks_the_pr_consulted(tmp_path, command):
+    root, green = feature(tmp_path, CODE)
+    statuses(root, green, reviewer="success", acceptor="success")
+    unsigned = commit(root, {"internal/y.go": "package y\n"})
+    git(root, "push", "-q", "origin", "feat")
+    git(root, "checkout", "-q", "main")
+    fixture = tmp_path / "gh.json"
+    data = json.loads(fixture.read_text())
+    for key, sha in (("5", green), ("good/x#5", green), ("o/r#5", unsigned)):
+        data["pr"][key] = {"headRefOid": sha, "baseRefName": "main"}
+    fixture.write_text(json.dumps(data))
+    msg = pr(root, command)
+    assert msg and unsigned[:7] in msg and not msg.startswith(INFRA), msg
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'gh pr merge 5 --squash -b="" -R o/r',
+        'gh pr merge 5 --squash -t="" -R o/r',
+        'gh pr merge -b="" 5 -R o/r',
+    ],
+)
+def test_empty_option_value_does_not_swallow_the_repo(tmp_path, command):
+    root, green = feature(tmp_path, CODE)
+    statuses(root, green, reviewer="success", acceptor="success")
+    unsigned = commit(root, {"internal/y.go": "package y\n"})
+    git(root, "push", "-q", "origin", "feat")
+    git(root, "checkout", "-q", "main")
+    fixture = tmp_path / "gh.json"
+    data = json.loads(fixture.read_text())
+    data["pr"]["5"] = {"headRefOid": green, "baseRefName": "main"}
+    data["pr"]["o/r#5"] = {"headRefOid": unsigned, "baseRefName": "main"}
+    fixture.write_text(json.dumps(data))
+    msg = pr(root, command)
+    assert msg and unsigned[:7] in msg and not msg.startswith(INFRA), msg

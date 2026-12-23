@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import functools
+import hashlib
 import inspect
 import json
 import logging
@@ -64,10 +65,9 @@ _INFRA = (
 _STAMP = (
     r'cd {cwd} && r=$(git rev-parse --show-toplevel) && cd "$r" && {{ '
     r'find . -maxdepth 1 \( -name "*.md" -o -name .mcp.json -o -name .claudeignore \) -printf "%p %T@ %s\n" ; '
+    r'm=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") ; '
     r'find {dirs} -type f -printf "%p %T@ %s\n" 2>/dev/null ; }} | sort | cksum'
 )
-_GH_WRITE_FLAGS = ("-f", "-F", "--field", "--raw-field", "--input")
-_GH_GLOBAL = {"-R", "--repo", "--hostname"}
 _GH_CREATES = re.compile(
     r"^/?(?:user|orgs/[^/]+)/repos/?$|^/?repos/[^/]+/[^/]+/(?:forks|generate|transfer)/?$"
 )
@@ -148,7 +148,7 @@ _MCP_WRITE = re.compile(r"(?:^|_)(?:create|add|update|edit|post|reply|write|subm
 _MCP_CONTENT = re.compile(
     r"(?:^|_)(?:issue|note|comment|discussion|review|thread)s?(?:_|$)|^update_(?:pull|merge)_request$"
 )
-_REPO_MSG = "Creating or publishing a repository needs the user: "
+_REPO_MSG = "Creating, publishing or deleting a repository needs the user: "
 _POST_MSG = "Posting or editing text on a forge needs the user: "
 
 
@@ -189,33 +189,14 @@ def _launched(words: list[str]) -> list[str]:
 def _gh_args(words: list[str]) -> list[str] | None:
     if not words or posixpath.basename(words[0]) not in _FORGES:
         return None
-    w = words[1:]
-    while w and (w[0] in _GH_GLOBAL or w[0].startswith(("--repo=", "--hostname=", "-R"))):
-        w = w[2:] if w[0] in _GH_GLOBAL else w[1:]
-    return w
-
-
-def _api(w: list[str]) -> tuple[bool, str, list[str], bool, str | None]:
-    fields = [v for k, v in zip(w[1:], w[2:]) if k.startswith(_GH_WRITE_FLAGS)]
-    fields += [
-        x.split("=", 1)[1]
-        for x in w[1:]
-        if x.startswith(tuple(f + "=" for f in _GH_WRITE_FLAGS if f.startswith("--")))
-    ]
-    fields += [x[2:] for x in w[1:] if re.match(r"-[fF].", x)]
-    unseen = any(x.startswith("--input") for x in w)
-    found = re.search(r"(?:-X|--method)[\s=]*([A-Za-z]+)", " ".join(w))
-    method = found.group(1).upper() if found else None
-    writes = (method is not None and method != "GET") or bool(fields)
-    endpoint = next((x for x in w[1:] if not x.startswith("-") and "/" in x and "=" not in x), "")
-    return writes, endpoint, fields, unseen, method
+    return gate._gh(words)[0][1:]
 
 
 def _posts(prog: str, w: list[str]) -> bool:
     if w[:1] != ["api"]:
         return len(w) > 1 and w[1] in _POSTS[prog].get(w[0], ())
-    writes, endpoint, fields, unseen, _ = _api(w)
-    if "graphql" in w[1:]:
+    endpoint, writes, fields, unseen, _ = gate._api([prog, *w])
+    if endpoint.rstrip("/").split("/")[-1] == "graphql":
         return unseen or any(_CONTENT_MUTATION.search(v) for v in fields)
     # the last named segment says what is written: .../issues/1/comments yes, .../issues/1/labels/x no
     named = [s for s in endpoint.split("?")[0].split("/") if s and not s.isdigit()]
@@ -223,14 +204,15 @@ def _posts(prog: str, w: list[str]) -> bool:
 
 
 def _gh_publishes(w: list[str]) -> bool:
-    if w[:2] in (["repo", "create"], ["repo", "fork"], ["repo", "rename"]):
+    if w[:1] == ["repo"] and w[1:2] in (["create"], ["fork"], ["rename"], ["delete"]):
         return True
     if w[:2] == ["repo", "edit"]:
         return any(x.startswith("--visibility") for x in w)
     if w[:1] != ["api"]:
         return False
-    writes, endpoint, fields, unseen, method = _api(w)
-    if "graphql" in w[1:]:
+    endpoint, writes, fields, unseen, method = gate._api(["gh", *w])
+    endpoint = endpoint.split("?")[0]
+    if endpoint.rstrip("/").split("/")[-1] == "graphql":
         # a query or body read from a file cannot be inspected, so it is treated as a possible mutation
         return unseen or any(_GH_MUTATION.search(v) or v.startswith("query=@") for v in fields)
     if not writes:
@@ -252,10 +234,16 @@ def _publication(tool_name: str, args: Any) -> str | None:
             if _MCP_WRITE.search(action) and _MCP_CONTENT.search(action)
             else None
         )
-    if tool_name != "terminal" or not isinstance(args, dict):
+    if not isinstance(args, dict):
+        return None
+    if tool_name == "terminal":
+        text = args.get("command")
+    elif tool_name == "process_manage" and args.get("action") in ("write", "submit"):
+        text = args.get("data")  # typed into a shell that is already open
+    else:
         return None
     parts, current = [], []
-    for token in permissions._lex(str(args.get("command") or ""), True) + [";"]:
+    for token in permissions._lex(str(text or ""), True) + [";"]:
         if token and set(token) <= set(";&|()\n"):
             if current:
                 parts.append(current)
@@ -266,7 +254,7 @@ def _publication(tool_name: str, args: Any) -> str | None:
         head = _launched(part)
         inner_command = head and permissions._payload(head)
         if inner_command:
-            inner = _publication(tool_name, {"command": inner_command})
+            inner = _publication("terminal", {"command": inner_command})
             if inner:
                 return inner
             continue
@@ -427,9 +415,11 @@ def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None
 
 
 def _load(run: project.Runner, cwd: str) -> project.Project | None:
-    code, out = run(
-        _STAMP.format(cwd=shlex.quote(cwd), dirs=" ".join(project.agent_dirs())), project.TIMEOUT
-    )
+    docs = (f"{d}/{n}" for d in project.doc_roots() for n in project.DOC_NAMES)
+    # a linked worktree reads an excluded own folder from the main checkout, `$m` in _STAMP
+    main = (f'"$m"/{project.own_dir()}/{n}' for n in project.DOC_NAMES)
+    watched = " ".join((*project.agent_dirs(), *docs, *main))
+    code, out = run(_STAMP.format(cwd=shlex.quote(cwd), dirs=watched), project.TIMEOUT)
     stamp = out.strip() if code == 0 else ""
     with _LOCK:
         hit = _CACHE.get(cwd)
@@ -540,9 +530,10 @@ def pre_llm_call(
         with _LOCK:
             key = session_id or task_id
             first = not key or key not in _SENT
-            same = bool(key) and _SENT.get(key) == text
+            digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+            same = bool(key) and _SENT.get(key) == digest
             if key:
-                _SENT[key] = text
+                _SENT[key] = digest
         outs = []
         for event, extra in (
             ("SessionStart", {"source": "startup"}),
@@ -663,6 +654,11 @@ def post_llm_call(session_id: str = "", task_id: str = "", **_: Any) -> None:
 
 def on_session_finalize(session_id: str = "", task_id: str = "", **_: Any) -> None:
     _observe("SessionEnd", task_id, session_id, reason="other")
+    key = session_id or task_id
+    with _LOCK:
+        _SENT.pop(key, None)
+        for k in [k for k in _TOUCHED if k[0] == key]:
+            del _TOUCHED[k]
 
 
 def _ledgers() -> tuple[str, ...]:
@@ -761,7 +757,7 @@ def pre_tool_call(
     try:
         live = _live(task_id)
         # shortcut: without a terminal, uncached rules are not checked (it is born on this call); fixed once a hook can wait for it
-        got = _rules(task_id, live, deadline)
+        got = rules = _rules(task_id, live, deadline)
         # `~` needs the terminal home only when a deny/ask rule could match; without rules it never calls the terminal
         ruled = bool(got and (got[0].deny or got[0].ask))
         # `~/` rules need the terminal home for every path; resolving it fails closed like any `~` path
@@ -783,7 +779,9 @@ def pre_tool_call(
                 "action": "block",
                 "message": f"regula: project permissions could not be loaded ({exc})",
             }
-        verdict = None  # like other non-path tools, a load error must not stop every MCP call
+        verdict = rules = (
+            None  # like other non-path tools, a load error must not stop every MCP call
+        )
     action, text = verdict or (None, "")
     if action == "block":
         if not live and "cannot " in text:
@@ -798,6 +796,12 @@ def pre_tool_call(
         # no rule_key: the allowlist key hashes the message, so an "always" answer covers this exact command only
         return {"action": "approve", "message": published}
     if not verdict:
+        if rules and not mcp and rules[0].broken:
+            # last: the readable rules, and the user's say on this call, come first
+            return {
+                "action": "block",
+                "message": f"regula: project permissions could not be loaded ({rules[0].broken})",
+            }
         return got
     return {
         "action": "approve",
@@ -1237,6 +1241,15 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
 
 def _switched(name: str, fn: Any) -> Any:
     def run(*args: Any, **kwargs: Any) -> Any:
+        typed = kwargs.get("args")
+        if (
+            name == "pre_tool_call"
+            and kwargs.get("tool_name") == "process_manage"
+            and isinstance(typed, dict)
+            and isinstance(typed.get("data"), str)
+        ):
+            # a terminal takes \r as Enter, so it ends a command like \n does
+            kwargs["args"] = {**typed, "data": typed["data"].replace("\r", "\n")}
         # checked before the mode: OFF must not lift the guard that keeps the model off the switch files
         if (
             name == "pre_tool_call"

@@ -12,7 +12,8 @@ import gate  # noqa: E402
 import project  # noqa: E402
 from test_gate_ledger import check, stage  # noqa: E402
 from test_gate_pr import CODE, feature, git, mkrepo, pr, statuses, write  # noqa: E402
-from test_project import home, put, repo, run  # noqa: E402,F401  (home is an autouse fixture)
+from test_hooks import hooks  # noqa: E402,F401  (fixture)
+from test_project import home, put, real, repo, run  # noqa: E402,F401  (home is an autouse fixture)
 
 SHORT = {"a.py": "x = 1  # shortcut: x, y\n"}
 LINE = "- [ ] 2026-12-08 a.py:1: x, y\n"
@@ -261,3 +262,84 @@ def test_file_without_own_cap_is_cut_at_cap_and_not_omitted(home):
         f"[AGENTS.md cut at {context.CAP} of {context.CAP + 5000}+ chars;" in out
         and "a" * context.CAP in out
     )
+
+
+# ---- third-party order and linked worktrees ----
+
+
+THEIRS, MINE = "git@github.com:outro/x.git", "git@github.com:jerbao/x.git"
+
+
+def commit_all(root):
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "c")
+
+
+def checkout(home, origin, excluded=True):
+    """A committed main checkout (path with a space) and a linked worktree of it."""
+    main = repo(home, "main checkout")
+    git(main, "remote", "add", "origin", origin)
+    put(main / "docs" / "status.md", "PROJECT STATUS\n")
+    if excluded:
+        put(main / ".git" / "info" / "exclude", ".nyra/\n")
+    put(main / ".nyra" / "status.md", "AGENT STATUS\n")
+    commit_all(main)
+    tree = home / "tree"
+    git(main, "worktree", "add", "-q", str(tree))
+    return main, tree
+
+
+@pytest.mark.parametrize("origin,want", [(THEIRS, ".nyra"), (MINE, "docs")])
+def test_status_and_ledger_order_follow_ownership(home, monkeypatch, origin, want):
+    owners(monkeypatch, "github.com/jerbao")
+    main = repo(home)
+    git(main, "remote", "add", "origin", origin)
+    for folder in ("docs", ".nyra"):
+        put(main / folder / "status.md", folder)
+        put(main / folder / "pending.md", "# pending\n")
+    files = project.load(run, str(main)).files
+    assert [k for k in files if k.endswith("status.md")] == [f"{want}/status.md"]
+    commit_all(main)
+    stage(main, SHORT)
+    msg = gate.check("commit", "git commit -m x", run_in(main), project.load(run, str(main)))
+    assert f"has no line in {want}/pending.md;" in msg, msg
+
+
+def run_in(root):
+    return lambda command, timeout: run(f"cd '{root}' && {command}", timeout)
+
+
+def test_worktree_reads_the_excluded_folder_of_the_main_checkout(home, monkeypatch):
+    owners(monkeypatch, "github.com/jerbao")
+    main, tree = checkout(home, THEIRS)
+    found = project.load(run, str(tree))
+    assert found.files[".nyra/status.md"] == "AGENT STATUS\n"
+    assert found.shared == real(main / ".nyra")
+    assert f"{real(main / '.nyra')}/ (shared by every worktree)" in context.build(found, set())
+    ledger = put(main / ".nyra" / "pending.md", LINE)
+    stage(tree, SHORT)
+    assert gate.check("commit", "git commit -m x", run_in(tree), found) is None
+    ledger.write_text("# empty\n")
+    msg = gate.check("commit", "git commit -m x", run_in(tree), found)
+    assert msg and real(ledger) in msg, msg
+
+
+def test_versioned_own_folder_stays_the_worktrees_copy(home, monkeypatch):
+    owners(monkeypatch, "github.com/jerbao")
+    _, tree = checkout(home, THEIRS, excluded=False)
+    (tree / ".nyra" / "status.md").write_text("TREE STATUS\n")
+    found = project.load(run, str(tree))
+    assert found.files[".nyra/status.md"] == "TREE STATUS\n" and found.shared is None
+
+
+def test_cache_stamp_watches_the_main_checkouts_status(home, hooks):  # noqa: F811
+    main, tree = checkout(home, THEIRS)
+    first = hooks._load(run_in(tree), str(tree))
+    assert hooks._load(run_in(tree), str(tree)) is first
+    (main / ".nyra" / "status.md").write_text("A LONGER AGENT STATUS\n")
+    assert hooks._load(run_in(tree), str(tree)) is not first
+
+
+def test_ssh_origin_with_a_port_matches_its_owner(monkeypatch):
+    owners(monkeypatch, "host/owner")
+    assert project.ownership("ssh://git@host:2222/owner/repo.git") == "work"

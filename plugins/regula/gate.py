@@ -237,11 +237,62 @@ _PREFIX_ARG = {
     "--max-args",
 }
 _SHELLS = {"bash", "sh", "zsh", "dash"}
-_REPO = ("-R", "--repo")
+# `gh pr` options that take a value, by their short name
+_PR_VALUED = {
+    "merge": {
+        "R": "repo",
+        "A": "author-email",
+        "b": "body",
+        "F": "body-file",
+        "t": "subject",
+        "match-head-commit": "match-head-commit",
+    },
+    "create": {
+        "R": "repo",
+        "a": "assignee",
+        "B": "base",
+        "b": "body",
+        "F": "body-file",
+        "H": "head",
+        "l": "label",
+        "m": "milestone",
+        "p": "project",
+        "r": "reviewer",
+        "T": "template",
+        "t": "title",
+        "recover": "recover",
+        "attach": "attach",
+    },
+}
 _GIT_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+_MERGE_PATH = re.compile(r"/pulls/[^/?]+/merge/?(?:\?.*)?$")
+_MERGE_TARGET = re.compile(
+    r"(?:https?://[^/]+/(?:api/v3/)?|/)?repos/"
+    r"(?P<repo>[\w.-]+/[\w.-]+|\{owner\}/\{repo\}|:owner/:repo)/pulls/(?P<number>\d+)/merge/?(?:\?.*)?$"
+)
+_MERGE_QUERY = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
+# block strings, strings and comments; an unclosed one runs to the end, so a scan stays linear
+_GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?(?:"""|\Z)|"(?:\\.|[^"\\])*\\?(?:"|\Z)|#[^\n]*', re.S)
+# `gh api` and `glab api` options that take a value, by their short name
+_API_VALUED = {
+    "form": "F",
+    "output": "output",
+    "placeholder": "placeholder",
+    "repo": "R",
+    "method": "X",
+    "raw-field": "f",
+    "field": "F",
+    "input": "input",
+    "header": "H",
+    "jq": "q",
+    "template": "t",
+    "preview": "p",
+    "cache": "cache",
+    "hostname": "hostname",
+}
 # used only when execute_code is not valid Python
 _LOOSE = (
-    ("pr", re.compile(r"\bgh\W+pr\W+(?:create|merge)\b")),
+    ("pr", re.compile(r"\bgh\W+(?:pr\W+(?:create|merge)|api\b.*/pulls/[^/\s]+/merge)\b")),
     ("commit", re.compile(r"\bgit\W+(?:-C\W+\S+\W+)?(?:hermes-)?commit\b")),
     ("push", re.compile(r"\bgit\W+(?:-C\W+\S+\W+)?push\b")),
 )
@@ -261,13 +312,20 @@ def sh(*c):
     if code:
         raise SystemExit(out(error=" ".join(c[:3]) + ": " + text[:200]))
     return text
+origin = run("git", "remote", "get-url", "origin")
 LEDGERS = ["docs/pending.md", OWN + "/pending.md", "docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
+if classify("" if origin[0] else origin[1], OWNERS) == "third-party":
+    LEDGERS.insert(0, LEDGERS.pop(1))
+shared = main_checkout(root, OWN)
+def at(name):
+    p = os.path.join(shared, name) if shared and name == OWN + "/pending.md" else ""
+    return p if os.path.isfile(p) else os.path.join(root, name)
 def ledger():
-    return next((n for n in LEDGERS if os.path.isfile(os.path.join(root, n))), None)
+    return next((n for n in LEDGERS if os.path.isfile(at(n))), None)
 def ignored(name):
     return run("git", "check-ignore", "-q", name)[0] == 0
 def disk(name):
-    with open(os.path.join(root, name), encoding="utf-8", errors="replace") as fh:
+    with open(at(name), encoding="utf-8", errors="replace") as fh:
         return fh.read(1000000)
 def default_branch():
     code, text = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
@@ -436,12 +494,11 @@ if a["mode"] == "pr":
     if book and ignored(book):
         booked += [l for l in disk(book).splitlines() if l.startswith("- [ ]")]
     raise SystemExit(out(sha=sha, files=files, statuses=seen, inherited=inherited, homolog=text, body=body, booked=booked))
-origin = run("git", "remote", "get-url", "origin")
 agent = next((d for d in AGENTS if os.path.isdir(os.path.join(root, d))), None)
 # a repo with an agent folder but no ledger yet books into that folder's pending.md
 book = ledger() or (agent and agent + "/pending.md")
 # an excluded ledger never shows in a diff, so the gate reads the file itself
-text = disk(book) if book and os.path.isfile(os.path.join(root, book)) and ignored(book) else None
+text = disk(book) if book and os.path.isfile(at(book)) and ignored(book) else None
 if a["mode"] == "commit":
     diff = sh("git", "diff", "--cached", "-U0", "--no-color")
     if a.get("wide"):
@@ -465,7 +522,8 @@ else:
         # nothing on any remote yet (new repo): diff the whole history against the empty tree
         base = parent or sh("git", "hash-object", "-t", "tree", "/dev/null")
         diff = sh("git", "diff", "-U0", "--no-color", base, "HEAD") if new else ""
-out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0] else origin[1])
+out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0] else origin[1],
+    shared=shared, ledger_path=at(book) if book and at(book) != os.path.join(root, book) else None)
 '''
 
 
@@ -508,29 +566,72 @@ def _writes(seg: list[str]) -> bool:
         or re.match(r"^-[fF]\S", t)
         or t.startswith(("--field=", "--raw-field=", "--input="))
         or (t in ("-X", "--method") and i + 1 < len(seg) and seg[i + 1].upper() != "GET")
-        or re.match(r"^(?:-X|--method=)(?!GET$)\w+$", t)
+        or re.match(r"^(?:-X=?|--method=)(?!GET$)\w+$", t)
         for i, t in enumerate(seg)
     )
 
 
+def _sub_first(seg: list[str], at: int) -> list[str]:
+    """Options before the subcommand moved right after it, in order: the last one given wins.
+
+    Like cobra, only `-X` and `--long` take the next word; `-XPUT` and `--long=v` do not.
+    """
+    i = at
+    while i < len(seg) and seg[i].startswith("-"):
+        glued = "=" in seg[i] or (not seg[i].startswith("--") and len(seg[i]) > 2)
+        i += 1 if glued else 2
+    return [*seg[:at], seg[i], *seg[at:i], *seg[i + 1 :]] if i < len(seg) else seg
+
+
 def _gh(seg: list[str]) -> tuple[list[str], str]:
-    """gh with its global -R/--repo removed, and the repo it named."""
-    out, repo, skip = [], "", False
-    for i, t in enumerate(seg):
-        if skip:
-            skip = False
-        elif t in _REPO:
-            repo, skip = (seg[i + 1] if i + 1 < len(seg) else ""), True
-        elif t.startswith("--repo="):
-            repo = t.split("=", 1)[1]
+    """gh with its subcommand first; for `pr merge|create`, also the repo named and `--long=value`."""
+    seg = _sub_first(seg, 1)
+    if seg[1:2] != ["api"]:
+        seg = _sub_first(seg, 2)
+        if seg[2:3] == ["new"]:  # the alias gh and glab give to create
+            seg = [*seg[:2], "create", *seg[3:]]
+    valued = _PR_VALUED.get(seg[2]) if seg[1:2] == ["pr"] and len(seg) > 2 else None
+    if not valued:
+        return seg, ""
+    out, repo, args = seg[:3], "", iter(seg[3:])
+    for t in args:
+        long, value = "", ""
+        if t == "--":
+            out += [t, *args]
+        elif t.startswith("--"):
+            name, eq, value = t[2:].partition("=")
+            if name in valued.values():
+                long, value = name, value if eq else next(args, "")
+            else:
+                out.append(t)
+        elif t.startswith("-"):
+            for at, c in enumerate(t[1:], 2):
+                if c in valued:
+                    # like pflag, `-b=x` is x but `-b=` is a literal `=`
+                    glued = t[at + 1 :] if t[at : at + 1] == "=" and t[at + 1 :] else t[at:]
+                    long, value = valued[c], glued or next(args, "")
+                    break
+                if c == "=":
+                    break
+                out.append("-" + c)
         else:
             out.append(t)
+        if long == "repo":
+            repo = value
+        elif long:
+            out.append(f"--{long}={value}")
     return out, repo
 
 
+def _tool(word: str) -> str:
+    """`/usr/bin/gh` is gh; an assignment such as `A=/usr/bin/env` stays whole."""
+    return word if re.match(r"^\w+=", word) else posixpath.basename(word)
+
+
 def _strip(seg: list[str]) -> list[str]:
-    while seg and (seg[0] in _PREFIX or re.match(r"^\w+=", seg[0])):
-        head, seg = seg[0], seg[1:]
+    """The command under its prefixes, named without its folder."""
+    while seg and (_tool(seg[0]) in _PREFIX or re.match(r"^\w+=", seg[0])):
+        head, seg = _tool(seg[0]), seg[1:]
         if head not in _PREFIX or head in (
             "then",
             "do",
@@ -552,7 +653,46 @@ def _strip(seg: list[str]) -> list[str]:
             seg = seg[1:]
         if head == "timeout" and seg and re.match(r"^\d+(?:\.\d+)?[smhd]?$", seg[0]):
             seg = seg[1:]
-    return seg
+    return [_tool(seg[0]), *seg[1:]] if seg else seg
+
+
+def _api(seg: list[str]) -> tuple[str, bool, list[str], bool, str]:
+    """A `gh api` call: endpoint without its host, whether it writes, fields, --input, method."""
+    endpoint, method, body = "", "", False
+    fields: list[str] = []
+    args = iter(seg[2:])
+    for t in args:
+        if t.startswith("--"):
+            long, eq, value = t[2:].partition("=")
+            name = _API_VALUED.get(long)
+            if name and not eq:
+                value = next(args, "")
+        elif t.startswith("-"):
+            m = re.match(r"-[^XfFHqtpR]*([XfFHqtpR])(?:=(?=.))?(.*)", t, re.S)
+            name, value = (m.group(1), m.group(2) or next(args, "")) if m else (None, "")
+        else:
+            endpoint = endpoint or re.sub(r"(?i)^(?:https?://[^/]+/(?:api/v3/)?|/)", "", t)
+            continue
+        if name == "X":
+            method = value.upper()
+        elif name in ("f", "F"):
+            fields.append(value)
+        elif name == "input":
+            body = True
+    writes = method != "GET" if method else body or bool(fields)
+    return endpoint, writes, fields, body, method
+
+
+def _api_merge(seg: list[str]) -> str | None:
+    """The endpoint of a `gh api` call that merges a PR."""
+    if seg[1:2] != ["api"]:
+        return None
+    endpoint, writes, fields, _, _ = _api(seg)
+    if endpoint.rstrip("/").split("/")[-1] == "graphql":
+        query = next((f[len("query=") :] for f in reversed(fields) if f.startswith("query=")), "")
+        mutation = re.search(r"\bmutation\b.*", _GRAPHQL_TEXT.sub(" ", query), re.S)
+        return endpoint if mutation and _MERGE_QUERY.search(mutation.group()) else None
+    return endpoint if writes and _MERGE_PATH.search(endpoint) else None
 
 
 def _one(seg: list[str]) -> str | None:
@@ -565,7 +705,13 @@ def _one(seg: list[str]) -> str | None:
             return None
         if seg[1] == "pr" and len(seg) > 2 and seg[2] in ("create", "merge"):
             return "pr"
-        if seg[1] == "api" and any("/statuses/" in t for t in seg) and _writes(seg):
+        if _api_merge(seg):
+            return "pr"
+        if (
+            seg[1] == "api"
+            and any("/statuses/" in t for t in seg)
+            and (_writes(seg) or _api(seg)[1])
+        ):
             return "status"
         return None
     if seg[0] != "git":
@@ -649,35 +795,34 @@ def _pr_args(command: str) -> dict[str, Any]:
         if _one(seg) != "pr":
             continue
         seg, repo = _gh(_strip(seg))
+        api = _api_merge(seg)
+        if api:
+            target = _MERGE_TARGET.match(api)
+            if not target:
+                raise ValueError(
+                    "this API merge does not name a literal repo and PR; "
+                    "use `gh pr merge <number> -R <owner/repo>`"
+                )
+            named = target.group("repo")
+            # gh fills {owner}/{repo} from the current folder, as an empty repo does here
+            repo = "" if named[0] in "{:" else named
+            seg = ["gh", "pr", "merge", target.group("number")]
         rest = seg[3:]
         base, head, number, body, body_file, template, fill = "", "", "", None, None, None, False
-        for i, t in enumerate(rest):
-            nxt = rest[i + 1] if i + 1 < len(rest) else None
-            if t in ("--base", "-B") and nxt is not None:
-                base = nxt
-            elif t.startswith("--base="):
+        for t in rest:  # `_gh` wrote every value as `--long=value`
+            if t.startswith("--base="):
                 base = t.split("=", 1)[1]
-            elif t in ("--head", "-H") and nxt is not None:
-                head = nxt
             elif t.startswith("--head="):
                 head = t.split("=", 1)[1]
-            elif t in ("--body", "-b") and nxt is not None:
-                body = nxt
             elif t.startswith("--body="):
                 body = t.split("=", 1)[1]
-            elif t in ("--body-file", "-F") and nxt is not None:
-                body_file = nxt
             elif t.startswith("--body-file="):
                 body_file = t.split("=", 1)[1]
-            elif t in ("--template", "-T") and nxt is not None:
-                template = nxt
             elif t.startswith("--template="):
                 template = t.split("=", 1)[1]
             elif t in ("--fill", "-f", "--fill-first", "--fill-verbose"):
                 fill = True
-            elif (
-                not number and not t.startswith("-") and (i == 0 or not rest[i - 1].startswith("-"))
-            ):
+            elif not number and not t.startswith("-"):
                 number = t
         if seg[2] == "merge":  # the merge commit body is not where a PR announces its pending items
             body, body_file, template, fill = None, None, None, False
@@ -764,9 +909,7 @@ def _remote(
         **extra,
     }
     program = base64.b64encode(
-        (
-            f"AGENTS = {list(project.agent_dirs())!r}\nOWN = {project.own_dir()!r}\n" + _REMOTE
-        ).encode()
+        (project.remote_prelude() + f"AGENTS = {list(project.agent_dirs())!r}\n" + _REMOTE).encode()
     ).decode()
     code, out = run(
         f"cd {shlex.quote(found.root)} && python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
@@ -860,6 +1003,8 @@ def _ledger(mode: str, data: dict[str, Any]) -> str | None:
         own = project.own_dir()
         kind = project.ownership(data["origin"])
         if kind == "third-party":
+            if data.get("shared"):
+                own = f"{data['shared']}/{own}"
             return (
                 f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; create "
                 f"{own}/pending.md with the line and add {own}/ to .git/info/exclude (never .gitignore)"
@@ -884,7 +1029,7 @@ def _ledger(mode: str, data: dict[str, Any]) -> str | None:
     )
     if loose:
         return (
-            f"regula: {mode} blocked: shortcut in {', '.join(loose)} has no line in {ledger}; add "
+            f"regula: {mode} blocked: shortcut in {', '.join(loose)} has no line in {data.get('ledger_path') or ledger}; add "
             f"{LEDGER_LINE} in the same commit"
         )
     bare = sorted({f for f, text in marks if BARE.match(text.strip())})

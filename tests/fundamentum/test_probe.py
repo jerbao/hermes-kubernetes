@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 from fundamentum import probe
 
@@ -47,6 +48,14 @@ class SnapshotTests(unittest.TestCase):
     def test_untracked_file_is_in_the_snapshot(self):
         path = self.write("loose.py")
         self.assertIn(path, self.snapshot())
+
+
+class ScratchTests(unittest.TestCase):
+    def test_tilde_in_scratch_dirs_is_expanded(self):
+        home = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        with unittest.mock.patch.dict(os.environ, {"HOME": home}):
+            facts = probe.inspect({"scratch": ["~/bench"]})
+        self.assertEqual(facts["scratch"], [os.path.join(home, "bench")])
 
 
 if __name__ == "__main__":

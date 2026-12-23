@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from . import audit, evidence
 from ..fundamentum import shell
 from ..fundamentum import terminal as spaces
-from ..core import client, privacy
+from ..core import client, limits, privacy
 from ..fundamentum.config import setting
 
 SOURCE_SUFFIXES = frozenset(
@@ -90,8 +90,13 @@ def disambiguate_unresolved(
     **ask_kwargs: Any,
 ) -> Tuple[bool, float]:
     """Ask System One whether an unresolved command writes source code. Returns (is_write, p)."""
+    if not limits.admit(shadow=False)[0]:
+        return True, 1.0
     try:
         reply = ask(state, {"is_write": UNRESOLVED_QUESTION}, timeout=timeout, **ask_kwargs)
+        cost = (reply.get("usage") or {}).get("cost")  # same reading as waiting.finished
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost >= 0:
+            limits.charge(float(cost))
         prob = float(reply["answers"]["is_write"]["noul"])
         return prob >= 0.5, round(prob, 3)
     except client.DecisionError:
@@ -303,14 +308,15 @@ def _check_shell(
         top = (facts.get("repos") or {}).get(root)
         if top and not _scratch(top, scratch) and not evidence.covers(entries, "codegraph", top):
             return Verdict(False, f"{root}: {RECIPE}", "uncovered")
-    if writes.targets and all(_scratch(t, scratch) for t in writes.targets):
-        return ALLOW
     top = (facts.get("repos") or {}).get(cwd)
     if not top or evidence.covers(entries, "codegraph", top):
         return ALLOW  # outside a repo, or the agent looked at this one this turn
-    is_write, p = disambiguate_unresolved(
-        unresolved_state(command, cwd, top, scratch, writes.targets, plan.pending), ask=ask
-    )
+    if privacy.is_sensitive(command):  # redact misses a bare `PASSWORD=x`, so nothing is sent
+        is_write, p = True, 1.0
+    else:
+        is_write, p = disambiguate_unresolved(
+            unresolved_state(command, cwd, top, scratch, writes.targets, plan.pending), ask=ask
+        )
     audit.write(
         "unresolved",
         {
