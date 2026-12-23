@@ -3,11 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
-
-import yaml
 
 from agent_mesh import worktree
 
@@ -88,5 +87,8 @@ def test_manifest_commands_are_the_registered_ones(tmp_path, monkeypatch):
     spec.loader.exec_module(plugin)
     ctx = Ctx()
     plugin.register(ctx)
-    manifest = yaml.safe_load((ROOT / "plugin.yaml").read_text())
-    assert set(manifest["provides_commands"]) == ctx.commands
+    # The Hermes test environment has no PyYAML.
+    manifest = (ROOT / "plugin.yaml").read_text()
+    block = re.search(r"^provides_commands:\n((?:[ \t]+- .*\n)+)", manifest, re.M)
+    assert block, "provides_commands is not a block list"
+    assert set(re.findall(r"- (\S+)", block[1])) == ctx.commands
