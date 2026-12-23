@@ -908,6 +908,14 @@ def test_pr_with_unexpanded_argument_blocks_without_runner(tmp_path, command, fi
     assert f"PR blocked: {field} holds" in _unrun(tmp_path, command)
 
 
+# unquoted, the variable may hold flags such as --repo
+@pytest.mark.parametrize(
+    "command", ["gh pr merge 5 $F", "gh pr merge 5 --squash $F", "gh pr create $F"]
+)
+def test_pr_with_a_bare_variable_blocks_without_runner(tmp_path, command):
+    assert "shell variable" in _unrun(tmp_path, command)
+
+
 @pytest.mark.parametrize("body", ['--body "$T"', '--body "${T}"', '--body="$A $B"'])
 def test_pr_create_body_made_only_of_variables_blocks_and_suggests_body_file(tmp_path, body):
     msg = _unrun(tmp_path, f"gh pr create {body}")
@@ -963,6 +971,9 @@ def test_more_than_one_pr_in_a_command_blocks_without_runner(tmp_path, command):
         ("cat <<'EOF'\nit's done\nEOF\ngit push", ["push"]),
         ("echo $'it\\'s'; gh pr merge 5", ["pr"]),
         ('gh pr merge 5 "', ["pr"]),
+        ("/usr/bin/git push", ["push"]),
+        ("(git commit -F - <<EOF)\nbody\nEOF", ["commit"]),
+        ('(cat <<EOF)\nhi\nEOF\ngit -c user.name="A B" push', ["push"]),
     ],
 )
 def test_kinds_of_pr_spellings(command, expected):
@@ -976,6 +987,7 @@ def test_kinds_of_pr_spellings(command, expected):
         "gh pr merge --squash > $LOG",
         'gh pr create --title "cost in US$"',
         "gh pr merge 5 --squash --match-head-commit $(git rev-parse HEAD)",
+        "gh pr merge 5 --match-head-commit $S",
     ],
 )
 def test_literal_dollar_and_redirect_target_are_not_unexpanded(command):
@@ -1055,6 +1067,7 @@ def test_pr_inside_substitution_keeps_the_heredoc_body_and_blocks_on_it(tmp_path
         "echo \"${NOPE:-'$(gh pr merge 5)'}\"",
         'echo "${NOPE:-\'}"\'}"; gh pr merge 5',
         'echo ${NOPE:-"a } $(gh pr merge 5)"}',
+        "./run.sh; gh pr create --title t --body \"$(cat <<'EOF'\nsee gh pr merge 5\nEOF\n)\"",
     ],
 )
 def test_nested_command_counts_as_exactly_one_pr(command):
@@ -1151,6 +1164,24 @@ def test_pr_number_is_read_when_a_redirect_is_glued_to_its_quotes():
         "trap '@' EXIT",
         "bash -c -- '@'",
         "bash -o pipefail -c '@'",
+        "bash -euo pipefail -c '@'",
+        "bash -c -e '@'",
+        "bash --rcfile f -c '@'",
+        "/usr/bin/env @",
+        "eval -- @",
+        "trap -- '@' EXIT",
+        # here-documents handed to something that runs them
+        "ssh h <<'E'\n@\nE",
+        "ssh h bash -s <<'E'\n@\nE",
+        "sudo -s <<'E'\n@\nE",
+        "su - u <<'E'\n@\nE",
+        "docker exec -i c bash <<'E'\n@\nE",
+        "cat <<'E' | ssh h\n@\nE",
+        "cat > r <<'E'\n#!/bin/sh\n@\nE\nchmod +x r; PATH=$PWD:$PATH; r",
+        # `((` that holds a quoted `))`, or that is two subshells
+        "((echo '))' ; @); echo it\\'s)",
+        "((cat <<'EOF'\n@\nEOF\ntrue); true)",
+        "((1<<2)); @",
     ],
 )
 def test_kinds_sees_what_bash_runs(form, cmd, kind):
@@ -1169,6 +1200,7 @@ def test_kinds_sees_what_bash_runs(form, cmd, kind):
         "cat > n.md <<'EOF'\nrun @ now\nEOF",
         "cat > n.md <<'EOF'\n@\nEOF",
         "cat > r.sh <<'EOF'\n@\nEOF\nls r.sh",
+        "cat >> n.md <<'EOF'\n@\nEOF",
         "cat <<'EOF'\n$(@)\nEOF",
         "printf '%s' '@ (it'",
         # glued `((` is arithmetic, not two subshells
@@ -1194,7 +1226,37 @@ def test_kinds_ignores_what_bash_does_not_run(form, cmd):
         ("env cd d; git push", "/w"),
         ("coproc cd d\nwait\ngit push", "/w"),
         ("builtin cd d; git push", "/w/d"),
+        ("yes | { cd d && git push; }", "/w/d"),
+        ("yes | { cd d; true; git push; }", "/w/d"),
+        ("{ cd d && ls; } | cat; git push", "/w"),
+        ("cd d && ls & wait; git push", "/w"),
+        ("for x in 1; do cd d; done | cat; git push", "/w"),
+        ("pushd -n d; git push", "/w"),
+        ("if true; then cd d; fi; git push", "/w/d"),
+        ("case a in a) cd d;; esac; git push", "/w/d"),
+        ("cd >/dev/null d; git push", "/w/d"),
+        ("git -C d -C e push", "/w/d/e"),
+        ("git -C /a -C /b push", "/b"),
     ],
 )
 def test_where_follows_only_the_cd_that_moves_the_shell(command, expected):
     assert gate.where(command, "/w", "push") == expected
+
+
+def test_where_does_not_read_commit_reuse_message_as_a_folder():
+    assert gate.where("git commit -C HEAD", "/w", "commit") == "/w"
+
+
+def test_wide_sees_git_add_called_by_path():
+    assert gate._wide("/usr/bin/git add x && git commit -m m") == "add"
+
+
+# a subprocess, so that a blow-up fails the test instead of hanging the run
+@pytest.mark.parametrize(
+    "text",
+    ["'a[$(' * 200", "'a[;' * 4000", "'(' * 20000"],
+    ids=["subscript-subst", "subscript", "parens"],
+)
+def test_pathological_text_is_read_in_bounded_time(text):
+    code = f"import gate; t = {text}; gate.kinds(t); gate.unreadable(t)"
+    subprocess.run([sys.executable, "-c", code], cwd=PLUGIN, check=True, timeout=5)

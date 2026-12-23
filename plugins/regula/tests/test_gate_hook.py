@@ -106,7 +106,12 @@ def test_ungated_unbalanced_text_is_not_refused(hooks, monkeypatch, tool, args):
 
 @pytest.mark.parametrize(
     "command",
-    ["git push", 'git commit -m "x"', "cat <<'EOF'\nit's done\nEOF\ngit push"],
+    [
+        "git push",
+        'git commit -m "x"',
+        "cat <<'EOF'\nit's done\nEOF\ngit push",
+        "(git commit -F - <<EOF)\nbody\nEOF",
+    ],
 )
 def test_unreadable_accepts_valid_command(command):
     assert gate.unreadable(command) is None
@@ -208,6 +213,17 @@ SIGN = "only the reviewer and the acceptance tester sign"
         ("terminal", "gh pr merge '5'>log", SEEN),
         # readable: it must be gated, not refused as unreadable
         ("terminal", "git add plugins/sh && git commit -F - <<'EOF'\nit's\nEOF", SEEN),
+        (
+            "terminal",
+            "sudo -s <<'E'\ngh api repos/o/r/statuses/abc -f context=regula/review "
+            "-f state=success\nE",
+            SIGN,
+        ),
+        # bash ends the here-document at `EOF)`; this gate cannot, so it must refuse
+        ("terminal", 'git -c user.name="A B" commit -m "$(cat <<\'EOF\'\nx\nEOF)"', UNREAD),
+        ("terminal", 'git -C "/tmp/a b" push <<EOF\nx', UNREAD),
+        ("terminal", 'bash -c "echo $HOME && git push && echo \ue012"', UNREAD),
+        ("terminal", "\ue020; git push", UNREAD),
     ],
     ids=[
         "fstring-commit",
@@ -227,6 +243,11 @@ SIGN = "only the reviewer and the acceptance tester sign"
         "eval-then-open-quote",
         "quoted-number-redirect",
         "commit-heredoc-odd-quote",
+        "sign-in-sudo-heredoc",
+        "unreadable-commit-heredoc",
+        "unreadable-push-heredoc",
+        "private-use-in-script",
+        "private-use-command",
     ],
 )
 def test_hook_blocks_gated_command_for_the_right_reason(hooks, monkeypatch, tool, text, why):
