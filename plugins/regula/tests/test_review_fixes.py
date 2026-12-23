@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import socket
@@ -311,6 +312,11 @@ def test_repo_reads_do_not_ask(hooks, command):  # noqa: F811
         ("gh pr merge 5 -R o/r --squash 2>/dev/null", "o/r"),
         ("gh pr merge 5 >/tmp/out 2>&1", ""),
         ("gh pr merge https://github.com/o/r/pull/5 2>&1", "o/r"),
+        ("gh pr merge 5 2>&1 | tail -5", ""),
+        ("gh pr merge 5 &>/tmp/out && echo done", ""),
+        ("(gh pr merge 5) >/tmp/out", ""),
+        ('gh pr merge 5 --body "$(cat notes)"', ""),
+        ('gh pr merge 5 --body "a > b (c)"', ""),
     ],
 )
 def test_merge_with_clustered_and_valued_flags(command, repo):
@@ -497,6 +503,31 @@ def test_each_pr_create_in_execute_code_is_checked_on_its_own(hooks, monkeypatch
         ("gh pr merge https://github.com/o/r/pull/6/files --squash", "o/r", "6"),
         ("gh pr merge -R o/other https://github.com/o/r/pull/6", "o/r", "6"),
         ("gh pr merge 6 -R o/r --body https://ghe.x/o/r/pull/9", "o/r", "6"),
+        ("gh pr merge 5 -t fix#3 -R o/other", "o/other", "5"),
+        ("gh pr merge 5 -t 'fix #3' -R o/r", "o/r", "5"),
+        ("2>/dev/null gh pr merge 6", "", "6"),
+        ("gh pr merge 2 >/tmp/out", "", "2"),
+        ("(gh pr merge 5)>/tmp/out", "", "5"),
+        ("(gh pr merge 5 2>&1)", "", "5"),
+        ("out=$(gh pr merge 5 2>&1)", "", "5"),
+        ('gh pr merge 5 --body="$MSG" -R o/r', "o/r", "5"),
+        ('gh pr merge 5 --body "costs \\$5"', "", "5"),
+        ("gh pr merge 5 --squash --delete-branch && git fetch", "", "5"),
+        ("gh pr merge 5 --body 'costs $5'", "", "5"),
+        ("gh pr merge 5 -t costs\\$5", "", "5"),
+        ('gh pr merge 5 --body "$MSG"', "", "5"),
+        ('gh pr merge 5 --body="$MSG"', "", "5"),
+        ('gh pr merge 5 --body "`cat f`"', "", "5"),
+        ('gh pr merge 5 --body "a {b,c} > d"', "", "5"),
+        ('gh pr merge 5 --squash > "$LOG" 2>&1', "", "5"),
+        ("bash -c 'gh pr merge 5 --squash'", "", "5"),
+        ('echo "$X"; gh pr merge 5', "", "5"),
+        ("gh pr merge 5 # ok", "", "5"),
+        ("gh pr merge 5 # it's ok", "", "5"),
+        ("gh pr merge 5 --squash 2>/dev/null", "", "5"),
+        ('gh pr merge 5 -t "fix (#5)"', "", "5"),
+        ('gh pr merge 5 -t "fix #5"', "", "5"),
+        ("gh pr merge 5 \\\n --squash", "", "5"),
     ],
 )
 def test_terminal_merge_names_the_repo_gh_would_use(command, repo, number):
@@ -509,6 +540,9 @@ def test_url_that_is_not_a_pr_is_refused():
         gate._pr_args("gh pr merge https://github.com/o/r/issues/6")
 
 
+HIDDEN = "this merge has a `$(...)`, a `<(...)` or an argument after a redirection"
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -518,11 +552,133 @@ def test_url_that_is_not_a_pr_is_refused():
         "gh pr merge --squash 5>/dev/null 6 -R o/r",
         "gh pr merge 5>/dev/null https://github.com/o/r/pull/6",
         "bash -c 'gh pr merge 5>/dev/null 6'",
+        "gh pr merge >/dev/null 6",
+        "gh pr merge &>/dev/null 6",
+        "gh pr merge > >(cat) 6",
+        "gh pr merge 5 >/dev/null -R o/other",
+        "gh pr merge 5 < <(true) -R o/other",
+        "gh pr merge 5 >$(echo /dev/null) -R o/other",
+        "gh pr merge 5 $(true) -R o/other",
+        "bash -c 'gh pr merge 5 < <(true) -R o/other'",
+        "gh api -X PUT repos/o/r/pulls/5/merge >/dev/null -f sha=x",
+        "gh pr merge -t > 5 7 > y 6 > z",
     ],
 )
-def test_redirection_glued_to_the_pr_number_is_refused(command):
-    with pytest.raises(ValueError, match="a redirection is glued to the PR number"):
+def test_merge_with_an_argument_the_gate_cannot_see_is_refused(command):
+    with pytest.raises(ValueError, match=re.escape(HIDDEN)):
         gate._pr_args(command)
+
+
+LOOSE = "this merge has more than one PR argument, an unquoted expansion or `xargs`"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 5 6",
+        "gh pr merge 5 -t $X",
+        "gh pr merge 5 `cat args`",
+        "gh pr merge 5 -t `cat f`",
+        "X='-R o/other'; gh pr merge 5 $X",
+        "gh pr merge 5 {-R,o/other}",
+        "gh pr merge 5 -t {a,-Ro/other}",
+        "gh pr merge 5 $'-Ro/other'",
+        "gh pr merge 5 -t $'a'",
+        'gh pr merge 5 -t "$@"',
+        'gh pr merge 5 -t "${a[@]}"',
+        "echo -R o/other | xargs gh pr merge 5",
+        "echo '$X'; gh pr merge 5 -t $X",
+        'echo "$X"; gh pr merge 5 -t $X',
+        "bash -c 'gh pr merge 5 -t $X'",
+        'eval "gh pr merge 5 -t $X"',
+        "gh pr merge 5 -t \\\\$X",
+        # the shell passes `-t 1 2`: a digit apart from its `>` is an argument
+        "gh pr merge -t > 5 1 > y 2 > z",
+        'X=Ro/other; gh pr merge 5 -d"$X"',
+        'X=repo=o/other; gh pr merge 5 "--$X"',
+        'gh pr merge 5 -t "$(echo "a #b")" -R o/other',
+        'gh pr merge 5 -t "${x:-"a #b"}" -R o/other',
+        # a removed comment holding `)"` or `}"` may have been quoted text
+        'gh pr merge 5 # see (the "note)"',
+        'gh pr merge 5 # see {the "note}"',
+    ],
+)
+def test_merge_with_a_loose_argument_is_refused(command):
+    with pytest.raises(ValueError, match=re.escape(LOOSE)):
+        gate._pr_args(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh pr merge 5;>x gh pr merge 6",
+        "gh pr merge 5 ;2>x gh pr merge 6",
+        "gh pr merge 5\n>x gh pr merge 6",
+        "gh pr merge 5 && 2>/dev/null gh pr merge 6",
+        "gh pr merge 5\ncat <<EOF\nit's\nEOF\ngh pr merge 6",
+        "gh pr merge 5 # note\ngh pr merge 6",
+    ],
+)
+def test_second_merge_behind_a_redirection_or_open_quote_is_seen(command):
+    with pytest.raises(ValueError, match="more than one PR; run one per call"):
+        gate._pr_args(command)
+
+
+@pytest.mark.parametrize(
+    "command,kinds",
+    [
+        ("echo hi # note\ngit push", ["push"]),
+        ("2>/dev/null git push", ["push"]),
+        ("true;>x git push", ["push"]),
+        ("cat <<EOF\nit's\nEOF\ngit push", ["push"]),
+        ("git commit -m 'fix #3' && git push", ["commit", "push"]),
+        ('echo "gh pr merge"', []),
+        ("ls > git push", []),
+        ("echo 5 > x; git status", []),
+        ("# it's\ncd .; gh pr merge 6", ["pr"]),
+        ("gh \\\n pr merge 6 # don't", ["pr"]),
+        ("cd .; git push # don't wait", ["push"]),
+        ('true;git commit -m "a b" # it\'s', ["commit"]),
+        ("ls # a && git push", []),
+        ("echo a#b; git push", ["push"]),
+        ("echo 'a # b'; git push", ["push"]),
+        ('echo "a # b"; git push', ["push"]),
+        ("echo ${#x}; git push", ["push"]),
+        ("echo $#; git push", ["push"]),
+        ("echo \\# a; git push", ["push"]),
+        ("true;# it's\ngit push", ["push"]),
+        ("gh pr merge 6;\\", ["pr"]),
+        ("true && gh pr merge 6 ;\\", ["pr"]),
+        ("bash -c 'gh pr merge 6;\\'", ["pr"]),
+        ("git push;\\", ["push"]),
+        ("git commit -m x;\\", ["commit"]),
+        ("echo \\\\\n# x\ngh pr merge 6", ["pr"]),
+        ("echo \\\\\ngh pr merge 6", ["pr"]),
+        ("echo \\\\\ngit push", ["push"]),
+        ("git \\\n push", ["push"]),
+        ("echo a\u00a0# b; git push", ["push"]),
+        ("echo a\v# b; git push", ["push"]),
+    ],
+)
+def test_comments_redirections_and_open_quotes_do_not_hide_a_command(command, kinds):
+    assert gate.kinds(command) == kinds
+
+
+def test_many_merge_lines_are_read_within_the_hook_limit():
+    start = time.monotonic()
+    with pytest.raises(ValueError, match="more than one PR; run one per call"):
+        gate._pr_args("gh pr merge 5\n" * 1000)
+    assert time.monotonic() - start < 10
+
+
+def test_redirection_glued_to_the_only_number_is_refused():
+    with pytest.raises(ValueError, match="a redirection is glued to the PR number"):
+        gate._pr_args("gh pr merge 5>/dev/null")
+
+
+def test_the_redirection_check_does_not_apply_to_pr_create():
+    got = gate._pr_args("gh pr create -t x --body $(cat f) --base main")
+    assert got["merge"] is False
 
 
 def test_url_in_a_pr_create_body_does_not_name_a_host():
@@ -684,7 +840,39 @@ def test_redirected_number_does_not_borrow_the_verdicts_of_another_pr(two_repos)
     assert out and "regula/review" in out["message"], out
     out = pre(two_repos, "terminal", command="gh pr merge 5>/dev/null 6")
     assert out and out["action"] == "block", out
-    assert "a redirection is glued to the PR number" in out["message"], out
+    assert HIDDEN in out["message"], out
+
+
+def test_argument_behind_a_process_substitution_does_not_borrow_the_verdicts(two_repos):
+    assert pre(two_repos, "terminal", command="gh pr merge 5") is None
+    out = pre(two_repos, "terminal", command="gh pr merge 5 -R o/other")
+    assert out and "regula/review" in out["message"], out
+    out = pre(two_repos, "terminal", command="gh pr merge 5 < <(true) -R o/other")
+    assert out and out["action"] == "block", out
+    assert HIDDEN in out["message"], out
+
+
+def test_argument_fed_by_xargs_does_not_borrow_the_verdicts(two_repos):
+    assert pre(two_repos, "terminal", command="gh pr merge 5") is None
+    out = pre(two_repos, "terminal", command="echo -R o/other | xargs gh pr merge 5")
+    assert out and out["action"] == "block", out
+    assert LOOSE in out["message"], out
+
+
+def test_apostrophe_in_a_comment_does_not_hide_or_refuse_a_merge(two_repos):
+    assert pre(two_repos, "terminal", command="gh pr merge 5 # it's ok") is None
+    out = pre(two_repos, "terminal", command="# it's\ncd .; gh pr merge 6")
+    assert out and out["action"] == "block", out
+    assert "regula/review" in out["message"], out
+
+
+@pytest.mark.parametrize(
+    "command", ["gh pr merge 6;\\", "echo \\\\\n# x\ngh pr merge 6"], ids=["end", "pair"]
+)
+def test_backslashes_do_not_hide_a_merge_from_the_hook(two_repos, command):
+    out = pre(two_repos, "terminal", command=command)
+    assert out and out["action"] == "block", out
+    assert "regula/review" in out["message"], out
 
 
 def test_execute_code_pr_create_with_variable_text_is_not_refused(two_repos):

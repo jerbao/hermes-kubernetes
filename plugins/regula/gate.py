@@ -530,22 +530,56 @@ out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0
 '''
 
 
+_WORD_OR_COMMENT = re.compile(
+    r"""(?sx)
+    (
+        (?: \\. | '[^']*' | "(?:\\.|[^"\\])*" | [^ \t\n;&|()<>#] )
+        (?: \\. | '[^']*' | "(?:\\.|[^"\\])*" | [^ \t\n;&|()<>] )*
+    )
+    | \#[^\n]*
+    """
+)
+
+
+def _uncomment(command: str) -> str:
+    """The command without comments: a `#` starts one only at the start of a word."""
+    return _WORD_OR_COMMENT.sub(lambda m: m.group(1) or "", command)
+
+
 def _segments(command: str) -> list[list[str]]:
-    try:
+    # in pairs: the second backslash of `\\` does not continue the line
+    command = re.sub(
+        r"(?s)\\.", lambda m: "" if m.group() == "\\\n" else m.group(), _uncomment(command)
+    )
+    toks: list[str] = []
+    for quotes in ("'\"", ""):  # a here-document can leave a quote open; then read without quotes
         # a newline outside quotes ends a command; inside quotes (a multi-line --body) it is kept
-        lex = shlex.shlex(command.replace("\\\n", ""), posix=True, punctuation_chars="();<>|&\n")
+        lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
         lex.whitespace = " \t\r"
         lex.whitespace_split = True
-        toks = list(lex)
-    except ValueError:
-        toks = command.split()
+        lex.commenters = ""  # shlex would start a comment inside a word and swallow the newline
+        lex.quotes = quotes
+        if not quotes:
+            lex.escape = ""  # a backslash at the end of the text is an error too
+        try:
+            toks = list(lex)
+            break
+        except ValueError:
+            continue
     segs, seg = [], []
-    for t in toks + [";"]:
-        if t and set(t) <= set(";&|()\n"):
-            segs.append(seg)
-            seg = []
-        else:
-            seg.append(t)
+    for tok in toks + [";"]:
+        # shlex joins neighbours: `;>` is a separator and then a redirection
+        glued = tok and set(tok) <= set("();<>|&\n")
+        for t in re.findall(r"&>+|[<>]+[&|(]?|[;&|()\n]", tok) if glued else [tok]:
+            if t and set(t) <= set(";&|()\n"):
+                segs.append(seg)
+                seg = []
+            else:
+                seg.append(t)
+                # a redirection before the command does not change which command runs
+                if len(seg) > 1 and re.fullmatch(r"&?[<>]+[&|]?", seg[-2]):
+                    if len(seg) == 2 or (len(seg) == 3 and seg[0].isdigit()):
+                        seg = []
     out: list[list[str]] = []
     for s in segs:
         bare = _strip(s)
@@ -892,14 +926,75 @@ def code_pr(command: str) -> None:
             )
 
 
+def _hide_quoted(command: str) -> str:
+    """The command with quoted and escaped expansions hidden, so the ones left can split a word."""
+    # an inner shell expands its quoted text again, and `$'...'` has its own escapes
+    if "$'" in command or any(
+        _tool(w) in {*_SHELLS, "eval"} for w in re.split(r"[\s;&|()]+", command)
+    ):
+        return command
+    return re.sub(
+        r"""(?s)\\.|'[^']*'|"(?:\\.|[^"\\])*\"""",
+        # "$@" and "${a[@]}" are several words even inside quotes
+        lambda m: m.group()
+        if re.search(r"\$\{?@|\[@\]", m.group())
+        else re.sub(r"[$`{<>]", "_", m.group()),
+        command,
+    )
+
+
 def _pr_args(command: str) -> dict[str, Any]:
     outside: list[str] = []  # words that can change which PR gh reads
     calls = []
+    # unquoted, the shell can turn one word into several, `-R` included
+    expands = any(
+        re.search(
+            r"[$`]|(?<!\S)[^\s{]*\{\S*(?:,|\.\.)",
+            re.split(r" &?[<>]", " ".join(_strip(s)))[0],
+        )
+        for s in _segments(_hide_quoted(_uncomment(command)))
+        if _one(s) == "pr"
+    )
+    # the `#` of `"$(echo "a # b")"` is text, but `_uncomment` cuts the line there
+    nested = any(
+        m.group(1) is None and re.search(r"[)}]\"", m.group())
+        for m in _WORD_OR_COMMENT.finditer(command)
+    )
+    # in `5 1 > y` the 1 is an argument; only a digit glued to the `>` is a descriptor
+    spaced = re.search(r"(?<!\S)[012]\s+[<>]", command)
     for seg in _segments(command):
         if _one(seg) == "pr":
             bare = _strip(seg)
             outside += seg[: len(seg) - len(bare)]
             calls.append(_gh(bare))
+            if calls[-1][0][2:3] != ["merge"] and not _api_merge(calls[-1][0]):
+                continue
+            # `_segments` ends the command at `<(` and `$(`, and a redirection can hide an argument
+            ops = [i for i, t in enumerate(bare) if re.fullmatch(r"[<>&|()]*[<>][<>&|()]*", t)]
+            tail = " ".join(bare[ops[0] :]) if ops else ""
+            if bare[-1].endswith(("$", "(")) or not re.fullmatch(
+                r"(?:(?:[012] )?[<>&|)]+ [^\s<>]+(?: |$))*", tail
+            ):
+                raise ValueError(
+                    "this merge has a `$(...)`, a `<(...)` or an argument after a redirection, so its "
+                    "PR cannot be read; write the arguments as literals, before any redirection"
+                )
+            if calls[-1][0][1] == "api":
+                continue
+            args = bare[: ops[0]] if ops else bare
+            if ops and re.search(rf"(?<!\S){re.escape(args[-1])}[<>]", command):
+                args = args[:-1]  # the 2 of `2>&1`
+            rest = _gh(args)[0][3:]
+            prs = [t for t in rest if not t.startswith("-")]
+            fed = any(_tool(t) == "xargs" for t in seg[: len(seg) - len(bare)])
+            # a quoted expansion can still be the option itself: `-d"$X"`, `"--$X"`
+            flag = any(re.match(r"-[^=]*[$`]", t) for t in rest)
+            digit = spaced and re.search(r"(?<!\S)[012] [<>]", tail)
+            if nested or expands or flag or digit or fed or len(prs) > 1:
+                raise ValueError(
+                    "this merge has more than one PR argument, an unquoted expansion or `xargs`, so its "
+                    "PR cannot be read; write one literal number and quote the other values"
+                )
         else:
             outside += seg
     if len(calls) > 1:
