@@ -1,5 +1,5 @@
 diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
-index 22305042..b402cdad 100644
+index 22305042..128634f8 100644
 --- a/gateway/run_notifications.py
 +++ b/gateway/run_notifications.py
 @@ -159,6 +159,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
@@ -42,16 +42,17 @@ index 22305042..b402cdad 100644
  
      def _format_process_running_message(self, session) -> str:
          from gateway.run import _redact_gateway_user_facing_secrets, _shorten_command_for_display
-@@ -1883,11 +1890,15 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+@@ -1883,11 +1890,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
          last_output_len = 0
          completion_attempts = 0
          retry_interval = interval
-+        last_session = None
++        last_session = process_registry.get(session_id)  # it may be pruned before the first poll
          while True:
              await asyncio.sleep(retry_interval)
 -            session = process_registry.get(session_id)
-+            # A pruned session reads as None here (the disk fallback needs a session id this task lacks): keep the one seen.
-+            session = process_registry.get(session_id) or last_session
++            # After a prune, get() returns None or a disk copy without the read mark: keep the session seen.
++            session = last_session if last_session is not None and last_session.exited else (
++                process_registry.get(session_id) or last_session)
              if session is None:
 +                logger.warning("Process watcher: %s vanished from the registry before it was seen", session_id)
                  break
@@ -59,7 +60,7 @@ index 22305042..b402cdad 100644
              surface = should_surface_notification({
                  "owner_task_id": getattr(session, "owner_task_id", ""),
                  "task_id": getattr(session, "task_id", ""),
-@@ -1908,7 +1919,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+@@ -1908,7 +1920,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
              if session.exited:
                  # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                  # wait/log (poll() is read-only and deliberately does NOT mark consumed).
@@ -71,7 +72,7 @@ index 22305042..b402cdad 100644
                      completion_evt = self._build_process_completion_event(watcher, session, session_id)
                      synth_text = format_process_notification(completion_evt)
                      if not synth_text:
-@@ -1956,7 +1970,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+@@ -1956,7 +1971,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                      )
                  # Text-only notification; skip when already consumed via wait/log (the agent_notify branch
                  # FALLS THROUGH here, hence the re-check).
@@ -204,10 +205,35 @@ index c5941d39..8b6b5a3c 100644
          # poll-observed marks for any session no longer tracked at all.
          tracked = self._running.keys() | self._finished.keys()
 diff --git a/tests/gateway/test_background_process_notifications.py b/tests/gateway/test_background_process_notifications.py
-index 76144046..0f8f92f6 100644
+index 76144046..d899e769 100644
 --- a/tests/gateway/test_background_process_notifications.py
 +++ b/tests/gateway/test_background_process_notifications.py
-@@ -497,11 +497,13 @@ class TestConciseFormatter:
+@@ -35,16 +35,20 @@ class AdmittingHandler(AsyncMock):
+ 
+ 
+ class _FakeRegistry:
+-    """Return pre-canned sessions, then None once exhausted."""
++    """Return pre-canned sessions, one per poll, then None once exhausted."""
+ 
+     def __init__(self, sessions, consumed=False):
+         self._sessions = list(sessions)
+         self._consumed = consumed
++        self._looked_up = False
+ 
+     def get(self, session_id):
+-        if self._sessions:
+-            return self._sessions.pop(0)
+-        return None
++        if not self._sessions:
++            return None
++        if not self._looked_up:  # the watcher's lookup before its first poll sees the same live object
++            self._looked_up = True
++            return self._sessions[0]
++        return self._sessions.pop(0)
+ 
+     def is_completion_consumed(self, session_id):
+         return self._consumed
+@@ -497,11 +501,13 @@ class TestConciseFormatter:
  
  
  @pytest.mark.asyncio
@@ -223,7 +249,7 @@ index 76144046..0f8f92f6 100644
      import terminal_backends.process_registry as pr_module
      from gateway import session_automation
      from gateway import run_notifications as rn
-@@ -509,7 +511,8 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
+@@ -509,7 +515,8 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
      exited = SimpleNamespace(
          output_buffer="done\n", exited=True, exit_code=0, command="echo done", started_at=1.0,
      )
@@ -233,7 +259,7 @@ index 76144046..0f8f92f6 100644
      sleeps = []
  
      async def _record_sleep(delay, *_a, **_kw):
-@@ -517,7 +520,13 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
+@@ -517,7 +524,13 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
      monkeypatch.setattr(asyncio, "sleep", _record_sleep)
  
      runner = _build_runner(monkeypatch, tmp_path, "concise")
@@ -248,7 +274,7 @@ index 76144046..0f8f92f6 100644
      runner.session_authority = object()
      inside = []
  
-@@ -534,7 +543,7 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
+@@ -534,7 +547,7 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
          assert inside and inside[-1] is _evt, "recheck ran outside the owning profile scope"
          if committed == "recheck_fails":
              raise RuntimeError("store closed")
@@ -257,7 +283,7 @@ index 76144046..0f8f92f6 100644
      monkeypatch.setattr(session_automation, "completion_admission", _admission)
  
      await runner._run_process_watcher({**_watcher_dict(), "check_interval": 5, "notify_on_complete": True})
-@@ -542,13 +551,141 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
+@@ -542,13 +555,155 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
      assert runner._enqueue_process_completion_notification.await_count == rn._MAX_COMPLETION_INJECTION_ATTEMPTS
      assert sleeps == [5, 10, 20, 40, 60, 60, 60, 60]
      adapter = runner.adapters[Platform.TELEGRAM]
@@ -293,7 +319,7 @@ index 76144046..0f8f92f6 100644
 +
 +    def get(self, session_id):
 +        self._calls += 1
-+        if self._seen_running and self._calls == 1:
++        if self._seen_running and self._calls <= 2:  # the lookup before the loop, then one poll
 +            return self._session
 +        self._session.exited, self._session.exit_code = True, 0  # the registry's object finishes after the poll
 +        return None
@@ -327,31 +353,43 @@ index 76144046..0f8f92f6 100644
 +
 +
 +@pytest.mark.asyncio
-+@pytest.mark.parametrize("already_read", [False, True])
-+async def test_watcher_does_not_repeat_a_read_completion_after_capacity_eviction(monkeypatch, tmp_path, already_read):
++@pytest.mark.parametrize("already_read", [False, True, "after_refusal"])
++@pytest.mark.parametrize("owner", ["", "owner-session"], ids=["no_session_id", "disk_receipt"])
++@pytest.mark.parametrize("exit_tick", [2, 1], ids=["seen_running", "before_first_poll"])
++async def test_watcher_does_not_repeat_a_read_completion_after_capacity_eviction(
++    monkeypatch, tmp_path, owner, already_read, exit_tick,
++):
 +    """Evicting a session also forgets the registry's per-id "result already read" mark. The watcher, which keeps
-+    the session it last saw, must still skip a result the agent read through wait/log, and still deliver an unread one."""
++    the session it last saw, must still skip a result the agent read through wait/log, and still deliver an unread one.
++    With the owner session id bound, get() answers the evicted id with a disk copy that carries no mark."""
 +    import time
 +    import terminal_backends.process_registry as pr_module
 +    from terminal_backends.process_registry import MAX_PROCESSES, ProcessRegistry, ProcessSession
 +
++    if owner:
++        monkeypatch.setenv("HERMES_SESSION_ID", owner)
 +    registry = ProcessRegistry()
 +    registry._write_checkpoint = lambda *_a, **_k: None
 +    session = ProcessSession(
 +        id="proc_read_then_evicted", command="echo done", task_id="task", started_at=time.time(),
-+        output_buffer="done\n", notify_on_complete=True,
++        output_buffer="done\n", notify_on_complete=True, parent_session_id=owner,
 +    )
 +    registry._running[session.id] = session
 +    monkeypatch.setattr(pr_module, "process_registry", registry)
 +
 +    ticks = 0
++    evicted = False
++    # The exit lands before poll ``exit_tick`` (1: no poll ever sees it running). The read and the eviction
++    # land with it, or, after a refused first injection, one poll later.
++    evict_at = exit_tick + (already_read == "after_refusal")
 +
 +    async def _between_polls(*_a, **_kw):
-+        nonlocal ticks
++        nonlocal ticks, evicted
 +        ticks += 1
-+        if ticks != 2:  # poll 1 sees it running; the exit, the read and the eviction all land before poll 2
++        if ticks == exit_tick:
++            registry._finish_exited(session, 0)
++        if ticks != evict_at:
 +            return
-+        registry._finish_exited(session, 0)
 +        if already_read:
 +            assert registry.read_log(session.id)["status"] == "exited"
 +        for idx in range(MAX_PROCESSES):  # later spawns fill the registry to its cap
@@ -361,19 +399,21 @@ index 76144046..0f8f92f6 100644
 +            )
 +        with registry._lock:
 +            registry._prune_if_needed()
-+        assert registry.get(session.id) is None and not registry.is_completion_consumed(session.id)
++        restored = registry.get(session.id)
++        assert restored is not session and (restored is not None) is bool(owner)
++        assert not registry.is_completion_consumed(session.id)
++        evicted = True
 +    monkeypatch.setattr(asyncio, "sleep", _between_polls)
 +
 +    runner = _build_runner(monkeypatch, tmp_path, "concise")
-+    runner._enqueue_process_completion_notification = AsyncMock(return_value=True)
++    runner._enqueue_process_completion_notification = AsyncMock(return_value=already_read != "after_refusal")
 +
 +    await runner._run_process_watcher({**_watcher_dict(session.id), "notify_on_complete": True})
 +
-+    if already_read:
-+        runner._enqueue_process_completion_notification.assert_not_awaited()
-+        runner.adapters[Platform.TELEGRAM].send.assert_not_awaited()
-+    else:
-+        runner._enqueue_process_completion_notification.assert_awaited_once()
++    assert evicted
++    # An unread result gets its one turn; after a refusal, the refused attempt is the only one.
++    assert runner._enqueue_process_completion_notification.await_count == (0 if already_read is True else 1)
++    runner.adapters[Platform.TELEGRAM].send.assert_not_awaited()
 +
 +
 +@pytest.mark.asyncio
