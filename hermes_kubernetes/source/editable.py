@@ -1,8 +1,10 @@
 """Keep editable code aligned with the lock without destroying work or a live runtime."""
 
 import datetime
+import errno
 import json
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -33,17 +35,61 @@ def lock(handle):
     if fcntl:
         fcntl.flock(handle, fcntl.LOCK_EX)
     else:
-        handle.seek(0)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+        while True:
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+                return
+            except OSError as error:
+                # LK_LOCK gives up with EDEADLK after ten one-second attempts; flock would wait.
+                if error.errno != errno.EDEADLK:
+                    raise
 
 
 class SourceUpdateError(ValueError):
     pass
 
 
+def windows_processes(source):
+    """Windows has no ps and hides other processes' cwd: match the source path in command lines."""
+    result = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; ConvertTo-Json -Compress @("
+            "Get-CimInstance Win32_Process -ErrorAction Stop | "
+            "Select-Object ProcessId, ParentProcessId, ExecutablePath, CommandLine)",
+        ],
+        capture_output=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    rows = {row["ProcessId"]: row for row in json.loads(result.stdout)}
+    ancestors, pid = set(), os.getpid()
+    while pid and pid not in ancestors:
+        ancestors.add(pid)
+        pid = rows.get(pid, {}).get("ParentProcessId")
+    path = re.escape(str(source).replace("/", "\\").lower())
+    pattern = re.compile(rf"(?<![^\s\"'=]){path}(?![^\\\s\"'])")
+    return [
+        pid
+        for pid, row in rows.items()
+        if pid not in ancestors
+        and any(
+            pattern.search((row[key] or "").replace("/", "\\").lower())
+            for key in ("ExecutablePath", "CommandLine")
+        )
+    ]
+
+
 def running_processes(source):
     """Only inspect command paths; never read process environments or print arguments."""
     source = source.resolve()
+    if os.name == "nt":
+        return windows_processes(source)
     result = subprocess.run(
         ["ps", "-axww", "-o", "pid=,ppid=,command="],
         capture_output=True,

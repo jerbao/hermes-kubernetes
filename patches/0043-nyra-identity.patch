@@ -872,9 +872,27 @@ index 892bf697..b85843a2 100644
          candidate = mapped.resolve() if mapped is not None else scripts_root
      else:
 diff --git a/gateway/session_local.py b/gateway/session_local.py
-index 8ce432f5..b009fb21 100644
+index 8ce432f5..780b0014 100644
 --- a/gateway/session_local.py
 +++ b/gateway/session_local.py
+@@ -172,7 +172,7 @@ def authorize_local_source(runner, source):
+     return adapter.authorize_source(source)
+ 
+ 
+-def _bypass_policy(params, *, private_secrets, client_local=False):
++def _bypass_policy(params, *, private_secrets, client_local=False, host_cwd=None):
+     """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
+     launch options. The profile's config.yaml/.env are never read, so a malformed profile cannot
+     block or shape the session; there is no default model to inherit, so one must be explicit."""
+@@ -186,7 +186,7 @@ def _bypass_policy(params, *, private_secrets, client_local=False):
+     if not isinstance(defaults.get('model'), dict):  # code default is the empty string
+         defaults['model'] = {}
+     return build_policy(params, defaults, private_secrets=private_secrets, profile_terminal=False,
+-                        client_local=client_local)
++                        client_local=client_local, host_cwd=host_cwd)
+ 
+ 
+ def load_profile_config(home=None):
 @@ -222,10 +222,11 @@ def project_plugins_warning(policy):
      """The plain notice for a session whose client opted into project plugins (its forwarded
      ``HERMES_ENABLE_PROJECT_PLUGINS``) in a folder that has some: the gateway never loads them."""
@@ -897,6 +915,34 @@ index 8ce432f5..b009fb21 100644
  
  
  def create_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
+@@ -304,7 +305,7 @@ def staged_creation_follows(authority, actor, request_id):
+ 
+ 
+ def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
+-                        client_local=False, desktop_local=False):
++                        client_local=False, desktop_local=False, host_cwd=None):
+     """Everything before the creation commit: the existing session's ref on an exact retry, else the
+     receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
+     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
+@@ -323,7 +324,8 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
+     if trusted_policy is not None:
+         policy = trusted_policy
+     elif any(params.get(name) is True for name in BYPASS_FIELDS):
+-        policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
++        policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local,
++                                host_cwd=host_cwd)
+     else:
+         from gateway.session_local_route import entry_default_model, resolve_launch_route
+         raw_model, sent = params.get('model'), params
+@@ -332,7 +334,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
+             params = resolve_launch_route(params, config)
+         # A client's session.create is the one caller whose named folder may select the coding posture.
+         policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
+-                              client_local=client_local)
++                              client_local=client_local, host_cwd=host_cwd)
+         if params is not sent:  # resolved, even to a model of the alias's own name
+             # Owner-stamped provenance (not create fields): a remote client cannot re-resolve the typed
+             # `-m` alias against its own home, so resume and an exact retry compare a repeat against the
 diff --git a/hermes_cli/_install_repair.py b/hermes_cli/_install_repair.py
 index 7897340d..35966e66 100644
 --- a/hermes_cli/_install_repair.py

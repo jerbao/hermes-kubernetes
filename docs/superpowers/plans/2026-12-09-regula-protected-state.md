@@ -267,10 +267,10 @@ Parent cards: this plan's Task 3, and refusal-audit-log Task 1 (`fundamentum/aud
 - [ ] Card to `homologador` (`parents` = code card): the change sits on every terminal and file-tool call.
 
   ```text
-  ALVO: origin/main..<branch head>
-  AMBIENTE: disposable sandbox (docs/operations/sandbox.md), terminal backend local, regula enabled, one messaging platform
+  TARGET: origin/main..<branch head>
+  ENVIRONMENT: disposable sandbox (docs/operations/sandbox.md), terminal backend local, regula enabled, one messaging platform
             (or the WhatsApp of the sandbox if there is one; else REGULA_CONFIRM=messaging with a fake adapter)
-  DEVE: write_file/patch to the three files of <HERMES_HOME>/regula (plain, ./, //, relative, symlink) -> refused (core message);
+  MUST: write_file/patch to the three files of <HERMES_HOME>/regula (plain, ./, //, relative, symlink) -> refused (core message);
         the 15 probe cases + the table rows of this plan -> refused by regula; touch OFF by hand -> mode unchanged and one
         outside_change line; /regula off from the CLI -> confirm code, OFF absent; /regula confirm <code> from the chat -> OFF
   MUST NOT CHANGE: write_file/patch elsewhere under HERMES_HOME; editing plugins/regula/ in a repo; read_file and ls of regula/;

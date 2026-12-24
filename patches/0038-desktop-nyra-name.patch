@@ -31,7 +31,7 @@ index 4ff43183..5f532045 100644
    await import('./main')
  }
 diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
-index e5681115..976b5da1 100644
+index e5681115..3730d05c 100644
 --- a/apps/desktop/electron/product-identity.test.ts
 +++ b/apps/desktop/electron/product-identity.test.ts
 @@ -15,6 +15,7 @@ import type { AppInfo as BuilderAppInfo, Configuration, Metadata, Packager, Prot
@@ -55,7 +55,7 @@ index e5681115..976b5da1 100644
  ] as const)(
    '%s separates stable, canary and independent commits',
    async (
-@@ -306,3 +307,182 @@ test('store carries the Partner Center MSIX identity and no other variant does',
+@@ -306,3 +307,204 @@ test('store carries the Partner Center MSIX identity and no other variant does',
      assert.equal((await identityForVariant(v)).storeMsix, undefined, `variant ${v} must carry no storeMsix`)
    }
  })
@@ -97,6 +97,28 @@ index e5681115..976b5da1 100644
 +  await migrateWith(root, NYRA)
 +  assert.equal(fs.readFileSync(path.join(root, 'Nyra', 'state.txt'), 'utf8'), 'Hermes')
 +})
++
++// The locks are symlinks to "<host>-<pid>"-style targets; creating one needs privileges on Windows.
++test.skipIf(process.platform === 'win32')(
++  'legacy userData migration leaves the Singleton locks behind and copies the rest',
++  async (): Promise<void> => {
++    const root: string = appDataWith('Hermes', path.join('Hermes', 'Local Storage'))
++    const locks: string[] = ['SingletonCookie', 'SingletonLock', 'SingletonSocket']
++
++    for (const name of locks) {
++      fs.symlinkSync('otherhost-1234', path.join(root, 'Hermes', name))
++    }
++
++    await migrateWith(root, NYRA)
++
++    assert.deepEqual(fs.readdirSync(path.join(root, 'Nyra')).sort(), ['Local Storage', 'state.txt'])
++    assert.equal(
++      fs.readFileSync(path.join(root, 'Nyra', 'Local Storage', 'state.txt'), 'utf8'),
++      path.join('Hermes', 'Local Storage')
++    )
++    assert.deepEqual(fs.readdirSync(path.join(root, 'Hermes')).sort(), ['Local Storage', ...locks, 'state.txt'])
++  }
++)
 +
 +test('legacy userData migration keeps the legacy folder untouched', async (): Promise<void> => {
 +  const root: string = appDataWith('Hermes')
@@ -239,7 +261,7 @@ index e5681115..976b5da1 100644
 +  assert.ok(!call.includes('com.nousresearch'), call)
 +})
 diff --git a/apps/desktop/electron/product-identity.ts b/apps/desktop/electron/product-identity.ts
-index 8ca5f6cf..247174f4 100644
+index 8ca5f6cf..5ccfc364 100644
 --- a/apps/desktop/electron/product-identity.ts
 +++ b/apps/desktop/electron/product-identity.ts
 @@ -5,7 +5,7 @@
@@ -251,7 +273,7 @@ index 8ca5f6cf..247174f4 100644
  // without this rename it breaks due to some bundler injection of the same name
  import { createRequire as nodeCreateRequire } from 'node:module'
  import path from 'node:path'
-@@ -23,6 +23,45 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
+@@ -23,6 +23,50 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
      ? Object.freeze(nodeCreateRequire(import.meta.url)('../product-identity.cjs') as ProductIdentity)
      : Object.freeze(__HERMES_PRODUCT_IDENTITY__)
  
@@ -284,7 +306,12 @@ index 8ca5f6cf..247174f4 100644
 +
 +  try {
 +    rmSync(partial, { recursive: true, force: true })
-+    cpSync(legacy, partial, { recursive: true, errorOnExist: false })
++    cpSync(legacy, partial, {
++      recursive: true,
++      errorOnExist: false,
++      // Chromium's instance locks name the legacy process: copied, they make Nyra think it already runs.
++      filter: (from: string): boolean => !path.basename(from).startsWith('Singleton')
++    })
 +    renameSync(partial, current)
 +  } catch (error) {
 +    rmSync(partial, { recursive: true, force: true })

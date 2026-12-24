@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "bd3efd00bf4ecc7ec7189fee221bf267395f098f946e10ac237d8b6382e19f57",
+      "sha256": "5223e9f4070726062da664cea9bafd16587666862e9def40ed97c08484b3ab97",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
         "tests/terminal_backends/test_ssh_command_batches.py",
@@ -170,7 +170,7 @@
     },
     {
       "path": "patches/0023-whatsapp-bridge-cluster-bind.patch",
-      "sha256": "bde1ee96ded5766c2f25d36f4cff11903862b7940b0721cf266b2b2de08d59ef",
+      "sha256": "432b298cde6727defc52cfa3de16c07295a281f08e6240761e204b6c1dc7dd94",
       "description": "Let the WhatsApp bridge listen beyond loopback and accept named cluster hosts, opt-in by env",
       "native_tests": [
         "tests/gateway/test_whatsapp_bridge_host_env.py"
@@ -236,16 +236,17 @@
     },
     {
       "path": "patches/0031-desktop-pin-sync-unverified-cache.patch",
-      "sha256": "fddd918e18515e694e718a7f8f582e3780a252d728c00fa084d9325229db844a",
+      "sha256": "e11a9e579f6ffb728c26bf631e519b257b249a9abfff3854c7c0b88c0dbd068b",
       "description": "Backport NousResearch/hermes-agent#161348: cached pins are unverified until a server row answers, so a cold start no longer re-pins chats unpinned on another client (#152798)",
       "native_tests": []
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "387d7a8b9cf0d0f2f48273993b532141f7db7d3ce4c2357b209508fb60cfe748",
+      "sha256": "2ad322bd8928f51bdd121fd452c14c317d602d69f3d384671666a09b512f7e31",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
+        "tests/gateway/test_session_resume_config_refresh.py",
         "tests/gateway/test_session_ssh_workspace_move.py",
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
         "tests/hermes_cli/test_web_git_ssh_routes.py",
@@ -294,7 +295,7 @@
     },
     {
       "path": "patches/0038-desktop-nyra-name.patch",
-      "sha256": "1d4f0e6b0750e1131340caef97a8062bec4c789c3b50ae5386da1146e487a71b",
+      "sha256": "03f74d328078a5df2dfecb1c33aed67b405039f196f7642d04d734132acb8292",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
     },
@@ -337,7 +338,7 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "e0dac25dec9dbdfdb8b6a28fd8011f3459c13d1ba49e514eb4331e6e1dde5005",
+      "sha256": "39fdfa1b112fe05a81893ba568fe305afe39b9d1bd1350e0023a9207d6ef86f3",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -460,6 +461,7 @@
     "tests/tools/test_checkpoint_strict_restore.py",
     "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py",
     "tests/gateway/test_session_policy_ssh_host_cwd.py",
+    "tests/gateway/test_session_resume_config_refresh.py",
     "tests/gateway/test_session_ssh_workspace_move.py",
     "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
     "tests/hermes_cli/test_web_git_ssh_routes.py",

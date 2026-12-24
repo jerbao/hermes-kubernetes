@@ -193,6 +193,7 @@ class InstallApp(unittest.TestCase):
                 calls.append(argv)
                 if argv[0] == "ditto":
                     Path(argv[2]).mkdir()
+                return subprocess.CompletedProcess(argv, 0, stdout="stopped\n")
 
             error = None
             with (
@@ -237,6 +238,8 @@ class InstallApp(unittest.TestCase):
                     Path(argv[2]).mkdir()
                 if argv[0] == "osascript" and kwargs.get("check"):
                     raise subprocess.CalledProcessError(1, argv)
+                # the state probe fails too: non-zero with nothing on stdout
+                return subprocess.CompletedProcess(argv, 1, stdout="")
 
             with (
                 patch.object(desktop.sys, "platform", "darwin"),
@@ -244,12 +247,87 @@ class InstallApp(unittest.TestCase):
                 patch.object(desktop, "sign_app", lambda *a: None),
             ):
                 desktop.install_app(source, destination)
-        quits = [c[2] for c in calls if c[0] == "osascript"]
+        quits = [c[2] for c in calls if c[0] == "osascript" and "to quit" in c[2]]
         self.assertEqual(
             [("Nyra" in q, "Hermes" in q) for q in quits], [(True, False), (False, True)]
         )
-        self.assertTrue(all("quit" in q for q in quits))
         self.assertEqual(calls[-1][0], "open")
+
+    def test_app_still_running_aborts_before_the_installed_bundle_moves(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src"
+            (source / "apps/desktop/release/mac-arm64/Nyra.app").mkdir(parents=True)
+            destination = Path(folder) / "Applications/Nyra.app"
+            destination.mkdir(parents=True)
+            (destination / "installed").touch()
+            moves = []
+            rename = Path.rename
+
+            def run(argv, **kwargs):
+                if argv[0] == "ditto":
+                    Path(argv[2]).mkdir()
+                return subprocess.CompletedProcess(argv, 0, stdout="running\n")
+
+            def spy(path, target):
+                moves.append(path)
+                return rename(path, target)
+
+            with (
+                patch.object(desktop.sys, "platform", "darwin"),
+                patch.object(desktop.subprocess, "run", run),
+                patch.object(desktop, "sign_app", lambda *a: None),
+                patch.object(Path, "rename", spy),
+                self.assertRaisesRegex(RuntimeError, "Nyra is still running"),
+            ):
+                desktop.install_app(source, destination)
+            self.assertNotIn(destination, moves)
+            self.assertTrue((destination / "installed").is_file())
+
+
+class InstallAppUnknownQuitState(unittest.TestCase):
+    """The quit probe answers neither "running" nor "stopped" (rc 1, empty stdout)."""
+
+    def install(self, folder, destination, stopped=()):
+        source = Path(folder) / "src"
+        (source / "apps/desktop/release/mac-arm64/Nyra.app").mkdir(parents=True)
+
+        def run(argv, **kwargs):
+            if argv[0] == "ditto":
+                Path(argv[2]).mkdir()
+                (Path(argv[2]) / "new").touch()
+            if argv[0] == "osascript" and any(f'"{name}"' in argv[2] for name in stopped):
+                return subprocess.CompletedProcess(argv, 0, stdout="stopped\n")
+            return subprocess.CompletedProcess(argv, 1, stdout="")
+
+        with (
+            patch.object(desktop.sys, "platform", "darwin"),
+            patch.object(desktop.subprocess, "run", run),
+            patch.object(desktop, "sign_app", lambda *a: None),
+        ):
+            desktop.install_app(source, destination)
+
+    def test_refuses_to_replace_an_installed_bundle(self):
+        for name, stopped in (("Nyra", ()), ("Hermes", ("Nyra",))):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                destination = Path(folder) / f"Applications/{name}.app"
+                destination.mkdir(parents=True)
+                (destination / "installed").touch()
+                with self.assertRaisesRegex(RuntimeError, f"Could not confirm that {name} quit"):
+                    self.install(folder, destination, stopped)
+                self.assertEqual([p.name for p in destination.iterdir()], ["installed"])
+
+    def test_installs_when_the_unconfirmed_app_is_not_installed(self):
+        for label, installed, stopped in (
+            ("nothing installed", False, ()),
+            ("legacy Hermes absent", True, ("Nyra",)),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                destination = Path(folder) / "Applications/Nyra.app"
+                destination.parent.mkdir()
+                if installed:
+                    destination.mkdir()
+                self.install(folder, destination, stopped)
+                self.assertEqual([p.name for p in destination.iterdir()], ["new"])
 
 
 class PackFlags(unittest.TestCase):
