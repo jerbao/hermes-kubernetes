@@ -63,9 +63,9 @@ _INFRA = (
     gate.INFRA,
 )
 _STAMP = (
-    r'cd {cwd} && r=$(git rev-parse --show-toplevel) && cd "$r" && {{ '
+    r'cd {cwd} && r=$(git -c "safe.directory=*" rev-parse --show-toplevel) && cd "$r" && {{ '
     r'find . -maxdepth 1 \( -name "*.md" -o -name .mcp.json -o -name .claudeignore \) -printf "%p %T@ %s\n" ; '
-    r'm=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") ; '
+    r'm=$(dirname "$(git -c "safe.directory=*" rev-parse --path-format=absolute --git-common-dir)") ; '
     r'find {dirs} -type f -printf "%p %T@ %s\n" 2>/dev/null ; }} | sort | cksum'
 )
 _REPO_VERBS = {

@@ -64,22 +64,51 @@ def ownership(origin: str | None) -> str:
     return classify(origin or "", _owners())
 
 
+def safe_git(cwd: str, *a: str):
+    import os
+    import subprocess
+
+    # the folder may belong to another user, so nothing its config names may run: fsmonitor, hooks,
+    # and the transport that a lazy fetch in a partial clone would start
+    return subprocess.run(
+        [
+            "git",
+            "-c",
+            "safe.directory=*",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+            cwd,
+            *a,
+        ],
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,  # process env
+            "LC_ALL": "C",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "",
+        },
+    )
+
+
 def main_checkout(root: str, own: str):
     """The main checkout of a linked worktree whose own folder is excluded from Git, else None.
 
     Git never carries an excluded folder into a new worktree, so all of them share the main one.
     """
     import os
-    import subprocess
 
-    def git(*a):
-        return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)
-
-    found = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    found = safe_git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
     dirs = found.stdout.splitlines()
     if found.returncode or len(dirs) != 2 or dirs[0] == dirs[1]:
         return None
-    if os.path.basename(dirs[1]) != ".git" or git("check-ignore", "-q", own + "/x").returncode:
+    if (
+        os.path.basename(dirs[1]) != ".git"
+        or safe_git(root, "check-ignore", "-q", own + "/x").returncode
+    ):
         return None
     return os.path.dirname(dirs[1])
 
@@ -88,11 +117,12 @@ def remote_prelude() -> str:
     return (
         f"import re\nOWN = {own_dir()!r}\nOWNERS = {_owners()!r}\n"
         + inspect.getsource(classify)
+        + inspect.getsource(safe_git)
         + inspect.getsource(main_checkout)
     )
 
 
-# classify and main_checkout also run on the terminal host: only builtins, `re` and local imports
+# classify, safe_git and main_checkout also run on the terminal host: only builtins, `re` and local imports
 def classify(origin: str, owners: list) -> str:
     """``work``, ``personal`` or ``third-party`` for an ``origin`` URL, by REGULA_OWNERS.
 
@@ -122,12 +152,12 @@ def refs(text: str) -> list[str]:
 
 
 _REMOTE = r"""
-import hashlib, json, os, shlex, subprocess, sys
+import hashlib, json, os, shlex, sys
 cwd, cap, max_files, max_total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 if not os.path.isdir(cwd):
     sys.exit(3)
 def git(*a, cwd=cwd):
-    return subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    return safe_git(cwd, *a)
 top = git("rev-parse", "--show-toplevel")
 if top.returncode != 0:
     # git exits 128 "fatal: not a git repository" outside a repo and "must be run in a work tree" inside a bare repo; dubious ownership and other failures use different fatal texts (git-rev-parse(1), setup.c)
@@ -280,7 +310,7 @@ def _command(cwd: str) -> str:
     )
     program = base64.b64encode((prelude + _REMOTE).encode()).decode()
     return (
-        f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+        f"python3 -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(cwd)} {MAX_CHARS} {MAX_FILES} {MAX_TOTAL}"
     )
 
@@ -288,7 +318,7 @@ def _command(cwd: str) -> str:
 def glob_command(wd: str, pattern: str) -> str:
     program = base64.b64encode((f"MAX_GLOB = {MAX_GLOB}\n" + _GLOB).encode()).decode()
     return (
-        f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+        f"python3 -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(wd)} {shlex.quote(pattern)}"
     )
 
