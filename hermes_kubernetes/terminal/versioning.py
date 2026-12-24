@@ -687,7 +687,7 @@ def merge_usage(root, name):
         base, ours, theirs = (
             {} if text is None else json.loads(text) for text in (base, ours, theirs)
         )
-    except ValueError:
+    except (TypeError, ValueError):  # TypeError: both sides renamed it, only the base is left.
         return None
     if not all(isinstance(data, dict) for data in (base, ours, theirs)):
         return None

@@ -925,6 +925,23 @@ class VersioningTests(unittest.TestCase):
                 )
                 self.assert_held_for_review(git, origin, root, usage, [usage])
 
+    def test_usage_moved_to_a_different_profile_on_each_side_is_held_for_review(self):
+        text = self.usage(**{f"s{i}": {"use_count": i} for i in range(20)})
+        moved = [f"customizations/profiles/{side}/skills/.usage.json" for side in ("a", "b")]
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t).resolve()
+            git, origin, root, usage = self.diverged_counter(base, texts=(text, None, text))
+            other = base / "other"
+            for path, name in zip((other, root), moved):
+                (path / name).parent.mkdir(parents=True)
+                (path / name).write_text(text)
+            git(other, "add", "-A")
+            git(other, "commit", "-qm", "remote move")
+            git(other, "push", "origin", "main")
+            (root / usage).unlink()
+            # Only the base stage stays on the old path: both sides renamed it.
+            self.assert_held_for_review(git, origin, root, usage, sorted([usage, *moved]), ("1",))
+
     def test_counter_conflict_does_not_hide_a_conflict_in_another_file(self):
         texts = tuple(self.usage(a={"use_count": n}) for n in (1, 2, 3))
         for other in ("customizations/default/skills/own/SKILL.md", "README.md"):
