@@ -36,36 +36,36 @@ _LOCK = threading.Lock()
 
 
 def _register(defs: dict) -> list[str]:
-    from tools.mcp_tool_discovery import register_mcp_servers  # tools/mcp_tool_discovery.py:539
+    from tools.mcp.manager import register_mcp_servers
 
     return register_mcp_servers(defs)
 
 
 def _filter(defs: dict) -> dict:
-    from tools.mcp_tool_config import _filter_suspicious_mcp_servers  # tools/mcp_tool_config.py:653
+    from tools.mcp.transport import _filter_suspicious_mcp_servers
 
     return _filter_suspicious_mcp_servers(defs)
 
 
 def _taken(server: str) -> bool:
-    from tools.mcp_tool_common import _core
-    from tools.mcp_tool_config import _load_mcp_config
+    from tools.mcp.models import get_runtime_store
+    from tools.mcp.transport import _load_mcp_config
 
-    live = {k[1] if isinstance(k, tuple) else k for k in list(_core._servers)}
+    live = {k[1] if isinstance(k, tuple) else k for k in list(get_runtime_store().servers)}
     return server in live or server in _load_mcp_config()
 
 
 def _count(server: str) -> int:
-    from tools.mcp_tool_common import _core
+    from tools.mcp.models import get_runtime_store
 
-    for k, s in list(_core._servers.items()):
+    for k, s in list(get_runtime_store().servers.items()):
         if (k[1] if isinstance(k, tuple) else k) == server:
-            return len(getattr(s, "_registered_tool_names", ()))  # tools/mcp_tool.py:372
+            return len(getattr(s, "_registered_tool_names", ()))
     return 0
 
 
 def _shutdown(server: str) -> None:
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers  # tools/mcp_tool_lifecycle.py:159
+    from tools.mcp.runtime import shutdown_mcp_servers
 
     shutdown_mcp_servers(names={server})
 

@@ -175,6 +175,22 @@ def install_app(source, destination):
         for name in ("Nyra", "Hermes"):
             script = f'if application "{name}" is running then tell application "{name}" to quit'
             subprocess.run(["osascript", "-e", script], check=False)
+            # Quitting may be denied, cancelled or slow: never replace a bundle in use.
+            probe = (
+                "repeat 60 times\n"
+                f'if not (application "{name}" is running) then return "stopped"\n'
+                "delay 0.5\n"
+                "end repeat\n"
+                'return "running"'
+            )
+            state = subprocess.run(
+                ["osascript", "-e", probe], check=False, capture_output=True, text=True
+            ).stdout.strip()
+            if state == "running":
+                raise RuntimeError(f"{name} is still running; quit it before installing")
+            # The probe also fails for an app that is not installed; only the bundle being replaced matters.
+            if state != "stopped" and destination.stem == name and destination.exists():
+                raise RuntimeError(f"Could not confirm that {name} quit; quit it before installing")
         if destination.exists():
             destination.rename(previous)
         try:

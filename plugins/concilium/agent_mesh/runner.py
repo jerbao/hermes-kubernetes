@@ -263,7 +263,16 @@ class Runner:
                         out, err = self.child.communicate(timeout=10)
                     except subprocess.TimeoutExpired:
                         self.child.kill()
-                        out, err = self.child.communicate()
+                        try:
+                            out, err = self.child.communicate(timeout=5)
+                        except subprocess.TimeoutExpired as expired:
+                            # A grandchild can hold the inherited pipes open; partial output is
+                            # bytes even in text mode.
+                            out, err = (
+                                part.decode("utf-8", "replace") if isinstance(part, bytes) else part
+                                for part in (expired.stdout, expired.stderr)
+                            )
+                            self.child.wait()
                     break
             return self.child.returncode, out or "", err or ""
         except OSError as exc:
@@ -353,6 +362,8 @@ class Runner:
                 outcome, detail = "paused", f"reached max_minutes={record['budget']['max_minutes']}"
                 if reply:
                     self._keep_result(reply)
+                if not query.startswith(INTERRUPTED_QUERY):
+                    query = f"{INTERRUPTED_QUERY}\n\n{query}"
                 break
             if code != 0 and not self.stopping:
                 outcome, detail = "failed", failure_detail(code, out, err)
@@ -483,6 +494,11 @@ def notification_text(team: Team, record: dict[str, Any], detail: str) -> str:
     )
 
 
+INTERRUPTED_QUERY = (
+    "Your previous turn hit the time limit after it had started. Do not start over: check what is "
+    "already done (file edits, messages sent), do not repeat it, and continue only with what is "
+    "missing. The interrupted request, for reference:"
+)
 NUDGE_QUERY = (
     "Your last reply only announced what you were going to do, and the turn ended without the "
     "work. Do it now with your tools, then reply with the final result."

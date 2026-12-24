@@ -1,5 +1,5 @@
 diff --git a/terminal_backends/credential_files.py b/terminal_backends/credential_files.py
-index d4c284b9..b53695be 100644
+index d4c284b9..15f1eac5 100644
 --- a/terminal_backends/credential_files.py
 +++ b/terminal_backends/credential_files.py
 @@ -18,6 +18,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -94,22 +94,23 @@ index d4c284b9..b53695be 100644
  
  
  # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---
-@@ -429,20 +474,38 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+@@ -429,20 +474,39 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
      return mapped if mapped is not None else host_path
  
  
-+def _cache_listing(host_dir: Path, container_root: str) -> tuple[list[str], list[tuple[str, str]]]:
-+    dirs, pairs = [str(host_dir)], []
++def _cache_listing(host_dir: Path, container_root: str) -> tuple[list[str] | None, list[tuple[str, str]]]:
++    dirs, pairs, complete = [str(host_dir)], [], True
 +    for item in host_dir.rglob("*"):
 +        try:
 +            st = item.lstat()
 +        except OSError:
++            complete = False
 +            continue
 +        if stat.S_ISDIR(st.st_mode):
 +            dirs.append(str(item))
 +        elif stat.S_ISREG(st.st_mode):
 +            pairs.append((str(item), f"{container_root}/{item.relative_to(host_dir)}"))
-+    return dirs, pairs
++    return (dirs if complete else None), pairs
 +
 +
  def iter_cache_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
@@ -991,10 +992,10 @@ index 090f9d1d..cb25c8cb 100644
                  socket.unlink()
 diff --git a/tests/terminal_backends/test_credential_files_listing_cache.py b/tests/terminal_backends/test_credential_files_listing_cache.py
 new file mode 100644
-index 00000000..db45da25
+index 00000000..91019298
 --- /dev/null
 +++ b/tests/terminal_backends/test_credential_files_listing_cache.py
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,300 @@
 +"""Tests for the directory-mtime listing cache behind iter_skills_files / iter_cache_files."""
 +
 +import itertools
@@ -1198,6 +1199,24 @@ index 00000000..db45da25
 +
 +        assert iter_cache_files() == first
 +        assert len(cache_walks) == walks
++
++    def test_listing_with_a_failed_lstat_is_not_cached(self, web, no_racy_window, monkeypatch):
++        flaky = web / "sub" / "a.bin"
++        seen = "/root/.hermes/cache/web/sub/a.bin"
++        real = type(flaky).lstat
++
++        def lstat(path):
++            if path == flaky:
++                raise OSError("transient")
++            return real(path)
++
++        with monkeypatch.context() as m:
++            m.setattr(type(flaky), "lstat", lstat)
++            assert seen not in _container_paths(iter_cache_files())
++        assert not cred._tree_listings
++
++        assert seen in _container_paths(iter_cache_files())  # no directory changed in between
++        assert cred._tree_listings
 +
 +    def test_new_file_in_cache_dir_appears(self, web, no_racy_window):
 +        before = _container_paths(iter_cache_files())

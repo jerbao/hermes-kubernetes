@@ -14,12 +14,31 @@ index 806b1622..c35645f2 100644
    resetSessionPinMirror()
    // Project ids belong to the outgoing backend's projects.db; a scope left
    // entered would root the next draft's cwd in the old source's project.
+diff --git a/apps/desktop/src/store/pinned-sessions.ts b/apps/desktop/src/store/pinned-sessions.ts
+index aae5cade..fced8a4b 100644
+--- a/apps/desktop/src/store/pinned-sessions.ts
++++ b/apps/desktop/src/store/pinned-sessions.ts
+@@ -2,6 +2,14 @@ import { connectionScopedAtom } from '@/lib/connection-scoped'
+ import { Codecs } from '@/lib/persisted'
+ 
+ const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
++const UNSENT_PINS_STORAGE_KEY = 'hermes.desktop.unsentPins'
++
++// Pins made here that the backend has not acknowledged yet. Declared before
++// `$pinnedSessionIds`: a rescope reloads scoped atoms in this order, and the pin
++// reload reconciles synchronously against this list.
++export const $unsentPinIds = connectionScopedAtom(UNSENT_PINS_STORAGE_KEY, [] as string[], Codecs.stringArray, {
++  includeProfile: false
++})
+ 
+ // Pins are CONNECTION-scoped, not global: they are lists of session ids owned by
+ // one gateway's state.db, and multiple windows in this app can be connected to
 diff --git a/apps/desktop/src/store/session-pin-boot.test.ts b/apps/desktop/src/store/session-pin-boot.test.ts
 new file mode 100644
-index 00000000..5da60fdb
+index 00000000..f9eb8c7e
 --- /dev/null
 +++ b/apps/desktop/src/store/session-pin-boot.test.ts
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,540 @@
 +// @vitest-environment jsdom
 +import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 +
@@ -50,19 +69,29 @@ index 00000000..5da60fdb
 +
 +const flush = () => Promise.resolve()
 +
-+async function bootWithCachedPins(pins: string[]) {
-+  window.localStorage.setItem(PIN_KEY, JSON.stringify(pins))
++/** A fresh process over whatever localStorage holds. */
++async function restart() {
 +  vi.resetModules()
 +
 +  const layout = await import('@/store/layout')
++  const pins = await import('@/store/pinned-sessions')
 +  const session = await import('@/store/session')
 +  const sync = await import('./session-pin-sync')
 +
 +  sync.watchSessionPins()
 +  await flush()
 +
-+  return { ...layout, ...session, sync }
++  return { ...layout, ...pins, ...session, sync }
 +}
++
++async function bootWithCachedPins(pins: string[]) {
++  window.localStorage.setItem(PIN_KEY, JSON.stringify(pins))
++
++  return restart()
++}
++
++// Lets a PATCH settle and its handlers run.
++const settled = () => new Promise(resolve => setTimeout(resolve, 0))
 +
 +// The first import transforms the whole store graph; keep that cost out of
 +// the per-case timeout.
@@ -76,6 +105,21 @@ index 00000000..5da60fdb
 +  window.localStorage.clear()
 +  patch.mockClear()
 +})
++
++/** Leaves the next PATCH open until the case settles it. */
++function holdNextPatch() {
++  const held = { reject: (_: Error) => {}, resolve: () => {} }
++
++  patch.mockImplementationOnce(
++    () =>
++      new Promise((resolve, reject) => {
++        held.resolve = () => resolve({ ok: true })
++        held.reject = reject
++      })
++  )
++
++  return held
++}
 +
 +describe('cached pins at boot (#152798)', () => {
 +  it('does not PATCH pinned=true for a cached pin another client unpinned', async () => {
@@ -174,6 +218,334 @@ index 00000000..5da60fdb
 +  })
 +})
 +
++describe('pins the backend has not acknowledged', () => {
++  it('replays an unsent pin after a restart, over a pinned=false row, and forgets it on the ack', async () => {
++    const before = await bootWithCachedPins([])
++
++    before.pinSession('owed')
++    await flush()
++    expect(patch).not.toHaveBeenCalled()
++
++    const { $pinnedSessionIds, $sessions, $unsentPinIds } = await restart()
++
++    expect($unsentPinIds.get()).toEqual(['owed'])
++    $sessions.set([row('owed', { pinned: false, profile: 'work' })])
++    await settled()
++
++    expect(patch).toHaveBeenCalledWith('owed', true, 'work')
++    expect($pinnedSessionIds.get()).toEqual(['owed'])
++    expect($unsentPinIds.get()).toEqual([])
++  })
++
++  it('keeps a pin whose PATCH failed, so the next run sends it again', async () => {
++    patch.mockRejectedValueOnce(new Error('offline'))
++    const before = await bootWithCachedPins([])
++
++    before.$sessions.set([row('failed', { pinned: false })])
++    before.pinSession('failed')
++    await settled()
++
++    expect(patch).toHaveBeenCalledTimes(1)
++    expect(before.$unsentPinIds.get()).toEqual(['failed'])
++
++    patch.mockClear()
++    const { $sessions, $unsentPinIds } = await restart()
++
++    $sessions.set([row('failed', { pinned: false })])
++    await settled()
++
++    expect(patch).toHaveBeenCalledWith('failed', true, undefined)
++    expect($unsentPinIds.get()).toEqual([])
++  })
++
++  it('forgets an unsent pin the user removes', async () => {
++    const { $unsentPinIds, pinSession, unpinSession } = await bootWithCachedPins([])
++
++    pinSession('dropped')
++    await flush()
++    expect($unsentPinIds.get()).toEqual(['dropped'])
++
++    unpinSession('dropped')
++    await flush()
++
++    expect($unsentPinIds.get()).toEqual([])
++  })
++
++  it('keeps the unsent pins of one connection off another', async () => {
++    const suffix = `.remote.${encodeURIComponent('https://gw-b.example')}`
++    // B holds 'shared' as acknowledged cache and owes 'own-b'.
++    window.localStorage.setItem(`${PIN_KEY}${suffix}`, '["shared","own-b"]')
++    window.localStorage.setItem(`hermes.desktop.unsentPins${suffix}`, '["own-b"]')
++
++    const { $sessions, $unsentPinIds, pinSession, setConnection } = await bootWithCachedPins([])
++
++    setConnection(remote('https://gw-a.example'))
++    await flush()
++    pinSession('shared')
++    pinSession('only-a')
++    await flush()
++    expect($unsentPinIds.get()).toEqual(expect.arrayContaining(['shared', 'only-a']))
++
++    setConnection(remote('https://gw-b.example'))
++    await flush()
++    expect($unsentPinIds.get()).toEqual(['own-b'])
++
++    $sessions.set(['shared', 'only-a', 'own-b'].map(id => row(id, { pinned: false })))
++    await settled()
++
++    expect(patch.mock.calls).toEqual([['own-b', true, undefined]])
++  })
++
++  it('keeps a PATCH that fails after a connection switch owed to the connection that sent it', async () => {
++    let fail: (error: Error) => void = () => {}
++    patch.mockImplementationOnce(() => new Promise((_, reject) => (fail = reject)))
++    const { $pinnedSessionIds, $sessions, $unsentPinIds, pinSession, setConnection } = await bootWithCachedPins([])
++
++    setConnection(remote('https://gw-a.example'))
++    await flush()
++    $sessions.set([row('moving', { pinned: false })])
++    pinSession('moving')
++    await flush()
++    expect(patch.mock.calls).toEqual([['moving', true, undefined]])
++
++    setConnection(remote('https://gw-b.example'))
++    await flush()
++    patch.mockClear()
++    fail(new Error('offline'))
++    await settled()
++    $sessions.set([row('moving', { pinned: false })])
++    await settled()
++    $sessions.set([row('moving', { pinned: false, title: 'again' })])
++    await settled()
++
++    expect(patch).not.toHaveBeenCalled()
++    expect($pinnedSessionIds.get()).toEqual([])
++
++    $sessions.set([])
++    setConnection(remote('https://gw-a.example'))
++    await settled()
++    expect($pinnedSessionIds.get()).toEqual(['moving'])
++    expect($unsentPinIds.get()).toEqual(['moving'])
++    expect(patch).not.toHaveBeenCalled()
++
++    $sessions.set([row('moving', { pinned: false })])
++    await settled()
++
++    expect(patch.mock.calls).toEqual([['moving', true, undefined]])
++    expect($unsentPinIds.get()).toEqual([])
++  })
++})
++
++describe('a PATCH that settles after a connection switch', () => {
++  const A = 'https://gw-a.example'
++  const B = 'https://gw-b.example'
++  const unsentKey = (url: string) => `hermes.desktop.unsentPins.remote.${encodeURIComponent(url)}`
++  const unpinnedRow = (title = 'moving') => row('moving', { pinned: false, title })
++
++  /** Pins 'moving' on A and leaves its PATCH open; B already owes 'own-b'. */
++  async function patchOpenOnA() {
++    window.localStorage.setItem(`${PIN_KEY}.remote.${encodeURIComponent(B)}`, '["own-b"]')
++    window.localStorage.setItem(unsentKey(B), '["own-b"]')
++
++    const open = holdNextPatch()
++    const app = await bootWithCachedPins([])
++
++    app.setConnection(remote(A))
++    await flush()
++    app.$sessions.set([unpinnedRow()])
++    app.pinSession('moving')
++    await flush()
++    expect(patch.mock.calls).toEqual([['moving', true, undefined]])
++
++    return { ...app, open }
++  }
++
++  async function switchTo(app: Awaited<ReturnType<typeof patchOpenOnA>>, url: string) {
++    app.$sessions.set([])
++    app.setConnection(remote(url))
++    await settled()
++  }
++
++  it('sends B nothing when it is confirmed there, and A settles it on return', async () => {
++    const app = await patchOpenOnA()
++
++    await switchTo(app, B)
++    patch.mockClear()
++    app.open.resolve()
++    await settled()
++    expect(app.$pinnedSessionIds.get()).toEqual(['own-b']) // before a row can correct it
++    app.$sessions.set([unpinnedRow()])
++    await settled()
++    app.$sessions.set([unpinnedRow('again')])
++    await settled()
++
++    expect(patch).not.toHaveBeenCalled()
++    expect(app.$pinnedSessionIds.get()).toEqual(['own-b'])
++    expect(app.$unsentPinIds.get()).toEqual(['own-b'])
++    expect(window.localStorage.getItem(unsentKey(B))).toBe('["own-b"]')
++
++    await switchTo(app, A)
++    expect(app.$pinnedSessionIds.get()).toEqual(['moving'])
++
++    // The ack arrived while away, so A sends it once more and then forgets it.
++    app.$sessions.set([unpinnedRow()])
++    await settled()
++    app.$sessions.set([unpinnedRow('again')])
++    await settled()
++
++    expect(patch.mock.calls).toEqual([['moving', true, undefined]])
++    expect(app.$pinnedSessionIds.get()).toEqual(['moving'])
++    expect(app.$unsentPinIds.get()).toEqual([])
++    expect(window.localStorage.getItem(unsentKey(A))).toBeNull() // an empty list removes the key
++  })
++
++  it('keeps the pin when it fails after the return to A, before the row loads', async () => {
++    const app = await patchOpenOnA()
++
++    await switchTo(app, B)
++    await switchTo(app, A)
++    patch.mockClear()
++    app.open.reject(new Error('offline'))
++    await settled()
++
++    expect(app.$pinnedSessionIds.get()).toEqual(['moving'])
++    expect(app.$unsentPinIds.get()).toEqual(['moving'])
++
++    app.$sessions.set([unpinnedRow()])
++    await settled()
++
++    expect(patch.mock.calls).toEqual([['moving', true, undefined]])
++    expect(app.$pinnedSessionIds.get()).toEqual(['moving'])
++    expect(app.$unsentPinIds.get()).toEqual([])
++  })
++
++  it('keeps the pin when it fails after A has already resent it, and the resend fails too', async () => {
++    const app = await patchOpenOnA()
++
++    await switchTo(app, B)
++    await switchTo(app, A)
++    patch.mockClear()
++    const resend = holdNextPatch()
++    app.$sessions.set([unpinnedRow()])
++    await settled()
++    expect(patch.mock.calls).toEqual([['moving', true, undefined]])
++
++    app.open.reject(new Error('offline'))
++    await settled()
++    resend.reject(new Error('offline'))
++    await settled()
++
++    expect(app.$pinnedSessionIds.get()).toEqual(['moving'])
++    expect(app.$unsentPinIds.get()).toEqual(['moving'])
++
++    patch.mockClear()
++    app.$sessions.set([unpinnedRow('again')])
++    await settled()
++
++    expect(patch.mock.calls).toEqual([['moving', true, undefined]])
++    expect(app.$pinnedSessionIds.get()).toEqual(['moving'])
++    expect(app.$unsentPinIds.get()).toEqual([])
++  })
++
++  it.each(['ack', 'rejection'] as const)(
++    'does not let the old %s settle the write sent after returning to A',
++    async outcome => {
++      const app = await patchOpenOnA()
++
++      await switchTo(app, B)
++      await switchTo(app, A)
++      patch.mockClear()
++      const resend = holdNextPatch()
++      app.$sessions.set([unpinnedRow()])
++      await settled()
++      expect(patch.mock.calls).toEqual([['moving', true, undefined]])
++
++      if (outcome === 'ack') {
++        app.open.resolve()
++      } else {
++        app.open.reject(new Error('offline'))
++      }
++
++      await settled()
++      expect(app.$unsentPinIds.get()).toEqual(['moving'])
++
++      // Still the resend's to settle: nothing was re-queued behind it.
++      app.$sessions.set([row('moving', { title: 'again' })])
++      await settled()
++      expect(patch).toHaveBeenCalledTimes(1)
++
++      resend.resolve()
++      await settled()
++      expect(app.$unsentPinIds.get()).toEqual([])
++      expect(app.$pinnedSessionIds.get()).toEqual(['moving'])
++    }
++  )
++})
++
++describe('a fast pin, unpin, pin with every PATCH still open', () => {
++  async function burst() {
++    const first = holdNextPatch()
++    const unpin = holdNextPatch()
++    const last = holdNextPatch()
++    const app = await bootWithCachedPins([])
++
++    app.$sessions.set([row('burst', { pinned: false })])
++    app.pinSession('burst')
++    app.unpinSession('burst')
++    app.pinSession('burst')
++    await flush()
++    expect(patch.mock.calls.map(([, pinned]) => pinned)).toEqual([true, false, true])
++
++    return { ...app, first, last, unpin }
++  }
++
++  it('keeps the id unsent after the first ack, until the last pin is acknowledged', async () => {
++    const app = await burst()
++
++    app.first.resolve()
++    await settled()
++    expect(app.$unsentPinIds.get()).toEqual(['burst'])
++
++    app.unpin.resolve()
++    await settled()
++    expect(app.$unsentPinIds.get()).toEqual(['burst'])
++
++    app.last.resolve()
++    await settled()
++    expect(app.$unsentPinIds.get()).toEqual([])
++  })
++
++  it('does not re-queue or forget the newer pin when the first one is rejected late', async () => {
++    const app = await burst()
++
++    app.first.reject(new Error('offline'))
++    await settled()
++    app.$sessions.set([row('burst', { title: 'again' })])
++    await settled()
++
++    expect(patch).toHaveBeenCalledTimes(3)
++    expect(app.$unsentPinIds.get()).toEqual(['burst'])
++    expect(app.$pinnedSessionIds.get()).toEqual(['burst'])
++
++    app.last.resolve()
++    await settled()
++    expect(app.$unsentPinIds.get()).toEqual([])
++  })
++
++  it('keeps the newer write guarded against a stale page when the first pin is rejected late', async () => {
++    const app = await burst()
++
++    app.first.reject(new Error('offline'))
++    await settled()
++    // A page issued before the last PATCH still says unpinned.
++    app.$sessions.set([row('burst', { pinned: false })])
++    await settled()
++    expect(app.$pinnedSessionIds.get()).toEqual(['burst'])
++    expect(patch).toHaveBeenCalledTimes(3)
++    expect([...app.sync.$unconfirmedPinWrites.get()]).toEqual(['burst'])
++  })
++})
++
 +describe('local toggle count as a cached pin leaves unverified', () => {
 +  it('counts a cached pin the user unpins before its row loads once', async () => {
 +    const { sync, unpinSession } = await bootWithCachedPins(['gone'])
@@ -208,10 +580,18 @@ index 00000000..5da60fdb
 +  })
 +})
 diff --git a/apps/desktop/src/store/session-pin-sync.test.ts b/apps/desktop/src/store/session-pin-sync.test.ts
-index 02d65027..8cbe1403 100644
+index 02d65027..7a6a55c3 100644
 --- a/apps/desktop/src/store/session-pin-sync.test.ts
 +++ b/apps/desktop/src/store/session-pin-sync.test.ts
-@@ -407,6 +407,21 @@ describe('watchSessionPins remote pull', () => {
+@@ -14,6 +14,7 @@ vi.mock('@/hermes', () => ({
+ }))
+ 
+ import { $pinnedSessionIds } from '@/store/layout'
++import { $unsentPinIds } from '@/store/pinned-sessions'
+ import { $activeGatewayProfile } from '@/store/profile'
+ import { $cronSessions, $messagingSessions, $sessions, applySessionTitle, touchSessionActivity } from '@/store/session'
+ 
+@@ -407,6 +408,22 @@ describe('watchSessionPins remote pull', () => {
      expect(patch).not.toHaveBeenCalled()
    })
  
@@ -219,6 +599,7 @@ index 02d65027..8cbe1403 100644
 +    // Client B remembers a pin in localStorage. After B quits, client A
 +    // unpins it on the shared backend. B's restart must not send pinned=true.
 +    $pinnedSessionIds.set(['stale-on-b'])
++    $unsentPinIds.set([]) // acknowledged: cache, not a click still owed to the backend
 +    resetSessionPinMirror() // fresh process: no in-memory click or mirror state
 +    patch.mockClear()
 +
@@ -234,7 +615,7 @@ index 02d65027..8cbe1403 100644
      $pinnedSessionIds.set(['gone'])
      $sessions.set([row('gone', { pinned: true })])
 diff --git a/apps/desktop/src/store/session-pin-sync.ts b/apps/desktop/src/store/session-pin-sync.ts
-index c7a8bf85..c0c35988 100644
+index c7a8bf85..3e8dc49c 100644
 --- a/apps/desktop/src/store/session-pin-sync.ts
 +++ b/apps/desktop/src/store/session-pin-sync.ts
 @@ -7,9 +7,9 @@
@@ -250,7 +631,15 @@ index c7a8bf85..c0c35988 100644
   *
   * Pull: session rows now carry `pinned`, and the list endpoints back-fill
   * pinned conversations past their LIMIT, so a row's absence from a page no
-@@ -75,6 +75,15 @@ export function localPinToggles(row: SessionInfo): string {
+@@ -28,6 +28,7 @@ import { setSessionPinnedRemote } from '@/hermes'
+ import { onConnectionScopeChange } from '@/lib/connection-scoped'
+ import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+ import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
++import { $unsentPinIds } from '@/store/pinned-sessions'
+ import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+ import {
+   $connection,
+@@ -75,6 +76,15 @@ export function localPinToggles(row: SessionInfo): string {
  }
  // pin ids awaiting their row so we can resolve the owning profile before PATCH.
  const pending = new Set<string>()
@@ -266,7 +655,57 @@ index c7a8bf85..c0c35988 100644
  // Writes we've issued, id -> the value we wrote and when. A list page already
  // in flight when we PATCH still carries the OLD value, and it can land after
  // our ack — so the ack is not proof the page we're reading is newer than the
-@@ -353,6 +362,18 @@ function pullRemotePins(): void {
+@@ -134,6 +144,24 @@ function publishUnconfirmed(): void {
+   $unconfirmedPinWrites.set(new Set(unconfirmed.keys()))
+ }
+ 
++// Pins whose PATCH is out and not acknowledged yet, id -> the latest write: a
++// pin, unpin, pin burst has two pin writes out, and only the last one settles it.
++const inFlight = new Map<string, symbol>()
++
++/** Persist the pins still owed to the backend, so closing the app does not lose them. */
++function publishUnsent(): void {
++  // Before the reseed the sets are empty and the stored list is the only record.
++  if (reseed) {
++    return
++  }
++
++  const next = $pinnedSessionIds.get().filter(id => pending.has(id) || inFlight.has(id))
++
++  if (next.join() !== $unsentPinIds.get().join()) {
++    $unsentPinIds.set(next)
++  }
++}
++
+ function profileFor(pinId: string): null | string | undefined {
+   return loadedRowFor(pinId)?.profile
+ }
+@@ -269,7 +297,8 @@ function writePin(id: string, pinned: boolean, profile?: null | string, connecti
+     profile: resolvedProfile,
+     value: pinned
+   })
+-  unconfirmed.set(id, { at: Date.now(), value: pinned })
++  const guard = { at: Date.now(), value: pinned }
++  unconfirmed.set(id, guard)
+   applyRowPinned(id, pinned, profile)
+ 
+   const scopeConnectionId = connectionId?.trim() || $connection.get()?.connectionId?.trim() || ''
+@@ -291,8 +320,12 @@ function writePin(id: string, pinned: boolean, profile?: null | string, connecti
+       // retried by the caller (repainting here would fire a reconcile before
+       // that retry is booked and drop the pin), a failed unpin keeps the local
+       // value until the next real page, and the next page replaces them anyway.
+-      unconfirmed.delete(id)
+-      publishUnconfirmed()
++      // A newer write's guard is not this one's to drop.
++      if (unconfirmed.get(id) === guard) {
++        unconfirmed.delete(id)
++        publishUnconfirmed()
++      }
++
+       throw err
+     }
+   )
+@@ -353,6 +386,18 @@ function pullRemotePins(): void {
        continue
      }
  
@@ -285,22 +724,34 @@ index c7a8bf85..c0c35988 100644
      if (row.pinned && !heldLocally) {
        // Mark mirrored first: pinSession fires the pin listener synchronously,
        // and the nested reconcile must not see this as a new pin to PATCH.
-@@ -396,6 +417,14 @@ function reconcile(): void {
+@@ -392,10 +437,26 @@ function reconcile(): void {
+     // One publish per top-level pass: writePin adds guards and pullRemotePins
+     // retires them, and re-entrant calls above returned without touching either.
+     publishUnconfirmed()
++    publishUnsent()
+   }
  }
  
  function reconcileInner(): void {
 +  if (reseed) {
 +    reseed = false
 +
++    const unsent = new Set($unsentPinIds.get())
++
 +    for (const id of $pinnedSessionIds.get()) {
-+      unverified.add(id)
++      // A click the backend never acknowledged is still intent, not cache.
++      if (unsent.has(id)) {
++        pending.add(id)
++      } else {
++        unverified.add(id)
++      }
 +    }
 +  }
 +
    // Config/session REST is only reachable through the Electron bridge.
    if (!window.hermesDesktop) {
      return
-@@ -409,10 +438,11 @@ function reconcileInner(): void {
+@@ -409,10 +470,11 @@ function reconcileInner(): void {
    const current = new Set($pinnedSessionIds.get())
  
    // Unpinned: anything we were tracking that's no longer in the set.
@@ -313,7 +764,7 @@ index c7a8bf85..c0c35988 100644
        countLocalToggle(id)
  
        // Removal owns the durable write; a separate unpin would race its
-@@ -424,9 +454,25 @@ function reconcileInner(): void {
+@@ -424,9 +486,25 @@ function reconcileInner(): void {
      }
    }
  
@@ -341,7 +792,40 @@ index c7a8bf85..c0c35988 100644
        pending.add(id)
        countLocalToggle(id)
      }
-@@ -470,18 +516,26 @@ export function watchSessionPins(): void {
+@@ -443,11 +521,27 @@ function reconcileInner(): void {
+ 
+     pending.delete(id)
+     mirrored.add(id)
+-    void writePin(id, true, row.profile, row.connection_id).catch(() => {
+-      // Let a later reconcile retry the mirror.
+-      mirrored.delete(id)
+-      pending.add(id)
+-    })
++    const write = Symbol(id)
++    inFlight.set(id, write)
++    void writePin(id, true, row.profile, row.connection_id).then(
++      () => {
++        if (inFlight.get(id) === write) {
++          inFlight.delete(id)
++          publishUnsent()
++        }
++      },
++      () => {
++        // A rescope or a newer pin took over: this failure settles nothing.
++        if (inFlight.get(id) !== write) {
++          return
++        }
++
++        inFlight.delete(id)
++        // Let a later reconcile retry the mirror.
++        mirrored.delete(id)
++        pending.add(id)
++      }
++    )
+   }
+ 
+   pullRemotePins()
+@@ -470,18 +564,27 @@ export function watchSessionPins(): void {
   * Forget what we've mirrored, because the backend we mirrored it TO is gone.
   *
   * `mirrored` / `pending` / `unconfirmed` all mean "relative to the gateway we
@@ -358,6 +842,7 @@ index c7a8bf85..c0c35988 100644
  export function resetSessionPinMirror(): void {
    mirrored.clear()
    pending.clear()
++  inFlight.clear()
 +  unverified.clear()
    unconfirmed.clear()
    publishUnconfirmed()
@@ -374,7 +859,7 @@ index c7a8bf85..c0c35988 100644
  }
  
  /**
-@@ -493,6 +547,7 @@ export function resetSessionPinMirror(): void {
+@@ -493,6 +596,7 @@ export function resetSessionPinMirror(): void {
  export function forgetPinSyncState(id: string): void {
    mirrored.delete(id)
    pending.delete(id)
@@ -382,3 +867,9 @@ index c7a8bf85..c0c35988 100644
    unconfirmed.delete(id)
  }
  
+@@ -567,4 +671,5 @@ export function settleRemotePinWrite(row: SessionInfo, pinned: boolean): void {
+     }
+   })
+   publishUnconfirmed()
++  publishUnsent()
+ }

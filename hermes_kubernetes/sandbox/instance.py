@@ -64,12 +64,12 @@ def bridge_subnet():
         "inspect",
         "bridge",
         "--format",
-        "{{range .IPAM.Config}}{{.Subnet}}{{end}}",
+        "{{range .IPAM.Config}}{{.Subnet}} {{end}}",
         capture_output=True,
-    ).stdout.strip()
+    ).stdout.split()
     if not out:
         raise RuntimeError("Docker bridge network has no subnet")
-    return out
+    return ",".join(out)
 
 
 def materialize(root, profile, home, plugins):
@@ -83,25 +83,39 @@ def materialize(root, profile, home, plugins):
     for name, target in PROFILE_FILES.items():
         if (source / name).is_file():
             (home / target).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source / name, home / target)
+            if name == "installations.json":
+                # Hermes reads only the plugin map here, not the whole recipe.
+                recipe = json.loads((source / name).read_text())
+                (home / target).write_text(json.dumps(recipe.get("plugins", {})))
+            else:
+                shutil.copyfile(source / name, home / target)
     for name in PERSONA:
         if (source / "persona" / name).is_file():
             shutil.copyfile(source / "persona" / name, home / name)
     for spec in plugins:
         name, _, directory = spec.partition("=")
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name) or not Path(directory).is_dir():
+        if (
+            name in {".", ".."}
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+", name)
+            or not directory
+            or not Path(directory).is_dir()
+        ):
             raise ValueError(f"--plugin expects NAME=DIRECTORY, got: {spec}")
         target = home / "plugins" / name
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(
-            directory, target, symlinks=False, ignore=shutil.ignore_patterns("__pycache__")
+            directory,
+            target,
+            symlinks=False,
+            ignore=shutil.ignore_patterns("__pycache__", ".env", ".env.*"),
         )
 
 
 def write_config(home, work, plugins=()):
     path = home / "config.yaml"
     config = json.loads(path.read_text()) if path.is_file() else {}
-    config.setdefault("terminal", {}).update(
+    config["terminal"] = config.get("terminal") or {}
+    config["terminal"].update(
         backend="ssh",
         ssh_host="host.docker.internal",
         ssh_port=22,
@@ -152,7 +166,21 @@ def checked(sandbox):
     return sandbox
 
 
+@contextmanager
+def creation_locked(root):
+    # A workspace without a container is stale only if no other up() is still creating it.
+    scratch(root).mkdir(parents=True, exist_ok=True)
+    with (scratch(root) / "up.lock").open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 def up(root, profile, plugins, registry):
+    with creation_locked(root):
+        return create(root, profile, plugins, registry)
+
+
+def create(root, profile, plugins, registry):
     known = sandboxes()
     for stale in scratch(root).glob("sandbox-*"):
         if stale.name[8:] not in known:
@@ -172,8 +200,12 @@ def up(root, profile, plugins, registry):
         (workspace / "image").write_text(image)
         subprocess.run(["chmod", "-R", "a+rwX", workspace / "home"], check=True)
         subnet = bridge_subnet()
-        with keys_locked() as path, path.open("a") as keys:
-            keys.write(key_line(public, subnet, sandbox))
+        with keys_locked() as path, path.open("a+b") as keys:
+            keys.seek(0)
+            existing = keys.read()
+            # Without a final newline the entry would join the last key, and down() drops whole lines.
+            separator = "\n" if existing and not existing.endswith(b"\n") else ""
+            keys.write((separator + key_line(public, subnet, sandbox)).encode())
         docker(
             "run",
             "-d",
@@ -264,11 +296,17 @@ def dispatch(
         print(up(root, profile, list(plugins), registry))
         return 0
     if action == "down":
-        found = [checked(sandbox)] if sandbox else list(sandboxes())
-        if len(found) > 1:
-            raise ValueError("Several sandboxes exist: pass --id")
-        for name in found:
-            down(root, name)
+        if sandbox:
+            down(root, checked(sandbox))
+            return 0
+        with creation_locked(root):
+            found = list(sandboxes())
+            if len(found) > 1:
+                raise ValueError("Several sandboxes exist: pass --id")
+            # A container removed by hand still leaves its key and workspace behind.
+            stale = [path.name[8:] for path in scratch(root).glob("sandbox-*")]
+            for name in dict.fromkeys(found + stale):
+                down(root, name)
         return 0
     from hermes_kubernetes.sandbox.scenario import run
 

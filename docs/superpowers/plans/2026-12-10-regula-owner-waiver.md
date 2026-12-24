@@ -216,9 +216,9 @@ The change sits on `pre_tool_call` for every `gh pr create|merge`, so the `homol
 - [ ] **Step 2:** `homologador` card, parents = the code cards.
 
   ```text
-  ALVO: origin/main..<branch head>
-  AMBIENTE: disposable sandbox (docs/operations/sandbox.md) with regula on, a scratch GitHub-like fake gh, one messaging adapter (or REGULA_CONFIRM=messaging with a fake adapter)
-  DEVE: gh pr create on a head with review success and acceptance missing -> blocked with the hint; /regula waive <sha> from the CLI -> confirm code, nothing waived; /regula confirm <code> from the chat -> waiver listed; same gh pr create -> passes, one waiver_used line; one more commit -> blocked again
+  TARGET: origin/main..<branch head>
+  ENVIRONMENT: disposable sandbox (docs/operations/sandbox.md) with regula on, a scratch GitHub-like fake gh, one messaging adapter (or REGULA_CONFIRM=messaging with a fake adapter)
+  MUST: gh pr create on a head with review success and acceptance missing -> blocked with the hint; /regula waive <sha> from the CLI -> confirm code, nothing waived; /regula confirm <code> from the chat -> waiver listed; same gh pr create -> passes, one waiver_used line; one more commit -> blocked again
   MUST NOT CHANGE: the verdict for 20 fixed PR cases with no waiver, and their message apart from the Decision 5 hint when only acceptance is missing (base vs target); trust.json handling; /regula list output apart from the waivers block
   ```
 - [ ] **Step 3:** PR, merge and release are the user's (a manual-action card with `assignee="owner"`, Proof: `git merge-base --is-ancestor <sha> origin/main`).

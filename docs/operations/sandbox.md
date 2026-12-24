@@ -39,18 +39,18 @@ need `--id` when there are several.
 ## `run`
 
 ```yaml
-passos:
-  - terminal: {command: "mkdir -p sumiu && cd sumiu"}
-  - shell_host: "rm -rf {work}/sumiu"
+steps:
+  - terminal: {command: "mkdir -p gone && cd gone"}
+  - shell_host: "rm -rf {work}/gone"
   - terminal: {command: "pwd"}
-    espera: {nao_contem: "exit code 126"}
+    expect: {not_contains: "exit code 126"}
   - read_file: {path: "{work}/README.md"}
-    espera: {contem: "hello"}
+    expect: {contains: "hello"}
 ```
 
 Steps are `terminal`, `read_file` (run in the container, sharing one session)
 or `shell_host` (runs on the host to simulate outside actions). `{work}` expands
-to the sandbox work folder. `espera` accepts `contem`, `nao_contem` and
+to the sandbox work folder. `expect` accepts `contains`, `not_contains` and
 `exit_code`. The output is one line per step; the exit code is 0 only when every
 expectation passes.
 

@@ -52,7 +52,7 @@ Non-Python places (same tree, comments excluded): `apps/desktop/electron/*.ts` a
 1. Task 1 (plugins) and Task 2 (pod alias) land first: they work on today's image.
 2. Tasks 3-5 (core patch) in one distribution release.
 3. Task 6 (terminal migration, steps 1-3) **before** the instance adopts that release. The ssh terminal backend syncs credentials, skills and cache to the remote `~/.hermes` today (`terminal_backends/credential_files.py:462`, `tools/image_generation_tool.py:291`); the patch moves that to `~/.nyra`. Adopted first, the new image would create a fresh `~/.nyra` beside the checkout and the later `mv ~/.hermes ~/.nyra` would collide. With the checkout moved first and `~/.hermes -> ~/.nyra` in place, both images write into the same folder.
-4. Instance adoption (the private instance repo), then `manifestos-kubernetes`.
+4. Instance adoption (the private instance repo), then the GitOps manifests repo.
 5. Task 7 (command) in the same release as Tasks 3-5. Task 9 (project folder) any time after Task 1.
 
 ---
@@ -165,7 +165,7 @@ Runs on the terminal by the owner's agent, with the owner told before step 1 (it
 - [ ] **Step 1:** Stop `hermes-workspace-sync.timer`, `cliproxy-update.timer`, `cliproxy-update-notify.timer` (user units); confirm no `hermes-agent` process runs from `~/.hermes`.
 - [ ] **Step 2:** `mv ~/.hermes ~/.nyra && ln -s ~/.nyra ~/.hermes` (same btrfs filesystem: a rename). Prove: `readlink ~/.hermes` prints `<terminal home>/.nyra`; `git -C ~/.nyra status` is clean.
 - [ ] **Step 3:** Restart the three timers; `systemctl --user start hermes-workspace-sync.service` and read its exit status.
-- [ ] **Step 4:** One PR per repo moving every reference in the spec's "Terminal migration" table, in this order: `infra-kubernetes`, the private instance repo, `hermes-kubernetes`, `manifestos-kubernetes` last (its merge restarts the pod). Each PR's proof: `git grep -n -E '(%h|~|\$HOME)/\.hermes\b'` prints nothing.
+- [ ] **Step 4:** One PR per repo moving every reference in the spec's "Terminal migration" table, in this order: the host provisioning repo, the private instance repo, `hermes-kubernetes`, the GitOps manifests repo last (its merge restarts the pod). Each PR's proof: `git grep -n -E '(%h|~|\$HOME)/\.hermes\b'` prints nothing.
 - [ ] **Step 5:** Recreate the `hermes-agent` venv under `~/.nyra/hermes-agent`.
 - [ ] **Step 6:** After every timer ran once and the pod's terminal `cwd` is `<terminal home>/.nyra`, remove the `~/.hermes` symlink.
 
