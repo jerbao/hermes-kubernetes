@@ -104,7 +104,8 @@ AGENT_WAIT = _schema(
     "agent_wait",
     "Block until agents finish or send you messages, at most 400 s per call (agents keep running after). Returns "
     "full results, which also stops their completion turn. Returns early when the user writes. Use only when you "
-    "need the result now; otherwise keep working and let the completion notification arrive.",
+    "need the result now, or when agent_spawn says this session cannot receive notifications; otherwise keep "
+    "working and let the completion notification arrive.",
     {
         "ids": {
             "type": "array",

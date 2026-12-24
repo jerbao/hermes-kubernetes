@@ -453,7 +453,93 @@ def test_wait_timeout_note_moves_with_the_agent_elapsed_time(mesh, host, monkeyp
     second = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
     # The core guardrail refuses identical repeated results, so the elapsed time must move.
     assert first["note"] != second["note"]
-    assert "still running after 10m" in second["note"]
+    assert second["note"].startswith("Still running after 10m")
+
+
+def _frozen_clock(monkeypatch):
+    """Controls the wall clock of the parent process only; the runner keeps the real one."""
+    from agent_mesh import core
+
+    now = [time.time()]
+    monkeypatch.setattr(
+        core,
+        "time",
+        SimpleNamespace(time=lambda: now[0], monotonic=time.monotonic, sleep=time.sleep),
+    )
+    return now
+
+
+def test_wait_note_times_the_current_run_of_a_woken_agent(mesh, host, monkeypatch):
+    host.notify = False
+    now = _frozen_clock(monkeypatch)
+    _spawn(mesh, "lima", "@work 1")
+    team = team_of(mesh)
+    started_at = wait_status(team, "lima", {"done"})["started_at"]
+    now[0] += 7200
+    # A woken turn runs no "@" directives, so a sleeper stands in for a long second run.
+    spawn = host.spawn
+    monkeypatch.setattr(host, "spawn", lambda _command, **kw: spawn("sleep 60", **kw))
+    mesh.send({"to": "lima", "message": "go on", "wake": True}, session_id="s1")
+    now[0] += 5
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima"]
+    assert result["note"].startswith("Still running after 0m05s.")
+    record = team.read()["agents"]["lima"]
+    assert record["started_at"] == started_at
+    assert record["launched_at"] == now[0] - 5
+
+
+def test_wake_from_desktop_drops_the_stale_no_notification_flag(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 1")
+    team = team_of(mesh)
+    assert wait_status(team, "lima", {"done"})["notify"] is False
+    host.process_role = "tui"
+    mesh.send({"to": "lima", "message": "@work 1", "wake": True}, session_id="s1")
+    record = team.read()["agents"]["lima"]
+    assert record["status"] == "queued" and record["notify"] is not False
+    result = json.loads(mesh.wait({"ids": ["lima"], "timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima"]
+    assert "cannot receive completion notifications" not in result["note"]
+
+
+def test_wait_note_names_the_agent_waiting_for_the_parent(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 100")
+    first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert "Answer with agent_send" not in first["note"]
+    _spawn(mesh, "pesquisa", "@park parent")
+    deadline = time.monotonic() + 20
+    while team_of(mesh).read()["agents"]["pesquisa"]["waiting_for"] != PARENT:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    note = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert "Waiting for your reply: pesquisa. Answer with agent_send before waiting again." in note
+
+
+def test_wait_note_stays_when_one_silent_agent_finished_and_another_runs(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 1")
+    _spawn(mesh, "pesquisa", "@work 100")
+    wait_status(team_of(mesh), "lima", {"done"})
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert [r["agent_id"] for r in result["finished"]] == ["lima"]
+    assert result["running"] == ["pesquisa"]
+    assert "call agent_wait again before ending your turn" in result["note"]
+
+
+def test_wait_note_still_moves_by_seconds_after_an_hour(mesh, host, monkeypatch):
+    host.notify = False
+    now = _frozen_clock(monkeypatch)
+    _spawn(mesh, "lima", "@work 100")
+    now[0] += 3700
+    first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    now[0] += 5
+    second = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    # The core guardrail refuses identical repeated results.
+    assert first["note"] != second["note"]
+    assert first["note"].startswith("Still running after 61m40s.")
+    assert second["note"].startswith("Still running after 61m45s.")
 
 
 def test_wait_timeout_with_notification_hands_the_turn_back(mesh, host):

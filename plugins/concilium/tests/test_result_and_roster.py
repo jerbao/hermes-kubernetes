@@ -296,6 +296,7 @@ def test_parent_guidance_says_to_work_then_say_it_is_idle():
     assert (
         "cannot receive notifications, call agent_wait until the agent finishes" in PARENT_GUIDANCE
     )
+    assert "if it runs far longer than its task should take" in PARENT_GUIDANCE
 
 
 def test_roster_lists_member_without_description_and_nothing_when_empty():
