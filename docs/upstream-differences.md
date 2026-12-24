@@ -61,7 +61,8 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   the host refuses a shared session (`MaxSessions`), go to a separate log and
   appear in command output only when ssh itself fails. Only errors are logged,
   so a host that stops responding ends the command with exit 255 and without
-  the client's timeout message.
+  the client's timeout message. Closing one SSH environment no longer ends the
+  commands that other environments run over the same connection.
 - **Workspace on the terminal host** (`0032`). The folder you pick for a
   session, the "Move to project" action and the Desktop review pane all run git
   on the terminal host, where the code actually is.
