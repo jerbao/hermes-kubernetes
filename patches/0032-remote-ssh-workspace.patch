@@ -34,7 +34,7 @@ index 7b5aca0e..d9b62d1f 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_controls.py b/gateway/session_controls.py
-index 7a53ee26..f8674b24 100644
+index 7a53ee26..cdd63934 100644
 --- a/gateway/session_controls.py
 +++ b/gateway/session_controls.py
 @@ -1,6 +1,7 @@
@@ -93,22 +93,32 @@ index 7a53ee26..f8674b24 100644
              # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
              if params.get('accept_hooks') is True:
                  from gateway.session_policy import accept_launch_hooks, restore_policy
-@@ -648,7 +667,22 @@ class AuthorityConnection:
+@@ -648,7 +667,32 @@ class AuthorityConnection:
          if set(params) != {'session_id'}:
              raise AuthorityRefusal('invalid_params')
          await self.authority.resolve(self.actor, ref)
 -        return await snapshot_info(self.authority, ref)
 +        info = await snapshot_info(self.authority, ref)
-+        from gateway.session_policy import policy_for_source, terminal_uses_host_cwd
++        from gateway.session_policy import policy_for_source, restore_policy, terminal_uses_host_cwd
 +        live = self.authority.sessions.get(ref.session_id)
 +        policy = policy_for_source(self.authority.runner, live.source) if live is not None else None
 +        if policy is not None and not terminal_uses_host_cwd(json.loads(policy.terminal_json)):
-+            # A Move to project holds this lock from committing its pick until the policy shows its folder.
-+            async with live.mutation_lock:
-+                # Deletion can retire this session while the caller waits on its writer.
-+                await self.authority.resolve(self.actor, ref)
-+                policy = policy_for_source(self.authority.runner, live.source)
-+                picks = await asyncio.to_thread(self.authority.persistence.runtime.policy_picks, ref.session_id)
++            store = self.authority.persistence
++
++            def stored_policy():
++                return restore_policy(store.bindings.receipt(ref.session_id).policy)
++
++            def folder_and_picks():
++                # A Move to project commits its folder and its pick together, but publishes the live policy only
++                # after a remote teardown: an unchanged stored policy around the picks read pairs them.
++                before = stored_policy()
++                while True:
++                    picks = store.runtime.policy_picks(ref.session_id)
++                    if (after := stored_policy()) == before:
++                        return after, picks
++                    before = after
++
++            policy, picks = await asyncio.to_thread(self.authority.unless_deleted, ref, folder_and_picks)
 +            terminal, request = json.loads(policy.terminal_json), json.loads(policy.request_json)
 +            picked = 'workspace' in picks or (request.get('cwd_explicit') is True and 'cwd' in request)
 +            info['cwd'] = policy.cwd
@@ -1709,10 +1719,10 @@ index 463c2966..09b3f0c1 100644
      try:
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 00000000..62631079
+index 00000000..ffe5fb3e
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
-@@ -0,0 +1,548 @@
+@@ -0,0 +1,522 @@
 +"""Move to project and ``desktop_project`` switch on an ssh session pick the folder on the host."""
 +import asyncio
 +import json
@@ -2042,29 +2052,29 @@ index 00000000..62631079
 +        store.close_all_db_handles()
 +
 +
-+def _watch_lock(live):
-+    """Swap the session's writer lock for one that signals when somebody has to queue for it."""
-+    class Watched(asyncio.Lock):
-+        queued = asyncio.Event()
++def _hold_picks(authority, monkeypatch, before_read=False):
++    """Pause the first picks read, before or after it reads; return its ``(paused, resume)`` events."""
++    paused, resume = threading.Event(), threading.Event()
++    real = authority.persistence.runtime.policy_picks
 +
-+        async def acquire(self):
-+            if self.locked():
-+                self.queued.set()
-+            return await super().acquire()
++    def hold():
++        if not paused.is_set():
++            paused.set()
++            assert resume.wait(120)
 +
-+    live.mutation_lock = Watched()
-+    return live.mutation_lock
++    def held(session_id):
++        if before_read:
++            hold()
++        picks = real(session_id)
++        hold()
++        return picks
 +
-+
-+async def _answered_or_queued(task, lock):
-+    queued = asyncio.ensure_future(lock.queued.wait())
-+    done, _ = await asyncio.wait({task, queued}, timeout=30, return_when=asyncio.FIRST_COMPLETED)
-+    queued.cancel()
-+    assert done, 'neither answered nor queued on the writer lock'
++    monkeypatch.setattr(authority.persistence.runtime, 'policy_picks', held)
++    return paused, resume
 +
 +
 +@pytest.mark.asyncio
-+@pytest.mark.parametrize('pause', ['snapshot', 'picks'])
++@pytest.mark.parametrize('pause', ['snapshot', 'between', 'picks'])
 +@pytest.mark.parametrize('explicit', [True, False], ids=['explicit', 'unflagged'])
 +async def test_info_during_a_move_pairs_the_folder_with_its_own_flag(tmp_path, monkeypatch, pause, explicit):
 +    from gateway import session_local_inventory
@@ -2072,47 +2082,36 @@ index 00000000..62631079
 +    root = _host(tmp_path, monkeypatch)
 +    (root / 'other').mkdir()
 +    home = _home(monkeypatch)
-+    (home / 'config.yaml').write_text(SSH)
++    # Unflagged, the folder equals terminal.cwd and was never picked: a new pick read with the old folder shows.
++    (tmp_path / 'start').mkdir()
++    (home / 'config.yaml').write_text(SSH.replace('/srv/app', str(tmp_path / 'start')))
 +    store, authority = await _owner_authority(home)
 +    owner = _connect(authority)
-+    paused, resume = threading.Event(), threading.Event()
-+    # Unflagged, the old flag is False, so a new flag on the old folder shows.
-+    (tmp_path / 'start').mkdir()
 +    launch = {'cwd': '/hostfs/proj', 'cwd_explicit': True} if explicit else {'cwd': str(tmp_path / 'start')}
++    resume = threading.Event()
 +    try:
 +        sid = (await _call(owner, 'session.create', request_id='t', source='gui', **launch))['session_id']
-+        lock = _watch_lock(authority.sessions[sid])
 +        if pause == 'snapshot':
++            paused = threading.Event()
 +            real_snapshot = session_local_inventory.snapshot_info
 +
 +            async def held_snapshot(*args, **kwargs):
 +                info = await real_snapshot(*args, **kwargs)
 +                if not paused.is_set():
 +                    paused.set()
-+                    assert await asyncio.to_thread(resume.wait, 30)
++                    assert await asyncio.to_thread(resume.wait, 120)
 +                return info
 +
 +            monkeypatch.setattr(session_local_inventory, 'snapshot_info', held_snapshot)
 +        else:
-+            real_picks = authority.persistence.runtime.policy_picks
-+
-+            def held_picks(session_id):
-+                picks = real_picks(session_id)
-+                if not paused.is_set():
-+                    paused.set()
-+                    assert resume.wait(30)
-+                return picks
-+
-+            monkeypatch.setattr(authority.persistence.runtime, 'policy_picks', held_picks)
++            paused, resume = _hold_picks(authority, monkeypatch, before_read=pause == 'between')
 +
 +        asked = asyncio.create_task(_call(owner, 'session.info', session_id=sid))
 +        assert await asyncio.to_thread(paused.wait, 30), 'session.info never reached the pause'
-+        moving = asyncio.create_task(_move(owner, authority, sid, '/hostfs/other'))
-+        # Paused in ``picks``, info holds the lock: the Move only finishes after the release.
-+        await _answered_or_queued(moving, lock)
-+        resume.set()
-+        info, moved = await asyncio.wait_for(asyncio.gather(asked, moving), 30)
++        moved = await asyncio.wait_for(_move(owner, authority, sid, '/hostfs/other'), 60)
 +        assert moved['result']['cwd'] == '/hostfs/other', moved
++        resume.set()
++        info = await asyncio.wait_for(asked, 60)
 +
 +        assert (info['cwd'], info['cwd_explicit']) in {(launch['cwd'], explicit), ('/hostfs/other', True)}
 +    finally:
@@ -2122,34 +2121,31 @@ index 00000000..62631079
 +
 +
 +@pytest.mark.asyncio
-+async def test_info_between_a_moves_commit_and_publication_waits_for_the_new_folder(tmp_path, monkeypatch):
++async def test_info_between_a_moves_commit_and_publication_answers_the_new_folder(tmp_path, monkeypatch):
 +    from gateway import session_policy_refresh
 +
 +    _host(tmp_path, monkeypatch)
 +    monkeypatch.setattr(sys.modules[__name__], 'SSH', SSH.replace('/srv/app', str(tmp_path / 'start')))
 +    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
-+    lock = _watch_lock(authority.sessions[sid])
 +    paused, resume = threading.Event(), threading.Event()
 +    real_drop = session_policy_refresh.drop_session_terminal
 +
 +    def held_drop(*args):
 +        paused.set()
-+        assert resume.wait(30)
++        assert resume.wait(120)  # longer than the bound on session.info: the hold never expires first
 +        return real_drop(*args)
 +
 +    monkeypatch.setattr(session_policy_refresh, 'drop_session_terminal', held_drop)
 +    try:
 +        moving = asyncio.create_task(_move(owner, authority, sid, '/hostfs/proj'))
 +        assert await asyncio.to_thread(paused.wait, 30), 'the Move never reached the teardown'
-+        asked = asyncio.create_task(_call(owner, 'session.info', session_id=sid))
-+        await _answered_or_queued(asked, lock)
-+        waited = not asked.done()
-+        resume.set()
-+        info, moved = await asyncio.wait_for(asyncio.gather(asked, moving), 30)
-+        assert moved['result']['cwd'] == '/hostfs/proj', moved
++        info = await asyncio.wait_for(_call(owner, 'session.info', session_id=sid), 60)
 +
++        assert not moving.done()
 +        assert (info['cwd'], info['cwd_explicit']) == ('/hostfs/proj', True)
-+        assert waited, 'session.info answered while the Move was held'
++        resume.set()
++        moved = await asyncio.wait_for(moving, 60)
++        assert moved['result']['cwd'] == '/hostfs/proj', moved
 +    finally:
 +        resume.set()
 +        await owner.close()
@@ -2157,33 +2153,21 @@ index 00000000..62631079
 +
 +
 +@pytest.mark.asyncio
-+async def test_info_of_a_session_deleted_while_it_waits_for_the_writer_is_not_found(tmp_path, monkeypatch):
-+    from gateway import session_mutations
-+
++async def test_info_of_a_session_deleted_while_it_reads_is_not_found(tmp_path, monkeypatch):
 +    _host(tmp_path, monkeypatch)
 +    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
-+    lock = _watch_lock(authority.sessions[sid])
-+    paused, resume = asyncio.Event(), asyncio.Event()
-+    real_write = session_mutations.write_mutation
-+
-+    async def held_write(*args, **kwargs):  # the delete holds the lock and has committed nothing yet
-+        paused.set()
-+        await resume.wait()
-+        return await real_write(*args, **kwargs)
-+
-+    monkeypatch.setattr(session_mutations, 'write_mutation', held_write)
++    paused, resume = _hold_picks(authority, monkeypatch)
 +    ref = type('R', (), {'session_id': sid})()
 +    try:
-+        deleting = asyncio.create_task(owner.dispatch(_mutation(authority.persistence, ref, 'rm', 'delete', {})))
-+        await asyncio.wait_for(paused.wait(), 30)
 +        asked = asyncio.create_task(owner.dispatch(
 +            {'id': 'i', 'method': 'session.info', 'params': {'session_id': sid}}))
-+        await _answered_or_queued(asked, lock)
-+        assert not asked.done(), asked.result()
-+        resume.set()
-+        info, deleted = await asyncio.wait_for(asyncio.gather(asked, deleting), 30)
-+
++        assert await asyncio.to_thread(paused.wait, 30), 'session.info never reached the pause'
++        deleted = await asyncio.wait_for(
++            owner.dispatch(_mutation(authority.persistence, ref, 'rm', 'delete', {})), 60)
 +        assert 'result' in deleted, deleted
++        resume.set()
++        info = await asyncio.wait_for(asked, 60)
++
 +        assert info['error']['data']['reason'] == 'not_found', info
 +    finally:
 +        resume.set()
