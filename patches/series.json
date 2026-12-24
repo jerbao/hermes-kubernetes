@@ -272,20 +272,28 @@
     },
     {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
-      "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note)",
+      "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note), and deliver the completion of one that ran past the retention time",
       "files": [
         "gateway/run_notifications.py",
         "gateway/session_automation.py",
         "gateway/session_completion_notes.py",
+        "tests/gateway/test_background_process_notifications.py",
+        "tests/gateway/test_internal_event_bypass_pairing.py",
         "tests/gateway/test_unviewed_completion_notes.py",
+        "tests/terminal_backends/test_process_registry_completion_races.py",
         "tests/tools/test_process_registry.py",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py",
         "terminal_backends/process_registry.py",
         "tools/terminal_tool.py",
         "tools/terminal_tool_background.py"
       ],
       "native_tests": [
+        "tests/gateway/test_background_process_notifications.py",
+        "tests/gateway/test_internal_event_bypass_pairing.py",
         "tests/gateway/test_unviewed_completion_notes.py",
-        "tests/tools/test_process_registry.py"
+        "tests/terminal_backends/test_process_registry_completion_races.py",
+        "tests/tools/test_process_registry.py",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py"
       ]
     },
     {
