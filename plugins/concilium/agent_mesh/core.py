@@ -539,8 +539,9 @@ class Mesh:
             minutes, seconds = divmod(int(max(0, time.time() - oldest)), 60)
             payload["note"] = (
                 f"Still running after {minutes}m{seconds:02d}s. This session cannot receive completion "
-                "notifications: call agent_wait again before ending your turn. If the agent runs far longer than "
-                "its task should take, stop waiting and tell the user it has not finished."
+                "notifications: call agent_wait again before ending your turn, only with the ids still running "
+                f"({', '.join(running)}). If the agent runs far longer than its task should take, stop waiting and "
+                "tell the user it has not finished."
             )
             asking = [r["id"] for r in silent if r.get("waiting_for") == PARENT]
             if asking:

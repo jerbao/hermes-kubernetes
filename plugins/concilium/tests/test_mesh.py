@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 from conftest import team_of, wait_status
 
+from agent_mesh.runner import Runner
 from agent_mesh.store import PARENT
 
 
@@ -540,6 +541,52 @@ def test_wait_note_still_moves_by_seconds_after_an_hour(mesh, host, monkeypatch)
     assert first["note"] != second["note"]
     assert first["note"].startswith("Still running after 61m40s.")
     assert second["note"].startswith("Still running after 61m45s.")
+
+
+def test_wait_note_lists_only_the_ids_still_running(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 1")
+    _spawn(mesh, "pesquisa", "@work 300")
+    team = team_of(mesh)
+    wait_status(team, "lima", {"done"})
+    args = {"ids": ["lima", "pesquisa"], "timeout_s": 1}
+    note = json.loads(mesh.wait(args, session_id="s1"))["note"]
+    assert "only with the ids still running (pesquisa)." in note
+    started = time.monotonic()
+    again = json.loads(mesh.wait({"ids": ["pesquisa"], "timeout_s": 1}, session_id="s1"))
+    assert time.monotonic() - started >= 1, "a wait on running ids only must not return at once"
+    assert again["finished"] == [] and again["running"] == ["pesquisa"]
+
+
+def test_wait_note_restarts_the_clock_only_when_a_parked_agent_resumes(mesh, host, monkeypatch):
+    host.notify = False
+    now = _frozen_clock(monkeypatch)
+    # No real runner: its steps run here, in a fixed order.
+    spawn = host.spawn
+    monkeypatch.setattr(host, "spawn", lambda _command, **kw: spawn("sleep 60", **kw))
+    _spawn(mesh, "lima", "@park parent")
+    team = team_of(mesh)
+    runner = Runner(team, "lima", hermes_cli="x", profile_home=None, env={}, park_minutes=1)
+    long_ago = now[0] - 7200
+    with team.update() as state:
+        state["agents"]["lima"].update(
+            status="running", runs=1, waiting_for=PARENT, started_at=long_ago, launched_at=long_ago
+        )
+    assert runner._after_turn() == "park"
+    with team.update() as state:
+        team.post(state, sender=PARENT, to="lima", body="here is your answer")
+    assert [m["body"] for m in runner._park()] == ["here is your answer"]
+    before_resume = time.time()
+    resumed = runner._claim_turn()
+    assert resumed["launched_at"] >= before_resume, "parked time is not work"
+    assert resumed["started_at"] == long_ago
+    now[0] = resumed["launched_at"] + 5
+    note = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert note.startswith("Still running after 0m05s.")
+
+    with team.update() as state:
+        state["agents"]["lima"]["launched_at"] = long_ago
+    assert runner._claim_turn()["launched_at"] == long_ago, "not parked: same stretch of work"
 
 
 def test_wait_timeout_with_notification_hands_the_turn_back(mesh, host):
