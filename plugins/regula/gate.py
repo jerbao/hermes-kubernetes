@@ -521,9 +521,15 @@ _DOC, _RUN = "\ue020", "\ue021"
 _MARKS = re.compile("[\ue000-\ue021]")
 _REDIRECT = re.compile(r"&>>?|<<<|<>|>>|>\||[<>]&?")
 _CONTROL = re.compile(r"\|\||&&|\|&|[;&|()\n]")
+# only delimiters that lose nothing but their quotes; any other is refused as unreadable
 _HEREDOC = re.compile(
-    r"""<<(-?)[ \t]*((?:\\.|\$?'[^'\n]*'|\$?"[^"\n]*"|[^ \t\n;&|()<>'"\\])+)""", re.S
+    r"""<<(-?+)[ \t]*+((?:\\[^\n]|\$?'[^'"\\\n]*'|\$?"[^'"\\\n]*"|\$(?!\()|[^ \t\n;&|()<>'"\\`$])++)"""
+    r"""(?=[ \t\n;&|()<>]|\Z)"""
 )
+_HEREDOC_OP = re.compile(r"<(?:\\\n)*<(?!<)")
+_SPLIT_DOLLAR = re.compile(r"\$(?:\\\n)+[({\[]")
+_CR_IN_WORD = re.compile(r"\r++[^ \t\n;&|()<>]")
+_BLANK = re.compile(r"\r+|[ \t]+")
 _ANSI_QUOTED = re.compile(r"\$'((?:\\.|[^'\\])*)'", re.S)
 _ESCAPE = re.compile(
     r"\\(x[\da-fA-F]{1,2}|u[\da-fA-F]{1,4}|U[\da-fA-F]{1,8}|[0-7]{1,3}|c.|.)", re.S
@@ -637,7 +643,7 @@ def _braces(s: str, i: int, quoted: bool) -> tuple[list[list[str]], int]:
 @functools.lru_cache(maxsize=None)
 def _read_once(s: str, i: int, close: str) -> tuple[list[list[str]], int, str]:
     try:
-        return *_commands(s, i, close), ""
+        return *_commands(s, i, close, stop=close), ""
     except ValueError as exc:
         return [], i, str(exc)
 
@@ -653,6 +659,8 @@ def _dollar(s: str, i: int, quoted: bool = False) -> tuple[str, list[list[str]],
     """The `$` or backquote at s[i] as typed, the commands it runs, and the index after it."""
     segs: list[list[str]] = []
     end, mark = i + 1, ""
+    if _SPLIT_DOLLAR.match(s, i):
+        raise ValueError("a line break after $")
     if s[i] == "`":
         while end < len(s) and s[end] != "`":
             end += 2 if s[end] == "\\" else 1
@@ -704,11 +712,16 @@ def _quoted(s: str, i: int = 0, close: str = "") -> tuple[str, list[list[str]], 
     return "".join(out), segs, i + 1
 
 
-def _heredoc(s: str, i: int, delim: str, tabs: bool, literal: bool) -> tuple[str, int, bool]:
-    """The body from s[i], the index after it, and whether its end was found; bash runs it either way."""
+def _heredoc(
+    s: str, i: int, delim: str, tabs: bool, literal: bool, stop: str = ""
+) -> tuple[str, int, bool]:
+    """The body from s[i], the index after it, and whether its end was found; bash runs it either way.
+
+    `stop` closes the substitution around it: bash also ends the body at a line that starts with the
+    delimiter and has `stop` after it, and reads the rest of that line as commands."""
     body = []
     while i < len(s):
-        text = ""
+        text, start = "", i
         while True:
             end = s.find("\n", i)
             end = len(s) if end < 0 else end
@@ -721,6 +734,10 @@ def _heredoc(s: str, i: int, delim: str, tabs: bool, literal: bool) -> tuple[str
         if text == delim:
             # the newline after the delimiter still ends the command
             return "\n".join(body), min(i, len(s)), True
+        if stop and text.startswith(delim) and stop in text[len(delim) :]:
+            if s.find("\n", start, end) >= 0:
+                raise ValueError("a continued line at the end of a here-document")
+            return "\n".join(body), end - len(text) + len(delim), True
         body.append(text)
     return "\n".join(body), len(s), False
 
@@ -911,12 +928,18 @@ def _blocks(seg: list[str], frames: list[list[Any]], segs: list[list[str]], fn: 
 
 
 def _commands(
-    s: str, i: int = 0, close: str = "", outer: list[Any] | None = None, array: bool = False
+    s: str,
+    i: int = 0,
+    close: str = "",
+    outer: list[Any] | None = None,
+    array: bool = False,
+    stop: str = "",
 ) -> tuple[list[list[str]], int]:
     """The simple commands of s from i up to an unquoted `close`, in order, and the index after it.
 
     A here-document still without its body at `close` goes to `outer`. `array` is the text of `a=(...)`, whose
-    words may be run later as `"${a[@]}"`. Raises ValueError on unbalanced quoting."""
+    words may be run later as `"${a[@]}"`. `stop` is the `close` of the innermost substitution around s[i].
+    Raises ValueError on unbalanced quoting, and on text it cannot split as bash does."""
     segs: list[list[str]] = []
     seg: list[str] = []
     word: str | None = None
@@ -963,11 +986,13 @@ def _commands(
             word = (word or "") + _SPLIT + text
             segs += sub
         elif ch in "<>" and s.startswith("(", i + 1):
-            sub, end = _commands(s, i + 2, ")")
+            sub, end = _commands(s, i + 2, ")", stop=")")
             word = (word or "") + s[i:end].translate(_LITERAL)
             segs += _scoped(sub)
             i = end
-        elif ch == "#" and word is None and s[i - 1 : i] != "\r":  # to bash `\r` is a letter
+        elif _CR_IN_WORD.match(s, i):
+            raise ValueError("a carriage return inside a word")
+        elif ch == "#" and word is None:
             end = s.find("\n", i)
             i = len(s) if end < 0 else end
         elif ch == "[" and (
@@ -992,8 +1017,10 @@ def _commands(
             if word is not None and not fd:
                 seg.append(word)
             word = None
-            if not s.startswith("<<<", i) and (m := _HEREDOC.match(s, i)):
-                raw = m[2].replace("\\\n", "")
+            if _HEREDOC_OP.match(s, i):
+                if not (m := _HEREDOC.match(s, i)):
+                    raise ValueError("an unusual here-document delimiter")
+                raw = m[2]
                 delim = re.sub(r"\$(?=['\"])|['\"\\]", "", raw)
                 docs.append((delim, bool(m[1]), delim != raw, seg))
                 seg += ["<<", delim]
@@ -1002,7 +1029,8 @@ def _commands(
                 seg.append(m.group())
                 i = m.end()
             elif ch in " \t\r":
-                i += 1
+                # a run of `\r` is read once: _CR_IN_WORD looks at all of it
+                i = _BLANK.match(s, i).end()
             else:
                 m = _CONTROL.match(s, i)
                 op = m.group() if m else ch
@@ -1042,7 +1070,7 @@ def _commands(
                         values = bool(_ASSIGN.fullmatch(last))
                         if last and not values and re.compile(r"[ \t]*\)").match(s, i):
                             fn = last
-                        sub, i = _commands(s, i, ")", docs, values)
+                        sub, i = _commands(s, i, ")", docs, values, stop)
                         if math:
                             # bash runs the body of a here-document opened after a `((` that is not arithmetic
                             sub = [[*x[:3], "run"] if x[0] == _DOC else x for x in sub]
@@ -1054,7 +1082,7 @@ def _commands(
                     uses: dict[int, str] = {}
                     files = "\n".join(wrote)
                     for delim, tabs, literal, owner in docs:
-                        body, i, ended = _heredoc(s, i, delim, tabs, literal)
+                        body, i, ended = _heredoc(s, i, delim, tabs, literal, stop)
                         if id(owner) not in uses:
                             head = "".join(_strip(owner)[:1])
                             if (_sourced(owner) and _feeds(owner)) or (
@@ -1105,7 +1133,7 @@ def _runs(seg: list[str]) -> bool:
 
 def _rough(text: str) -> list[list[str]]:
     """Commands of text that is not valid shell: whatever starts a line or follows an operator."""
-    return [p.split() for p in re.split(r"[;&|()`\n]+", text)]
+    return [re.findall(r"[^ \t]+", p.strip()) for p in re.split(r"[;&|()`\n]+", text)]
 
 
 @functools.lru_cache(maxsize=None)
@@ -1340,19 +1368,10 @@ def _mentions(text: str, words: tuple[str, ...]) -> bool:
     return True
 
 
-# whitespace that bash reads as a letter, or a here-document delimiter that is not one plain word
-_ODD = re.compile(
-    r"""[^\S \t\n]|(?<!<)<<(?!<)(?!-?[ \t]*(?:\\?[\w.-]+|'[\w.-]+'|"[\w.-]+")(?:[ \t\n;&|()<>]|$))"""
-)
-
-
 def kinds(command: str, loose: bool = False) -> list[str]:
     if not loose:
         try:
-            found = _kinds(_parse(command))
-            if _ODD.search(command):
-                found += [k for k in kinds(command, loose=True) if k not in found]
-            return found
+            return _kinds(_parse(command))
         except ValueError:
             pass
     bare = _ANSI_QUOTED.sub(lambda m: _ESCAPE.sub(_ansi, m[1]), command)

@@ -629,6 +629,7 @@ PUSH_F = PUSH_B + "f:refs/heads/z"
 SHELL_ALIAS = f"{ABSOLUTE_REMOTE} && {MARK_A} && git config alias.zz "
 FEWER = "has fewer open lines than shortcuts"
 MANY = "may run its arguments; use git commit, git push or git hermes-commit directly"
+UNREAD = "could not read the command"
 MARKED_CONFIG = f"{ABSOLUTE_REMOTE} && {MARK_A} && git config "
 
 
@@ -792,12 +793,20 @@ HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +
         (SHELL_ALIAS + "'!git -C . commit'", "git zz --allow-empty -m 'costs $1' -m push", MANY),
         (f"{MARKED} && git config alias.zz '!git push'", "git zz -o 'x $1' push", "push blocked"),
         (SHELL_ALIAS + "$'!cat <<E\\r\\nx\\r\\nE\\r\\ngit push;\\r\\nE\\n:'", "git zz", "ledger"),
-        (SHELL_ALIAS + "$'!echo a\\r# ; git push'", "git zz", "ledger"),
-        (SHELL_ALIAS + shlex.quote("!echo a\r\\\n# ; git push"), "git zz", "ledger"),
-        (SHELL_ALIAS + shlex.quote("!cat <<$'\\x45'\nx\nE\ngit push\nx45\n:"), "git zz", "ledger"),
-        (SHELL_ALIAS + shlex.quote("!cat << \\\n E\nE\ngit push\n\n:"), "git zz", "ledger"),
-        (SHELL_ALIAS + shlex.quote("!X=1\r2 git push"), "git zz", "ledger"),
-        (SHELL_ALIAS + shlex.quote("!git -c a.b=x\ry push"), "git zz", "ledger"),
+        (SHELL_ALIAS + "$'!echo a\\r# ; git push'", "git zz", UNREAD),
+        (SHELL_ALIAS + shlex.quote("!echo a\r\\\n# ; git push"), "git zz", UNREAD),
+        (SHELL_ALIAS + shlex.quote("!cat <<$'\\x45'\nx\nE\ngit push\nx45\n:"), "git zz", UNREAD),
+        (SHELL_ALIAS + shlex.quote("!cat << \\\n E\nE\ngit push\n\n:"), "git zz", UNREAD),
+        (SHELL_ALIAS + shlex.quote("!X=1\r2 git push"), "git zz", UNREAD),
+        (SHELL_ALIAS + shlex.quote("!git -c a.b=x\ry push"), "git zz", UNREAD),
+        (
+            SHELL_ALIAS
+            + shlex.quote("!echo \"$(cat <<'E'\nx\nE)\"\ngit push\necho \"$(cat <<'E'\ny\nE\n)\""),
+            "git zz",
+            "ledger",
+        ),
+        (SHELL_ALIAS + shlex.quote("!cat <<- $'\\x45'\nx\nE\ngit push\nx45\n:"), "git zz", UNREAD),
+        (SHELL_ALIAS + shlex.quote("!cat <<- \\\n E\nE\ngit push\n\n:"), "git zz", UNREAD),
     ],
     ids=[
         "worktree-by-C",
@@ -846,6 +855,9 @@ HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +
         "shell-alias-continued-heredoc-delimiter",
         "shell-alias-assignment-with-cr",
         "shell-alias-config-value-with-cr",
+        "shell-alias-heredoc-closed-by-paren",
+        "shell-alias-dash-ansi-delimiter",
+        "shell-alias-dash-continued-delimiter",
     ],
 )
 def test_marked_push_in_disguise_is_refused(box: Box, setup: str, command: str, why: str):

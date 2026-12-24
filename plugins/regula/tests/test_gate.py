@@ -4,6 +4,8 @@ import json
 import os
 import shlex
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -302,8 +304,6 @@ def test_kinds_reads_carriage_return_and_form_feed_as_bash_does(command, expecte
         "cat << \\\n E\nE\ngit push\n\n:",
         "X=1\r2 git push",
         "git -c a.b=x\ry push",
-        # accepted price: a CRLF here-document that only quotes the command counts too
-        "cat > n.md <<'E'\r\ngit push\r\nE\r\n",
     ],
 )
 def test_kinds_counts_a_mention_when_bash_reads_the_text_oddly(command):
@@ -320,10 +320,79 @@ def test_kinds_counts_a_mention_when_bash_reads_the_text_oddly(command):
         "cat <<-E\n\tgit push\n\tE\n",
         "cat <<<x # git push",
         "echo a\r\nls\r\n",
+        "cat > n.md <<'E'\r\ngit push\r\nE\r\n",
+        "cat > n.md <<'E'\ngit push\nE\n",
+        "cat > a.cpp <<'E'\n// git push\nstd::cout << \"hello world\";\nE\n",
+        "echo $((1<<$n)); git log origin/push",
+        "gh pr comment 5 --body 'pronto\u00a0para merge'",
     ],
 )
 def test_kinds_ignores_a_mention_in_plain_text(command):
     assert gate.kinds(command) == []
+
+
+def test_kinds_reads_a_commit_message_heredoc_as_only_a_commit():
+    command = "git commit -m \"$(cat <<'EOF'\nfix (a)\n\ngit push\nEOF\n)\""
+    assert gate.kinds(command) == ["commit"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        # inside a substitution bash also ends a here-document at `E)`, so it runs the push
+        "echo \"$(cat <<'E'\nx\nE)\"\ngit push\necho \"$(cat <<'E'\ny\nE\n)\"",
+        "echo \"$(cat <<'E'\nx\nE )\"\ngit push\necho \"$(cat <<'E'\ny\nE\n)\"",
+        "cat <(cat <<E\nx\nE)\ngit push\ncat <(cat <<E\ny\nE\n)",
+        "echo $(cat <<-E\n\tx\n\tE)\ngit push\necho $(cat <<-E\n\ty\n\tE\n)",
+        "echo ${ cat <<E\nx\nE}\ngit push\necho ${ cat <<E\ny\nE\n}",
+        "echo $( (cat <<E\nx\nE) )\ngit push\necho $( (cat <<E\ny\nE\n) )",
+        # a continued line inside the body is ordinary text, not a reason to refuse
+        "echo $(cat <<E\nx\\\ny\nE\n)\ngit push",
+    ],
+    ids=["paren", "space-paren", "process", "tabs", "funsub", "subshell", "continued-body"],
+)
+def test_heredoc_closed_on_its_delimiter_line_is_read(command):
+    assert "push" in gate.kinds(command)
+    assert gate.unreadable(command) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<- $'\\x45'\nx\nE\ngit push\nx45\n:",
+        "cat <<- \\\n E\nE\ngit push\n\n:",
+        "cat <<A\\\nB\nx\nAB\ngit push\nA\n:",
+        'cat <<"a\\b"\nx\na\\b\ngit push\nab\n:',
+        "cat <<$(a)\nx\n$(a)\ngit push\n$\n:",
+        'echo "$\\\n(git push)"',
+        "git -C work -c a.b=x\ry push",
+        "echo $(cat <<E\nx\nE\\\n)\ngit push\necho $(cat <<E\ny\nE\n)",
+        "echo $(cat <<EF\nx\nE\\\nF)\ngit push\necho $(cat <<EF\ny\nEF\n)",
+    ],
+    ids=[
+        "ansi-delimiter",
+        "continued-delimiter",
+        "continued-in-delimiter",
+        "backslash-in-quotes",
+        "substitution-delimiter",
+        "continued-dollar",
+        "cr-in-word",
+        "continued-closing-line",
+        "continued-inside-delimiter",
+    ],
+)
+def test_text_that_cannot_be_split_as_bash_does_is_unreadable(command):
+    code = f"subprocess.run({command!r}, shell=True)"
+    for found in (gate.kinds(command), gate.typed_kinds(command), gate.code_kinds(code)):
+        assert "push" in found
+    assert gate.unreadable(command)
+
+
+# a subprocess, so that a blow-up fails the test instead of hanging the run
+def test_a_long_run_of_carriage_returns_is_read_in_bounded_time():
+    code = "import gate; gate.kinds('\\r' * 200_000)"
+    plugin = Path(gate.__file__).parent
+    subprocess.run([sys.executable, "-c", code], cwd=plugin, check=True, timeout=5)
 
 
 def test_transform_does_not_hide_result_of_ask_rule(hooks):

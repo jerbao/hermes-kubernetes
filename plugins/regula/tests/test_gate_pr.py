@@ -1542,9 +1542,9 @@ def test_nested_siblings_are_read_once(monkeypatch, nesting: str):
     reads = []
     real = gate._commands
 
-    def counted(*args):
+    def counted(*args, **kwargs):
         reads.append(None)
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(gate, "_commands", counted)
     assert gate.kinds(command) == ["push"]
@@ -1628,9 +1628,9 @@ def test_substitutions_of_a_run_heredoc_are_read_once(monkeypatch):
     reads = []
     real = gate._commands
 
-    def counted(*args):
+    def counted(*args, **kwargs):
         reads.append(None)
-        return real(*args)
+        return real(*args, **kwargs)
 
     monkeypatch.setattr(gate, "_commands", counted)
     gate._parsed.cache_clear()

@@ -219,13 +219,16 @@ SIGN = "only the reviewer and the acceptance tester sign"
             "-f state=success\nE",
             SIGN,
         ),
-        # bash ends the here-document at `EOF)`; this gate cannot, so it must refuse
-        ("terminal", 'git -c user.name="A B" commit -m "$(cat <<\'EOF\'\nx\nEOF)"', UNREAD),
+        # bash ends the here-document at `EOF)`, and so does this gate
+        ("terminal", 'git -c user.name="A B" commit -m "$(cat <<\'EOF\'\nx\nEOF)"', SEEN),
         ("terminal", '(git -C "/tmp/a b" push <<EOF\nx', UNREAD),
         # bash reads a here-document without its end up to the end of the text
         ("terminal", 'git -C "/tmp/a b" push <<EOF\nx', SEEN),
         ("terminal", 'bash -c "echo $HOME && git push && echo \ue012"', UNREAD),
         ("terminal", "\ue020; git push", UNREAD),
+        # refused, so that no other folder or pull request is checked in its place
+        ("terminal", "(cd work; cat <<$'\\x45'\nx\nE\ngit push\nx45\n)", UNREAD),
+        ("terminal", "cat <<$'\\x45'\nx\nE\ngh pr merge 5 --repo o/r\nx45\n:", UNREAD),
     ],
     ids=[
         "fstring-commit",
@@ -246,11 +249,13 @@ SIGN = "only the reviewer and the acceptance tester sign"
         "quoted-number-redirect",
         "commit-heredoc-odd-quote",
         "sign-in-sudo-heredoc",
-        "unreadable-commit-heredoc",
+        "commit-heredoc-closed-by-paren",
         "unreadable-push-heredoc",
         "open-heredoc-push",
         "private-use-in-script",
         "private-use-command",
+        "unusual-delimiter-in-folder",
+        "unusual-delimiter-before-merge",
     ],
 )
 def test_hook_blocks_gated_command_for_the_right_reason(hooks, monkeypatch, tool, text, why):
