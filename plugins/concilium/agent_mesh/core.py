@@ -324,8 +324,10 @@ class Mesh:
             return _err(f"Could not start {agent_id}: {started['error']}", agent_id=agent_id)
         record = team.read()["agents"][agent_id]
         detail = (
-            "Running in the background. Tell the user in one line what you dispatched and carry on; the "
-            "result arrives later as a new turn. Use agent_wait only if you need it to continue now."
+            "Running in the background; the result arrives later as a new turn. Tell the user in one line what "
+            "you dispatched. Before ending your turn, do any authorized work that does not depend on this agent "
+            "or overlap its task or files; if none is left, tell the user you are idle until it finishes. Use "
+            "agent_wait only if you need the result to continue now."
         )
         if not started["notify"]:
             detail = (
@@ -363,6 +365,9 @@ class Mesh:
             process_id=None,
             pid=None,
             child_pid=None,
+            notify=None,
+            # started_at keeps the first start, because max_minutes counts from it.
+            launched_at=time.time(),
         )
         if record.get("worktree", {}) and record["worktree"].get("integrated"):
             # Edits after a wake are new work: closing must not treat them as integrated.
@@ -525,8 +530,37 @@ class Mesh:
             "running": running,
             "messages": [self._message_view(m) for m in messages],
         }
+        silent = [r for r in (state["agents"][a] for a in running) if r.get("notify") is False]
         if interrupted:
             payload["note"] = "The user wrote: answer them now. The agents keep running."
+        elif silent:
+            working = [r for r in silent if r["status"] != "parked"]
+            oldest = min(r.get("launched_at") or r["created_at"] for r in working or silent)
+            # Seconds always show: the core guardrail refuses repeated calls with identical results.
+            minutes, seconds = divmod(int(max(0, time.time() - oldest)), 60)
+            elapsed = f"{minutes}m{seconds:02d}s"
+            progress = (
+                f"Still running after {elapsed}."
+                if working
+                else f"Launched {elapsed} ago, now parked: waiting for a reply, not working."
+            )
+            payload["note"] = (
+                f"{progress} This session cannot receive completion "
+                "notifications: call agent_wait again before ending your turn, only with the ids still running "
+                f"({', '.join(r['id'] for r in silent)}). If the agent runs far longer than its task should take, "
+                "stop waiting and tell the user it has not finished."
+            )
+            # waiting_for stays set until the bot reads the reply, so an unread parent message is an answer.
+            asking = [
+                r["id"]
+                for r in silent
+                if r.get("waiting_for") == PARENT
+                and not any(m["from"] == PARENT for m in team.peek_unread(r["id"]))
+            ]
+            if asking:
+                payload["note"] += (
+                    f" Waiting for your reply: {', '.join(asking)}. Answer with agent_send before waiting again."
+                )
         elif running and not (finished or messages):
             payload["note"] = (
                 f"Waited {int(timeout)}s; still running. Hand the turn back to the user with a 1-line status. "
@@ -1272,8 +1306,11 @@ PARENT_GUIDANCE = (
     "- Bot != subagent. A bot is a Hermes profile with its own SOUL, skills and model, started only with "
     "agent_spawn(bot=...). delegate_task starts a subagent with no SOUL (only a model route); never pass a bot "
     "name to delegate_task, and never pass a delegate_task route to agent_spawn.\n"
-    "- agent_spawn(bot, task) returns at once. Tell the user in one line what you dispatched and keep going; the "
-    "result arrives later as a new turn starting with [agent-mesh].\n"
+    "- agent_spawn(bot, task) returns at once. Tell the user in one line what you dispatched; the "
+    "result arrives later as a new turn starting with [agent-mesh]. Before ending your turn, do any authorized "
+    "work that does not depend on it or overlap its task or files; if none is left, tell the user you are idle "
+    "until it finishes. If the agent_spawn result says this session cannot receive notifications, call agent_wait "
+    "until the agent finishes instead; if it runs far longer than its task should take, stop and tell the user.\n"
     "- agent_wait only when you need a result now to continue; it returns early if the user writes.\n"
     "- agent_send(to, message, wake) steers a running agent or resumes a finished one in the same session.\n"
     "- agent_list or /agents shows status, time and cost; agent_close ends an agent.\n"

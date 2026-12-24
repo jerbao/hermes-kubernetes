@@ -116,6 +116,8 @@ class Runner:
             record = state["agents"][self.agent_id]
             if record["status"] == "closed":
                 return None
+            if record["status"] == "parked":
+                record["launched_at"] = time.time()  # parked time is not work
             record.update(
                 status="running", waiting_for=None, runs=record["runs"] + 1, updated_at=time.time()
             )
