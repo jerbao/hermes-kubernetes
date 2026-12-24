@@ -791,6 +791,8 @@ HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +
         ),
         (SHELL_ALIAS + "'!git -C . commit'", "git zz --allow-empty -m 'costs $1' -m push", MANY),
         (f"{MARKED} && git config alias.zz '!git push'", "git zz -o 'x $1' push", "push blocked"),
+        (SHELL_ALIAS + "$'!cat <<E\\r\\nx\\r\\nE\\r\\ngit push;\\r\\nE\\n:'", "git zz", "ledger"),
+        (SHELL_ALIAS + "$'!echo a\\r# ; git push'", "git zz", "ledger"),
     ],
     ids=[
         "worktree-by-C",
@@ -832,6 +834,8 @@ HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +
         "plain-commit-cr-at-end",
         "commit-with-C",
         "plain-push-reads-the-ledger",
+        "shell-alias-crlf-heredoc",
+        "shell-alias-hash-after-cr",
     ],
 )
 def test_marked_push_in_disguise_is_refused(box: Box, setup: str, command: str, why: str):

@@ -7,6 +7,7 @@ import subprocess
 
 import pytest
 
+import gate
 import project
 from test_hooks import hooks, make_repo  # noqa: F401  (fixture)
 
@@ -273,6 +274,23 @@ def test_transform_ignores_other_tools_and_invalid_result(hooks):
 def test_transform_does_not_call_the_runner_with_cold_cache(hooks):
     fake = setup(hooks, warm=False)
     assert search(hooks, total_count=1, files=[".env"]) is None and fake.calls == []
+
+
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        # to bash `\r` and `\f` are letters: they end no delimiter and start no comment
+        ("cat <<E\r\nx\r\nE\r\ngit push;\r\nE\n:", ["push"]),
+        ("cat <<'E'\r\nx\r\nE\r\ngit push;\r\nE\n:", ["push"]),
+        ("cat <<E\f\nx\nE\f\ngit push;\nE\n:", ["push"]),
+        ("echo a\r# ; git push", ["push"]),
+        ("git push\r", ["push"]),
+        ("echo a # ; git push", []),
+        ("cat <<E\ngit push\nE\n", []),
+    ],
+)
+def test_kinds_reads_carriage_return_and_form_feed_as_bash_does(command, expected):
+    assert gate.kinds(command) == expected
 
 
 def test_transform_does_not_hide_result_of_ask_rule(hooks):

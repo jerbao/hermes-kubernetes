@@ -522,7 +522,7 @@ _MARKS = re.compile("[\ue000-\ue021]")
 _REDIRECT = re.compile(r"&>>?|<<<|<>|>>|>\||[<>]&?")
 _CONTROL = re.compile(r"\|\||&&|\|&|[;&|()\n]")
 _HEREDOC = re.compile(
-    r"""<<(-?)[ \t]*((?:\\.|\$?'[^'\n]*'|\$?"[^"\n]*"|[^\s;&|()<>'"\\])+)""", re.S
+    r"""<<(-?)[ \t]*((?:\\.|\$?'[^'\n]*'|\$?"[^"\n]*"|[^ \t\n;&|()<>'"\\])+)""", re.S
 )
 _ANSI_QUOTED = re.compile(r"\$'((?:\\.|[^'\\])*)'", re.S)
 _ESCAPE = re.compile(
@@ -967,7 +967,7 @@ def _commands(
             word = (word or "") + s[i:end].translate(_LITERAL)
             segs += _scoped(sub)
             i = end
-        elif ch == "#" and word is None:
+        elif ch == "#" and word is None and s[i - 1 : i] != "\r":  # to bash `\r` is a letter
             end = s.find("\n", i)
             i = len(s) if end < 0 else end
         elif ch == "[" and (
