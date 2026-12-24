@@ -140,7 +140,7 @@ index bb6a7ded..b7e20c79 100644
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
-index c27b439d..37250b83 100644
+index c27b439d..4cc1a84a 100644
 --- a/gateway/session_policy.py
 +++ b/gateway/session_policy.py
 @@ -431,8 +431,32 @@ def present_sections(config):
@@ -194,14 +194,18 @@ index c27b439d..37250b83 100644
          _refuse('cwd', 'must be an absolute path to an existing directory')
      row_cwd = params.get('row_cwd')
      if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
-@@ -488,7 +520,6 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+@@ -488,10 +520,9 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
      named = workspace_posture and source != 'tool' and 'cwd' in params and 'toolsets' not in params
      coding_posture = named and _in_coding_workspace(config, source, cwd)
      enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
 -    terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
      # The client's launch folder is a path on THIS host: a remote or container backend keeps its own
      # configured cwd unless the user picked this folder for the session.
-     if params.get('cwd_explicit') is True or terminal_uses_host_cwd(terminal):
+-    if params.get('cwd_explicit') is True or terminal_uses_host_cwd(terminal):
++    if (params.get('cwd_explicit') is True and 'cwd' in params) or terminal_uses_host_cwd(terminal):
+         terminal['TERMINAL_CWD'] = cwd
+     client_env = rules = None
+     if 'client_env' in params:
 @@ -517,6 +548,43 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
                                client_env_rules_json=rules)
  
@@ -282,6 +286,20 @@ index c27b439d..37250b83 100644
          raise AuthorityRefusal('workspace_unavailable', field='cwd', detail=policy.cwd)
      from agent.runtime_cwd import set_session_cwd
      from agent.runtime_scope import bind_terminal_policy
+diff --git a/gateway/session_policy_refresh.py b/gateway/session_policy_refresh.py
+index 8b5a88bf..07ec3e06 100644
+--- a/gateway/session_policy_refresh.py
++++ b/gateway/session_policy_refresh.py
+@@ -83,7 +83,8 @@ def _terminal(policy, terminal, picked):
+     terminal, request = dict(terminal), json.loads(policy.request_json)
+     # The session's own folder, where it now is, under build_policy's rule; a committed Move to project is
+     # the user's pick on every backend (it rewrote the policy, never the launch request).
+-    if request.get('cwd_explicit') is True or 'workspace' in picked or terminal_uses_host_cwd(terminal):
++    explicit = request.get('cwd_explicit') is True and 'cwd' in request
++    if explicit or 'workspace' in picked or terminal_uses_host_cwd(terminal):
+         terminal['TERMINAL_CWD'] = policy.cwd
+     return terminal
+ 
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
 index 008307ae..069b3d73 100644
 --- a/hermes_cli/ssh_workspace_fs.py
@@ -971,10 +989,10 @@ index 60fbcad8..b614262d 100644
 +    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
 diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
 new file mode 100644
-index 00000000..14dda808
+index 00000000..4ee83cd7
 --- /dev/null
 +++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
-@@ -0,0 +1,571 @@
+@@ -0,0 +1,630 @@
 +"""An ssh session's folder is a folder on the host: build_policy accepts it and workspace_ready checks it there."""
 +import asyncio
 +import contextlib
@@ -1528,6 +1546,65 @@ index 00000000..14dda808
 +    assert "result" in reply, reply
 +    assert asked == [] and dialled == []
 +    assert folders == [str(resolve_agent_cwd())]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("picked, expected", [
++    (None, "/hostfs/proj"),
++    ("/hostfs/picked", "/hostfs/picked"),
++], ids=["explicit-without-cwd", "explicit-with-cwd"])
++async def test_explicit_flag_moves_the_host_folder_only_with_a_cwd_at_creation_and_refresh(
++        tmp_path, monkeypatch, picked, expected):
++    from gateway import session_local
++    from gateway.session_controls import authority_persistence
++    from gateway.session_policy import restore_policy, workspace_ready
++    from hermes_cli.ssh_workspace_fs import SshWorkspaceFs
++
++    for name in ("proj", "picked"):
++        (tmp_path / "host" / name).mkdir(parents=True)
++    install(monkeypatch, tmp_path / "host")
++    # The fake host runs on this machine: hide every gateway folder from it.
++    real = SshWorkspaceFs.is_dir
++    monkeypatch.setattr(SshWorkspaceFs, "is_dir",
++                        lambda self, path: path.startswith("/hostfs/") and real(self, path))
++    home = gateway_fixtures._home(monkeypatch)
++    config = {"terminal": {**SSH, "cwd": "/hostfs/proj"}}
++    (home / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
++    store, authority = await gateway_fixtures._owner_authority(home)
++    owner, viewer = gateway_fixtures._connect(authority), gateway_fixtures._connect(authority)
++
++    def stored(sid):
++        return restore_policy(authority_persistence(authority).bindings.receipt(sid).policy)
++
++    # session.create ends in a resume whose refresh rewrites the policy: read what creation committed.
++    committed, commit = [], session_local.commit_local_session
++
++    def recording(*args, **kwargs):
++        committed.append(kwargs["receipt"]["policy"])
++        return commit(*args, **kwargs)
++
++    monkeypatch.setattr(session_local, "commit_local_session", recording)
++
++    try:
++        sid = (await gateway_fixtures._call(
++            owner, "session.create", request_id="r", **_params(picked, cwd_explicit=True)))["session_id"]
++        assert len(committed) == 1
++        for policy in (restore_policy(committed[0]), stored(sid)):  # creation, then its own resume
++            assert json.loads(policy.terminal_json)["TERMINAL_CWD"] == expected
++            assert workspace_ready(policy) is True
++
++        # Something must move, or the resume commits no refreshed policy.
++        (home / "config.yaml").write_text(json.dumps({**config, "agent": {"max_turns": 7}}), encoding="utf-8")
++        await gateway_fixtures._call(viewer, "session.resume", session_id=sid)
++
++        refreshed = stored(sid)
++        assert json.loads(refreshed.config_json)["agent"]["max_turns"] == 7, "the policy was not refreshed"
++        assert json.loads(refreshed.terminal_json)["TERMINAL_CWD"] == expected
++        assert workspace_ready(refreshed) is True
++    finally:
++        await owner.close()
++        await viewer.close()
++        store.close_all_db_handles()
 +
 +
 +@pytest.mark.asyncio

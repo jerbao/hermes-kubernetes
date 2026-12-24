@@ -389,6 +389,7 @@
         "gateway/session_managed_worker.py",
         "gateway/session_mutation_policy.py",
         "gateway/session_policy.py",
+        "gateway/session_policy_refresh.py",
         "hermes_cli/ssh_workspace_fs.py",
         "hermes_cli/web_git.py",
         "hermes_cli/web_routers/git.py",
