@@ -289,6 +289,15 @@ def test_parent_guidance_lists_each_member_with_description():
     assert "  - revisor: Revisa PRs" in text
 
 
+def test_parent_guidance_says_to_work_then_say_it_is_idle():
+    assert "Before ending your turn, do any authorized work that does not depend" in PARENT_GUIDANCE
+    assert "tell the user you are idle until it finishes" in PARENT_GUIDANCE
+    assert "overlap its task or files" in PARENT_GUIDANCE
+    assert (
+        "cannot receive notifications, call agent_wait until the agent finishes" in PARENT_GUIDANCE
+    )
+
+
 def test_roster_lists_member_without_description_and_nothing_when_empty():
     assert "  - mudo\n" in roster_text(["mudo"], _describe)
     assert roster_text([], _describe) == ""

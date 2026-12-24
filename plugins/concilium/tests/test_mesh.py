@@ -415,6 +415,16 @@ def test_spawn_without_notification_tells_model_to_wait(mesh, host):
     host.notify = False
     result = json.loads(mesh.spawn({"bot": "lima", "task": "@work 1"}, session_id="s1"))
     assert "call agent_wait" in result["detail"]
+    assert "you are idle" not in result["detail"]
+
+
+def test_spawn_with_notification_tells_model_to_work_then_say_it_is_idle(mesh, host):
+    result = json.loads(mesh.spawn({"bot": "lima", "task": "@work 1"}, session_id="s1"))
+    assert (
+        "Before ending your turn, do any authorized work that does not depend" in result["detail"]
+    )
+    assert "tell the user you are idle until it finishes" in result["detail"]
+    assert "overlap its task or files" in result["detail"]
 
 
 def test_desktop_session_queues_runner_for_gateway_and_gets_result_by_injection(mesh, host):

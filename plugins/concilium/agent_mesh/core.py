@@ -324,8 +324,10 @@ class Mesh:
             return _err(f"Could not start {agent_id}: {started['error']}", agent_id=agent_id)
         record = team.read()["agents"][agent_id]
         detail = (
-            "Running in the background. Tell the user in one line what you dispatched and carry on; the "
-            "result arrives later as a new turn. Use agent_wait only if you need it to continue now."
+            "Running in the background; the result arrives later as a new turn. Tell the user in one line what "
+            "you dispatched. Before ending your turn, do any authorized work that does not depend on this agent "
+            "or overlap its task or files; if none is left, tell the user you are idle until it finishes. Use "
+            "agent_wait only if you need the result to continue now."
         )
         if not started["notify"]:
             detail = (
@@ -1272,8 +1274,11 @@ PARENT_GUIDANCE = (
     "- Bot != subagent. A bot is a Hermes profile with its own SOUL, skills and model, started only with "
     "agent_spawn(bot=...). delegate_task starts a subagent with no SOUL (only a model route); never pass a bot "
     "name to delegate_task, and never pass a delegate_task route to agent_spawn.\n"
-    "- agent_spawn(bot, task) returns at once. Tell the user in one line what you dispatched and keep going; the "
-    "result arrives later as a new turn starting with [agent-mesh].\n"
+    "- agent_spawn(bot, task) returns at once. Tell the user in one line what you dispatched; the "
+    "result arrives later as a new turn starting with [agent-mesh]. Before ending your turn, do any authorized "
+    "work that does not depend on it or overlap its task or files; if none is left, tell the user you are idle "
+    "until it finishes. If the agent_spawn result says this session cannot receive notifications, call agent_wait "
+    "until the agent finishes instead.\n"
     "- agent_wait only when you need a result now to continue; it returns early if the user writes.\n"
     "- agent_send(to, message, wake) steers a running agent or resumes a finished one in the same session.\n"
     "- agent_list or /agents shows status, time and cost; agent_close ends an agent.\n"
