@@ -534,16 +534,24 @@ class Mesh:
         if interrupted:
             payload["note"] = "The user wrote: answer them now. The agents keep running."
         elif silent:
-            oldest = min(r.get("launched_at") or r["created_at"] for r in silent)
+            # Parked time is not work, but with only parked agents the clock must still move (see below).
+            working = [r for r in silent if r["status"] != "parked"] or silent
+            oldest = min(r.get("launched_at") or r["created_at"] for r in working)
             # Seconds always show: the core guardrail refuses repeated calls with identical results.
             minutes, seconds = divmod(int(max(0, time.time() - oldest)), 60)
             payload["note"] = (
                 f"Still running after {minutes}m{seconds:02d}s. This session cannot receive completion "
                 "notifications: call agent_wait again before ending your turn, only with the ids still running "
-                f"({', '.join(running)}). If the agent runs far longer than its task should take, stop waiting and "
-                "tell the user it has not finished."
+                f"({', '.join(r['id'] for r in silent)}). If the agent runs far longer than its task should take, "
+                "stop waiting and tell the user it has not finished."
             )
-            asking = [r["id"] for r in silent if r.get("waiting_for") == PARENT]
+            # waiting_for stays set until the bot reads the reply, so an unread parent message is an answer.
+            asking = [
+                r["id"]
+                for r in silent
+                if r.get("waiting_for") == PARENT
+                and not any(m["from"] == PARENT for m in team.peek_unread(r["id"]))
+            ]
             if asking:
                 payload["note"] += (
                     f" Waiting for your reply: {', '.join(asking)}. Answer with agent_send before waiting again."

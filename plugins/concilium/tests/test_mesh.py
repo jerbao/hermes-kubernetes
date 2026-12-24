@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from conftest import team_of, wait_status
 
 from agent_mesh.runner import Runner
@@ -587,6 +588,61 @@ def test_wait_note_restarts_the_clock_only_when_a_parked_agent_resumes(mesh, hos
     with team.update() as state:
         state["agents"]["lima"]["launched_at"] = long_ago
     assert runner._claim_turn()["launched_at"] == long_ago, "not parked: same stretch of work"
+
+
+def _spawn_without_runner(mesh, host, monkeypatch, bot):
+    """A live process that never writes the record, so the test owns the agent's state."""
+    spawn = host.spawn
+    with monkeypatch.context() as patch:
+        patch.setattr(host, "spawn", lambda _command, **kw: spawn("sleep 60", **kw))
+        _spawn(mesh, bot, "task")
+
+
+@pytest.mark.parametrize("notify", [True, None])
+def test_wait_note_lists_only_the_agents_that_cannot_notify(mesh, host, monkeypatch, notify):
+    host.notify = False
+    _spawn_without_runner(mesh, host, monkeypatch, "lima")
+    host.notify = notify
+    _spawn_without_runner(mesh, host, monkeypatch, "pesquisa")
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima", "pesquisa"]
+    assert "only with the ids still running (lima)." in result["note"]
+
+
+def test_wait_note_stops_asking_once_the_parent_has_replied(mesh, host, monkeypatch):
+    host.notify = False
+    _spawn_without_runner(mesh, host, monkeypatch, "lima")
+    team = team_of(mesh)
+    with team.update() as state:
+        state["agents"]["lima"].update(status="parked", waiting_for=PARENT)
+        team.post(state, sender="pesquisa", to="lima", body="not the answer")
+    ask = "Waiting for your reply: lima."
+    assert ask in json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    with team.update() as state:
+        team.post(state, sender=PARENT, to="lima", body="here is your answer")
+    note = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert "Waiting for your reply" not in note and "agent_send" not in note
+
+
+def test_wait_note_ignores_parked_time_while_another_agent_works(mesh, host, monkeypatch):
+    host.notify = False
+    now = _frozen_clock(monkeypatch)
+    _spawn_without_runner(mesh, host, monkeypatch, "lima")
+    _spawn_without_runner(mesh, host, monkeypatch, "pesquisa")
+    team = team_of(mesh)
+    with team.update() as state:
+        state["agents"]["lima"].update(status="parked", launched_at=now[0] - 7200)
+        state["agents"]["pesquisa"].update(status="running", launched_at=now[0] - 5)
+    note = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert note.startswith("Still running after 0m05s.")
+
+    with team.update() as state:
+        state["agents"]["pesquisa"]["status"] = "parked"
+    first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    now[0] += 5
+    second = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert first.startswith("Still running after 120m00s.")
+    assert second.startswith("Still running after 120m05s.")
 
 
 def test_wait_timeout_with_notification_hands_the_turn_back(mesh, host):
