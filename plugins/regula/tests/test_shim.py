@@ -793,6 +793,11 @@ HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +
         (f"{MARKED} && git config alias.zz '!git push'", "git zz -o 'x $1' push", "push blocked"),
         (SHELL_ALIAS + "$'!cat <<E\\r\\nx\\r\\nE\\r\\ngit push;\\r\\nE\\n:'", "git zz", "ledger"),
         (SHELL_ALIAS + "$'!echo a\\r# ; git push'", "git zz", "ledger"),
+        (SHELL_ALIAS + shlex.quote("!echo a\r\\\n# ; git push"), "git zz", "ledger"),
+        (SHELL_ALIAS + shlex.quote("!cat <<$'\\x45'\nx\nE\ngit push\nx45\n:"), "git zz", "ledger"),
+        (SHELL_ALIAS + shlex.quote("!cat << \\\n E\nE\ngit push\n\n:"), "git zz", "ledger"),
+        (SHELL_ALIAS + shlex.quote("!X=1\r2 git push"), "git zz", "ledger"),
+        (SHELL_ALIAS + shlex.quote("!git -c a.b=x\ry push"), "git zz", "ledger"),
     ],
     ids=[
         "worktree-by-C",
@@ -836,6 +841,11 @@ HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +
         "plain-push-reads-the-ledger",
         "shell-alias-crlf-heredoc",
         "shell-alias-hash-after-cr",
+        "shell-alias-hash-after-continued-cr",
+        "shell-alias-ansi-heredoc-delimiter",
+        "shell-alias-continued-heredoc-delimiter",
+        "shell-alias-assignment-with-cr",
+        "shell-alias-config-value-with-cr",
     ],
 )
 def test_marked_push_in_disguise_is_refused(box: Box, setup: str, command: str, why: str):

@@ -1340,10 +1340,19 @@ def _mentions(text: str, words: tuple[str, ...]) -> bool:
     return True
 
 
+# whitespace that bash reads as a letter, or a here-document delimiter that is not one plain word
+_ODD = re.compile(
+    r"""[^\S \t\n]|(?<!<)<<(?!<)(?!-?[ \t]*(?:\\?[\w.-]+|'[\w.-]+'|"[\w.-]+")(?:[ \t\n;&|()<>]|$))"""
+)
+
+
 def kinds(command: str, loose: bool = False) -> list[str]:
     if not loose:
         try:
-            return _kinds(_parse(command))
+            found = _kinds(_parse(command))
+            if _ODD.search(command):
+                found += [k for k in kinds(command, loose=True) if k not in found]
+            return found
         except ValueError:
             pass
     bare = _ANSI_QUOTED.sub(lambda m: _ESCAPE.sub(_ansi, m[1]), command)

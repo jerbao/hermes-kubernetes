@@ -293,6 +293,39 @@ def test_kinds_reads_carriage_return_and_form_feed_as_bash_does(command, expecte
     assert gate.kinds(command) == expected
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # bash runs the push in each of these
+        "echo a\r\\\n# ; git push",
+        "cat <<$'\\x45'\nx\nE\ngit push\nx45\n:",
+        "cat << \\\n E\nE\ngit push\n\n:",
+        "X=1\r2 git push",
+        "git -c a.b=x\ry push",
+        # accepted price: a CRLF here-document that only quotes the command counts too
+        "cat > n.md <<'E'\r\ngit push\r\nE\r\n",
+    ],
+)
+def test_kinds_counts_a_mention_when_bash_reads_the_text_oddly(command):
+    assert "push" in gate.kinds(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat > n.md <<'EOF'\nrun git push\nEOF\n",
+        "cat <<'END-DOC'\ngit push\nEND-DOC\n",
+        'cat <<"E"\ngit push\nE\n',
+        "cat <<\\E\ngit push\nE\n",
+        "cat <<-E\n\tgit push\n\tE\n",
+        "cat <<<x # git push",
+        "echo a\r\nls\r\n",
+    ],
+)
+def test_kinds_ignores_a_mention_in_plain_text(command):
+    assert gate.kinds(command) == []
+
+
 def test_transform_does_not_hide_result_of_ask_rule(hooks):
     setup(hooks)
     hooks._CACHE["/repo"] = (
