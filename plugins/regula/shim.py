@@ -46,7 +46,8 @@ GRAPHQL_PR = re.compile(
 
 
 def _raw(*cmd: str) -> str:
-    return subprocess.run(cmd, capture_output=True, text=True).stdout
+    # text mode would turn `\r\n` into `\n`
+    return os.fsdecode(subprocess.run(cmd, capture_output=True).stdout)
 
 
 def _out(*cmd: str) -> str:

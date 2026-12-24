@@ -784,6 +784,11 @@ HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +
             "git zz sh -c 'git $1' x push",
             MANY,
         ),
+        (
+            SHELL_ALIAS + "$'!git commit\\r' && git config $'alias.commit\\r.command' '!sh -c'",
+            "git zz 'git $1' x push",
+            MANY,
+        ),
         (SHELL_ALIAS + "'!git -C . commit'", "git zz --allow-empty -m 'costs $1' -m push", MANY),
         (f"{MARKED} && git config alias.zz '!git push'", "git zz -o 'x $1' push", "push blocked"),
     ],
@@ -824,6 +829,7 @@ HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +
         "shell-alias-hooks-path",
         "plain-commit-newline-at-end",
         "subsection-commit-newline-at-end",
+        "plain-commit-cr-at-end",
         "commit-with-C",
         "plain-push-reads-the-ledger",
     ],
@@ -971,8 +977,9 @@ def test_shell_alias_forwarding_its_arguments_passes(box: Box, setup: str, comma
     [
         "git config --global hermes.coauthorName Other",
         """git config --global alias.hermes-commit "$(git config alias.hermes-commit)"$'\\n'""",
+        """git config --global alias.hermes-commit "$(git config alias.hermes-commit)"$'\\r'""",
     ],
-    ids=["another-name", "newline-at-end"],
+    ids=["another-name", "newline-at-end", "cr-at-end"],
 )
 def test_changed_hermes_commit_alias_is_refused(box: Box, change: str):
     box.out(f"{configured()} && {change}")
