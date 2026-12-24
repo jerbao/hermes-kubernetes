@@ -34,7 +34,7 @@ index 7b5aca0e..d9b62d1f 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_controls.py b/gateway/session_controls.py
-index 7a53ee26..018e3b15 100644
+index 7a53ee26..9f931844 100644
 --- a/gateway/session_controls.py
 +++ b/gateway/session_controls.py
 @@ -571,7 +571,7 @@ class AuthorityConnection:
@@ -60,7 +60,7 @@ index 7a53ee26..018e3b15 100644
 +                from persistence.authority.bindings import local_session_id
 +                sid = local_session_id(self.authority.profile_id, self.actor.subject, params.get('request_id'))
 +                host_cwd = True if store.sessions.get(sid) else await asyncio.to_thread(probe_host_cwd, params)
-+                if sid in commits:
++                while sid in commits:
 +                    await asyncio.wait({commits[sid]})
 +                if host_cwd is False:
 +                    host_cwd = store.sessions.get(sid) is not None
@@ -140,7 +140,7 @@ index bb6a7ded..b7e20c79 100644
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
-index c27b439d..a1e26aff 100644
+index c27b439d..37250b83 100644
 --- a/gateway/session_policy.py
 +++ b/gateway/session_policy.py
 @@ -431,8 +431,32 @@ def present_sections(config):
@@ -155,7 +155,7 @@ index c27b439d..a1e26aff 100644
 +
 +def _asks_host(params, terminal):
 +    """Whether the launch folder was picked on an SSH host; otherwise the local check stands."""
-+    return params.get('cwd_explicit') is True and names_ssh_host(terminal)
++    return params.get('cwd_explicit') is True and 'cwd' in params and names_ssh_host(terminal)
 +
 +
 +def probe_host_cwd(params):
@@ -971,10 +971,10 @@ index 60fbcad8..b614262d 100644
 +    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
 diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
 new file mode 100644
-index 00000000..52b6d836
+index 00000000..14dda808
 --- /dev/null
 +++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
-@@ -0,0 +1,513 @@
+@@ -0,0 +1,571 @@
 +"""An ssh session's folder is a folder on the host: build_policy accepts it and workspace_ready checks it there."""
 +import asyncio
 +import contextlib
@@ -1000,7 +1000,7 @@ index 00000000..52b6d836
 +
 +
 +def _params(cwd, **extra):
-+    return {"source": "tui", "cwd": cwd, "model": "m", **extra}
++    return {"source": "tui", "model": "m", **({} if cwd is None else {"cwd": cwd}), **extra}
 +
 +
 +def test_ssh_explicit_cwd_accepts_a_host_only_folder_and_refuses_an_absent_one(tmp_path, monkeypatch):
@@ -1334,9 +1334,9 @@ index 00000000..52b6d836
 +
 +
 +@contextlib.asynccontextmanager
-+async def _held_first_commit(tmp_path, monkeypatch, failure=None):
-+    """Two owner connections and a first ``session.create`` held inside its commit, which raises
-+    *failure*, if given, once released."""
++async def _held_first_commit(tmp_path, monkeypatch, failure=None, clients=2, second_release=None):
++    """*clients* owner connections and a first ``session.create`` held inside its commit, which raises
++    *failure*, if given, once released. A second commit is held until *second_release*, if given."""
 +    from gateway import session_local
 +    from gateway.session_controls import authority_persistence
 +    from hermes_cli import ssh_workspace_fs
@@ -1350,20 +1350,29 @@ index 00000000..52b6d836
 +    commits = authority._create_commits = _CommitLookups()
 +    entered, release, lock, calls = threading.Event(), threading.Event(), threading.Lock(), []
 +    real = session_local.commit_local_session
++    running, overlaps = [], []
 +
 +    def held_commit(*args, **kwargs):
 +        with lock:
 +            calls.append(kwargs)
-+            first = len(calls) == 1
-+        if first:
-+            entered.set()
-+            assert release.wait(timeout=10), "the held commit was never released"
-+            if failure is not None:
-+                raise failure
-+        return real(*args, **kwargs)
++            number = len(calls)
++            overlaps.extend(running)
++            running.append(number)
++        try:
++            if number == 1:
++                entered.set()
++                assert release.wait(timeout=10), "the held commit was never released"
++                if failure is not None:
++                    raise failure
++            elif number == 2 and second_release is not None:
++                assert second_release.wait(timeout=10), "the second commit was never released"
++            return real(*args, **kwargs)
++        finally:
++            with lock:
++                running.remove(number)
 +
 +    monkeypatch.setattr(session_local, "commit_local_session", held_commit)
-+    connections = [gateway_fixtures._connect(authority) for _ in range(2)]
++    connections = [gateway_fixtures._connect(authority) for _ in range(clients)]
 +    tasks = []
 +
 +    def send(index, cwd="/hostfs/proj"):
@@ -1376,7 +1385,7 @@ index 00000000..52b6d836
 +        first = send(0)
 +        assert await asyncio.to_thread(entered.wait, 10), "the first create never reached its commit"
 +        persistence = authority_persistence(authority)
-+        yield SimpleNamespace(first=first, send=send, release=release, commits=commits,
++        yield SimpleNamespace(first=first, send=send, release=release, commits=commits, overlaps=overlaps,
 +                              sessions=persistence.sessions, bindings=persistence.bindings)
 +        assert authority._create_commits is commits and commits == {}
 +    finally:
@@ -1470,6 +1479,55 @@ index 00000000..52b6d836
 +        assert first["error"]["data"]["reason"] == "storage_unavailable", first
 +        assert late["error"]["data"].get("field") == "cwd", late
 +        assert held.sessions.count_sessions() == 0
++
++
++@pytest.mark.asyncio
++async def test_creates_waiting_on_a_failed_commit_also_wait_on_the_retry_commit(tmp_path, monkeypatch):
++    from gateway import session_policy
++
++    failure = sqlite3.OperationalError("disk I/O error")
++    second_release = threading.Event()
++    async with _held_first_commit(tmp_path, monkeypatch, failure, clients=3,
++                                  second_release=second_release) as held:
++        try:
++            # Waiters wake in arrival order: the host "yes" must arrive first, so it retries the commit.
++            waiters = []
++            for index, answer in ((1, True), (2, False)):
++                monkeypatch.setattr(session_policy, "_host_dir", lambda *args, answer=answer: answer)
++                held.commits.waited.clear()
++                waiters.append(held.send(index))
++                await _parked_on_commit(held, waiters[-1])
++            held.commits.waited.clear()
++            held.release.set()
++            await _parked_on_commit(held, waiters[1])  # now on the retry's commit, still held
++        finally:
++            second_release.set()
++        first, yes, no = await asyncio.wait_for(asyncio.gather(held.first, *waiters), 10)
++
++        assert first["error"]["data"]["reason"] == "storage_unavailable", first
++        assert "result" in yes and "result" in no, (yes, no)
++        assert yes["result"]["session_id"] == no["result"]["session_id"]
++        assert held.sessions.count_sessions() == 1
++        assert held.overlaps == []
++
++
++@pytest.mark.asyncio
++async def test_session_create_explicit_without_a_cwd_takes_the_default_and_dials_no_host(tmp_path, monkeypatch):
++    from agent.runtime_cwd import resolve_agent_cwd
++    from gateway import session_local
++
++    folders, real = [], session_local.commit_local_session
++
++    def recording(*args, **kwargs):
++        folders.append(kwargs["receipt"]["policy"]["cwd"])
++        return real(*args, **kwargs)
++
++    monkeypatch.setattr(session_local, "commit_local_session", recording)
++    reply, asked, dialled = await _create(tmp_path, monkeypatch, SSH, cwd=None, cwd_explicit=True)
++
++    assert "result" in reply, reply
++    assert asked == [] and dialled == []
++    assert folders == [str(resolve_agent_cwd())]
 +
 +
 +@pytest.mark.asyncio
