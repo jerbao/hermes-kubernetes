@@ -290,6 +290,8 @@ def test_messages_are_prepended_to_tool_results_and_big_batches_stay_unread(mesh
     _spawn(mesh, "lima", "@work 300")
     team = team_of(mesh)
     mesh.close({"id": "lima"}, session_id="s1")
+    # close only signals the runner, which still writes the record on its way out
+    host.finish(team.read()["agents"]["lima"]["process_id"])
     with team.update() as state:
         state["agents"]["lima"]["status"] = "running"
         state["agents"]["lima"]["waiting_for"] = "parent"
@@ -335,6 +337,8 @@ def test_has_live_agents_reconciles_a_running_agent_whose_runner_died(mesh, host
         return real_kill(pid, sig)
 
     monkeypatch.setattr(core.os, "kill", kill)
+    # the real runner writes status=running itself: it must have exited before the dead one is planted
+    host.finish(team.read()["agents"]["lima"]["process_id"])
     with team.update() as state:
         state["agents"]["lima"].update(status="running", pid=dead.pid)
     assert mesh.has_live_agents() is False
