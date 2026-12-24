@@ -1,5 +1,5 @@
 diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
-index 22305042..729d31b0 100644
+index 22305042..b402cdad 100644
 --- a/gateway/run_notifications.py
 +++ b/gateway/run_notifications.py
 @@ -159,6 +159,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
@@ -71,12 +71,13 @@ index 22305042..729d31b0 100644
                      completion_evt = self._build_process_completion_event(watcher, session, session_id)
                      synth_text = format_process_notification(completion_evt)
                      if not synth_text:
-@@ -1956,7 +1970,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+@@ -1956,7 +1970,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                      )
                  # Text-only notification; skip when already consumed via wait/log (the agent_notify branch
                  # FALLS THROUGH here, hence the re-check).
 -                if process_registry.is_completion_consumed(session_id):
-+                if consumed or process_registry.is_completion_consumed(session_id):
++                if (consumed or process_registry.is_completion_consumed(session_id)
++                        or getattr(session, "_consumed_at_eviction", False)):
                      logger.debug(
                          "Process watcher: completion for %s already consumed "
                          "via wait/log — skipping raw notification (#65379)", session_id,
@@ -203,25 +204,26 @@ index c5941d39..8b6b5a3c 100644
          # poll-observed marks for any session no longer tracked at all.
          tracked = self._running.keys() | self._finished.keys()
 diff --git a/tests/gateway/test_background_process_notifications.py b/tests/gateway/test_background_process_notifications.py
-index 76144046..e01b8e67 100644
+index 76144046..0f8f92f6 100644
 --- a/tests/gateway/test_background_process_notifications.py
 +++ b/tests/gateway/test_background_process_notifications.py
-@@ -497,11 +497,12 @@ class TestConciseFormatter:
+@@ -497,11 +497,13 @@ class TestConciseFormatter:
  
  
  @pytest.mark.asyncio
 -@pytest.mark.parametrize("committed", [False, True, "recheck_fails"])
-+@pytest.mark.parametrize("committed", [False, True, "recheck_fails", "read_meanwhile"])
++@pytest.mark.parametrize("committed", [False, True, "recheck_fails", "read_meanwhile", "evicted_meanwhile"])
  async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice(monkeypatch, tmp_path, committed):
      """A refused completion injection must not poll an exited process forever, and must not be
      dropped either: bounded backoff, then the plain completion notice (#138940). A last refusal
 -    whose admission actually committed (lost ACK) must not add a second notice."""
 +    whose admission actually committed (lost ACK) must not add a second notice, and neither must a
-+    result read through wait/log while that last injection was being refused."""
++    result read through wait/log while that last injection was being refused, even if the
++    registry evicted the session (dropping its mark) in the meantime."""
      import terminal_backends.process_registry as pr_module
      from gateway import session_automation
      from gateway import run_notifications as rn
-@@ -509,7 +510,8 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
+@@ -509,7 +511,8 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
      exited = SimpleNamespace(
          output_buffer="done\n", exited=True, exit_code=0, command="echo done", started_at=1.0,
      )
@@ -231,7 +233,7 @@ index 76144046..e01b8e67 100644
      sleeps = []
  
      async def _record_sleep(delay, *_a, **_kw):
-@@ -517,7 +519,12 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
+@@ -517,7 +520,13 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
      monkeypatch.setattr(asyncio, "sleep", _record_sleep)
  
      runner = _build_runner(monkeypatch, tmp_path, "concise")
@@ -240,12 +242,13 @@ index 76144046..e01b8e67 100644
 +    async def _refuse(*_a, **_kw):
 +        last = runner._enqueue_process_completion_notification.await_count == rn._MAX_COMPLETION_INJECTION_ATTEMPTS
 +        registry._consumed = committed == "read_meanwhile" and last
++        exited._consumed_at_eviction = committed == "evicted_meanwhile" and last
 +        return False
 +    runner._enqueue_process_completion_notification = AsyncMock(side_effect=_refuse)
      runner.session_authority = object()
      inside = []
  
-@@ -534,7 +541,7 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
+@@ -534,7 +543,7 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
          assert inside and inside[-1] is _evt, "recheck ran outside the owning profile scope"
          if committed == "recheck_fails":
              raise RuntimeError("store closed")
@@ -254,12 +257,12 @@ index 76144046..e01b8e67 100644
      monkeypatch.setattr(session_automation, "completion_admission", _admission)
  
      await runner._run_process_watcher({**_watcher_dict(), "check_interval": 5, "notify_on_complete": True})
-@@ -542,13 +549,141 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
+@@ -542,13 +551,141 @@ async def test_agent_notify_refused_completion_backs_off_then_sends_plain_notice
      assert runner._enqueue_process_completion_notification.await_count == rn._MAX_COMPLETION_INJECTION_ATTEMPTS
      assert sleeps == [5, 10, 20, 40, 60, 60, 60, 60]
      adapter = runner.adapters[Platform.TELEGRAM]
 -    if committed is True:
-+    if committed in (True, "read_meanwhile"):
++    if committed in (True, "read_meanwhile", "evicted_meanwhile"):
          adapter.send.assert_not_awaited()
      else:
          adapter.send.assert_awaited_once()
