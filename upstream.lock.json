@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "52ea09c346c79da4bacf8a87df44859ae39f62b338ed0436adbedd9e6337d2d3",
+      "sha256": "bd3efd00bf4ecc7ec7189fee221bf267395f098f946e10ac237d8b6382e19f57",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
         "tests/terminal_backends/test_ssh_command_batches.py",
@@ -27,7 +27,8 @@
         "tests/terminal_backends/test_ssh_return_scope.py",
         "tests/terminal_backends/test_ssh_profile_sync.py",
         "tests/terminal_backends/test_ssh_incremental_sync.py",
-        "tests/terminal_backends/test_credential_files_listing_cache.py"
+        "tests/terminal_backends/test_credential_files_listing_cache.py",
+        "tests/terminal_backends/test_ssh_mux_fallback_noise.py"
       ]
     },
     {
@@ -416,6 +417,7 @@
     "tests/terminal_backends/test_ssh_profile_sync.py",
     "tests/terminal_backends/test_ssh_incremental_sync.py",
     "tests/terminal_backends/test_credential_files_listing_cache.py",
+    "tests/terminal_backends/test_ssh_mux_fallback_noise.py",
     "tests/agent/test_anthropic_auxiliary_usage.py",
     "tests/tools/test_mcp_stdio_executor.py",
     "tests/hermes_cli/test_proxy_subscription_usage.py",
