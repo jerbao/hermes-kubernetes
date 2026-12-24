@@ -325,9 +325,9 @@ class Mesh:
         record = team.read()["agents"][agent_id]
         detail = (
             "Running in the background; the result arrives later as a new turn. Tell the user in one line what "
-            "you dispatched. Before ending your turn, do any authorized work that does not depend on this agent; "
-            "if none is left, tell the user you are idle until it finishes. Use agent_wait only if you need the "
-            "result to continue now."
+            "you dispatched. Before ending your turn, do any authorized work that does not depend on this agent "
+            "or overlap its task or files; if none is left, tell the user you are idle until it finishes. Use "
+            "agent_wait only if you need the result to continue now."
         )
         if not started["notify"]:
             detail = (
@@ -1276,7 +1276,9 @@ PARENT_GUIDANCE = (
     "name to delegate_task, and never pass a delegate_task route to agent_spawn.\n"
     "- agent_spawn(bot, task) returns at once. Tell the user in one line what you dispatched; the "
     "result arrives later as a new turn starting with [agent-mesh]. Before ending your turn, do any authorized "
-    "work that does not depend on it; if none is left, tell the user you are idle until it finishes.\n"
+    "work that does not depend on it or overlap its task or files; if none is left, tell the user you are idle "
+    "until it finishes. If the agent_spawn result says this session cannot receive notifications, call agent_wait "
+    "until the agent finishes instead.\n"
     "- agent_wait only when you need a result now to continue; it returns early if the user writes.\n"
     "- agent_send(to, message, wake) steers a running agent or resumes a finished one in the same session.\n"
     "- agent_list or /agents shows status, time and cost; agent_close ends an agent.\n"
