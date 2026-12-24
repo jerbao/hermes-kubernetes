@@ -596,6 +596,23 @@ MARKED_WORKTREE = (
     " && git add n.py && git commit -qm marked"
 )
 OTHER_CLONE = "git clone -q ../remote.git ../other && cd ../other && "
+BARE = "git clone -q --bare . ../b.git"
+MIRROR = "git clone -q --mirror . ../b.git"
+PUSH_B = 'git -C ../b.git push -q "$PWD/../remote.git" '
+# a git folder that sits beside its files, as dotfiles repos do
+DOTFILES = (
+    "git init -q -b main --bare ../dot.git && mkdir ../h && cd ../h && cp ../work/{} rc.py"
+    " && export GIT_DIR=../dot.git && git config user.name t && git config user.email t@e"
+    " && git --work-tree=. add rc.py && git --work-tree=. commit -qm x"
+)
+DOTFILES_PUSH = (
+    "cd ../h && git --git-dir=../dot.git --work-tree=. push -q ../remote.git HEAD:refs/heads/z"
+)
+
+
+# the marked commit leaves every branch and stays only in the tag
+MARKED_TAG = f"{MARKED} && git tag t1 && git reset -q --hard HEAD~"
+MARKED_ANNOTATED_TAG = f"{MARKED} && git tag -a t1 -m n && git reset -q --hard HEAD~"
 
 
 @pytest.mark.parametrize(
@@ -616,8 +633,16 @@ OTHER_CLONE = "git clone -q ../remote.git ../other && cd ../other && "
             MARKED,
             'git clone -q --bare . ../b.git && cd / && git --git-dir="$OLDPWD/../b.git" '
             'push -q "$OLDPWD/../remote.git" f',
-            "reads a clone with files",
+            "ledger",
         ),
+        # the marked branch sorts last, so reading only the first branch is not enough
+        (
+            f"{MARKED} && git branch -m z && git switch -q -c other HEAD~ && {MIRROR}",
+            PUSH_B + "--mirror",
+            "ledger",
+        ),
+        (DOTFILES.format("n.py"), DOTFILES_PUSH, "ledger"),
+        ("true", "cd / && git push", "this gate reads a clone; run it inside one"),
         (MARKED, OTHER_CLONE + 'GIT_DIR="$OLDPWD/.git" git push -q origin f', "ledger"),
         (MARKED, "git -c alias.zz.command=push zz -q", "ledger"),
         (MARKED, "git --shallow-file '' push -q", "ledger"),
@@ -631,17 +656,24 @@ OTHER_CLONE = "git clone -q ../remote.git ../other && cd ../other && "
             "git zz push",
             "takes the command as an argument",
         ),
+        (f"{MARKED_TAG} && {BARE}", PUSH_B + "t1", "ledger"),
+        (f"{MARKED_ANNOTATED_TAG} && {BARE}", PUSH_B + "t1", "ledger"),
     ],
     ids=[
         "worktree-by-C",
         "worktree-by-git-dir",
         "worktree-from-another-clone",
         "bare-clone",
+        "mirror-marked-in-another-branch",
+        "dotfiles",
+        "outside-a-clone",
         "git-dir-variable",
         "alias-subsection",
         "shallow-file",
         "shell-alias-braced-argument",
         "shell-alias-quoted-argument",
+        "bare-marked-only-in-a-tag",
+        "bare-marked-only-in-an-annotated-tag",
     ],
 )
 def test_marked_push_in_disguise_is_refused(box: Box, setup: str, command: str, why: str):
@@ -656,6 +688,98 @@ def test_push_of_a_clean_clone_from_a_marked_one_passes(box: Box):
     box.out(MARKED)
     box.passes("git --git-dir=../clean/.git push -q origin f:refs/heads/z")
     assert "refs/heads/z" in box.out("git ls-remote origin")
+
+
+CLEAN = f"{ABSOLUTE_REMOTE} && echo z >> a.py && git commit -qam clean"
+BOOKED = (
+    f"{ABSOLUTE_REMOTE} && mkdir docs && echo '- [ ] 2026-01-01 n.py:1: later' > docs/pending.md"
+    " && git add docs n.py && git commit -qm booked"
+)
+
+
+@pytest.mark.parametrize(
+    ("setup", "command"),
+    [
+        (f"{CLEAN} && {BARE}", PUSH_B + "HEAD:refs/heads/z"),
+        (f"{CLEAN} && {MIRROR}", PUSH_B + "--mirror"),
+        (DOTFILES.format("a.py"), DOTFILES_PUSH),
+        (f"{BOOKED} && {BARE}", PUSH_B + "HEAD:refs/heads/z"),
+        (f"{CLEAN} && git tag t1 && git tag -a t2 -m n && {BARE}", PUSH_B + "t1 t2"),
+    ],
+    ids=["bare", "mirror", "dotfiles", "bare-booked", "bare-tags"],
+)
+def test_clean_push_without_a_plain_clone_passes(box: Box, setup: str, command: str):
+    (box.work / "n.py").write_text(MARKER)
+    box.out(setup)
+    before = box.out("git ls-remote origin")
+    box.passes(command)
+    assert box.out("git ls-remote origin") != before
+
+
+def test_push_from_a_bare_clone_without_refs_passes(box: Box):
+    box.out(f"{ABSOLUTE_REMOTE} && git init -q --bare ../b.git")
+    box.passes(PUSH_B + "--mirror --dry-run")
+
+
+# a folder with the files of the clone and no .git
+PLAIN = "mkdir ../plain && cp a.py ../plain/"
+LINKED = "git worktree add -q ../wt -b g"
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "clean"])
+@pytest.mark.parametrize(
+    ("setup", "target", "command"),
+    [
+        (
+            PLAIN,
+            "../plain/a.py",
+            'GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD/../plain" git commit -qam x',
+        ),
+        (
+            PLAIN,
+            "../plain/a.py",
+            'git --git-dir="$PWD/.git" --work-tree="$PWD/../plain" commit -qam x',
+        ),
+        (PLAIN, "../plain/a.py", 'cd ../plain && GIT_DIR="$OLDPWD/.git" git commit -qam x'),
+        ("mkdir d", "a.py", "cd d && git commit -qam x"),
+        (LINKED, "../wt/a.py", "cd ../wt && git commit -qam x"),
+        (
+            f"{PLAIN} && cp -r .git ../dot.git",
+            "../plain/a.py",
+            'git --git-dir="$PWD/../dot.git" --work-tree="$PWD/../plain" commit -qam x',
+        ),
+    ],
+    ids=["env", "options", "git-dir-only", "subfolder", "linked-worktree", "git-dir-elsewhere"],
+)
+def test_commit_checks_the_files_it_takes(
+    box: Box, setup: str, target: str, command: str, marked: bool
+):
+    box.out(f"{ABSOLUTE_REMOTE} && {setup}")
+    with (box.work / target).open("a") as fh:
+        fh.write(MARKER if marked else "x = 1\n")
+    if marked:
+        assert "commit blocked" in box.refused(command)
+    else:
+        box.passes(command)
+        git_dirs = [d for d in (".git", "../dot.git") if (box.work / d).is_dir()]
+        logs = "".join(box.out(f"git --git-dir={d} log --all --format=%s") for d in git_dirs)
+        assert "x" in logs.splitlines()
+
+
+# `$1` in an argument of an alias that forwards "$@" is text, not the command
+FORWARDING_ALIAS = """git config alias.hc '!f() { git commit --trailer "X: y" "$@"; }; f'"""
+
+
+def test_shell_alias_forwarding_its_arguments_passes(box: Box):
+    box.out(FORWARDING_ALIAS)
+    box.passes("git hc -q --allow-empty -m 'costs $1' -m push")
+    assert box.out("git log -1 --format=%s").strip() == "costs $1"
+
+
+def test_marked_commit_through_a_forwarding_alias_is_refused(box: Box):
+    box.out(FORWARDING_ALIAS)
+    (box.work / "a.py").write_text(MARKER)
+    assert "commit blocked" in box.refused("git hc -qam 'costs $1'")
 
 
 def test_install_keeps_saved_values_until_new_ones_come(box: Box):
@@ -675,8 +799,10 @@ def test_install_keeps_saved_values_until_new_ones_come(box: Box):
     [
         "gh api -X PUT repos/o/r/pulls/5/%6Derge",
         "gh api -X GET repos/o/r/pulls/5/merge -X PUT",
+        # nothing after `--` is a flag, so this GET does not override the PUT
+        "gh api -X PUT -- repos/o/r/pulls/5/merge -X GET",
     ],
-    ids=["percent-encoded", "last-method-wins"],
+    ids=["percent-encoded", "last-method-wins", "flag-after-double-dash"],
 )
 def test_gh_api_merge_spelled_differently_is_refused(box: Box, command: str):
     assert "not gh api" in box.refused(command, GREEN="1")

@@ -65,10 +65,10 @@ def _git(real: str, args: list[str]) -> tuple[list[str], str]:
         )
         if alias.startswith("!"):
             given = shlex.join(rest)
-            text = alias[1:].replace('"$@"', given)
-            if re.search(r"\$\{?[1-9@*]", text) and {"commit", "hermes-commit", "push"} & {*rest}:
+            own = alias[1:].replace('"$@"', "")
+            if re.search(r"\$\{?[1-9@*]", own) and {"commit", "hermes-commit", "push"} & {*rest}:
                 raise ValueError(f"the git alias {sub[0]} takes the command as an argument")
-            return opts, text + " " + given
+            return opts, alias[1:].replace('"$@"', given) + " " + given
         # git itself refuses an alias loop
         if not alias or sub[0] in seen:
             return opts, ""
@@ -169,23 +169,23 @@ def _run(cmd: str, timeout: int) -> tuple[int, str]:
     return r.returncode, r.stdout + r.stderr
 
 
-def _clone(real: str, opts: list[str]) -> tuple[str, str]:
-    """The folder of the clone whose history git uses, "" if none is found, and the folder of its files."""
+def _clone(real: str, opts: list[str]) -> tuple[str, str, str]:
+    """The git folder git uses, the clone it belongs to ("" if none is found), and the folder of the files."""
     own = _out(real, *opts, "rev-parse", "--absolute-git-dir")
     top = _out(real, *opts, "rev-parse", "--show-toplevel")
     # from here on each folder answers for itself
     for key in ("GIT_DIR", "GIT_WORK_TREE"):
         os.environ.pop(key, None)  # process env
     if not own:
-        return "", top
+        return "", "", top
     # the git folder of a linked worktree names the .git file of that worktree
     link = Path(own, "gitdir")
     dot_git = os.path.join(own, link.read_text().strip()) if link.is_file() else own
     for place in (top, os.path.dirname(dot_git)):
         found = _out(real, "-C", place, "rev-parse", "--absolute-git-dir") if place else ""
         if found and os.path.realpath(found) == os.path.realpath(own):
-            return _out(real, "-C", place, "rev-parse", "--show-toplevel"), top
-    return "", top
+            return own, _out(real, "-C", place, "rev-parse", "--show-toplevel"), top
+    return own, "", top
 
 
 def check(real: str, name: str, args: list[str]) -> str | None:
@@ -225,19 +225,22 @@ def check(real: str, name: str, args: list[str]) -> str | None:
         return None
     if refusal := gate.unreadable(text):
         return refusal
-    home, top = _clone(real, opts) if name == "git" else (os.getcwd(), "")
+    own, home, top = _clone(real, opts) if name == "git" else ("", os.getcwd(), "")
     for kind in kinds:
         # a commit takes files from top; a push sends only the history of home
-        for where in dict.fromkeys([home, top] if kind == "commit" else [home]):
-            found = project.load(_run, where) if where else None
-            if found:
-                if refusal := gate.check(kind, text, _run, found, where):
-                    return refusal
-            elif kind == "pr":
-                return "regula: PR blocked: this gate checks the verdicts in a clone; run it inside one"
-            elif kind == "push":
-                # an unchecked commit is still caught here
-                return "regula: push blocked: this gate reads a clone with files; run it inside one"
+        where = top if kind == "commit" else home
+        if kind == "commit" and own and top:
+            # top may have no .git, or belong to another clone
+            os.environ.update(GIT_DIR=own, GIT_WORK_TREE=top)  # process env
+        found = project.load(_run, where) if where else None
+        if not found and kind == "push" and own:
+            found, where = project.Project(own, None, {}, False), own
+        if found:
+            if refusal := gate.check(kind, text, _run, found, where):
+                return refusal
+        elif kind != "commit":
+            what = "PR" if kind == "pr" else "push"
+            return f"regula: {what} blocked: this gate reads a clone; run it inside one"
     return None
 
 

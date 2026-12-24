@@ -277,7 +277,9 @@ def sh(*c):
         raise SystemExit(out(error=" ".join(c[:3]) + ": " + text[:200]))
     return text
 LEDGERS = ["docs/pending.md", OWN + "/pending.md", "docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
-def ledger():
+def ledger(tips=()):
+    if tips:
+        return next((n for n in LEDGERS for t in tips if run("git", "cat-file", "-e", t + ":" + n)[0] == 0), None)
     return next((n for n in LEDGERS if os.path.isfile(os.path.join(root, n))), None)
 def ignored(name):
     return run("git", "check-ignore", "-q", name)[0] == 0
@@ -361,6 +363,12 @@ def changed(old, new):
         except Exception as exc:
             return f + " (" + type(exc).__name__ + ")"
     return None
+def unpushed(tip):
+    new = sh("git", "rev-list", "--reverse", tip, "--not", "--remotes=origin").split()
+    parent = run("git", "rev-parse", "-q", "--verify", new[0] + "^")[1] if new else ""
+    # nothing on any remote yet (new repo): diff the whole history against the empty tree
+    base = parent or sh("git", "hash-object", "-t", "tree", "/dev/null")
+    return sh("git", "diff", "-U0", "--no-color", base, tip) if new else ""
 if a["mode"] == "pr":
     repo = ["--repo", a["repo"]] if a["repo"] else []
     if a["merge"]:
@@ -452,6 +460,13 @@ if a["mode"] == "pr":
         booked += [l for l in disk(book).splitlines() if l.startswith("- [ ]")]
     raise SystemExit(out(sha=sha, files=files, statuses=seen, inherited=inherited, homolog=text, body=body, booked=booked))
 origin = run("git", "remote", "get-url", "origin")
+if a["mode"] == "push" and run("git", "rev-parse", "--is-inside-work-tree")[1] != "true":
+    # root is a git folder without files: read the ledger from the commits, and every ref, since --mirror sends all
+    tips = sh("git", "rev-list", "--no-walk", "--exclude=refs/remotes/*", "--all").split()
+    # a release tag is usually part of a branch already
+    tips = sh("git", "merge-base", "--independent", *tips).split() if tips else []
+    diff = "\n".join(unpushed(t) for t in tips)
+    raise SystemExit(out(diff=diff, agent=None, ledger=ledger(tips), ledger_text=None, origin="" if origin[0] else origin[1]))
 agent = next((d for d in AGENTS if os.path.isdir(os.path.join(root, d))), None)
 # a repo with an agent folder but no ledger yet books into that folder's pending.md
 book = ledger() or (agent and agent + "/pending.md")
@@ -475,11 +490,7 @@ else:
     elif run("git", "rev-parse", "--abbrev-ref", "@{upstream}")[0] == 0:
         diff = sh("git", "diff", "-U0", "--no-color", "@{upstream}..HEAD")
     else:
-        new = sh("git", "rev-list", "--reverse", "HEAD", "--not", "--remotes=origin").split()
-        parent = run("git", "rev-parse", "-q", "--verify", new[0] + "^")[1] if new else ""
-        # nothing on any remote yet (new repo): diff the whole history against the empty tree
-        base = parent or sh("git", "hash-object", "-t", "tree", "/dev/null")
-        diff = sh("git", "diff", "-U0", "--no-color", base, "HEAD") if new else ""
+        diff = unpushed("HEAD")
 out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0] else origin[1])
 '''
 
