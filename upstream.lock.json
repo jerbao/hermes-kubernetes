@@ -179,11 +179,15 @@
     },
     {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
-      "sha256": "c39e017d54a3430b0f04c27d311e33ae3eddb7e77a8b1081ece98e9434494ba8",
-      "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note)",
+      "sha256": "06c38ad30d0da66cab35a08419e00e3e7740de439fde0be523f235fbeedbb6d0",
+      "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note), and deliver the completion of one that ran past the retention time",
       "native_tests": [
+        "tests/gateway/test_background_process_notifications.py",
+        "tests/gateway/test_internal_event_bypass_pairing.py",
         "tests/gateway/test_unviewed_completion_notes.py",
-        "tests/tools/test_process_registry.py"
+        "tests/terminal_backends/test_process_registry_completion_races.py",
+        "tests/tools/test_process_registry.py",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py"
       ]
     },
     {
@@ -442,8 +446,12 @@
     "tests/agent/test_prompt_cache_boundary.py",
     "tests/tools/test_file_read_continue_hint.py",
     "tests/gateway/test_whatsapp_bridge_host_env.py",
+    "tests/gateway/test_background_process_notifications.py",
+    "tests/gateway/test_internal_event_bypass_pairing.py",
     "tests/gateway/test_unviewed_completion_notes.py",
+    "tests/terminal_backends/test_process_registry_completion_races.py",
     "tests/tools/test_process_registry.py",
+    "tests/tui_gateway/test_detached_process_notify_keepalive.py",
     "tests/tools/test_tool_search.py",
     "tests/tools/test_web_result_cache.py",
     "tests/tools/test_web_tools_truncate.py",
