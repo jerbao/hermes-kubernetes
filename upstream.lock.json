@@ -178,7 +178,7 @@
     },
     {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
-      "sha256": "eef383cac1ca2b6cad761d3973f2cc67b03a154e5fdff0108070b4bd7eff40b3",
+      "sha256": "2d798637f06ebb5280f96da41b37af6fd717ab075f79f1080f78d04ce9226967",
       "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note), and deliver the completion of one that ran past the retention time",
       "native_tests": [
         "tests/gateway/test_background_process_notifications.py",

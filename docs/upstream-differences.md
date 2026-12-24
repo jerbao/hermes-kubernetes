@@ -121,7 +121,8 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 ### Sessions, background work and Kanban
 
 - **Wake on completion** (`0025`). A background job can ask that its result
-  start a new turn even when nobody has the chat open.
+  start a new turn even when nobody has the chat open. The result of a job
+  that ran longer than 30 minutes is delivered too.
 - **Session limits on resume** (`0033`, `0037`). `chat -c <title>
   --create-if-missing` keeps its `--max-turns` and `--run-budget`; with
   `--update-limits`, a resumed session accepts new limits.
