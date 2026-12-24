@@ -398,6 +398,7 @@
         "hermes_cli/ssh_workspace_fs.py",
         "hermes_cli/web_git.py",
         "hermes_cli/web_routers/git.py",
+        "tui_gateway/contracts/canonical.py",
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
         "tests/gateway/test_session_resume_config_refresh.py",
         "tests/gateway/test_session_ssh_workspace_move.py",
