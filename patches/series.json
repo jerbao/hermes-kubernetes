@@ -23,9 +23,11 @@
         "tests/terminal_backends/test_file_sync.py",
         "tests/terminal_backends/test_file_sync_back.py",
         "tests/terminal_backends/test_credential_files_listing_cache.py",
-        "tests/terminal_backends/test_ssh_mux_fallback_noise.py"
+        "tests/terminal_backends/test_ssh_mux_fallback_noise.py",
+        "tests/terminal_backends/test_sync_back_backends.py"
       ],
       "native_tests": [
+        "tests/terminal_backends/test_sync_back_backends.py",
         "tests/terminal_backends/test_ssh_command_batches.py",
         "tests/terminal_backends/test_file_sync.py",
         "tests/terminal_backends/test_file_sync_back.py",

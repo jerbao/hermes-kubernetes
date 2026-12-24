@@ -18,9 +18,10 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "5223e9f4070726062da664cea9bafd16587666862e9def40ed97c08484b3ab97",
+      "sha256": "07fc747d1ec3d68fa3dc74120c306e06ad9635451abac423df45d8920a93ae9a",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
+        "tests/terminal_backends/test_sync_back_backends.py",
         "tests/terminal_backends/test_ssh_command_batches.py",
         "tests/terminal_backends/test_file_sync.py",
         "tests/terminal_backends/test_file_sync_back.py",
@@ -415,6 +416,7 @@
     }
   ],
   "native_tests": [
+    "tests/terminal_backends/test_sync_back_backends.py",
     "tests/terminal_backends/test_ssh_command_batches.py",
     "tests/terminal_backends/test_file_sync.py",
     "tests/terminal_backends/test_file_sync_back.py",
