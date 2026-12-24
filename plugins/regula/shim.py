@@ -38,7 +38,11 @@ API_VALUED = {
     "p": "--preview",
 }
 API_LONG = {*API_VALUED.values(), "--input", "--cache", "--hostname"}
-SHELL = re.compile(r"\b(?:eval|(?:ba|da|z|k)?sh)\b")
+# a shell alias that is one `git commit` or `git push` and hands its arguments to it
+FORWARDS = re.compile(
+    r"\s*(?:(\w+)\(\)\s*\{\s*)?git(?:\s+-c\s+[^\s;&|`$(){}]+)*\s+(?:commit|push)\b[^;&|`$(){}\n]*"
+    r'(?(1)"\$@"\s*;\s*\}\s*;\s*\1\s*)'
+)
 # strings and comments of a GraphQL query
 GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n\r])*"|#[^\n\r]*', re.S)
 GRAPHQL_PR = re.compile(
@@ -67,9 +71,12 @@ def _git(real: str, args: list[str]) -> tuple[list[str], str]:
         if alias.startswith("!"):
             given = shlex.join(rest)
             text = alias[1:].replace('"$@"', given) + " " + given
-            # `$1` in an argument is plain text unless a shell runs that argument
-            code = text if SHELL.search(text) else alias[1:].replace('"$@"', "")
-            if re.search(r"\$\{?[1-9@*]", code) and {"commit", "hermes-commit", "push"} & {*rest}:
+            # there `$1` in an argument is plain text; any other alias may run it
+            if (
+                not FORWARDS.fullmatch(alias[1:])
+                and re.search(r"\$\{?[1-9@*]", text)
+                and {"commit", "hermes-commit", "push"} & {*rest}
+            ):
                 raise ValueError(f"the git alias {sub[0]} takes the command as an argument")
             return opts, text
         # git itself refuses an alias loop
