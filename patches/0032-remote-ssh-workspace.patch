@@ -34,10 +34,18 @@ index 7b5aca0e..d9b62d1f 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_controls.py b/gateway/session_controls.py
-index 7a53ee26..9f931844 100644
+index 7a53ee26..10c0592c 100644
 --- a/gateway/session_controls.py
 +++ b/gateway/session_controls.py
-@@ -571,7 +571,7 @@ class AuthorityConnection:
+@@ -1,6 +1,7 @@
+ """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
+ import asyncio
+ import contextlib
++import json
+ import logging
+ import re
+ from dataclasses import asdict
+@@ -571,7 +572,7 @@ class AuthorityConnection:
          from gateway.session_local_recovery import restore_local_session
          from gateway.session_local_title import resolve_titled_session, title_new_session
          from gateway.session_policy import BYPASS_FIELDS
@@ -46,7 +54,7 @@ index 7a53ee26..9f931844 100644
          store = authority_persistence(self.authority)
          # Bot Mode's forever-chat mint: born hidden from the sidebar. `follow_profile_config` stays in
          # the frozen request: the policy re-reads the profile's current route every turn.
-@@ -597,17 +597,35 @@ class AuthorityConnection:
+@@ -597,17 +598,35 @@ class AuthorityConnection:
                  sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
                  if store.sessions.get(sid) is None:
                      skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
@@ -85,6 +93,47 @@ index 7a53ee26..9f931844 100644
              # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
              if params.get('accept_hooks') is True:
                  from gateway.session_policy import accept_launch_hooks, restore_policy
+@@ -644,11 +663,38 @@ class AuthorityConnection:
+                 'skin': await asyncio.to_thread(resolved_skin)}
+ 
+     async def info(self, ref, params):
+-        from gateway.session_local_inventory import snapshot_info
++        from gateway.session_local_inventory import snapshot_info, volatile_inventory
+         if set(params) != {'session_id'}:
+             raise AuthorityRefusal('invalid_params')
+         await self.authority.resolve(self.actor, ref)
+-        return await snapshot_info(self.authority, ref)
++        info = await snapshot_info(self.authority, ref)
++        from gateway.session_policy import policy_for_source, restore_policy, terminal_uses_host_cwd
++        live = self.authority.sessions.get(ref.session_id)
++        policy = policy_for_source(self.authority.runner, live.source) if live is not None else None
++        if policy is not None and not terminal_uses_host_cwd(json.loads(policy.terminal_json)):
++            store = self.authority.persistence
++
++            def stored_policy():
++                return restore_policy(store.bindings.receipt(ref.session_id).policy)
++
++            def folder_and_picks():
++                # A Move to project commits its folder and its pick together, but publishes the live policy only
++                # after a remote teardown: an unchanged stored policy around the picks read pairs them.
++                before = stored_policy()
++                while True:
++                    picks = store.runtime.policy_picks(ref.session_id)
++                    if (after := stored_policy()) == before:
++                        return after, picks
++                    before = after
++
++            policy, picks = await asyncio.to_thread(self.authority.unless_deleted, ref, folder_and_picks)
++            terminal, request = json.loads(policy.terminal_json), json.loads(policy.request_json)
++            picked = 'workspace' in picks or (request.get('cwd_explicit') is True and 'cwd' in request)
++            if policy.cwd != info.get('cwd'):
++                info.update(await asyncio.to_thread(volatile_inventory, policy.cwd))
++            info['cwd'] = policy.cwd
++            info['cwd_explicit'] = picked and terminal.get('TERMINAL_CWD') == policy.cwd
++        return info
+ 
+     async def list_sessions(self, ref, params):
+         if 'session:read' not in self.actor.capabilities:
 diff --git a/gateway/session_managed_worker.py b/gateway/session_managed_worker.py
 index 7e1152d0..f6a34262 100644
 --- a/gateway/session_managed_worker.py
@@ -300,6 +349,22 @@ index 8b5a88bf..07ec3e06 100644
          terminal['TERMINAL_CWD'] = policy.cwd
      return terminal
  
+diff --git a/hermes_cli/gateway_chat_commands.py b/hermes_cli/gateway_chat_commands.py
+index d321a563..12f29ac7 100644
+--- a/hermes_cli/gateway_chat_commands.py
++++ b/hermes_cli/gateway_chat_commands.py
+@@ -137,6 +137,11 @@ async def _new(view, rest):
+                if key in accepted and key not in {"request_id", "title", "client"}}
+     if info.get("cwd") and "cwd" in accepted:
+         request["cwd"] = info["cwd"]
++        # The launch flag described the launch folder; this folder may have been picked since.
++        if info.get("cwd_explicit") is True and "cwd_explicit" in accepted:
++            request["cwd_explicit"] = True
++        elif info.get("cwd_explicit") is False and request.get("cwd_explicit") is True:
++            del request["cwd_explicit"]
+     # The frozen request never holds the launch key; the one this terminal supplied rides along.
+     if getattr(view, "launch_api_key", None) and "api_key" in accepted:
+         request["api_key"] = view.launch_api_key
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
 index 008307ae..069b3d73 100644
 --- a/hermes_cli/ssh_workspace_fs.py
@@ -1661,19 +1726,21 @@ index 463c2966..09b3f0c1 100644
      try:
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 00000000..84517bc6
+index 00000000..1d9a6433
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,535 @@
 +"""Move to project and ``desktop_project`` switch on an ssh session pick the folder on the host."""
 +import asyncio
 +import json
 +import subprocess
 +import sys
++import threading
 +
 +import pytest
 +
 +from gateway import local_desktop_ui
++from hermes_cli.gateway_mutations import PreparedMutations
 +from tests.gateway.test_session_policy_verbs import _mutation
 +from tests.gateway.test_session_resume_config_refresh import _call, _connect, _home, _owner_authority
 +from tests.hermes_cli._ssh_host_fake import install
@@ -1883,6 +1950,321 @@ index 00000000..84517bc6
 +    finally:
 +        await owner.close()
 +        store.close_all_db_handles()
++
++
++class _NewView:
++    """What ``/new`` needs from a chat view, with ``client.rpc`` served by a real connection."""
++
++    def __init__(self, connection, sid):
++        self.client, self.connection, self.session_id = self, connection, sid
++        self.mutations = PreparedMutations()
++
++    async def rpc(self, method, **params):
++        return await _call(self.connection, method, **params)
++
++    async def adopt(self, snapshot):
++        self.session_id = snapshot['session_id']
++
++
++async def _slash_new(owner, authority, sid, title='', view=None):
++    """Run ``/new [title]`` on *sid*; return the new session's policy folder and its ``TERMINAL_CWD``."""
++    from gateway.session_policy import policy_for_source
++    from hermes_cli.gateway_chat_commands import _new
++
++    view = view or _NewView(owner, sid)
++    await _new(view, title)
++    assert view.session_id != sid
++    if title:
++        assert (await view.rpc('session.info', session_id=view.session_id))['title'] == title
++    policy = policy_for_source(authority.runner, authority.sessions[view.session_id].source)
++    return policy.cwd, json.loads(policy.terminal_json)['TERMINAL_CWD']
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('title', ['', 'Next one'], ids=['untitled', 'titled'])
++async def test_new_after_a_move_keeps_the_picked_host_folder(tmp_path, monkeypatch, title):
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        moved = await _move(owner, authority, sid, '/hostfs/proj')
++        assert moved['result']['cwd'] == '/hostfs/proj', moved
++
++        assert await _slash_new(owner, authority, sid, title) == ('/hostfs/proj', '/hostfs/proj')
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_new_after_an_explicit_launch_without_a_cwd_keeps_the_configured_host_folder(tmp_path, monkeypatch):
++    from hermes_cli.ssh_workspace_fs import SshWorkspaceFs
++
++    _host(tmp_path, monkeypatch)
++    # The fake host runs on this machine: hide every gateway folder from it.
++    real = SshWorkspaceFs.is_dir
++    monkeypatch.setattr(SshWorkspaceFs, 'is_dir',
++                        lambda self, path: path.startswith('/hostfs/') and real(self, path))
++    home = _home(monkeypatch)
++    (home / 'config.yaml').write_text(SSH)
++    store, authority = await _owner_authority(home)
++    owner = _connect(authority)
++    try:
++        sid = (await _call(owner, 'session.create', request_id='t', source='gui', cwd_explicit=True))['session_id']
++
++        _, terminal_cwd = await _slash_new(owner, authority, sid)
++
++        assert terminal_cwd == '/srv/app'
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_new_on_a_never_moved_ssh_session_keeps_the_configured_host_folder(tmp_path, monkeypatch):
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        assert await _slash_new(owner, authority, sid) == (str(tmp_path / 'start'), '/srv/app')
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('host', ['unreachable', 'lacks-folder'])
++async def test_new_on_a_never_moved_session_whose_folder_equals_terminal_cwd_asks_no_host(tmp_path, monkeypatch, host):
++    from gateway.session_policy import policy_for_source
++    from hermes_cli import ssh_workspace_fs
++
++    _host(tmp_path, monkeypatch)
++    monkeypatch.setattr(sys.modules[__name__], 'SSH', SSH.replace('/srv/app', str(tmp_path / 'start')))
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        if host == 'unreachable':
++            def unreachable(**_kw):
++                raise OSError('no route to host')
++
++            monkeypatch.setattr(ssh_workspace_fs, 'SSHEnvironment', unreachable)
++            monkeypatch.setattr(ssh_workspace_fs, '_BACKENDS', {})
++        else:
++            monkeypatch.setattr(ssh_workspace_fs.SshWorkspaceFs, 'is_dir', lambda self, path: False)
++        view = _NewView(owner, sid)
++
++        await _slash_new(owner, authority, sid, view=view)
++
++        policy = policy_for_source(authority.runner, authority.sessions[view.session_id].source)
++        assert 'cwd_explicit' not in json.loads(policy.request_json)
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++def _hold_picks(authority, monkeypatch, before_read=False):
++    """Pause the first picks read, before or after it reads; return its ``(paused, resume)`` events."""
++    paused, resume = threading.Event(), threading.Event()
++    real = authority.persistence.runtime.policy_picks
++
++    def hold():
++        if not paused.is_set():
++            paused.set()
++            assert resume.wait(120)
++
++    def held(session_id):
++        if before_read:
++            hold()
++        picks = real(session_id)
++        hold()
++        return picks
++
++    monkeypatch.setattr(authority.persistence.runtime, 'policy_picks', held)
++    return paused, resume
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('pause', ['snapshot', 'between', 'picks'])
++@pytest.mark.parametrize('explicit', [True, False], ids=['explicit', 'unflagged'])
++async def test_info_during_a_move_pairs_the_folder_with_its_own_flag(tmp_path, monkeypatch, pause, explicit):
++    from gateway import session_local_inventory
++
++    root = _host(tmp_path, monkeypatch)
++    (root / 'other').mkdir()
++    home = _home(monkeypatch)
++    # Unflagged, the folder equals terminal.cwd and was never picked: a new pick read with the old folder shows.
++    (tmp_path / 'start').mkdir()
++    (home / 'config.yaml').write_text(SSH.replace('/srv/app', str(tmp_path / 'start')))
++    store, authority = await _owner_authority(home)
++    owner = _connect(authority)
++    launch = {'cwd': '/hostfs/proj', 'cwd_explicit': True} if explicit else {'cwd': str(tmp_path / 'start')}
++    resume = threading.Event()
++    try:
++        sid = (await _call(owner, 'session.create', request_id='t', source='gui', **launch))['session_id']
++        if pause == 'snapshot':
++            paused = threading.Event()
++            real_snapshot = session_local_inventory.snapshot_info
++
++            async def held_snapshot(*args, **kwargs):
++                info = await real_snapshot(*args, **kwargs)
++                if not paused.is_set():
++                    paused.set()
++                    assert await asyncio.to_thread(resume.wait, 120)
++                return info
++
++            monkeypatch.setattr(session_local_inventory, 'snapshot_info', held_snapshot)
++        else:
++            paused, resume = _hold_picks(authority, monkeypatch, before_read=pause == 'between')
++
++        asked = asyncio.create_task(_call(owner, 'session.info', session_id=sid))
++        assert await asyncio.to_thread(paused.wait, 30), 'session.info never reached the pause'
++        moved = await asyncio.wait_for(_move(owner, authority, sid, '/hostfs/other'), 60)
++        assert moved['result']['cwd'] == '/hostfs/other', moved
++        resume.set()
++        info = await asyncio.wait_for(asked, 60)
++
++        assert (info['cwd'], info['cwd_explicit']) in {(launch['cwd'], explicit), ('/hostfs/other', True)}
++    finally:
++        resume.set()
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_info_between_a_moves_commit_and_publication_answers_the_new_folder(tmp_path, monkeypatch):
++    from gateway import session_policy_refresh
++    from hermes_cli import projects_db
++
++    _host(tmp_path, monkeypatch)
++    monkeypatch.setattr(sys.modules[__name__], 'SSH', SSH.replace('/srv/app', str(tmp_path / 'start')))
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    paused, resume = threading.Event(), threading.Event()
++    real_drop = session_policy_refresh.drop_session_terminal
++
++    def held_drop(*args):
++        paused.set()
++        assert resume.wait(120)  # longer than the bound on session.info: the hold never expires first
++        return real_drop(*args)
++
++    monkeypatch.setattr(session_policy_refresh, 'drop_session_terminal', held_drop)
++    for args in (['init', '-q', '-b', 'old'], ['-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q',
++                                                '--allow-empty', '-m', 'x']):
++        subprocess.run(['git', *args], cwd=tmp_path / 'start', check=True, capture_output=True)
++    with projects_db.connect_closing() as db:
++        projects_db.create_project(db, name='Before', folders=[str(tmp_path / 'start')])
++        projects_db.create_project(db, name='After', folders=['/hostfs/proj'])
++    try:
++        before = await _call(owner, 'session.info', session_id=sid)
++        assert (before['branch'], before['project']['name']) == ('old', 'Before'), before
++        moving = asyncio.create_task(_move(owner, authority, sid, '/hostfs/proj'))
++        assert await asyncio.to_thread(paused.wait, 30), 'the Move never reached the teardown'
++        info = await asyncio.wait_for(_call(owner, 'session.info', session_id=sid), 60)
++
++        assert not moving.done()
++        assert (info['cwd'], info['cwd_explicit']) == ('/hostfs/proj', True)
++        assert info['branch'] != 'old', info['branch']
++        resume.set()
++        moved = await asyncio.wait_for(moving, 60)
++        assert moved['result']['cwd'] == '/hostfs/proj', moved
++        after = await _call(owner, 'session.info', session_id=sid)
++        assert (info['branch'], info['project']) == (after['branch'], after['project'])
++        assert info['project']['name'] == 'After', info['project']
++    finally:
++        resume.set()
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_info_of_a_session_deleted_while_it_reads_is_not_found(tmp_path, monkeypatch):
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    paused, resume = _hold_picks(authority, monkeypatch)
++    ref = type('R', (), {'session_id': sid})()
++    try:
++        asked = asyncio.create_task(owner.dispatch(
++            {'id': 'i', 'method': 'session.info', 'params': {'session_id': sid}}))
++        assert await asyncio.to_thread(paused.wait, 30), 'session.info never reached the pause'
++        deleted = await asyncio.wait_for(
++            owner.dispatch(_mutation(authority.persistence, ref, 'rm', 'delete', {})), 60)
++        assert 'result' in deleted, deleted
++        resume.set()
++        info = await asyncio.wait_for(asked, 60)
++
++        assert info['error']['data']['reason'] == 'not_found', info
++    finally:
++        resume.set()
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_new_after_a_move_on_docker_without_the_mount_opens_the_picked_folder(tmp_path, monkeypatch):
++    monkeypatch.setattr(sys.modules[__name__], 'SSH', 'terminal:\n  backend: docker\n  cwd: /srv/app\n')
++    target = tmp_path / 'picked'
++    target.mkdir()
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        moved = await _move(owner, authority, sid, str(target))
++        assert moved['result']['cwd'] == str(target), moved
++
++        assert await _slash_new(owner, authority, sid) == (str(target), str(target))
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('flag', [{}, {'cwd_explicit': False}], ids=['unset', 'inherited'])
++@pytest.mark.parametrize('backend, configured', [
++    ('local', None),
++    ('docker\n  docker_mount_cwd_to_workspace: true', None),
++    ('docker\n  cwd: /srv/app', '/srv/app'),
++], ids=['local', 'docker-mount', 'docker-no-mount'])
++async def test_new_keeps_the_folder_and_the_launch_flag_off_ssh(tmp_path, monkeypatch, backend, configured, flag):
++    from gateway.session_policy import policy_for_source
++    from hermes_cli.gateway_chat_commands import _new
++
++    home = _home(monkeypatch)
++    (home / 'config.yaml').write_text(f'terminal:\n  backend: {backend}\n')
++    folder = tmp_path / 'start'
++    folder.mkdir()
++    store, authority = await _owner_authority(home)
++    owner = _connect(authority)
++    try:
++        sid = (await _call(owner, 'session.create', request_id='t', source='gui', cwd=str(folder), **flag))['session_id']
++        view = _NewView(owner, sid)
++
++        await _new(view, '')
++
++        assert view.session_id != sid
++        policy = policy_for_source(authority.runner, authority.sessions[view.session_id].source)
++        assert policy.cwd == str(folder)
++        assert json.loads(policy.terminal_json)['TERMINAL_CWD'] == (configured or str(folder))
++        request = json.loads(policy.request_json)
++        assert {key: value for key, value in request.items() if key == 'cwd_explicit'} == flag
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('flag', [{'cwd_explicit': True}, {'cwd_explicit': False}, {}],
++                         ids=['explicit', 'inherited', 'unset'])
++async def test_new_against_a_gateway_without_cwd_explicit_info_sends_the_launch_flag_unchanged(flag):
++    from hermes_cli.gateway_chat_commands import _new
++
++    sent = {}
++
++    class OlderGateway(_NewView):
++        async def rpc(self, method, **params):
++            if method == 'session.info':
++                return {'cwd': '/w', 'launch_request': {'cwd': '/launch', **flag}}
++            if method == 'runtime.describe':
++                return {'session_create': {'parameters': ['cwd', 'cwd_explicit']}}
++            sent.update(params)
++            return {'session_id': 'next'}
++
++    await _new(OlderGateway(None, 'old'), '')
++
++    assert {key: value for key, value in sent.items() if key in ('cwd', 'cwd_explicit')} == {'cwd': '/w', **flag}
 diff --git a/tests/hermes_cli/_ssh_host_fake.py b/tests/hermes_cli/_ssh_host_fake.py
 new file mode 100644
 index 00000000..e4914765
@@ -2485,3 +2867,16 @@ index a94a827a..76f197dc 100644
 +    resp = client.get(route, params={"path": str(repo), "file": file})
 +    assert resp.status_code == 403
 +    assert "SECRET-KEY-BODY" not in resp.text
+diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonical.py
+index a725c874..97e5ab10 100644
+--- a/tui_gateway/contracts/canonical.py
++++ b/tui_gateway/contracts/canonical.py
+@@ -204,6 +204,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
+     desktop_protocol: str
+     profile_name: str
+     cwd: str | None = None
++    # Whether the user picked ``cwd``; absent when the terminal always works in the session's folder.
++    cwd_explicit: bool | None = None
+     # An ACP session's edit approval policy (``session.mutate edit_policy``): ask / workspace_session / session.
+     edit_approval_policy: Literal["ask", "workspace_session", "session"] | None = None
+     launch_request: dict[str, JsonValue] | None = None

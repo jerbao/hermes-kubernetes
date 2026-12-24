@@ -70,7 +70,7 @@
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "sha256": "d32b7eb1dc9a690a39581c37177c38b61abac085f3cae4449ac3dfc733499383",
+      "sha256": "b912d33d6d04d2a190a7cd67afcb28d37d4cb21067e280a406b2011d1f4b13e5",
       "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
@@ -243,7 +243,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "2ad322bd8928f51bdd121fd452c14c317d602d69f3d384671666a09b512f7e31",
+      "sha256": "de537221ca355ea3558e8e39c6b3aa7d065947ce95c64fcea570b8375ecc70a8",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
