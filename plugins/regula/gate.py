@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import ast
 import base64
-import contextlib
 import fnmatch
 import functools
-import itertools
 import json
 import posixpath
 import re
@@ -513,6 +511,8 @@ _OUTPUT = re.compile(rf"(?:{_SPLIT}[$`][^{_END}]*{_END})+")
 _PRINTS = re.compile(
     rf"{_SPLIT}[$`]\ue003?[ \t]*(?:echo|printf)[ \t]+\w[\w ./-]*[\ue004\ue011]{_END}"
 )
+# an expansion that may leave nothing of itself in the word around it
+_EMPTY = re.compile(rf"{_SPLIT}?[$`](?:[^$`{_END}]*{_END}|\{{\w+\}}|\w+|[@*])")
 _LIVE = re.compile(r"[$`]")
 # where a sourced here-document is read from
 _STDIN = re.compile(r"/dev/(?:stdin|fd/\d+)|/proc/[^/]+/fd/\d+")
@@ -526,6 +526,7 @@ _HEREDOC = re.compile(
     r"""<<(-?+)[ \t]*+((?:\\[^\n]|\$?'[^'"\\\n]*'|\$?"[^'"\\\n]*"|\$(?!\()|[^ \t\n;&|()<>'"\\`$])++)"""
     r"""(?=[ \t\n;&|()<>]|\Z)"""
 )
+_DELIM_QUOTE = re.compile(r"""(\$\$)|\\(.)|\$?'([^']*)'|\$?"([^"]*)\"""")
 _HEREDOC_OP = re.compile(r"<(?:\\\n)*<(?!<)")
 _SPLIT_DOLLAR = re.compile(r"\$(?:\\\n)+[({\[]")
 _CR_IN_WORD = re.compile(r"\r++[^ \t\n;&|()<>]")
@@ -538,6 +539,10 @@ _PLAIN = re.compile(r"""[^\s\\'"$`<>#;&|()\[}]+""")
 _PLAIN_QUOTED = re.compile(r'[^\\$`"]+')
 # `${x/a/b}`, `${x#a}` and the like: single quotes in the pattern quote even inside double quotes
 _PATTERN = re.compile(r"!?(?:\w+|[@*])(?:\[[^\]]*\])?[/#%^,]")
+
+
+class _Unsplit(ValueError):
+    """Valid shell that this reader cannot split as bash does."""
 
 
 def _ansi(m: re.Match[str]) -> str:
@@ -641,17 +646,17 @@ def _braces(s: str, i: int, quoted: bool) -> tuple[list[list[str]], int]:
 
 
 @functools.lru_cache(maxsize=None)
-def _read_once(s: str, i: int, close: str) -> tuple[list[list[str]], int, str]:
+def _read_once(s: str, i: int, close: str) -> tuple[list[list[str]], int, ValueError | None]:
     try:
-        return *_commands(s, i, close, stop=close), ""
+        return *_commands(s, i, close, stop=close), None
     except ValueError as exc:
-        return [], i, str(exc)
+        return [], i, exc
 
 
 def _substitution(s: str, i: int, close: str) -> tuple[list[list[str]], int]:
     segs, end, error = _read_once(s, i, close)
     if error:
-        raise ValueError(error)
+        raise type(error)(str(error))
     return segs, end
 
 
@@ -660,7 +665,7 @@ def _dollar(s: str, i: int, quoted: bool = False) -> tuple[str, list[list[str]],
     segs: list[list[str]] = []
     end, mark = i + 1, ""
     if _SPLIT_DOLLAR.match(s, i):
-        raise ValueError("a line break after $")
+        raise _Unsplit("a line break after $")
     if s[i] == "`":
         while end < len(s) and s[end] != "`":
             end += 2 if s[end] == "\\" else 1
@@ -736,7 +741,7 @@ def _heredoc(
             return "\n".join(body), min(i, len(s)), True
         if stop and text.startswith(delim) and stop in text[len(delim) :]:
             if s.find("\n", start, end) >= 0:
-                raise ValueError("a continued line at the end of a here-document")
+                raise _Unsplit("a continued line at the end of a here-document")
             return "\n".join(body), end - len(text) + len(delim), True
         body.append(text)
     return "\n".join(body), len(s), False
@@ -795,6 +800,29 @@ def _written(seg: list[str]) -> list[str]:
     ]
 
 
+def _joined(seg: list[str]) -> list[str]:
+    """seg as bash runs it when the expansions in its program and subcommand print nothing, or []."""
+    bare = [
+        (n, _EMPTY.sub("", t))
+        for n, t in enumerate(seg)
+        # an unquoted expansion that prints nothing leaves no word at all
+        if t[:1] != _SPLIT or _PRINTS.fullmatch(t) or _EMPTY.sub("", t)
+    ]
+    words = [t for _, t in bare]
+    if words == seg:
+        return []
+    program = _strip(words)[:1]
+    if program and posixpath.basename(program[0]) in ("eval", *_SHELLS):
+        return words
+    if _one(seg) or not _one(words):
+        return []
+    # the arguments keep their expansions: a PR check refuses the ones it cannot read
+    subs = ("commit", "hermes-commit", "push", "api", *_PR)
+    cut = next(k for k, t in enumerate(words) if t in subs)
+    joined = words[: cut + 1] + seg[bare[cut][0] + 1 :]
+    return joined if _one(joined) else words
+
+
 def _simple(seg: list[str]) -> list[list[str]]:
     bare = _strip(seg)
     name = posixpath.basename(bare[0]) if bare else ""
@@ -811,6 +839,8 @@ def _simple(seg: list[str]) -> list[list[str]]:
         program = _program(seg)
         if len(program) < len(seg):
             return [seg, *_simple(program)]
+        if joined := _joined(seg):
+            return [seg, *_simple(joined)]
         return [seg] if seg else []
     segs = _commands(_READ.sub("$_", script).translate(_BACK))[0]
     return [[_RUN], *(segs if name == "eval" else _scoped(segs))]
@@ -834,18 +864,27 @@ def _prose(seg: list[str]) -> bool:
 
 def _settle(seg: list[str], inner: list[list[str]]) -> list[list[str]]:
     """`inner`, the commands substituted into seg, with its here-documents marked by what seg does with them."""
-    if not any(s[0] == _DOC for s in inner) or not all(
+    if not any(s[0] == _DOC for s in inner):
+        return inner
+    # seg is looked at first: inner is read again at every level of nesting
+    if _prose(seg):
+        use = "text"
+    elif _strip(_program(seg))[:1] in (["eval"], ["."], ["source"]):
+        use = "source"
+    elif all(_ASSIGN.match(t) or t in _DECLARE for t in seg):
+        use = "kept"
+    else:
+        return inner
+    if not all(
         s[0] in ("(", ")", _DOC) or (_strip(s)[:1] == ["cat"] and not _written(s)) for s in inner
     ):
         return inner
-    if _prose(seg):
-        return [[*s[:3], "text"] if s[0] == _DOC else s for s in inner]
-    if _strip(_program(seg))[:1] in (["eval"], ["."], ["source"]):
-        # the text runs in the current shell, outside the subshell that printed it
-        return [[*s[:3], "source"] if s[0] == _DOC else s for s in inner if s[0] not in ("(", ")")]
-    if all(_ASSIGN.match(t) or t in _DECLARE for t in seg):
-        return [[*s[:3], "kept"] if s[0] == _DOC else s for s in inner if s[0] not in ("(", ")")]
-    return inner
+    # sourced or kept text runs in the current shell, outside the subshell that printed it
+    return [
+        [*s[:3], use] if s[0] == _DOC else s
+        for s in inner
+        if use == "text" or s[0] not in ("(", ")")
+    ]
 
 
 def _uncalled(segs: list[list[str]], command: str) -> list[list[str]]:
@@ -991,7 +1030,7 @@ def _commands(
             segs += _scoped(sub)
             i = end
         elif _CR_IN_WORD.match(s, i):
-            raise ValueError("a carriage return inside a word")
+            raise _Unsplit("a carriage return inside a word")
         elif ch == "#" and word is None:
             end = s.find("\n", i)
             i = len(s) if end < 0 else end
@@ -1019,9 +1058,9 @@ def _commands(
             word = None
             if _HEREDOC_OP.match(s, i):
                 if not (m := _HEREDOC.match(s, i)):
-                    raise ValueError("an unusual here-document delimiter")
+                    raise _Unsplit("an unusual here-document delimiter")
                 raw = m[2]
-                delim = re.sub(r"\$(?=['\"])|['\"\\]", "", raw)
+                delim = _DELIM_QUOTE.sub(lambda q: q[1] or q[2] or q[3] or q[4] or "", raw)
                 docs.append((delim, bool(m[1]), delim != raw, seg))
                 seg += ["<<", delim]
                 i = m.end()
@@ -1111,7 +1150,8 @@ def _commands(
     # otherwise bash gives the here-document an empty body and runs the lines after `close`
     if word is not None:
         seg.append(word)
-    segs[fresh:] = _settle(seg, segs[fresh:])
+    if seg:
+        segs[fresh:] = _settle(seg, segs[fresh:])
     if not array:
         _blocks(seg, frames, segs, fn)
     segs += _simple(seg)
@@ -1136,6 +1176,24 @@ def _rough(text: str) -> list[list[str]]:
     return [re.findall(r"[^ \t]+", p.strip()) for p in re.split(r"[;&|()`\n]+", text)]
 
 
+def _closed_lines(text: str, depth: int) -> list[list[str]]:
+    """Commands of the lines of text that are valid shell alone: bash runs those before the one that is not."""
+    segs: list[list[str]] = []
+    for line in text.replace("\\\n", "").split("\n"):
+        try:
+            segs += _documents(_commands(line)[0], True, depth)
+        except ValueError as exc:
+            if isinstance(exc, _Unsplit) and kinds(line, loose=True):
+                raise
+    return segs
+
+
+def _unseen(more: list[list[str]], segs: list[list[str]]) -> bool:
+    """Whether more has a gated command that segs does not."""
+    gated = [Counter(tuple(s) for s in part if _one(s)) for part in (more, segs)]
+    return bool(gated[0] - gated[1])
+
+
 @functools.lru_cache(maxsize=None)
 def _body(text: str, literal: bool, depth: int) -> list[list[str]]:
     """The commands of a here-document that is run. Cached: an unquoted one is read twice at each level."""
@@ -1143,15 +1201,23 @@ def _body(text: str, literal: bool, depth: int) -> list[list[str]]:
         raise RecursionError
     try:
         sub = _documents(_commands(text)[0], True, depth)
-    except ValueError:
+    except ValueError as exc:
+        if isinstance(exc, _Unsplit) and kinds(text, loose=True):
+            raise
         sub = [p for p in _rough(text) if p]
+        lines = _closed_lines(text, depth)
+        if _unseen(lines, sub):
+            sub = _scoped(lines) + sub
     if not literal:
         # single quotes in the body do not stop the substitutions of an unquoted here-document
-        with contextlib.suppress(ValueError):
+        try:
             expanded = _documents(_quoted(text)[1], False, depth)
-            gated = [Counter(tuple(s) for s in part if _one(s)) for part in (expanded, sub)]
-            if gated[0] - gated[1]:
-                sub += expanded
+        except ValueError as exc:
+            if isinstance(exc, _Unsplit) and kinds(text, loose=True):
+                raise
+            return sub
+        if _unseen(expanded, sub):
+            sub += expanded
     return sub
 
 
@@ -1209,15 +1275,15 @@ def _documents(segs: list[list[str]], run: bool = False, depth: int = 0) -> list
 
 
 @functools.lru_cache(maxsize=8)
-def _parsed(command: str) -> tuple[list[list[str]], str]:
+def _parsed(command: str) -> tuple[list[list[str]], ValueError | None]:
     if _MARKS.search(command):
-        return [], "private-use characters"
+        return [], ValueError("private-use characters")
     try:
-        return _uncalled(_documents(_commands(command)[0]), command), ""
+        return _uncalled(_documents(_commands(command)[0]), command), None
     except RecursionError:
-        return [], "nested too deeply"
+        return [], ValueError("nested too deeply")
     except ValueError as exc:
-        return [], str(exc)
+        return [], exc
     finally:
         # unbounded while one command is read: an eviction would read nested text again at every level
         for cached in (_arithmetic, _read_once, _body):
@@ -1227,7 +1293,7 @@ def _parsed(command: str) -> tuple[list[list[str]], str]:
 def _parse(command: str) -> list[list[str]]:
     segs, error = _parsed(command)
     if error:
-        raise ValueError(error)
+        raise type(error)(str(error))
     return segs
 
 
@@ -1290,7 +1356,7 @@ def _step(seg: list[str], i: int) -> int:
     head = seg[i]
     if posixpath.basename(head) in _PREFIX:
         head = posixpath.basename(head)
-    if head and set(head) <= set("<>&|"):
+    if head[:1] in tuple("<>&|") and set(head) <= set("<>&|"):
         return i + 2
     if head in _KEYWORDS or _ASSIGN.match(head):
         return i + 1
@@ -1387,6 +1453,8 @@ def _lines(text: str) -> list[list[str]]:
     for line in text.replace("\\\n", "").split("\n"):
         try:
             segs += _parse(line)
+        except _Unsplit:
+            raise
         except ValueError:
             segs += _rough(line)
     return segs
@@ -1395,9 +1463,14 @@ def _lines(text: str) -> list[list[str]]:
 def typed_kinds(text: str) -> list[str]:
     """What is typed into a running program may be prose, so only a command position counts."""
     try:
-        return _kinds(_parse(text))
-    except ValueError:
-        return _kinds(_lines(text))
+        try:
+            return _kinds(_parse(text))
+        except _Unsplit:
+            raise
+        except ValueError:
+            return _kinds(_lines(text))
+    except _Unsplit:
+        return kinds(text, loose=True)
 
 
 def code_kinds(code: str) -> list[str]:
@@ -1429,9 +1502,12 @@ def kind(command: str) -> str | None:
     return got[0] if got else None
 
 
-def where(command: str, cwd: str, kind: str) -> str:
-    """The directory the gated part of a shell command runs in: `cd` before it, then `git -C`."""
+def where(command: str, cwd: str, kind: str) -> list[str]:
+    """Each directory a gated part of a shell command runs in: `cd` before it, then `git -C`.
+
+    All of them, because the first may be text in a note and not the command that runs."""
     here, last, outer = cwd, cwd, []
+    found: dict[str, None] = {}
     stack: tuple[str, ...] = ()
     for seg in _segments(command):
         # `env cd x` and the like run in another process and leave the shell where it was
@@ -1470,13 +1546,13 @@ def where(command: str, cwd: str, kind: str) -> str:
                 cut = len(stack) - max(at, 1)
                 stack = stack[:cut] + stack[cut + 1 :]
         elif _one(seg) == kind:
-            i = 1
+            i, at = 1, here
             while posixpath.basename(seg[0]) == "git" and i < len(seg) and seg[i].startswith("-"):
                 if seg[i] == "-C" and i + 1 < len(seg):
-                    here = _join(here, seg[i + 1])
+                    at = _join(at, seg[i + 1])
                 i += 2 if seg[i] in _GIT_ARG else 1
-            return here
-    return here
+            found[at] = None
+    return list(found) or [here]
 
 
 def _join(here: str, path: str) -> str:
@@ -1636,14 +1712,15 @@ def _takes_files(args: list[str]) -> bool:
 
 def _wide(command: str) -> str:
     """`git add` before the commit, or `commit -a`, stages after this hook runs: read the working tree too."""
+    added = wide = ""
     for seg in _segments(command):
         seg = _strip(seg)
         if seg and posixpath.basename(seg[0]) == "git" and "add" in seg:
-            return "add"
+            added = "add"
         if _one(seg) == "commit":
             rest = seg[next(i for i, t in enumerate(seg) if t in ("commit", "hermes-commit")) + 1 :]
-            return "all" if _takes_files(rest) else ""
-    return ""
+            wide = added or wide or ("all" if _takes_files(rest) else "")
+    return wide
 
 
 def _remote(

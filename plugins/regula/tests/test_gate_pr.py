@@ -2,6 +2,7 @@
 
 import json
 import os
+import posixpath
 import shlex
 import shutil
 import subprocess
@@ -1116,7 +1117,7 @@ def test_heredoc_written_to_a_file_is_not_a_pr():
     ],
 )
 def test_where_follows_cd_only_inside_its_own_shell(command, expected):
-    assert gate.where(command, "/w", "push") == expected
+    assert gate.where(command, "/w", "push") == [expected]
 
 
 def test_code_kinds_ignores_prose_with_an_apostrophe():
@@ -1268,11 +1269,11 @@ def test_kinds_ignores_what_bash_does_not_run(form, cmd):
     ],
 )
 def test_where_follows_only_the_cd_that_moves_the_shell(command, expected):
-    assert gate.where(command, "/w", "push") == expected
+    assert gate.where(command, "/w", "push") == [expected]
 
 
 def test_where_does_not_read_commit_reuse_message_as_a_folder():
-    assert gate.where("git commit -C HEAD", "/w", "commit") == "/w"
+    assert gate.where("git commit -C HEAD", "/w", "commit") == ["/w"]
 
 
 def test_wide_sees_git_add_called_by_path():
@@ -1327,7 +1328,7 @@ def test_kinds_of_heredocs_and_quoted_names(command, expected):
     ],
 )
 def test_where_inside_coproc_and_functions(command, kind, expected):
-    assert gate.where(command, "/w", kind) == expected
+    assert gate.where(command, "/w", kind) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -1343,7 +1344,7 @@ def test_where_inside_coproc_and_functions(command, kind, expected):
 def test_long_command_is_classified_and_located_in_bounded_time(text):
     code = (
         f"import gate; t = {text} + 'git push'; "
-        "assert gate.kinds(t) == ['push']; assert gate.where(t, '/w', 'push') == '/w'"
+        "assert gate.kinds(t) == ['push']; assert gate.where(t, '/w', 'push') == ['/w']"
     )
     subprocess.run([sys.executable, "-c", code], cwd=PLUGIN, check=True, timeout=5)
 
@@ -1372,7 +1373,7 @@ def test_long_command_is_classified_and_located_in_bounded_time(text):
     ],
 )
 def test_where_follows_functions_substitutions_and_sourced_heredocs(command, kind, expected):
-    assert gate.where(command, "/w", kind) == expected
+    assert gate.where(command, "/w", kind) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -1449,7 +1450,7 @@ TWICE = SCRIPT + ". ./r.sh\ncat @ ../r.sh <<'E'\ntrue\nE\n. ../r.sh\n"
     ],
 )
 def test_where_follows_cd_run_from_text_or_an_indirect_call(command):
-    assert gate.where(command.replace("@", "git commit -m x"), "/w", "commit") == "/w/d"
+    assert gate.where(command.replace("@", "git commit -m x"), "/w", "commit") == ["/w/d"]
 
 
 @pytest.mark.parametrize(
@@ -1462,7 +1463,7 @@ def test_where_follows_cd_run_from_text_or_an_indirect_call(command):
     ids=["rewritten", "appended", "appended-before-reading"],
 )
 def test_where_reads_a_sourced_file_as_last_written(command, expected):
-    assert gate.where(command + "git commit -m x", "/w", "commit") == expected
+    assert gate.where(command + "git commit -m x", "/w", "commit") == [expected]
 
 
 @pytest.mark.parametrize(
@@ -1476,7 +1477,7 @@ def test_where_reads_a_sourced_file_as_last_written(command, expected):
     ],
 )
 def test_where_follows_the_folder_stack_and_prefixes_by_path(command, expected):
-    assert gate.where(command, "/w", "push") == expected
+    assert gate.where(command, "/w", "push") == [expected]
 
 
 def test_both_merges_of_an_unquoted_heredoc_script_are_refused(tmp_path):
@@ -1549,7 +1550,7 @@ def test_nested_siblings_are_read_once(monkeypatch, nesting: str):
     monkeypatch.setattr(gate, "_commands", counted)
     assert gate.kinds(command) == ["push"]
     assert gate.unreadable(command) is None
-    assert gate.where(command, "/w", "push") == "/w"
+    assert gate.where(command, "/w", "push") == ["/w"]
     assert len(reads) < 1.5 * width * depth
 
 
@@ -1580,7 +1581,7 @@ def test_wide_reads_the_working_tree_only_when_commit_does(args, expected):
     [
         "gate.kinds('>a ' * 30000 + 'b[1] ' * 20000 + '; git push') == ['push']",
         "gate._wide('git commit -' + 'a' * 190000 + '1') == 'all'",
-        "gate.where('pushd dddddddd;' * 13000 + 'git push', '/w', 'push').startswith('/w/')",
+        "gate.where('pushd dddddddd;' * 13000 + 'git push', '/w', 'push') == ['/w' + '/dddddddd' * 454]",
         "'push' in gate.kinds(c := 'env ' + '-u a[1] ' * 4000 + 'git push') "
         "and 'too many options' in gate.unreadable(c)",
     ],
@@ -1604,7 +1605,7 @@ def test_git_option_with_a_separate_value_does_not_hide_the_push(option):
 
 
 def test_where_keeps_the_folder_stack_across_a_subshell():
-    assert gate.where("pushd d; (true); popd; git push", "/w", "push") == "/w"
+    assert gate.where("pushd d; (true); popd; git push", "/w", "push") == ["/w"]
 
 
 def test_more_than_64_files_waiting_to_be_sourced_are_refused():
@@ -1636,3 +1637,296 @@ def test_substitutions_of_a_run_heredoc_are_read_once(monkeypatch):
     gate._parsed.cache_clear()
     assert gate.kinds(command) == ["push"]
     assert len(reads) < 1.5 * width
+
+
+def bash_runs(tmp_path, command):
+    """What the real bash hands to a fake git or gh: (subcommand line, folder relative to the start)."""
+    box, log = tmp_path / "box", tmp_path / "log"
+    (box / "work").mkdir(parents=True, exist_ok=True)
+    fake = tmp_path / "fake"
+    fake.mkdir(exist_ok=True)
+    (fake / "git").write_text(
+        '#!/bin/sh\nwhile :; do case "$1" in -C) cd "$2"; shift 2;; -c) shift 2;; *) break;; esac; done\n'
+        'echo "$1 $PWD" >> "$LOG"\n'
+    )
+    (fake / "gh").write_text('#!/bin/sh\necho "gh-$2-$3 $PWD" >> "$LOG"\n')
+    for f in fake.iterdir():
+        f.chmod(0o755)
+    log.write_text("")
+    subprocess.run(
+        ["bash", "-c", command],
+        cwd=box,
+        env={"PATH": f"{fake}:/usr/bin:/bin", "LOG": str(log)},
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=20,
+    )
+    ran = [line.split(" ", 1) for line in log.read_text().splitlines()]
+    return [(name, os.path.relpath(folder, box)) for name, folder in ran]
+
+
+def bash_pushes(tmp_path, command):
+    return [folder for name, folder in bash_runs(tmp_path, command) if name == "push"]
+
+
+# the delimiter is what bash leaves after quote removal, so the push is outside the here-document
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cat <<'US$'\nx\nUS$\ngit push\nUS\n:",
+        "cat <<\\'E\nx\n'E\ngit push\nE\n:",
+        "cat <<\\\\E\nx\n\\E\ngit push\nE\n:",
+        "cat <<$$'E'\nx\n$$E\ngit push\n$E\n:",
+    ],
+    ids=["dollar-in-quotes", "escaped-quote", "escaped-backslash", "double-dollar"],
+)
+def test_heredoc_delimiter_loses_its_quotes_as_in_bash(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == ["."]
+    assert gate.kinds(command) == ["push"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<'E'\necho a\rb\nbash -c 'git push'\nE",
+        "bash <<'E'\ncat <<$'\\x46'\nx\nF\ngit push\n\\x46\n:\nE",
+        "bash <<'E'\necho a\rb\ncd 'work'\ngit push\nE",
+        # only the expansions of the unquoted body hold the text that cannot be split
+        "bash <<E\necho '$(echo a\rb; git push)'\nE",
+    ],
+    ids=["cr-in-word", "unusual-delimiter", "cr-then-cd", "cr-in-expansion"],
+)
+def test_script_that_cannot_be_split_as_bash_does_is_refused(tmp_path, command):
+    assert bash_pushes(tmp_path, command)
+    assert gate.kinds(command) == ["push"]
+    assert gate.unreadable(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash <<'E'\necho a\rb\necho ok\nE",
+        "bash <<'E'\ncat <<$'\\x46'\nx\nF\nE",
+        "bash <<E\necho '$(echo a\rb)'\nE",
+        "cat > n.md <<'E'\necho a\rb\ngit push\nE",
+    ],
+    ids=["cr-in-word", "unusual-delimiter", "cr-in-expansion", "note"],
+)
+def test_unsplit_text_without_a_gated_command_is_not_refused(command):
+    assert gate.kinds(command) == []
+    assert gate.unreadable(command) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "echo a\rb; bash -c 'git push'",
+        # the whole text does not close its quote, so it is read line by line
+        "echo \"x\ny\necho a\rb; bash -c 'git push'",
+    ],
+    ids=["one-line", "line-by-line"],
+)
+def test_typed_and_code_kinds_see_the_push_in_unsplit_text(text):
+    assert gate.typed_kinds(text) == ["push"]
+    assert gate.code_kinds(f"subprocess.run({text!r}, shell=True)") == ["push"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "don't git push yet\n",
+        "echo 'git push'\r\necho ok\r\n",
+    ],
+    ids=["apostrophe", "crlf"],
+)
+def test_typed_note_that_only_mentions_a_push_stays_free(text):
+    assert gate.typed_kinds(text) == []
+
+
+NOTE = "cat > n.md <<'E'\n- `git push`\nE\n"
+
+
+@pytest.mark.parametrize("push", ["cd work && git push", "git -C work push"])
+def test_where_lists_the_folder_of_a_note_and_of_the_push_that_runs(tmp_path, push):
+    assert bash_pushes(tmp_path, NOTE + push) == ["work"]
+    assert gate.where(NOTE + push, "/w", "push") == ["/w", "/w/work"]
+
+
+# `git -C` moves that git only, not the shell
+def test_where_does_not_carry_git_dash_c_to_the_next_command(tmp_path):
+    command = "git -C work push; git push"
+    assert bash_pushes(tmp_path, command) == ["work", "."]
+    assert gate.where(command, "/r", "push") == ["/r/work", "/r"]
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("cat > n.md <<'E'\n- `git commit`\nE\ngit commit -am y", "all"),
+        ("git commit -am x && git commit -m y", "all"),
+        ("git commit -m x && git add f && git commit -m y", "add"),
+    ],
+    ids=["note-then-all", "all-then-plain", "add-between"],
+)
+def test_wide_looks_at_every_commit(command, expected):
+    assert gate._wide(command) == expected
+
+
+# counted, not timed: each level must not walk again over everything nested in it
+def test_nested_substitutions_around_a_heredoc_are_walked_once(monkeypatch):
+    depth = 200
+    unit = "cat " + "<(cat " * depth + "<<E\nE" + ")" * depth + "\n"
+    units = 200_000 // len(unit)
+    calls = []
+    real = gate._written
+
+    def counted(seg):
+        calls.append(None)
+        return real(seg)
+
+    monkeypatch.setattr(gate, "_written", counted)
+    assert gate.kinds(unit * units) == []
+    assert len(calls) < 5 * depth * units
+
+
+# `$(true)`, `$x` and the like may print nothing, glued to a word or alone
+@pytest.mark.parametrize(
+    "command",
+    [
+        "$(true)git push",
+        "`true`git push",
+        "git push`true`",
+        "git pu$(true)sh",
+        "git $(true) push",
+        'git "$(true)"push',
+        "${x}git push",
+        "git${x} push",
+        "git pu$@sh",
+        "git $x push",
+        "git $x$y push",
+        "$(true)bash -c 'git push'",
+        "bash$(true) -c 'git push'",
+        "$(true)eval 'git push'",
+        "env $(true)git push",
+        "git -C . $(true)push",
+    ],
+)
+def test_push_around_an_expansion_that_prints_nothing_is_seen(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == ["."]
+    assert gate.kinds(command) == ["push"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'git "$x" push',
+        "git log $x push",
+        "git $x log push",
+        "git '$x' push",
+        "git \\$x push",
+        "echo $(true)git push",
+        "git $(echo log) push",
+        'git tag -m "$(true)" push',
+        "git stash $(true)push",
+    ],
+)
+def test_expansion_that_leaves_no_push_is_free(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == []
+    assert gate.kinds(command) == []
+
+
+def test_where_of_a_push_glued_to_an_expansion_follows_the_cd(tmp_path):
+    command = "cd work; $(true)git push"
+    assert bash_pushes(tmp_path, command) == ["work"]
+    assert gate.where(command, "/r", "push") == ["/r/work"]
+
+
+@pytest.mark.parametrize(
+    "command, ran, kind",
+    [
+        ("$(true)git commit -m x", "commit", "commit"),
+        ("gh pr $(true)merge 5", "gh-merge-5", "pr"),
+    ],
+)
+def test_commit_and_merge_glued_to_an_expansion_are_seen(tmp_path, command, ran, kind):
+    assert bash_runs(tmp_path, command) == [(ran, ".")]
+    assert gate.kinds(command) == [kind]
+
+
+def test_check_reads_the_pr_number_of_a_merge_glued_to_an_expansion(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    pr_of = {"5": {"headRefOid": sha, "baseRefName": "main"}}
+    (tmp_path / "gh.json").write_text(json.dumps({"statuses": {}, "pr": pr_of}))
+    msg = gate.check("pr", "gh pr $(true)merge 5", Run(root), found(root))
+    assert msg and sha[:7] in msg and not msg.startswith(INFRA)
+    log = [json.loads(line) for line in (tmp_path / "gh.log").read_text().splitlines()]
+    assert [a[:3] for a in log if a[:2] == ["pr", "view"]] == [["pr", "view", "5"]]
+
+
+def test_merge_glued_to_an_expansion_keeps_the_variable_in_its_number(tmp_path):
+    assert "the PR number" in _unrun(tmp_path, "gh pr $(true)merge $N")
+
+
+def script(body, head="bash <<'E'"):
+    return f"{head}\n{body}\nE"
+
+
+# bash runs the lines of a script before the one that does not close
+@pytest.mark.parametrize(
+    "command",
+    [
+        script("bash -c 'git push'\n'"),
+        script("bash -c 'git push'\n\""),
+        script("eval 'git push'\necho it's"),
+        script("git 'push'\n'"),
+        script("bash -c 'git push'\n'", "bash <<E"),
+        script("bash -c \\\n'git push'\n'"),
+        script("bash <<'F'\nbash -c 'git push'\n'\nF"),
+    ],
+    ids=["quote", "double-quote", "eval", "quoted-word", "unquoted", "continued", "nested"],
+)
+def test_push_before_the_line_that_does_not_close_is_seen(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == ["."]
+    assert gate.kinds(command) == ["push"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        script("echo 'git push'\n'"),
+        script("don't forget 'git push'", "cat > n.md <<'E'"),
+        script("s = 'git push'\n'", "python3 - <<'E'"),
+    ],
+    ids=["quoted-text", "note", "python"],
+)
+def test_text_in_a_script_that_does_not_close_is_free(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == []
+    assert gate.kinds(command) == []
+
+
+@pytest.mark.parametrize(
+    "command, folders",
+    [
+        (script("cd work\nbash -c 'git push'\n'"), ["work"]),
+        # the `cd` of the script does not move the shell that runs it
+        (script("cd work\nbash -c 'git push'\n'") + "\ngit push", ["work", "."]),
+    ],
+    ids=["inside", "after"],
+)
+def test_where_follows_the_cd_of_a_script_that_does_not_close(tmp_path, command, folders):
+    assert bash_pushes(tmp_path, command) == folders
+    assert gate.where(command, "/r", "push") == [posixpath.normpath(f"/r/{f}") for f in folders]
+
+
+# the script is read line by line and as a whole: the `cd` of one reading must not carry into the other
+def test_where_does_not_repeat_the_cd_of_a_script_that_does_not_close(tmp_path):
+    command = script("cd work\ngit push\nbash -c 'git push'\n'")
+    assert bash_pushes(tmp_path, command) == ["work", "work"]
+    assert gate.where(command, "/r", "push") == ["/r/work"]
+
+
+# bash stops at the open quote; a line that cannot be split after it is refused all the same
+def test_unsplit_line_of_a_script_that_does_not_close_is_refused():
+    command = script("echo \"\nx\necho a\rb; bash -c 'git push'")
+    assert gate.kinds(command) == ["push"]
+    assert gate.unreadable(command)

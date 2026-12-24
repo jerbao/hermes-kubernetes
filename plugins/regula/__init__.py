@@ -734,18 +734,15 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
         raw = (a.get("workdir") if tool_name == "terminal" else None) or _cwd(task_id) or "."
         base = _abs(task_id, raw, _live(task_id), deadline)
         for k in (k for k in found_kinds if k != "status"):
-            where = (
-                _abs(task_id, gate.where(text, base, k), True, deadline)
-                if tool_name == "terminal"
-                else base
-            )
-            run = _bounded(_runner(task_id, where), deadline)
-            found = project.load(run, where, _COLD_TIMEOUT)
-            if found is None:
-                continue
-            got = gate.check(k, text, run, found, where)
-            if got:
-                return {"action": "block", "message": got}
+            for folder in gate.where(text, base, k) if tool_name == "terminal" else [None]:
+                where = base if folder is None else _abs(task_id, folder, True, deadline)
+                run = _bounded(_runner(task_id, where), deadline)
+                found = project.load(run, where, _COLD_TIMEOUT)
+                if found is None:
+                    continue
+                got = gate.check(k, text, run, found, where)
+                if got:
+                    return {"action": "block", "message": got}
     except Exception as exc:
         return {"action": "block", "message": f"{gate.INFRA} ({exc})"}
     return None

@@ -1,11 +1,13 @@
 """regula: gate.code_kinds e o hook _gate (terminal fechado, process_manage)."""
 
+import subprocess
 import time
 
 import pytest
 
 import gate
 from test_gate import pre, setup
+from test_gate_pr import commit, git, mkrepo
 from test_hooks import hooks  # noqa: F401  (fixture)
 from test_live import spy_file_ops
 
@@ -279,3 +281,41 @@ def test_hook_blocks_gated_command_for_the_right_reason(hooks, monkeypatch, tool
 )
 def test_typed_kinds(text, want):
     assert gate.typed_kinds(text) == want
+
+
+@pytest.mark.parametrize("push", ["cd work && git push", "git -C work push"])
+@pytest.mark.parametrize(
+    "line, blocked", [("x = 1  # " + "shortcut: x, y\n", True), ("x = 1\n", False)]
+)
+def test_push_is_checked_in_every_folder_where_lists(
+    hooks, monkeypatch, tmp_path, push, line, blocked
+):
+    root = mkrepo(tmp_path, {".nyra/.keep": ""})
+    work = root / "work"
+    work.mkdir()
+    git(work, "init", "-q", "-b", "main")
+    commit(work, {".nyra/.keep": ""})
+    bare = tmp_path / "work-origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
+    git(work, "remote", "add", "origin", str(bare))
+    git(work, "push", "-q", "-u", "origin", "main")
+    # only the second folder has something left to push
+    commit(work, {"a.py": line})
+
+    def runner(task_id, cwd):
+        def run(command, timeout):
+            r = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True)
+            return r.returncode, r.stdout
+
+        return run
+
+    setup(hooks, cwd=str(root), warm=False)
+    hooks._runner = runner
+    monkeypatch.setattr(hooks, "_live", lambda task_id: True)
+    monkeypatch.setattr(hooks, "_abs", lambda task_id, path, *a: str(root / path))
+    command = "cat > n.md <<'E'\n- `git push`\nE\n" + push
+    got = hooks._gate("terminal", {"command": command}, "t", time.monotonic() + 30)
+    if blocked:
+        assert got and got["action"] == "block" and "shortcut" in got["message"], got
+    else:
+        assert got is None

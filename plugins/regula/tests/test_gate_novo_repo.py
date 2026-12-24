@@ -28,7 +28,7 @@ SHORTCUT = {"a.py": "x = 1  # shortcut: x, y\n"}
     ],
 )
 def test_where_tilde_is_not_joined_to_cwd(command, want):
-    assert gate.where(command, "/cwd", "commit") == want
+    assert gate.where(command, "/cwd", "commit") == [want]
 
 
 def test_gate_resolves_tilde_of_cd_in_terminal(
