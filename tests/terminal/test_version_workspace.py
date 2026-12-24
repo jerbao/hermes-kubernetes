@@ -729,7 +729,7 @@ class VersioningTests(unittest.TestCase):
         """Origin and the dirty local tree both change .usage.json (and ``extra`` files).
 
         ``texts`` is the (base, origin, local) content of .usage.json; None deletes it,
-        and a None base leaves it out of the common commit.
+        and a None base leaves it out of the common commit. Bytes are written as they are.
         ``extra`` files hold "base", "remote" and "local".
         """
         origin, root, other = base / "origin.git", base / "project", base / "other"
@@ -756,6 +756,8 @@ class VersioningTests(unittest.TestCase):
                 (path / name).parent.mkdir(parents=True, exist_ok=True)
                 if text is None:
                     (path / name).unlink(missing_ok=True)
+                elif isinstance(text, bytes):
+                    (path / name).write_bytes(text)
                 else:
                     (path / name).write_text(text)
 
@@ -879,6 +881,12 @@ class VersioningTests(unittest.TestCase):
         base, valid = self.usage(a={"use_count": 1}), self.usage(a={"use_count": 2})
         records = tuple(self.usage(a=n) for n in (1, 2, 3))
         string = self.usage(a={"use_count": "3"})
+        one, two = {"use_count": 1}, {"use_count": 2}
+        pair, changed = self.usage(a=one, b=one), self.usage(a=two, b=one)
+        binary = b'{"a": {"note": "\xff", "use_count": 2}}'
+        # json.dumps emits the lone surrogate as an ASCII escape: valid JSON, not UTF-8 encodable.
+        surrogate = self.usage(a=two, b={"note": "\ud800"})
+        counted = self.usage(a={"use_count": 3})
         for label, base_text, origin_text, local_text in (
             ("invalid on origin", base, "{broken", valid),
             ("invalid locally", base, valid, "{broken"),
@@ -887,6 +895,13 @@ class VersioningTests(unittest.TestCase):
             ("record not an object", *records),
             ("string count on origin", base, string, valid),
             ("string count locally", base, valid, string),
+            ("empty on origin", pair, "", changed),
+            ("empty locally", pair, changed, ""),
+            ("empty base", "", self.usage(a=one), self.usage(b=one)),
+            ("not UTF-8 on origin", base, binary, valid),
+            ("not UTF-8 locally", base, valid, binary),
+            ("lone surrogate on origin", base, surrogate, counted),
+            ("lone surrogate locally", base, counted, surrogate),
         ):
             with self.subTest(label), tempfile.TemporaryDirectory() as t:
                 git, origin, root, usage = self.diverged_counter(

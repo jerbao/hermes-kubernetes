@@ -676,13 +676,16 @@ USAGE_EARLIEST = {"created_at", "first_seen_at"}
 
 def merge_usage(root, name):
     """Merge a conflicted .usage.json by field; None when a person has to decide."""
-    stages = [git(root, "show", f":{n}:{name}", check=False) for n in (1, 2, 3)]
-    base, ours, theirs = (s.stdout if s.returncode == 0 else None for s in stages)
-    if ours is None or theirs is None:
-        # Deleted on one side: the surviving file loses nothing.
-        return theirs if ours is None else ours
     try:
-        base, ours, theirs = (json.loads(text or "{}") for text in (base, ours, theirs))
+        stages = [git(root, "show", f":{n}:{name}", check=False) for n in (1, 2, 3)]
+        base, ours, theirs = (s.stdout if s.returncode == 0 else None for s in stages)
+        if ours is None or theirs is None:
+            # Deleted on one side: the surviving file loses nothing.
+            return (theirs if ours is None else ours).encode()
+        # Only a missing base means no records; an empty file is damage.
+        base, ours, theirs = (
+            {} if text is None else json.loads(text) for text in (base, ours, theirs)
+        )
     except ValueError:
         return None
     if not all(isinstance(data, dict) for data in (base, ours, theirs)):
@@ -720,10 +723,10 @@ def merge_usage(root, name):
             key: pick(base.get(key, absent), ours.get(key, absent), theirs.get(key, absent))
             for key in {*ours, *theirs}
         }
+        merged = {key: value for key, value in merged.items() if value is not absent}
+        return json.dumps(merged, indent=2, sort_keys=True, ensure_ascii=False).encode()
     except (TypeError, ValueError):
         return None
-    merged = {key: value for key, value in merged.items() if value is not absent}
-    return json.dumps(merged, indent=2, sort_keys=True, ensure_ascii=False)
 
 
 def publish(root, *, quiet_seconds=120, now=None, code_only=False):
@@ -803,8 +806,8 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
             if None in resolved.values():
                 return {"status": "git-conflict", "paths": conflicts}
             try:
-                for name, text in resolved.items():
-                    atomic(root / name, text.encode())
+                for name, data in resolved.items():
+                    atomic(root / name, data)
                 git(root, "add", "--", *conflicts)
                 git(root, "commit", "--no-edit")
             except (OSError, RuntimeError):
