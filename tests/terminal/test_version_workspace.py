@@ -1,4 +1,5 @@
 import base64
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -723,6 +724,302 @@ class VersioningTests(unittest.TestCase):
                 "?? " + usage.relative_to(root).as_posix(),
             )
             self.assertEqual(usage.read_text(), '{"skill": 1}')
+
+    def diverged_counter(self, base, extra=(), texts=None):
+        """Origin and the dirty local tree both change .usage.json (and ``extra`` files).
+
+        ``texts`` is the (base, origin, local) content of .usage.json; None deletes it,
+        and a None base leaves it out of the common commit. Bytes are written as they are.
+        ``extra`` files hold "base", "remote" and "local".
+        """
+        origin, root, other = base / "origin.git", base / "project", base / "other"
+        usage = "customizations/default/skills/.usage.json"
+        names = [usage, *extra]
+
+        def git(path, *args):
+            return subprocess.check_output(
+                ["git", "-C", str(path), *args], stderr=subprocess.PIPE, text=True
+            ).strip()
+
+        def clone(path):
+            subprocess.run(
+                ["git", "clone", "-q", str(origin), str(path)], check=True, stderr=subprocess.PIPE
+            )
+            git(path, "config", "user.name", "fixture")
+            git(path, "config", "user.email", "fixture@example.test")
+
+        def write(path, side):
+            for name in names:
+                text = ("base", "remote", "local")[side]
+                if name == usage and texts:
+                    text = texts[side]
+                (path / name).parent.mkdir(parents=True, exist_ok=True)
+                if text is None:
+                    (path / name).unlink(missing_ok=True)
+                elif isinstance(text, bytes):
+                    (path / name).write_bytes(text)
+                else:
+                    (path / name).write_text(text)
+
+        subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(origin)], check=True)
+        clone(root)
+        git(root, "switch", "-c", "main")
+        (root / "project-files.json").write_text(
+            json.dumps({"schema": 1, "runtime_files": [], "skills": []})
+        )
+        (root / ".gitignore").write_text("/*\n!project-files.json\n!README.md\n!customizations/\n")
+        write(root, 0)
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "initial")
+        git(root, "push", "-u", "origin", "main")
+        clone(other)
+        write(other, 1)
+        git(other, "add", "-A")
+        git(other, "commit", "-qm", "remote")
+        git(other, "push", "origin", "main")
+        write(root, 2)
+        return git, origin, root, usage
+
+    def usage(self, **records):
+        return json.dumps(records, indent=2, sort_keys=True)
+
+    def assert_published(self, git, origin, root, usage, expected):
+        self.assertEqual(workspace.publish(root, quiet_seconds=0)["status"], "published")
+        self.assertEqual(json.loads((root / usage).read_text()), expected)
+        self.assertEqual(json.loads(git(origin, "show", f"main:{usage}")), expected)
+        self.assertFalse((root / ".git/MERGE_HEAD").exists())
+        self.assertEqual(git(root, "status", "--porcelain"), "")
+        self.assertEqual(workspace.publish(root, quiet_seconds=0)["status"], "current")
+
+    def assert_held_for_review(self, git, origin, root, usage, paths, expected=("1", "2", "3")):
+        head = git(origin, "rev-parse", "main")
+        for _ in range(2):
+            self.assertEqual(
+                workspace.publish(root, quiet_seconds=0),
+                {"status": "git-conflict", "paths": paths},
+            )
+        self.assertEqual(git(origin, "rev-parse", "main"), head)
+        self.assertTrue((root / ".git/MERGE_HEAD").is_file())
+        stages = git(root, "ls-files", "--unmerged", "--", usage).splitlines()
+        self.assertEqual([line.split()[2] for line in stages], list(expected))
+
+    def test_usage_deleted_on_one_side_keeps_the_edited_file(self):
+        base = self.usage(a={"use_count": 1})
+        edited = self.usage(a={"use_count": 2})
+        for label, origin_text, local_text in (
+            ("deleted locally", edited, None),
+            ("deleted on origin", None, edited),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as t:
+                repo = self.diverged_counter(
+                    Path(t).resolve(), texts=(base, origin_text, local_text)
+                )
+                self.assert_published(*repo, {"a": {"use_count": 2}})
+
+    def test_usage_deleted_on_one_side_and_damaged_on_the_other_is_held_for_review(self):
+        base = self.usage(a={"use_count": 1})
+        # A deleted side leaves no index stage: 2 is local, 3 is origin.
+        for label, origin_text, local_text, stages in (
+            ("deleted on origin, invalid locally", None, "{broken", ("1", "2")),
+            ("deleted locally, invalid on origin", "{broken", None, ("1", "3")),
+            ("deleted on origin, empty locally", None, "", ("1", "2")),
+            ("deleted locally, empty on origin", "", None, ("1", "3")),
+            ("deleted on origin, list locally", None, "[1]", ("1", "2")),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as t:
+                git, origin, root, usage = self.diverged_counter(
+                    Path(t).resolve(), texts=(base, origin_text, local_text)
+                )
+                self.assert_held_for_review(git, origin, root, usage, [usage], stages)
+
+    def test_counter_conflict_keeps_the_pin_made_on_origin(self):
+        def records(a=1, pinned=None):
+            return self.usage(
+                a={"pinned": pinned == "a", "use_count": a},
+                b={"pinned": pinned == "b", "use_count": 1},
+            )
+
+        for skill in ("a", "b"):
+            with self.subTest(pinned=skill), tempfile.TemporaryDirectory() as t:
+                repo = self.diverged_counter(
+                    Path(t).resolve(),
+                    texts=(records(), records(a=2, pinned=skill), records(a=3)),
+                )
+                self.assert_published(*repo, json.loads(records(a=3, pinned=skill)))
+
+    def test_counter_conflict_takes_largest_count_latest_use_and_earliest_creation(self):
+        def record(count, day):
+            stamp = f"2026-01-{day:02d}T00:00:00+00:00"
+            counts = (
+                "use_count",
+                "view_count",
+                "patch_count",
+                "patch_generation",
+                "last_reused_patch_generation",
+            )
+            stamps = (
+                "last_used_at",
+                "last_viewed_at",
+                "last_patched_at",
+                "created_at",
+                "first_seen_at",
+            )
+            return {**dict.fromkeys(counts, count), **dict.fromkeys(stamps, stamp)}
+
+        expected = record(30, 20)
+        expected["created_at"] = expected["first_seen_at"] = "2026-01-05T00:00:00+00:00"
+        # 30 beats 9 numerically, not as text.
+        base, small, big = record(1, 10), record(9, 5), record(30, 20)
+        for label, origin_record, local_record in (
+            ("origin larger", big, small),
+            ("local larger", small, big),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as t:
+                repo = self.diverged_counter(
+                    Path(t).resolve(),
+                    texts=tuple(self.usage(a=r) for r in (base, origin_record, local_record)),
+                )
+                self.assert_published(*repo, {"a": expected})
+
+    def test_diverging_non_counter_field_is_held_for_review(self):
+        for field, values in (
+            ("state", ("active", "stale", "archived")),
+            ("archived_at", (None, "2026-01-02T00:00:00+00:00", "2026-01-03T00:00:00+00:00")),
+        ):
+            with self.subTest(field), tempfile.TemporaryDirectory() as t:
+                git, origin, root, usage = self.diverged_counter(
+                    Path(t).resolve(),
+                    texts=tuple(self.usage(a={field: value}) for value in values),
+                )
+                self.assert_held_for_review(git, origin, root, usage, [usage])
+
+    def test_unmergeable_usage_json_is_held_for_review(self):
+        base, valid = self.usage(a={"use_count": 1}), self.usage(a={"use_count": 2})
+        records = tuple(self.usage(a=n) for n in (1, 2, 3))
+        string = self.usage(a={"use_count": "3"})
+        one, two = {"use_count": 1}, {"use_count": 2}
+        pair, changed = self.usage(a=one, b=one), self.usage(a=two, b=one)
+        binary = b'{"a": {"note": "\xff", "use_count": 2}}'
+        # json.dumps emits the lone surrogate as an ASCII escape: valid JSON, not UTF-8 encodable.
+        surrogate = self.usage(a=two, b={"note": "\ud800"})
+        counted = self.usage(a={"use_count": 3})
+        for label, base_text, origin_text, local_text in (
+            ("invalid on origin", base, "{broken", valid),
+            ("invalid locally", base, valid, "{broken"),
+            ("list on origin", base, "[1]", valid),
+            ("list locally", base, valid, "[1]"),
+            ("record not an object", *records),
+            ("string count on origin", base, string, valid),
+            ("string count locally", base, valid, string),
+            ("empty on origin", pair, "", changed),
+            ("empty locally", pair, changed, ""),
+            ("empty base", "", self.usage(a=one), self.usage(b=one)),
+            ("not UTF-8 on origin", base, binary, valid),
+            ("not UTF-8 locally", base, valid, binary),
+            ("lone surrogate on origin", base, surrogate, counted),
+            ("lone surrogate locally", base, counted, surrogate),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as t:
+                git, origin, root, usage = self.diverged_counter(
+                    Path(t).resolve(), texts=(base_text, origin_text, local_text)
+                )
+                self.assert_held_for_review(git, origin, root, usage, [usage])
+
+    def test_usage_moved_to_a_different_profile_on_each_side_is_held_for_review(self):
+        text = self.usage(**{f"s{i}": {"use_count": i} for i in range(20)})
+        moved = [f"customizations/profiles/{side}/skills/.usage.json" for side in ("a", "b")]
+        with tempfile.TemporaryDirectory() as t:
+            base = Path(t).resolve()
+            git, origin, root, usage = self.diverged_counter(base, texts=(text, None, text))
+            other = base / "other"
+            for path, name in zip((other, root), moved):
+                (path / name).parent.mkdir(parents=True)
+                (path / name).write_text(text)
+            git(other, "add", "-A")
+            git(other, "commit", "-qm", "remote move")
+            git(other, "push", "origin", "main")
+            (root / usage).unlink()
+            # Only the base stage stays on the old path: both sides renamed it.
+            self.assert_held_for_review(git, origin, root, usage, sorted([usage, *moved]), ("1",))
+
+    def test_counter_conflict_does_not_hide_a_conflict_in_another_file(self):
+        texts = tuple(self.usage(a={"use_count": n}) for n in (1, 2, 3))
+        for other in ("customizations/default/skills/own/SKILL.md", "README.md"):
+            with self.subTest(other), tempfile.TemporaryDirectory() as t:
+                git, origin, root, usage = self.diverged_counter(Path(t).resolve(), [other], texts)
+                self.assert_held_for_review(git, origin, root, usage, sorted([usage, other]))
+                self.assertEqual(git(origin, "show", f"main:{other}"), "remote")
+
+    def test_failed_usage_resolution_aborts_the_merge(self):
+        texts = tuple(self.usage(a={"use_count": n}) for n in (1, 2, 3))
+        atomic = workspace.atomic
+
+        def full_disk(path, data, *args):
+            if Path(path).name == ".usage.json":
+                raise OSError("disk full")
+            return atomic(path, data, *args)
+
+        for step, error in (("write", OSError), ("commit", RuntimeError)):
+            with self.subTest(step), tempfile.TemporaryDirectory() as t:
+                git, origin, root, usage = self.diverged_counter(Path(t).resolve(), texts=texts)
+                head = git(origin, "rev-parse", "main")
+                if step == "write":
+                    failure = patch.object(workspace, "atomic", full_disk)
+                else:
+                    # Rejects only the commit that concludes a merge.
+                    hook = root / ".git/hooks/pre-commit"
+                    hook.write_text("#!/bin/sh\ntest ! -f .git/MERGE_HEAD\n")
+                    hook.chmod(0o755)
+                    git(root, "config", "core.hooksPath", str(hook.parent))
+                    failure = contextlib.nullcontext()
+                with failure, self.assertRaises(error):
+                    workspace.publish(root, quiet_seconds=0)
+                self.assertFalse((root / ".git/MERGE_HEAD").exists())
+                self.assertEqual(git(root, "status", "--porcelain"), "")
+                self.assertEqual((root / usage).read_text(), texts[2])
+                self.assertEqual(git(origin, "rev-parse", "main"), head)
+
+    def test_removed_usage_record_survives_a_counter_change_on_the_other_side(self):
+        base = self.usage(a={"use_count": 1}, b={"use_count": 1})
+        removed = self.usage(b={"use_count": 1})
+        counted = self.usage(a={"use_count": 2}, b={"use_count": 1})
+        for label, origin_text, local_text in (
+            ("removed on origin", removed, counted),
+            ("removed locally", counted, removed),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as t:
+                repo = self.diverged_counter(
+                    Path(t).resolve(), texts=(base, origin_text, local_text)
+                )
+                self.assert_published(*repo, {"a": {"use_count": 2}, "b": {"use_count": 1}})
+
+    def test_usage_added_on_both_sides_without_a_common_base_is_merged(self):
+        one, five = {"use_count": 1}, {"use_count": 5}
+        for label, origin_records, local_records, expected in (
+            ("different skills", {"a": one}, {"b": one}, {"a": one, "b": one}),
+            ("larger count on origin", {"a": five}, {"a": one}, {"a": five}),
+            ("larger count locally", {"a": one}, {"a": five}, {"a": five}),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as t:
+                texts = (None, self.usage(**origin_records), self.usage(**local_records))
+                git, origin, root, usage = self.diverged_counter(Path(t).resolve(), texts=texts)
+                git(root, "add", usage)
+                git(root, "commit", "-qm", "local")
+                self.assert_published(git, origin, root, usage, expected)
+
+    def test_uncommitted_usage_json_also_added_on_origin_is_refused(self):
+        texts = (None, self.usage(a={"use_count": 1}), self.usage(b={"use_count": 1}))
+        with tempfile.TemporaryDirectory() as t:
+            git, origin, root, usage = self.diverged_counter(Path(t).resolve(), texts=texts)
+            head, remote = git(root, "rev-parse", "HEAD"), git(origin, "rev-parse", "main")
+            for _ in range(2):
+                self.assertEqual(
+                    workspace.publish(root, quiet_seconds=0)["status"], "existing-files"
+                )
+                self.assertEqual((root / usage).read_text(), texts[2])
+                self.assertEqual(git(root, "rev-parse", "HEAD"), head)
+                self.assertEqual(git(origin, "rev-parse", "main"), remote)
+                self.assertFalse((root / ".git/MERGE_HEAD").exists())
 
     def test_private_key_body_stays_private_and_native_alias_restores(self):
         with tempfile.TemporaryDirectory() as t:

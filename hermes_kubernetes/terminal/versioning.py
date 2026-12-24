@@ -661,6 +661,75 @@ def git(root, *args, check=True):
     return result.stdout.strip() if check else result
 
 
+USAGE_LATEST = {
+    "use_count",
+    "view_count",
+    "patch_count",
+    "patch_generation",
+    "last_reused_patch_generation",
+    "last_used_at",
+    "last_viewed_at",
+    "last_patched_at",
+}
+USAGE_EARLIEST = {"created_at", "first_seen_at"}
+
+
+def merge_usage(root, name):
+    """Merge a conflicted .usage.json by field; None when a person has to decide."""
+    try:
+        stages = [git(root, "show", f":{n}:{name}", check=False) for n in (1, 2, 3)]
+        base, ours, theirs = (s.stdout if s.returncode == 0 else None for s in stages)
+        if ours is None or theirs is None:
+            # Deleted on one side: the surviving file loses nothing, unless it is damaged.
+            survivor = theirs if ours is None else ours
+            return survivor.encode() if isinstance(json.loads(survivor), dict) else None
+        # Only a missing base means no records; an empty file is damage.
+        base, ours, theirs = (
+            {} if text is None else json.loads(text) for text in (base, ours, theirs)
+        )
+    except (TypeError, ValueError):  # TypeError: both sides renamed it, only the base is left.
+        return None
+    if not all(isinstance(data, dict) for data in (base, ours, theirs)):
+        return None
+
+    absent = object()
+
+    def pick(old, local, remote, field=None):
+        if local == remote or remote == old:
+            return local
+        if local == old:
+            return remote
+        if field is None:
+            if local is absent or remote is absent:
+                return remote if local is absent else local
+            if not isinstance(local, dict) or not isinstance(remote, dict):
+                raise ValueError("Conflicting usage records")
+            old = old if isinstance(old, dict) else {}
+            merged = {
+                key: pick(
+                    old.get(key, absent), local.get(key, absent), remote.get(key, absent), key
+                )
+                for key in {*local, *remote}
+            }
+            return {key: value for key, value in merged.items() if value is not absent}
+        if field not in USAGE_LATEST | USAGE_EARLIEST:
+            raise ValueError("Conflicting usage field: " + field)
+        values = [value for value in (local, remote) if value is not absent and value is not None]
+        if not values:
+            return None
+        return max(values) if field in USAGE_LATEST else min(values)
+
+    try:
+        merged = {
+            key: pick(base.get(key, absent), ours.get(key, absent), theirs.get(key, absent))
+            for key in {*ours, *theirs}
+        }
+        merged = {key: value for key, value in merged.items() if value is not absent}
+        return json.dumps(merged, indent=2, sort_keys=True, ensure_ascii=False).encode()
+    except (TypeError, ValueError):
+        return None
+
+
 def publish(root, *, quiet_seconds=120, now=None, code_only=False):
     if git(root, "branch", "--show-current") != "main":
         return {"status": "development-branch"}
@@ -718,17 +787,33 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
         review = review_remote(root, head, remote)
         if review:
             return {"status": review, "files": len(names)}
-    if names and not usage_only:
+    received = set()
+    if incoming and usage_only:
+        # Git refuses to merge over a dirty file: commit a counter that origin also changed.
+        received.update(
+            git(root, "diff", "--name-only", "--no-renames", "-z", f"{head}...{remote}").split("\0")
+        )
+    if names and (not usage_only or names & received):
         git(root, "add", "--", *sorted(names))
         git(root, "commit", "-m", "Sync Hermes code and customizations")
     if incoming:
         merged = git(root, "merge", "--no-edit", remote, check=False)
         if merged.returncode:
-            # Keep the local commit, incoming revision and index stages for human review.
-            return {
-                "status": "git-conflict",
-                "paths": git(root, "diff", "--name-only", "--diff-filter=U").splitlines(),
-            }
+            conflicts = git(root, "diff", "--name-only", "--diff-filter=U").splitlines()
+            if not conflicts or any(not n.endswith("/skills/.usage.json") for n in conflicts):
+                # Keep the local commit, incoming revision and index stages for human review.
+                return {"status": "git-conflict", "paths": conflicts}
+            resolved = {name: merge_usage(root, name) for name in conflicts}
+            if None in resolved.values():
+                return {"status": "git-conflict", "paths": conflicts}
+            try:
+                for name, data in resolved.items():
+                    atomic(root / name, data)
+                git(root, "add", "--", *conflicts)
+                git(root, "commit", "--no-edit")
+            except (OSError, RuntimeError):
+                git(root, "merge", "--abort", check=False)
+                raise
     if git(root, "rev-parse", "HEAD") != remote:
         # Push rejection preserves the local commit for a later review, never force pushes.
         result = git(root, "push", "origin", "HEAD:main", check=False)

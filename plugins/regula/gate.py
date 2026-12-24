@@ -424,12 +424,15 @@ if a["mode"] == "pr":
     if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
         # the fork may be renamed and --head is the agent's word: take only a fork of this very repo
         who = a["head"].split(":", 1)[0]
-        # gh also accepts --head <base owner>:<branch>, and /forks never lists the base repo itself
-        if who.lower() != sh("gh", "api", "repos/" + status_repo, "--jq", ".owner.login").strip().lower():
-            # match in Python: who never enters the jq program, and GitHub logins are case-insensitive
-            forks = (r.partition("\t") for r in sh("gh", "api", "--paginate", "repos/" + status_repo + "/forks",
-                                                   "--jq", ".[] | [.owner.login, .full_name] | @tsv").splitlines())
-            status_repo = next((name for login, _, name in forks if name and login.lower() == who.lower()), "")
+        # gh also accepts --head <base owner>:<branch>, and the base repo is not a fork of itself
+        upstream = sh("gh", "api", "repos/" + status_repo, "--jq", ".full_name").strip().lower()
+        if who.lower() != upstream.split("/", 1)[0]:
+            # who's own forks, not the upstream's: a popular upstream has thousands. who goes in as a variable.
+            query = ("query($w:String!,$endCursor:String){repositoryOwner(login:$w){repositories(first:100,after:$endCursor,"
+                     "isFork:true,ownerAffiliations:OWNER){pageInfo{hasNextPage endCursor} nodes{nameWithOwner parent{nameWithOwner}}}}}")
+            forks = (r.partition("\t") for r in sh("gh", "api", "graphql", "--paginate", "-f", "query=" + query, "-f", "w=" + who, "--jq",
+                                                   ".data.repositoryOwner.repositories.nodes[]? | [.parent.nameWithOwner, .nameWithOwner] | @tsv").splitlines())
+            status_repo = next((name for parent, _, name in forks if name and parent.lower() == upstream), "")
             if not status_repo:
                 raise SystemExit(out(error="no fork of this repo owned by " + who))
     revs = [sha] + sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]

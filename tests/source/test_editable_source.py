@@ -1,3 +1,4 @@
+import errno
 import json
 import subprocess
 import sys
@@ -8,6 +9,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 
+from hermes_kubernetes.source import editable
 from hermes_kubernetes.source.editable import (
     SourceUpdateError,
     ensure,
@@ -27,6 +29,51 @@ def advance(upstream, project):
     lock["revision"] = git(upstream, "rev-parse", "HEAD")
     (project / "upstream.lock.json").write_text(json.dumps(lock))
     return lock["revision"]
+
+
+class WindowsTests(unittest.TestCase):
+    def test_processes_match_the_source_path_but_not_siblings_or_own_ancestors(self):
+        inside = r"C:\Repo\Hermes-Agent\venv\python.exe"
+        sibling = r"C:\repo\hermes-agent-old\python.exe"
+        rows = [
+            (100, 50, None, inside + " update"),
+            (50, 1, inside, None),
+            (200, 1, None, f'"{inside}" -m hermes'),
+            (201, 1, inside, None),
+            (300, 1, sibling, sibling + r" C:\repo\hermes-agent-old\x.py"),
+            (301, 1, None, None),
+        ]
+        keys = ("ProcessId", "ParentProcessId", "ExecutablePath", "CommandLine")
+        out = json.dumps([dict(zip(keys, row)) for row in rows])
+        with (
+            patch.object(editable.subprocess, "run") as run,
+            patch.object(editable.os, "getpid", return_value=100),
+        ):
+            run.return_value.stdout = out
+            found = editable.windows_processes("C:/repo/hermes-agent")
+        self.assertEqual(found, [200, 201])
+        self.assertEqual(run.call_args.args[0][0], "powershell")
+
+    def lock(self, *outcomes):
+        with (
+            patch.object(editable, "fcntl", None),
+            patch.object(editable, "msvcrt", create=True) as msvcrt,
+            tempfile.TemporaryFile() as handle,
+        ):
+            msvcrt.locking.side_effect = outcomes
+            try:
+                editable.lock(handle)
+            finally:
+                self.calls = msvcrt.locking.call_count
+
+    def test_lock_retries_while_the_holder_keeps_it(self):
+        self.lock(OSError(errno.EDEADLK, "busy"), OSError(errno.EDEADLK, "busy"), None)
+        self.assertEqual(self.calls, 3)
+
+    def test_lock_raises_other_errors(self):
+        with self.assertRaises(OSError) as caught:
+            self.lock(OSError(errno.EBADF, "bad"), None)
+        self.assertEqual((caught.exception.errno, self.calls), (errno.EBADF, 1))
 
 
 class EditableSourceTests(unittest.TestCase):

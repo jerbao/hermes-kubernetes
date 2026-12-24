@@ -60,7 +60,9 @@ jobs:
           name: ${{ steps.package.outputs.name }}
           path: out/${{ steps.package.outputs.name }}.zip
           if-no-files-found: error
+  # A branch of this repository already builds on push; only forks need the pull_request run.
   build:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:

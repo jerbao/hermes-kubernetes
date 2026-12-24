@@ -680,6 +680,23 @@ class PreLlmCall(Turn):
             self.shadow_settled()
         self.assertEqual(len(calls), 1)
 
+    def test_shadow_lock_is_released_when_the_worker_never_starts(self):
+        switches.set_mode("skills", "shadow")
+        for name, broken in (
+            ("history", mock.patch.object(plugin, "_history", side_effect=RuntimeError)),
+            ("start", mock.patch.object(threading.Thread, "start", side_effect=RuntimeError)),
+        ):
+            with self.subTest(name):
+                with broken:
+                    try:
+                        self.call(session=name)
+                    except RuntimeError:
+                        pass  # the leak below is what fails the test
+                free = plugin._SKILLS_SHADOW.acquire(blocking=False)
+                plugin._SKILLS_SHADOW.release()  # also unsticks the other tests on failure
+                self.assertTrue(free)
+                self.assertEqual(self.events()[-1]["ev"], "error")
+
     def test_runtime_notices_and_empty_messages_are_not_requests(self):
         # Covers: a runtime notice and an empty message query nothing.
         # Breaks if: suggest before the _RUNTIME_NOTICE filter.
