@@ -791,7 +791,7 @@ class VersioningTests(unittest.TestCase):
         self.assertEqual(git(root, "status", "--porcelain"), "")
         self.assertEqual(workspace.publish(root, quiet_seconds=0)["status"], "current")
 
-    def assert_held_for_review(self, git, origin, root, usage, paths):
+    def assert_held_for_review(self, git, origin, root, usage, paths, expected=("1", "2", "3")):
         head = git(origin, "rev-parse", "main")
         for _ in range(2):
             self.assertEqual(
@@ -801,7 +801,7 @@ class VersioningTests(unittest.TestCase):
         self.assertEqual(git(origin, "rev-parse", "main"), head)
         self.assertTrue((root / ".git/MERGE_HEAD").is_file())
         stages = git(root, "ls-files", "--unmerged", "--", usage).splitlines()
-        self.assertEqual([line.split()[2] for line in stages], ["1", "2", "3"])
+        self.assertEqual([line.split()[2] for line in stages], list(expected))
 
     def test_usage_deleted_on_one_side_keeps_the_edited_file(self):
         base = self.usage(a={"use_count": 1})
@@ -815,6 +815,22 @@ class VersioningTests(unittest.TestCase):
                     Path(t).resolve(), texts=(base, origin_text, local_text)
                 )
                 self.assert_published(*repo, {"a": {"use_count": 2}})
+
+    def test_usage_deleted_on_one_side_and_damaged_on_the_other_is_held_for_review(self):
+        base = self.usage(a={"use_count": 1})
+        # A deleted side leaves no index stage: 2 is local, 3 is origin.
+        for label, origin_text, local_text, stages in (
+            ("deleted on origin, invalid locally", None, "{broken", ("1", "2")),
+            ("deleted locally, invalid on origin", "{broken", None, ("1", "3")),
+            ("deleted on origin, empty locally", None, "", ("1", "2")),
+            ("deleted locally, empty on origin", "", None, ("1", "3")),
+            ("deleted on origin, list locally", None, "[1]", ("1", "2")),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as t:
+                git, origin, root, usage = self.diverged_counter(
+                    Path(t).resolve(), texts=(base, origin_text, local_text)
+                )
+                self.assert_held_for_review(git, origin, root, usage, [usage], stages)
 
     def test_counter_conflict_keeps_the_pin_made_on_origin(self):
         def records(a=1, pinned=None):

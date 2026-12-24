@@ -680,8 +680,9 @@ def merge_usage(root, name):
         stages = [git(root, "show", f":{n}:{name}", check=False) for n in (1, 2, 3)]
         base, ours, theirs = (s.stdout if s.returncode == 0 else None for s in stages)
         if ours is None or theirs is None:
-            # Deleted on one side: the surviving file loses nothing.
-            return (theirs if ours is None else ours).encode()
+            # Deleted on one side: the surviving file loses nothing, unless it is damaged.
+            survivor = theirs if ours is None else ours
+            return survivor.encode() if isinstance(json.loads(survivor), dict) else None
         # Only a missing base means no records; an empty file is damage.
         base, ours, theirs = (
             {} if text is None else json.loads(text) for text in (base, ours, theirs)
