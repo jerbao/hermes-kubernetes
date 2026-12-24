@@ -1,8 +1,8 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index eba7127a..5801b624 100644
+index e82fd9d3..0530e573 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -2765,7 +2765,7 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
+@@ -2710,7 +2710,7 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
      except Exception:
          pass
      import shutil
@@ -11,7 +11,7 @@ index eba7127a..5801b624 100644
      if hermes_bin:
          return [hermes_bin]
      return None
-@@ -3892,7 +3892,8 @@ class GatewayRunner(
+@@ -3770,7 +3770,8 @@ class GatewayRunner(
          ("compression", "proactive_prune_min_reclaim_tokens"),
          ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"),
          ("memory", "provider"), ("checkpoints", "enabled"), ("checkpoints", "max_snapshots"),
@@ -21,7 +21,7 @@ index eba7127a..5801b624 100644
  
      @staticmethod
      def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:
-@@ -4076,6 +4077,31 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
+@@ -3954,6 +3955,31 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
              fut.result(timeout=30)
  
  
@@ -53,7 +53,7 @@ index eba7127a..5801b624 100644
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4191,6 +4217,31 @@ def _housekeeping_checkpoint_prune() -> None:
+@@ -4069,6 +4095,31 @@ def _housekeeping_checkpoint_prune() -> None:
      ``git gc`` can block for tens of seconds on a large store."""
      from agent.checkpoints.maintenance import auto_prune_from_config
      auto_prune_from_config()
@@ -85,7 +85,7 @@ index eba7127a..5801b624 100644
  
  
  def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-@@ -4244,6 +4295,12 @@ def _start_gateway_housekeeping(
+@@ -4120,6 +4171,12 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),
@@ -95,7 +95,7 @@ index eba7127a..5801b624 100644
 +        # Every tick: the first scan is batched across ticks; once caught up it is a cheap max(id)
 +        # check and deletion is gated hourly inside.
 +        (1, "Attachment cleanup", profile_scoped_chore(runner, _housekeeping_attachment_cleanup)),
-         (60, "Paste sweep", housekeeping_paste_sweep)]
+         (60, "Paste sweep", housekeeping_paste_sweep), (1, "Disk reserve", tend_reserve)]
      # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
      chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
 diff --git a/gateway/run_attachment_cleanup.py b/gateway/run_attachment_cleanup.py
@@ -611,13 +611,13 @@ index 00000000..8bea11e1
 +                        lambda *a, **k: (opened.append(a), real(*a, **k))[1])
 +    assert cleanup_attachments(profile(root), 30) == 0 and opened == []
 diff --git a/tests/gateway/test_cron_delivery_housekeeping.py b/tests/gateway/test_cron_delivery_housekeeping.py
-index 407d31ce..670a5c06 100644
+index b228212a..443ab13c 100644
 --- a/tests/gateway/test_cron_delivery_housekeeping.py
 +++ b/tests/gateway/test_cron_delivery_housekeeping.py
-@@ -292,3 +292,167 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
-     # Hosts whose SQLite runs the queue in WAL mode write to the -wal file first.
-     (tmp_path / "deliveries.db-wal").write_bytes(b"frame")
-     assert watch.changed() is True
+@@ -306,3 +306,167 @@ def test_drain_lends_routed_platform_to_profile_with_own_bot_on_another_platform
+     assert len(drained) == 1 and isinstance(drained[0], SharedRouteAdapters)
+     assert drained[0].get(Platform.DISCORD, {"chat_id": "C1"}) is primary
+     assert drained[0].get(Platform.SLACK) is own_slack
 +
 +
 +WEB_CHORE = "Web full-text cleanup"
@@ -1177,10 +1177,10 @@ index a839f466..a55db093 100644
                  "url": url, "file": str(file_path), "title": title or "", "fetched_at": time.time(),
                  "content_sha256": _content_sha(content),
 diff --git a/tools/web_tools_truncate.py b/tools/web_tools_truncate.py
-index 3ed722a9..5c15ee2c 100644
+index 86cbc8bb..365f68d7 100644
 --- a/tools/web_tools_truncate.py
 +++ b/tools/web_tools_truncate.py
-@@ -20,6 +20,8 @@ DEFAULT_EXTRACT_CHAR_LIMIT = 15000
+@@ -21,6 +21,8 @@ DEFAULT_EXTRACT_CHAR_LIMIT = 15000
  # Ceiling on the full-text file written to cache/web so a multi-MB page can't write unbounded bytes on
  # every extract; the model only ever sees char_limit.
  MAX_STORED_TEXT_CHARS = 2_000_000
@@ -1189,7 +1189,7 @@ index 3ed722a9..5c15ee2c 100644
  
  _CHAR_LIMIT_FLOOR, _CHAR_LIMIT_CEILING = 2000, 500_000
  
-@@ -83,6 +85,27 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
+@@ -85,6 +87,27 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
          return None
  
  

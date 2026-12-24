@@ -1,8 +1,8 @@
-diff --git a/hermes_cli/goals.py b/hermes_cli/goals.py
-index 1cc758bb..42504724 100644
---- a/hermes_cli/goals.py
-+++ b/hermes_cli/goals.py
-@@ -843,6 +843,37 @@ def _session_waiting(session_id: str) -> bool:
+diff --git a/hermes_cli/goals/manager.py b/hermes_cli/goals/manager.py
+index 96be6b2e..6cb4aafa 100644
+--- a/hermes_cli/goals/manager.py
++++ b/hermes_cli/goals/manager.py
+@@ -868,6 +868,37 @@ def _session_waiting(session_id: str) -> bool:
          return False
  
  
@@ -40,10 +40,10 @@ index 1cc758bb..42504724 100644
  _JSON_OBJECT_RE = re.compile(r"\{.*?\}", re.DOTALL)
  
  
-@@ -1550,24 +1581,12 @@ class GoalManager:
-         s = self._state
-         if s is None:
+@@ -1664,24 +1695,12 @@ class GoalManager:
              return False
+         if resuming and count_active_delegations(self.session_id):
+             return True  # a CLI reminder must not run ahead of the results
 -        if s.waiting_on_session is not None:
 -            still = _session_waiting(s.waiting_on_session)
 -        elif s.waiting_on_pid is not None:
@@ -70,10 +70,10 @@ index 1cc758bb..42504724 100644
          return still
  
 diff --git a/hermes_cli/loops.py b/hermes_cli/loops.py
-index 75f44970..b0eb186c 100644
+index 5a8c4265..629ee284 100644
 --- a/hermes_cli/loops.py
 +++ b/hermes_cli/loops.py
-@@ -627,15 +627,17 @@ class LoopManager:
+@@ -640,15 +640,17 @@ class LoopManager:
          return {"status": "active", "stopped": False, "reason": "loop continues", "message": ""}
  
  
@@ -86,7 +86,7 @@ index 75f44970..b0eb186c 100644
      """
      try:
 -        from hermes_cli.goals import GoalManager
-+        from hermes_cli.goals import GoalManager, goal_state_is_waiting
++        from hermes_cli.goals.manager import GoalManager, goal_state_is_waiting
  
 +        if state is not None:
 +            return state.status == "active" and not goal_state_is_waiting(session_id, state)
@@ -94,10 +94,10 @@ index 75f44970..b0eb186c 100644
          return mgr.is_active() and not mgr.is_waiting()
      except Exception:
 diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
-index 41a11a3f..08cedd34 100644
+index c6dfcd75..aef5c8db 100644
 --- a/persistence/sqlite/_holder.py
 +++ b/persistence/sqlite/_holder.py
-@@ -1553,6 +1553,24 @@ class StoreHolder:
+@@ -1666,6 +1666,24 @@ class StoreHolder:
              row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
          return None if row is None else row[0]
  
@@ -123,7 +123,7 @@ index 41a11a3f..08cedd34 100644
          """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
          transaction — nesting BEGIN IMMEDIATE would deadlock)."""
 diff --git a/persistence/sqlite/housekeeping/state_meta.py b/persistence/sqlite/housekeeping/state_meta.py
-index fb954f4d..c361802d 100644
+index f9cf0d1b..93b43c13 100644
 --- a/persistence/sqlite/housekeeping/state_meta.py
 +++ b/persistence/sqlite/housekeeping/state_meta.py
 @@ -24,6 +24,10 @@ class SQLiteStateMetaRepository:
@@ -138,16 +138,15 @@ index fb954f4d..c361802d 100644
          if not key:
              raise ValueError("state_meta key must be non-empty")
 diff --git a/tests/hermes_cli/test_loops.py b/tests/hermes_cli/test_loops.py
-index a0ead4b5..8425441f 100644
+index e84dabec..5302ea90 100644
 --- a/tests/hermes_cli/test_loops.py
 +++ b/tests/hermes_cli/test_loops.py
-@@ -580,6 +580,36 @@ class TestGoalMixing:
+@@ -537,6 +537,35 @@ class TestGoalMixing:
          gm.wait_for_seconds(3600, reason="waiting on CI")
          assert goal_blocks_loop_tick("g4") is False
  
 +    def test_snapshot_state_preserves_waiting_and_expiration_semantics(self, monkeypatch):
-+        from hermes_cli import goals
-+        from hermes_cli.goals import GoalState
++        from hermes_cli.goals import GoalState, manager as goals
 +        from hermes_cli.loops import goal_blocks_loop_tick
 +
 +        state = GoalState(goal="finish it", status="active", waiting_on_session="worker")
@@ -179,7 +178,7 @@ index a0ead4b5..8425441f 100644
  # ──────────────────────────────────────────────────────────────────────
  # dispatch_loop_command (shared slash handler)
 diff --git a/tests/tui_gateway/test_session_control.py b/tests/tui_gateway/test_session_control.py
-index a7bf5044..925a4f75 100644
+index dad66372..6f1579eb 100644
 --- a/tests/tui_gateway/test_session_control.py
 +++ b/tests/tui_gateway/test_session_control.py
 @@ -4,9 +4,11 @@ from __future__ import annotations
@@ -194,14 +193,14 @@ index a7bf5044..925a4f75 100644
  from types import SimpleNamespace
  from unittest.mock import MagicMock, patch
  
-@@ -170,6 +172,49 @@ class TestStructuredRead:
+@@ -169,6 +171,49 @@ class TestStructuredRead:
              "updated_at": 0,
          }
  
 +    def test_read_uses_wal_snapshot_and_pool_when_writer_mutex_is_held(self, server, session, monkeypatch):
 +        sid, key, _ = session
 +        _save_goal(key)
-+        from hermes_cli import goals
++        from hermes_cli.goals import manager as goals
 +
 +        db = goals._get_session_db()
 +        assert db is not None
@@ -245,10 +244,10 @@ index a7bf5044..925a4f75 100644
          from hermes_cli.goals import GoalContract, GoalGate
  
 diff --git a/tui_gateway/methods_session_control.py b/tui_gateway/methods_session_control.py
-index 2b7f2380..e6a39620 100644
+index bfcc6557..1dd872cc 100644
 --- a/tui_gateway/methods_session_control.py
 +++ b/tui_gateway/methods_session_control.py
-@@ -136,17 +136,33 @@ def _safe_heartbeat_snapshot(state) -> dict | None:
+@@ -140,17 +140,33 @@ def _safe_heartbeat_snapshot(state) -> dict | None:
      }
  
  
@@ -268,7 +267,7 @@ index 2b7f2380..e6a39620 100644
 -    loop_state = _load_loop_state(session_key)
 -    heartbeat_state = _load_heartbeat_state(session_key)
 +    """Serialize goal, loop, and heartbeat from one committed WAL read snapshot."""
-+    from hermes_cli.goals import GoalState, _get_session_db
++    from hermes_cli.goals.manager import GoalState, _get_session_db
 +    from hermes_cli.heartbeat import HeartbeatState
 +    from hermes_cli.loops import LoopState
 +
@@ -287,7 +286,7 @@ index 2b7f2380..e6a39620 100644
      )
      goal = _safe_goal_snapshot(goal_state)
      loop = _safe_loop_snapshot(loop_state, deferred_by_goal=deferred_by_goal)
-@@ -186,28 +202,10 @@ def _snapshot_updated_at(goal_state, loop_state, heartbeat_state):
+@@ -190,28 +206,10 @@ def _snapshot_updated_at(goal_state, loop_state, heartbeat_state):
      return max(candidates) if candidates else 0
  
  
@@ -318,7 +317,7 @@ index 2b7f2380..e6a39620 100644
  
  
  # Slash commands whose success changes the snapshot; ``command.dispatch`` (/goal, /loop built-ins) and the
-@@ -256,6 +254,7 @@ def _publish_session_control_snapshot(sid: str, session: dict | None, *, only_if
+@@ -260,6 +258,7 @@ def _publish_session_control_snapshot(sid: str, session: dict | None, *, only_if
  @_profile_scoped
  def _(rid, params: dict) -> dict:
      """Return the current stable control snapshot for a live session."""
@@ -326,7 +325,7 @@ index 2b7f2380..e6a39620 100644
      session, err = _sess_nowait(params, rid)
      if err:
          return err
-@@ -263,10 +262,14 @@ def _(rid, params: dict) -> dict:
+@@ -267,10 +266,14 @@ def _(rid, params: dict) -> dict:
      if not session_key:
          return _err(rid, 4001, "session has no stored key")
      try:
@@ -345,19 +344,19 @@ index 2b7f2380..e6a39620 100644
  
  @method("session.control")
 diff --git a/tui_gateway/server.py b/tui_gateway/server.py
-index 8278208a..48839856 100644
+index 43a951ad..e845d6fa 100644
 --- a/tui_gateway/server.py
 +++ b/tui_gateway/server.py
-@@ -202,6 +202,8 @@ _LONG_HANDLERS = frozenset({
-     "wake.status", "session.active_list", "session.branch", "session.compress", "session.list",
-     "session.resume", "session.save", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
+@@ -205,6 +205,8 @@ _LONG_HANDLERS = frozenset({
+     "session.resume", "session.save", "session.undo", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
+     "subagent.list", "subagent.tail", "subagent.interrupt",
      "onboarding.start", "onboarding.state", "onboarding.set_run", "subagent.roster",
 +    "session.context_breakdown", "subagent.list", "pet.info.meta", "commands.catalog",
 +    "session.control.read",  # WAL snapshot read; keep shared-DB contention off the WS dispatcher
      "command.dispatch",  # /goal draft invokes the auxiliary model; never block the RPC reader
      "shared_metrics.set",  # consent reconcile waits on the metrics store's write lock
  })
-@@ -405,7 +407,7 @@ def _canonical_profile_request(name: str) -> str:
+@@ -408,7 +410,7 @@ def _canonical_profile_request(name: str) -> str:
      installation details — unless a real named profile of that name exists (``hermes`` is a legal
      id), in which case it wins; other unknown names keep failing closed in ``_profile_home``.
      """

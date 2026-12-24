@@ -1,25 +1,31 @@
 diff --git a/agent/skill_utils.py b/agent/skill_utils.py
-index 9d30becb..68189275 100644
+index bc2e47c8..30e23e93 100644
 --- a/agent/skill_utils.py
 +++ b/agent/skill_utils.py
-@@ -2,6 +2,7 @@
- Import-light by design: no tool registry, CLI config, or provider resolution."""
+@@ -3,11 +3,13 @@ Import-light by design: no tool registry or provider resolution at import time;
+ readers import hermes_cli's config modules on first use."""
  
  import ast
 +import copy
  import hashlib
  import logging
  import os
-@@ -15,6 +16,7 @@ from hermes_constants import (
+ import re
+ import sys
++import threading
+ from pathlib import Path, PurePath
+ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+ 
+@@ -15,6 +17,7 @@ from hermes_constants import (
      get_config_path,
      get_skills_dir,
      get_subprocess_home,
 +    project_dir,
  )
+ from utils.files import content_digest
  
- logger = logging.getLogger(__name__)
-@@ -68,6 +70,27 @@ def yaml_load(content: str):
-     return _yaml_load_fn(content)
+@@ -94,6 +97,27 @@ def may_declare_name(content: str, name: str) -> bool:
+     return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
  
  
 +# Skill discovery and the slash-command scan each parse every SKILL.md frontmatter, again after
@@ -46,7 +52,7 @@ index 9d30becb..68189275 100644
  def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
      """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
      Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
-@@ -80,7 +103,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
+@@ -106,7 +130,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
      body = content[end_match.end() + 3 :]
      frontmatter: dict[str, Any] = {}
      try:
@@ -55,7 +61,7 @@ index 9d30becb..68189275 100644
          if isinstance(parsed, dict):
              frontmatter = parsed
      except Exception:
-@@ -508,13 +531,14 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
+@@ -507,13 +531,14 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
      return out
  
  
@@ -72,7 +78,7 @@ index 9d30becb..68189275 100644
  
  _PROJECT_ROOT_MAX_DEPTH = 64  # walk-up bound for pathological cwds
  
-@@ -577,7 +601,7 @@ def _candidate_project_skills_dirs(root: Path) -> list[Path]:
+@@ -576,7 +601,7 @@ def _candidate_project_skills_dirs(root: Path) -> list[Path]:
      (HERMES_HOME itself may live inside a git checkout)."""
      local_skills = get_skills_dir().resolve()
      dirs: list[Path] = []

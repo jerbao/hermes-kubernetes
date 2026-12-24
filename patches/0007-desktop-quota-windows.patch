@@ -1,5 +1,5 @@
 diff --git a/apps/desktop/src/app/shell/model-menu-panel.test.tsx b/apps/desktop/src/app/shell/model-menu-panel.test.tsx
-index 7b961bc4..bb2e043f 100644
+index 7826f929..64931b42 100644
 --- a/apps/desktop/src/app/shell/model-menu-panel.test.tsx
 +++ b/apps/desktop/src/app/shell/model-menu-panel.test.tsx
 @@ -1,5 +1,5 @@
@@ -111,15 +111,15 @@ index 7b961bc4..bb2e043f 100644
 +})
 +
  describe('ModelMenuPanel MoA presets', () => {
-   it('selecting a MoA preset switches PERSISTENTLY via onSelectModel (not the one-shot dispatch)', async () => {
-     const { content, onSelectModel } = renderPanel()
+   // MoA lists as its own provider group ("Mixture of Agents"), sorted with the others.
+   const presetRow = (content: ReturnType<typeof renderPanel>['content'], name: string) =>
 diff --git a/apps/desktop/src/components/provider-status-chip.test.tsx b/apps/desktop/src/components/provider-status-chip.test.tsx
-index 64289654..852ae63d 100644
+index cddc22d6..12b5e3c9 100644
 --- a/apps/desktop/src/components/provider-status-chip.test.tsx
 +++ b/apps/desktop/src/components/provider-status-chip.test.tsx
-@@ -76,3 +76,38 @@ it('only presents a pool-wide wall when every account is limited, preserving unk
-   expect(screen.getByText('10 accounts')).toBeTruthy()
-   expect(screen.queryByText(/Limited until|accounts limited/)).toBeNull()
+@@ -179,3 +179,38 @@ it('keeps one wake pending through a monthly reset beyond the browser timeout ca
+   expect(container.textContent).toBe('')
+   expect(vi.getTimerCount()).toBe(0)
  })
 +
 +it('shows every reported live window and its reset, including optional model-specific limits', async () => {
@@ -157,10 +157,10 @@ index 64289654..852ae63d 100644
 +  expect(tip.textContent).not.toMatch(/7 days|Fable|resets/)
 +})
 diff --git a/apps/desktop/src/components/provider-status-chip.tsx b/apps/desktop/src/components/provider-status-chip.tsx
-index bf463b1d..9aace462 100644
+index 4a6baa2e..e9d43ad6 100644
 --- a/apps/desktop/src/components/provider-status-chip.tsx
 +++ b/apps/desktop/src/components/provider-status-chip.tsx
-@@ -49,11 +49,10 @@ function poolChipState(provider: ModelOptionProvider, copy: ModelMenuTranslation
+@@ -55,11 +55,10 @@ function poolChipState(provider: ModelOptionProvider, copy: ModelMenuTranslation
    }
  }
  
@@ -174,7 +174,7 @@ index bf463b1d..9aace462 100644
        {accounts.map((entry, index) => {
          const tightest = entry.windows[0]
          const reset = (ms: null | number) => (ms === null ? null : formatReset(ms))
-@@ -89,18 +88,36 @@ function PoolUsageTip({ accounts, copy }: { accounts: PoolAccountView[]; copy: M
+@@ -95,18 +94,36 @@ function PoolUsageTip({ accounts, copy }: { accounts: PoolAccountView[]; copy: M
                  {status}
                </span>
              </span>

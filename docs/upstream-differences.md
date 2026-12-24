@@ -16,7 +16,7 @@ and does not touch upstream files.
 ## Which upstream version
 
 `upstream.lock.json` names the upstream tag and commit. Today `main` pins
-upstream `v1.0.0`. Each distribution release keeps the pin it was built with.
+upstream `v1.1.0`. Each distribution release keeps the pin it was built with.
 To see the pin of a release, read the lock file at its tag:
 
 ```sh
@@ -57,7 +57,12 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 
 - **SSH transport and file sync** (`0002`). Commands and file syncs between the
   pod and the terminal host are batched and cached, and each profile's files
-  stay apart.
+  stay apart. The ssh client's own messages, such as the ones it prints when
+  the host refuses a shared session (`MaxSessions`), go to a separate log and
+  appear in command output only when ssh itself fails. Only errors are logged,
+  so a host that stops responding ends the command with exit 255 and without
+  the client's timeout message. Closing one SSH environment no longer ends the
+  commands that other environments run over the same connection.
 - **Workspace on the terminal host** (`0032`). The folder you pick for a
   session, the "Move to project" action and the Desktop review pane all run git
   on the terminal host, where the code actually is.
@@ -104,15 +109,15 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 ### Desktop app
 
 - **Named Nyra** (`0034`, `0035`, `0038`). Window titles, menus, product name
-  and the dashboard icon say Nyra. File names, app id and user data stay
-  `hermes`, so existing settings carry over.
+  and the dashboard icon say Nyra. The browser tab shows the agent's own name.
+  File names, app id and user data stay `hermes`, so existing settings carry
+  over.
 - **Builds for macOS from Linux** (`0036`). Lets CI pack the macOS app on a
   Linux runner.
 - **Remote plugins** (`0040`). Desktop connected to a remote gateway loads that
   gateway's Desktop plugins.
-- **Fixes and backports** (`0010`, `0031`, `0045`). Session controls refresh
-  after a reconnect; pins removed on one client stay removed; an answer stays
-  visible when background work finishes after it.
+- **Session controls after a reconnect** (`0010`). They refresh when the
+  gateway comes back.
 
 ### Sessions, background work and Kanban
 

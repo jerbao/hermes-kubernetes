@@ -1,25 +1,22 @@
 diff --git a/apps/desktop/src/app/shell/model-catalog-menu.tsx b/apps/desktop/src/app/shell/model-catalog-menu.tsx
-index f69cb016..ea27d584 100644
+index 27aeab9f..01dc4994 100644
 --- a/apps/desktop/src/app/shell/model-catalog-menu.tsx
 +++ b/apps/desktop/src/app/shell/model-catalog-menu.tsx
-@@ -46,7 +46,13 @@ import { useI18n } from '@/i18n'
- import { contextBudgetLabel } from '@/lib/context-variant'
- import { triggerHaptic } from '@/lib/haptics'
- import { isSubmitEnter } from '@/lib/ime'
--import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
-+import {
-+  catalogProviderMatches,
-+  modelOptionsQueryKey,
+@@ -54,8 +54,10 @@ import {
+   compareCatalogProviders,
+   modelOptionsQueryKey,
+   modelSetupOwner,
 +  modelUsageQueryKey,
+   persistentReasoningOffered,
+-  requestModelOptions
 +  requestModelOptions,
 +  requestModelUsage
-+} from '@/lib/model-options'
+ } from '@/lib/model-options'
  import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
  import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
- import { reasoningEffortLabel } from '@/lib/reasoning-effort'
-@@ -315,6 +321,17 @@ export function ModelCatalogMenu({
-     refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
-   })
+@@ -384,6 +386,17 @@ export function ModelCatalogMenu({
+ 
+   useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch)
  
 +  // Quota snapshots have their own lightweight RPC and cadence. Refreshing
 +  // usage must not invalidate the much heavier provider/model catalog.
@@ -35,28 +32,34 @@ index f69cb016..ea27d584 100644
    const loading = modelOptions.isPending && !modelOptions.data
  
    // Local-runtime management (status polling, download rows) stays behind the
-@@ -345,7 +362,15 @@ export function ModelCatalogMenu({
+@@ -414,7 +427,21 @@ export function ModelCatalogMenu({
  
    const error = queryErrorMessage(modelOptions.error)
  
--  const providers = modelOptions.data?.providers
+-  const providers = usePickerUsage(modelOptions.data?.providers, { gateway, ownerConnectionId, profile, request, sessionId })
++  const pickerRows = usePickerUsage(modelOptions.data?.providers, { gateway, ownerConnectionId, profile, request, sessionId })
++
 +  const providers = useMemo(() => {
-+    const catalog = modelOptions.data?.providers
 +    const usageByProvider = modelUsage.data?.providers
-+    if (!catalog || !usageByProvider) return catalog
-+    return catalog.map(provider => {
++
++    if (!pickerRows || !usageByProvider) {
++      return pickerRows
++    }
++
++    return pickerRows.map(provider => {
 +      const usage = usageByProvider[provider.slug]
-+      return usage ? { ...provider, usage } : provider
++
++      return usage ? { ...provider, usage: { ...provider.usage, ...usage } } : provider
 +    })
-+  }, [modelOptions.data?.providers, modelUsage.data?.providers])
++  }, [modelUsage.data?.providers, pickerRows])
  
-   // The catalog carries MoA presets as a virtual `moa` provider row. Keep it
-   // out of the main groups so presets never show up twice.
+   // MoA presets arrive as the virtual `moa` provider row and list like any other provider.
+   const pickerProviders = usePickerProviders({ customModels, includeMoa, localModelsShown, providers })
 diff --git a/apps/desktop/src/app/shell/use-model-menu-controller.ts b/apps/desktop/src/app/shell/use-model-menu-controller.ts
-index 3f43a239..9a350861 100644
+index 06a5a284..d2dda89a 100644
 --- a/apps/desktop/src/app/shell/use-model-menu-controller.ts
 +++ b/apps/desktop/src/app/shell/use-model-menu-controller.ts
-@@ -13,7 +13,7 @@ import {
+@@ -14,7 +14,7 @@ import {
  } from '@/app/session/hooks/model-pick-ledger'
  import type { HermesGateway } from '@/hermes'
  import { useI18n } from '@/i18n'
@@ -65,7 +68,7 @@ index 3f43a239..9a350861 100644
  import { currentPickerSelection } from '@/lib/model-status-label'
  import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
  import {
-@@ -105,6 +105,24 @@ export function useModelMenuController({
+@@ -106,6 +106,24 @@ export function useModelMenuController({
      modelOptions.data
    )
  
@@ -90,7 +93,7 @@ index 3f43a239..9a350861 100644
    const hostScope = `${ownerConnectionId ?? ''}::${profile}`
    const latestHostScope = useRef(hostScope)
    latestHostScope.current = hostScope
-@@ -274,7 +292,7 @@ export function useModelMenuController({
+@@ -275,7 +293,7 @@ export function useModelMenuController({
        fast: currentFastMode,
        serviceTier: currentServiceTier,
        model: optionsModel,
@@ -100,20 +103,20 @@ index 3f43a239..9a350861 100644
  
      presetFor: (provider, model) => modelPresets[modelPresetKey(provider, model)] ?? {},
 diff --git a/apps/desktop/src/lib/model-options.test.ts b/apps/desktop/src/lib/model-options.test.ts
-index f771c0d6..12402e17 100644
+index 83b115c7..8554ed90 100644
 --- a/apps/desktop/src/lib/model-options.test.ts
 +++ b/apps/desktop/src/lib/model-options.test.ts
 @@ -10,7 +10,8 @@ import {
-   customDefaultSupersedesPick,
    moaPickRemoved,
    modelOptionsQueryKey,
+   persistentReasoningOffered,
 -  requestModelOptions
 +  requestModelOptions,
 +  uniqueConfiguredModelProvider
  } from './model-options'
  
  const globalOptions = { model: 'hermes-4', provider: 'nous', providers: [] }
-@@ -287,6 +288,35 @@ describe('moaPickRemoved', () => {
+@@ -302,6 +303,35 @@ describe('moaPickRemoved', () => {
    })
  })
  
@@ -150,10 +153,10 @@ index f771c0d6..12402e17 100644
    it('flags a bare pick the default has migrated to its custom-provider form (#81922)', () => {
      // The wire payload for `nvidia` builds the NATIVE provider and drops the
 diff --git a/apps/desktop/src/lib/model-options.ts b/apps/desktop/src/lib/model-options.ts
-index 5c9afb86..14b6f207 100644
+index 24cbdba5..8044cbbc 100644
 --- a/apps/desktop/src/lib/model-options.ts
 +++ b/apps/desktop/src/lib/model-options.ts
-@@ -41,6 +41,28 @@ export function findCatalogProvider<T extends CatalogProviderIdentity>(
+@@ -76,6 +76,28 @@ export function findCatalogProvider<T extends CatalogProviderIdentity>(
    return providers.find(row => catalogProviderMatches(row, currentProvider))
  }
  
@@ -182,8 +185,8 @@ index 5c9afb86..14b6f207 100644
  /** The catalog's option support for the current pick, or undefined while the
   *  catalog is loading / doesn't say. Callers treat undefined as "assume
   *  reasoning" so controls never flicker away during the fetch. */
-@@ -155,6 +177,41 @@ interface ModelOptionsRequest {
-   sessionId?: null | string
+@@ -243,6 +265,41 @@ export function modelSetupOwner(connectionId: null | string | undefined, catalog
+   return { connectionId, profile: setupProfile ?? catalogProfile }
  }
  
 +export interface ModelUsageResult {
@@ -225,10 +228,10 @@ index 5c9afb86..14b6f207 100644
    profile: null | string | undefined,
    sessionId?: null | string,
 diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index 77d85d91..ea71cab5 100644
+index ae1864a4..c81f2964 100644
 --- a/apps/shared/src/gateway-contract.generated.ts
 +++ b/apps/shared/src/gateway-contract.generated.ts
-@@ -871,6 +871,7 @@ export interface ModelOptionProvider {
+@@ -904,6 +904,7 @@ export interface ModelOptionProvider {
    slug: string
    name: string
    models?: string[]
@@ -236,9 +239,9 @@ index 77d85d91..ea71cab5 100644
    total_models?: number | null
    is_current?: boolean | null
    is_user_defined?: boolean | null
-@@ -944,6 +945,13 @@ export interface ProviderUsageAccount {
-   state: 'ready' | 'limited' | 'unknown' | 'unavailable'
-   resets_at?: string | null
+@@ -1002,6 +1003,13 @@ export interface ProviderUsageShare {
+   model_id: string
+   percent: number
  }
 +export interface ModelUsageParams {
 +  profile?: string | null
@@ -250,25 +253,25 @@ index 77d85d91..ea71cab5 100644
  export interface ImageGenerateParams {
    prompt?: string | null
    aspect_ratio?: string | null
-@@ -4723,7 +4731,7 @@ export interface PluginToolsetRow {
+@@ -4955,7 +4963,7 @@ export interface PluginToolsetRow {
    description: string
    default_platforms?: string[] | null
  }
--/** ``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
-+/** ``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``toggle_desktop``: ``name`` + ``enable`` (a standalone desktop plugin of this host, on or off for every remote Desktop, in ``desktop_plugins.enabled``); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
+-/** ``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only) (+ ``force`` to remove a plugin that runs a profile elsewhere); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
++/** ``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``toggle_desktop``: ``name`` + ``enable`` (a standalone desktop plugin of this host, on or off for every remote Desktop, in ``desktop_plugins.enabled``); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only) (+ ``force`` to remove a plugin that runs a profile elsewhere); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
  export interface PluginsManageParams {
    profile?: string | null
    action?: PluginsAction
-@@ -4740,7 +4748,7 @@ export interface PluginsManageParams {
+@@ -4973,7 +4981,7 @@ export interface PluginsManageParams {
    values?: Record<string, unknown> | null
    names?: string[] | null
  }
 -export type PluginsAction = 'list' | 'toggle' | 'install' | 'inspect' | 'install_desktop' | 'remove_desktop' | 'update' | 'remove' | 'settings' | 'onboarding' | 'presence' | 'update_all' | 'auto_update' | 'check'
 +export type PluginsAction = 'list' | 'toggle' | 'install' | 'inspect' | 'install_desktop' | 'remove_desktop' | 'toggle_desktop' | 'update' | 'remove' | 'settings' | 'onboarding' | 'presence' | 'update_all' | 'auto_update' | 'check'
- /** ``list`` → ``plugins`` + counts; ``toggle`` → ``ok``/``unchanged``/``restart_required``/``name`` (the canonical key written)/``plugin``; ``install`` → ``hermes_cli.plugins_cmd.dashboard_install_plugin``'s ok payload; ``inspect`` → ``ok``/``agent``/``desktop``/``agent_name``/``desktop_name``/``sha`` (the commit read)/``warnings``/``insecure`` or ``ok=false`` + ``error``; ``toggle``/``install``/``update`` that loaded a plugin also carry ``gateway_reloaded`` (the running gateway picked it up and re-wired its handlers) and ``activation`` — the honest split of what is live now vs deferred, so ``restart_required`` is True only when no gateway answered or the running gateway/backend cannot import the plugin's Python dependencies (``activation.missing_dependencies``); ``update`` → ``ok``/``unchanged``/``sha``, or ``ok=false`` + ``consent_required`` with the ``delta`` (``{surface: [added...]}``) / ``delta_lines`` a widened pin adds — nothing changed until the client retries with ``accept_capabilities`` — or ``ok=false`` + ``scan_blocked`` with ``scan_verdict`` / ``scan_findings`` (retry a caution verdict with ``force``); ``remove`` → ``ok``/``name`` plus ``cleared_memory_provider`` when the removed plugin was the live ``memory.provider``. */
- export interface PluginsManageResult {
-   plugins?: AgentPluginRow[] | null
-@@ -4786,6 +4794,7 @@ export interface PluginsManageResult {
+ export interface PluginCapabilityConsent {
+   sha: string
+   hash: string
+@@ -5025,6 +5033,7 @@ export interface PluginsManageResult {
    check_results?: PluginCheckRow[] | null
    auto_apply?: boolean | null
    check_hours?: number | null
@@ -276,7 +279,7 @@ index 77d85d91..ea71cab5 100644
  }
  /** ``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance. */
  export interface AgentPluginRow {
-@@ -6960,6 +6969,8 @@ export interface RpcMethods {
+@@ -7366,6 +7375,8 @@ export interface RpcMethods {
    'model.options': { params: ModelOptionsParams; result: ModelOptionsResult }
    /** Save an API key for a provider and return its refreshed inventory row. */
    'model.save_key': { params: ModelSaveKeyParams; result: ModelSaveKeyResult }
@@ -285,7 +288,7 @@ index 77d85d91..ea71cab5 100644
    /** Write onboarding.run in the root profile's config.yaml; answers the new state. */
    'onboarding.set_run': { params: OnboardingSetRunParams; result: OnboardingRunStateResult }
    /** Skip setup: end the session's onboarding run and close the card that waits. */
-@@ -7381,6 +7392,7 @@ export const RPC_METHODS = [
+@@ -7797,6 +7808,7 @@ export const RPC_METHODS = [
    'model.disconnect',
    'model.options',
    'model.save_key',
@@ -294,10 +297,10 @@ index 77d85d91..ea71cab5 100644
    'onboarding.skip',
    'onboarding.start',
 diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index 0344b59d..f1a2f887 100644
+index 347b8299..d82d1a38 100644
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
-@@ -2130,6 +2130,24 @@
+@@ -2202,6 +2202,24 @@
          }
        }
      },
@@ -322,7 +325,7 @@ index 0344b59d..f1a2f887 100644
      {
        "name": "onboarding.set_run",
        "summary": "Write onboarding.run in the root profile's config.yaml; answers the new state.",
-@@ -26539,6 +26557,18 @@
+@@ -28454,6 +28472,18 @@
              "title": "Models",
              "type": "array"
            },
@@ -341,7 +344,7 @@ index 0344b59d..f1a2f887 100644
            "total_models": {
              "anyOf": [
                {
-@@ -27055,6 +27085,51 @@
+@@ -28988,6 +29018,51 @@
          "title": "ModelSaveKeyResult",
          "type": "object"
        },
@@ -393,7 +396,7 @@ index 0344b59d..f1a2f887 100644
        "NoticePayload": {
          "additionalProperties": false,
          "description": "``tui_gateway/model_switch.py`` capability-refresh notice.",
-@@ -30658,6 +30733,7 @@
+@@ -32787,6 +32862,7 @@
            "inspect",
            "install_desktop",
            "remove_desktop",
@@ -401,16 +404,16 @@ index 0344b59d..f1a2f887 100644
            "update",
            "remove",
            "settings",
-@@ -30725,7 +30801,7 @@
+@@ -32854,7 +32930,7 @@
        },
        "PluginsManageParams": {
          "additionalProperties": false,
--        "description": "``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.",
-+        "description": "``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``toggle_desktop``: ``name`` + ``enable`` (a standalone desktop\nplugin of this host, on or off for every remote Desktop, in ``desktop_plugins.enabled``); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.",
+-        "description": "``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile\nelsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)\n(+ ``force`` to remove a plugin that runs a profile elsewhere);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.",
++        "description": "``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile\nelsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``toggle_desktop``: ``name`` + ``enable`` (a standalone desktop\nplugin of this host, on or off for every remote Desktop, in ``desktop_plugins.enabled``); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)\n(+ ``force`` to remove a plugin that runs a profile elsewhere);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.",
          "properties": {
            "profile": {
              "anyOf": [
-@@ -31457,6 +31533,21 @@
+@@ -33623,6 +33699,21 @@
              ],
              "default": null,
              "title": "Check Hours"
@@ -433,10 +436,10 @@ index 0344b59d..f1a2f887 100644
          },
          "title": "PluginsManageResult",
 diff --git a/hermes_cli/model_switch_providers.py b/hermes_cli/model_switch_providers.py
-index ac9f2eb8..d4a4f567 100644
+index 42da1e10..c9bfd18c 100644
 --- a/hermes_cli/model_switch_providers.py
 +++ b/hermes_cli/model_switch_providers.py
-@@ -1352,6 +1352,11 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) ->
+@@ -1500,6 +1500,11 @@ def _finalize_picker_rows(results: list, user_providers, current_model: str) ->
                          or model_retirement(str(row.get("slug") or ""), current_model)):
                      break
                  row["models"] = [current_model, *models]
@@ -449,10 +452,10 @@ index ac9f2eb8..d4a4f567 100644
              break
  
 diff --git a/tests/hermes_cli/test_user_providers_model_switch.py b/tests/hermes_cli/test_user_providers_model_switch.py
-index 8491752c..ad881343 100644
+index f87b18b4..01d68691 100644
 --- a/tests/hermes_cli/test_user_providers_model_switch.py
 +++ b/tests/hermes_cli/test_user_providers_model_switch.py
-@@ -630,6 +630,7 @@ def test_current_custom_model_is_surfaced_in_builtin_provider_row(monkeypatch):
+@@ -569,6 +569,7 @@ def test_current_custom_model_is_surfaced_in_builtin_provider_row(monkeypatch):
      row = next(p for p in providers if p["slug"] == "openrouter")
      assert custom in row["models"], row["models"]
      assert row["models"][0] == custom  # injected at the front
@@ -461,10 +464,10 @@ index 8491752c..ad881343 100644
  
  
 diff --git a/tui_gateway/contracts/config_free_tier_control.py b/tui_gateway/contracts/config_free_tier_control.py
-index 975a1d33..315921d6 100644
+index 4cdf6bdb..b16de966 100644
 --- a/tui_gateway/contracts/config_free_tier_control.py
 +++ b/tui_gateway/contracts/config_free_tier_control.py
-@@ -518,6 +518,10 @@ class ModelOptionsParams(ProfileParams):
+@@ -573,6 +573,10 @@ class ModelOptionsParams(ProfileParams):
      refresh: bool = False
  
  
@@ -475,7 +478,7 @@ index 975a1d33..315921d6 100644
  # TODO(common): ModelPricing / ModelCapabilities / ModelOptionProvider are also the row shape of
  # ``model.save_key``'s ``provider`` — the parent consolidates into contracts/common.py.
  class ModelPricing(Result):
-@@ -612,6 +616,7 @@ class ModelOptionProvider(OpenModel):
+@@ -704,6 +708,7 @@ class ModelOptionProvider(OpenModel):
      slug: str
      name: str
      models: list[str] = Field(default_factory=list)
@@ -483,7 +486,7 @@ index 975a1d33..315921d6 100644
      total_models: int | None = None
      is_current: bool | None = None
      is_user_defined: bool | None = None
-@@ -648,8 +653,15 @@ class ModelOptionsResult(Result):
+@@ -741,8 +746,15 @@ class ModelOptionsResult(Result):
      provider: str = ""
  
  
@@ -500,10 +503,10 @@ index 975a1d33..315921d6 100644
  
  # ── image.generate ────────────────────────────────────────────────────────────────────────────
 diff --git a/tui_gateway/methods_complete.py b/tui_gateway/methods_complete.py
-index 25786933..ca5549e7 100644
+index a810bd96..5a0caf0e 100644
 --- a/tui_gateway/methods_complete.py
 +++ b/tui_gateway/methods_complete.py
-@@ -332,6 +332,22 @@ def _(rid, params: dict) -> dict:
+@@ -359,6 +359,22 @@ def _(rid, params: dict) -> dict:
          include_unconfigured=bool(params.get("include_unconfigured")), refresh=bool(params.get("refresh"))))
  
  

@@ -1,8 +1,8 @@
 diff --git a/agent/agent_init.py b/agent/agent_init.py
-index be1adc62..e396ca28 100644
+index c2b92f6e..0dc5dcf0 100644
 --- a/agent/agent_init.py
 +++ b/agent/agent_init.py
-@@ -1039,7 +1039,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
+@@ -1035,7 +1035,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
  
  
  def _init_session_state(agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
@@ -12,7 +12,7 @@ index be1adc62..e396ca28 100644
      agent.session_start = datetime.now()
      agent.session_id = session_id or new_session_id(agent.session_start)
      _publish_session_id(agent.session_id)
-@@ -1054,7 +1055,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
+@@ -1050,7 +1051,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
      agent._checkpoint_mgr = CheckpointManager(
          enabled=checkpoints_enabled, max_snapshots=checkpoint_max_snapshots,
          max_total_size_mb=checkpoint_max_total_size_mb,
@@ -21,7 +21,7 @@ index be1adc62..e396ca28 100644
      )
  
      agent._session_db, agent.persistence = session_db, persistence  # optional store and its storage interface
-@@ -2051,7 +2052,7 @@ def init_agent(
+@@ -2020,7 +2021,7 @@ def init_agent(
      iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
      fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
      checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
@@ -30,7 +30,7 @@ index be1adc62..e396ca28 100644
      requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
      side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
      tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
-@@ -2136,7 +2137,7 @@ def init_agent(
+@@ -2105,7 +2106,7 @@ def init_agent(
      _init_session_state(
          agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
          checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
@@ -259,10 +259,10 @@ index 3234751f..890bc6b1 100644
          """Over the cap on the take path: drop the oldest snapshot of every project once and
          defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
 diff --git a/agent/subagents/spawn.py b/agent/subagents/spawn.py
-index 94c7ed53..625f5072 100644
+index 289f0bb8..fb89eaf7 100644
 --- a/agent/subagents/spawn.py
 +++ b/agent/subagents/spawn.py
-@@ -307,6 +307,13 @@ def _build_child_agent(
+@@ -323,6 +323,13 @@ def _build_child_agent(
          from agent.conversation_compression_checkpoint import checkpoint_required_from_config
  
          child_checkpoint_required = checkpoint_required_from_config()
@@ -276,7 +276,7 @@ index 94c7ed53..625f5072 100644
          child_persistence = _open_child_persistence(child_session_db)
          with delegated_child_context():
              try:
-@@ -326,6 +333,7 @@ def _build_child_agent(
+@@ -342,6 +349,7 @@ def _build_child_agent(
                      session_id=session_id or getattr(child_session_db, "reserved_session_id", None),
                      tool_progress_callback=child_progress_cb,
                      iteration_budget=None,  # fresh budget per subagent
@@ -284,22 +284,11 @@ index 94c7ed53..625f5072 100644
                      # A profile route carries that profile's identity (its SOUL.md under the bound home).
                      **({"load_soul_identity": True} if profile_home is not None else {}),
                  )
-@@ -524,8 +532,8 @@ def _build_children(
-                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
-                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
-                 **_route_overrides(route),
--                # A spawn always inherits the parent's toolsets; a continued child keeps its own.
--                **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
-+                # A spawn takes its route's toolsets (None = the parent's); a continued child keeps its own.
-+                **{"toolsets": route.toolsets, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
-             )
-         except ValueError as exc:
-             # An owner refusal can land mid-batch: the siblings built so far hold reservations.
 diff --git a/agent/tool_executor.py b/agent/tool_executor.py
-index e94cc397..aebd2b4f 100644
+index bbf796ff..b5aefd4a 100644
 --- a/agent/tool_executor.py
 +++ b/agent/tool_executor.py
-@@ -107,6 +107,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
+@@ -115,6 +115,7 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
      if not file_path:
          return
      from agent.file_safety import is_nt_namespace_path
@@ -307,7 +296,7 @@ index e94cc397..aebd2b4f 100644
      from terminal_backends.workspace_paths import _resolve_path_for_task, container_backend_for_task
  
      if container_backend_for_task(effective_task_id or "default") is not None:
-@@ -117,6 +118,14 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
+@@ -125,6 +126,14 @@ def _ensure_file_checkpoint(agent, function_name: str, function_args: dict, effe
      if is_nt_namespace_path(file_path):
          return
      resolved_path = _resolve_path_for_task(file_path, effective_task_id or "default")
@@ -341,29 +330,29 @@ index e94cc397..aebd2b4f 100644
                      cwd = function_args.get("workdir") or scope_terminal_cwd() or os.getcwd()
                      agent._checkpoint_mgr.ensure_checkpoint(cwd, f"before terminal: {command[:60]}")
 diff --git a/agent/turn_explainers.py b/agent/turn_explainers.py
-index 25c4645f..7cc293bc 100644
+index 4d55a392..3657d43c 100644
 --- a/agent/turn_explainers.py
 +++ b/agent/turn_explainers.py
-@@ -143,8 +143,13 @@ class TurnExplainersMixin:
-             # Hermes-authored content from later user hand-edits.
-             mgr = getattr(self, "_checkpoint_mgr", None)
-             if mgr is not None and getattr(mgr, "enabled", False):
-+                from tools import checkpoint_remote
-                 from terminal_backends.workspace_paths import container_backend_for_task
--                if container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
-+                if checkpoint_remote.is_remote_backend():
-+                    env = checkpoint_remote.remote_env(task_id)
-+                    if env is not None:
-+                        mgr.record_remote(env, landed_paths)
-+                elif container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
-                     for _p in landed_paths:
-                         with suppress(Exception):
-                             mgr.record_agent_write(_p)
+@@ -128,8 +128,13 @@ class TurnExplainersMixin:
+         # Hermes-authored content from later user hand-edits.
+         mgr = getattr(self, "_checkpoint_mgr", None)
+         if mgr is not None and getattr(mgr, "enabled", False):
++            from tools import checkpoint_remote
+             from terminal_backends.workspace_paths import container_backend_for_task
+-            if container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
++            if checkpoint_remote.is_remote_backend():
++                env = checkpoint_remote.remote_env(task_id)
++                if env is not None:
++                    mgr.record_remote(env, landed_paths)
++            elif container_backend_for_task(task_id or "default") is None:  # container paths carry no host ledger entry
+                 for _p in landed_paths:
+                     with suppress(Exception):
+                         mgr.record_agent_write(_p)
 diff --git a/gateway/session_worker_construct.py b/gateway/session_worker_construct.py
-index 705089c7..201e39ab 100644
+index 8dfc7db2..c679ced1 100644
 --- a/gateway/session_worker_construct.py
 +++ b/gateway/session_worker_construct.py
-@@ -239,7 +239,8 @@ def checkpoint_agent_kwargs(config):
+@@ -240,7 +240,8 @@ def checkpoint_agent_kwargs(config):
          "checkpoints_enabled": cp_cfg.get("enabled", defaults["enabled"]),
          "checkpoint_max_snapshots": cp_cfg.get("max_snapshots", defaults["max_snapshots"]),
          "checkpoint_max_total_size_mb": cp_cfg.get("max_total_size_mb", defaults["max_total_size_mb"]),
@@ -374,10 +363,10 @@ index 705089c7..201e39ab 100644
  
  def routing_agent_kwargs(config, model, provider, base_url):
 diff --git a/hermes_cli/cli_agent_setup_mixin.py b/hermes_cli/cli_agent_setup_mixin.py
-index 5b68cd52..b99212e1 100644
+index ed71f440..9311baab 100644
 --- a/hermes_cli/cli_agent_setup_mixin.py
 +++ b/hermes_cli/cli_agent_setup_mixin.py
-@@ -737,6 +737,7 @@ class CLIAgentSetupMixin:
+@@ -738,6 +738,7 @@ class CLIAgentSetupMixin:
                  checkpoint_max_snapshots=self.checkpoint_max_snapshots,
                  checkpoint_max_total_size_mb=self.checkpoint_max_total_size_mb,
                  checkpoint_max_file_size_mb=self.checkpoint_max_file_size_mb,
@@ -386,10 +375,10 @@ index 5b68cd52..b99212e1 100644
                  skip_memory=self.ignore_rules, tool_progress_callback=self._on_tool_progress,
                  tool_start_callback=self._on_tool_start if self._inline_diffs_enabled else None,
 diff --git a/hermes_cli/cli_init_mixin.py b/hermes_cli/cli_init_mixin.py
-index 1bf76e5d..1024ab05 100644
+index ea5df793..2c3c7d5d 100644
 --- a/hermes_cli/cli_init_mixin.py
 +++ b/hermes_cli/cli_init_mixin.py
-@@ -353,6 +353,7 @@ class CLIInitMixin:
+@@ -365,6 +365,7 @@ class CLIInitMixin:
          self.checkpoint_max_snapshots = cp_cfg.get("max_snapshots", 20)
          self.checkpoint_max_total_size_mb = cp_cfg.get("max_total_size_mb", 500)
          self.checkpoint_max_file_size_mb = cp_cfg.get("max_file_size_mb", 10)
@@ -398,7 +387,7 @@ index 1bf76e5d..1024ab05 100644
          # --ignore-rules: AIAgent skips context files (AGENTS.md/SOUL.md/...) and memory.
          self.ignore_rules = ignore_rules or is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))
 diff --git a/run_agent.py b/run_agent.py
-index 4a46e8ff..3939fb2b 100644
+index 1c12199a..4f37fabb 100644
 --- a/run_agent.py
 +++ b/run_agent.py
 @@ -276,6 +276,7 @@ class AIAgent(

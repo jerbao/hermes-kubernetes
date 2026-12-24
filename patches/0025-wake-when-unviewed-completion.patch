@@ -1,8 +1,8 @@
 diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
-index 22305042..495793cc 100644
+index c25d0194..0b13d4ef 100644
 --- a/gateway/run_notifications.py
 +++ b/gateway/run_notifications.py
-@@ -159,6 +159,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
+@@ -165,6 +165,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
          metadata["gateway_session_id"] = parent_session_id
      if evt.get('_automation_identities'):
          metadata['automation_identities'] = evt['_automation_identities']
@@ -11,9 +11,9 @@ index 22305042..495793cc 100644
      if source.platform == Platform.LOCAL:
          # A local completion persists as the async-result card the in-process TUI wrote, and a tick
          # carries its CLI receipt; messaging rows stay internal_notification, as on main.
-@@ -1402,7 +1404,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
-             # sibling is never discarded with it.
-             delivered = None
+@@ -1420,7 +1422,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+             display_text = process_completion_display_text([evt for _text, evt, _future in entries_to_deliver])
+             # A duplicate primary returns None from the dedupe seam; try the next identity so a fresh sibling is kept.
              for _text, candidate_evt, _future in entries_to_deliver:
 -                candidate_evt = dict(candidate_evt, _display_text=display_text)
 +                # one batch is one turn: a sibling that must wake the session wakes it for all of them
@@ -23,7 +23,7 @@ index 22305042..495793cc 100644
                      candidate_evt = dict(candidate_evt, _automation_identities=[
                          producer_identity(self, evt) for _text, evt, _future in entries_to_deliver])
 diff --git a/gateway/session_automation.py b/gateway/session_automation.py
-index eac3e09a..e580abde 100644
+index 7cb5e518..93a5e43e 100644
 --- a/gateway/session_automation.py
 +++ b/gateway/session_automation.py
 @@ -166,7 +166,8 @@ def _waiting_completion(authority, evt, event):
@@ -36,17 +36,17 @@ index eac3e09a..e580abde 100644
          return None
      return {**admission_row(tail), '_skip': skip}
  
-@@ -415,7 +416,8 @@ def automation_display_metadata(metadata):
+@@ -416,7 +417,8 @@ def automation_display_metadata(metadata):
  _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
      'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
      'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
--    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
-+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card',
+-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation'})
++    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation',
 +    'wake_when_unviewed'})
  
  
  def admission_display(payload):
-@@ -652,6 +654,8 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
+@@ -676,6 +678,8 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
      descriptor.update(automation_notification_metadata(event.metadata))
      descriptor.update(automation_display_metadata(event.metadata))
      descriptor.update(_tick_metadata(event.metadata))
@@ -56,35 +56,35 @@ index eac3e09a..e580abde 100644
          # A failed async delegation: the parent must act on it, so it runs as a turn even when no viewer
          # is attached (gateway/session_completion_notes.py). Only ``True`` is stored, so an older
 diff --git a/gateway/session_completion_notes.py b/gateway/session_completion_notes.py
-index cac0fe74..8b182985 100644
+index 40ac9686..c309abd0 100644
 --- a/gateway/session_completion_notes.py
 +++ b/gateway/session_completion_notes.py
-@@ -56,8 +56,10 @@ def _noted_descriptor(row):
- 
- def noted_completion(row):
-     """*row* is a local completion admission (or a plugin card): a note when it runs with no viewer
--    attached (unless it wakes its parent, which ``note_if_unviewed`` decides when it runs)."""
--    return _noted_descriptor(row) is not None
-+    attached (unless it wakes its parent, which ``note_if_unviewed`` decides when it runs, or
-+    asks for a turn with ``wake_when_unviewed``)."""
-+    descriptor = _noted_descriptor(row)
-+    return descriptor is not None and descriptor.get('wake_when_unviewed') is not True
- 
- 
- def _closed_by_user(authority, session_id):
-@@ -122,6 +124,7 @@ async def note_if_unviewed(authority, ref, row):
+@@ -152,6 +152,7 @@ async def note_if_unviewed(authority, ref, row):
          return None
      from gateway.session_runtime_workers import tracked_write
-     if (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
+     if (live is None or (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
 +            or descriptor.get('wake_when_unviewed') is True
              or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
-         # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
-         await reopen_for_turn(authority, ref)
+         # The claim left a closed row closed for a note; the turn reopens it as any first turn does, except
+         # a Kanban wake's row its claim already reopened, and a finished cron run about to refuse this input.
+diff --git a/gateway/session_queue_batch.py b/gateway/session_queue_batch.py
+index f27092ed..cd17c1e1 100644
+--- a/gateway/session_queue_batch.py
++++ b/gateway/session_queue_batch.py
+@@ -159,7 +159,7 @@ def compile_claim(claim, batch):
+         if not all(d.get('presentation', 'notice' if identity_producer(d['identity']) in NOTICE_PRODUCERS
+                          else 'user') == 'notice' for d in descriptors):
+             merged['presentation'] = 'user'  # one person's words in the batch: it paints as theirs
+-        for flag in ('resumes_parent', 'wakes_parent'):
++        for flag in ('resumes_parent', 'wakes_parent', 'wake_when_unviewed'):
+             if any(d.get(flag) for d in descriptors):
+                 merged[flag] = True
+         # An independently resumable success must not inherit a failed sibling's wake limit.
 diff --git a/terminal_backends/process_registry.py b/terminal_backends/process_registry.py
-index c5941d39..31a8d57e 100644
+index cc68d261..5ba4f748 100644
 --- a/terminal_backends/process_registry.py
 +++ b/terminal_backends/process_registry.py
-@@ -171,6 +171,7 @@ class ProcessSession:
+@@ -172,6 +172,7 @@ class ProcessSession:
      parent_session_id: str = ""
      notify_on_complete: bool = False            # Queue agent notification on exit
      completion_output_chars: int = 0            # Output chars the completion carries; 0 = COMPLETION_OUTPUT_CHARS
@@ -92,7 +92,7 @@ index c5941d39..31a8d57e 100644
      watch_patterns: list[str] = field(default_factory=list)
      heartbeat_seconds: int = 0                  # 0 = off; else a "heartbeat" event every N s while running
      total_output_chars: int = 0                 # Chars ever ingested (the buffer is a rolling tail)
-@@ -248,7 +249,7 @@ _CHECKPOINT_FIELDS = (
+@@ -249,7 +250,7 @@ _CHECKPOINT_FIELDS = (
      "command", "pid", "pid_scope", "host_start_time", "systemd_unit", "wsl_chain", "cwd",
      "started_at", "task_id", "owner_task_id", "session_key",
      *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
@@ -101,19 +101,46 @@ index c5941d39..31a8d57e 100644
      "heartbeat_seconds", "persist_on_release", "output_log")
  _CHECKPOINT_DEFAULTS = {
      f.name: ([] if f.name == "watch_patterns" else f.default)
-@@ -1168,6 +1169,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
-                 **producer_fields(session.sandbox_key),
-                 "command": session.command,
-                 **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
-+                **({"wake_when_unviewed": True} if session.wake_when_unviewed else {}),
-                 **self._exit_fields(session),
-                 # A consumer that relays the output (a bot DM's reply) must know it is not whole.
-                 **_completion_output(session),
+@@ -1180,6 +1181,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
+             **producer_fields(session.sandbox_key),
+             "command": session.command,
+             **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
++            **({"wake_when_unviewed": True} if session.wake_when_unviewed else {}),
+             **self._exit_fields(session),
+             # A consumer that relays the output (a bot DM's reply) must know it is not whole.
+             **_completion_output(session),
+diff --git a/tests/gateway/test_session_queue_batch.py b/tests/gateway/test_session_queue_batch.py
+index 7d1f7772..6f27a6f8 100644
+--- a/tests/gateway/test_session_queue_batch.py
++++ b/tests/gateway/test_session_queue_batch.py
+@@ -33,6 +33,22 @@ def test_a_batched_process_exit_is_not_part_of_a_goal_reply():
+     assert claim['goal_reply'] == ((1, 'not yet'),)
+ 
+ 
++@pytest.mark.parametrize("flagged", [True, False], ids=["one-item-flagged", "no-item-flagged"])
++def test_a_merged_automation_batch_keeps_a_followers_wake_when_unviewed(flagged):
++    from gateway.session_queue_batch import compile_claim
++
++    rows = [dict(_row(name, name), admission_id=name, seq=seq) for seq, name in enumerate(('first', 'second'), 1)]
++    for row in rows:
++        row['payload']['local_automation_v1'] = {'identity': row['request_id']}
++    if flagged:  # on the follower only: the head's descriptor is copied whatever the merge does
++        rows[1]['payload']['local_automation_v1']['wake_when_unviewed'] = True
++
++    merged = compile_claim(rows[0], rows)['payload']['local_automation_v1']
++
++    assert merged['identities'] == ['first', 'second']
++    assert merged.get('wake_when_unviewed') is (True if flagged else None)
++
++
+ def _live():
+     return SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL), held_requests=set(),
+                            hold_successors={}, subscribers={})
 diff --git a/tests/gateway/test_unviewed_completion_notes.py b/tests/gateway/test_unviewed_completion_notes.py
-index d50e615b..dbfa516a 100644
+index 50e6c8d0..53903064 100644
 --- a/tests/gateway/test_unviewed_completion_notes.py
 +++ b/tests/gateway/test_unviewed_completion_notes.py
-@@ -406,3 +406,100 @@ async def test_closed_tip_lookup_defers_only_a_failed_read():
+@@ -478,3 +478,106 @@ async def test_closed_tip_lookup_defers_only_a_failed_read():
          assert await lookup(db(error), entry, 'lc7-root', pinned) == ''
      with pytest.raises(AttributeError):
          await lookup(db(AttributeError('bug')), entry, 'lc7-root', pinned)
@@ -139,7 +166,7 @@ index d50e615b..dbfa516a 100644
 +
 +@pytest.mark.asyncio
 +async def test_wake_flag_completion_without_viewer_runs_a_turn_not_a_note(tmp_path, monkeypatch):
-+    """Drops if ``noted_completion`` ignores the descriptor flag: the completion would be a note."""
++    """Drops if ``note_if_unviewed`` ignores the descriptor flag: the completion would be a note."""
 +    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
 +    try:
 +        target = await _admit_process(runner, authority, ref, 'proc_wake', wake=True)
@@ -201,24 +228,30 @@ index d50e615b..dbfa516a 100644
 +        close_stores_under(authority.persistence.scope.profile_dir)
 +
 +
-+def _row(**descriptor):
-+    return {'payload': {'local_automation_v1': {'identity': '["completion", "proc_x"]', **descriptor}}}
-+
-+
-+def test_noted_completion_is_false_when_the_descriptor_asks_to_wake_unviewed():
-+    """Drops if ``noted_completion`` stops reading ``wake_when_unviewed`` (a wake would be reported as a note)."""
-+    from gateway.session_completion_notes import noted_completion
-+    assert noted_completion(_row()) is True
-+    assert noted_completion(_row(wake_when_unviewed=False)) is True
-+    assert noted_completion(_row(wake_when_unviewed=True)) is False
-+    # Not a note at all: an unknown producer, and a human input with no automation descriptor.
-+    assert noted_completion({'payload': {'local_automation_v1': {'identity': '["heartbeat", "x"]'}}}) is False
-+    assert noted_completion({'payload': {'text': 'hi'}}) is False
++@pytest.mark.asyncio
++@pytest.mark.parametrize('reason', _CLOSES)
++async def test_wake_flag_completion_on_a_closed_session_runs_a_turn_and_reopens_it(tmp_path, monkeypatch, reason):
++    """Drops if a closed conversation turns a ``wake_when_unviewed`` completion into a note."""
++    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
++    try:
++        target = _target(runner, authority, ref)
++        assert authority.persistence.bindings.end_idle(epoch=authority.epoch, session_id=ref.session_id,
++                                                       target_id=target, reason=reason)
++        evt = dict(_process_event(authority, ref, target, 'proc_wake'), wake_when_unviewed=True)
++        assert await runner._deliver_completion_notification('[finished] RESULT_proc_wake', evt) is True
++        seen = _turns(runner, authority, target)
++        await authority._drain(ref)
++        assert len(seen) == 1 and seen[0][0].startswith('[finished] RESULT_proc_wake')
++        assert _notes(authority, target) == []
++        assert session_row(authority.persistence, target)['ended_at'] is None
++        assert [r['outcome'] for r in _admissions(authority, ref)] == ['completed']
++    finally:
++        close_stores_under(authority.persistence.scope.profile_dir)
 diff --git a/tests/tools/test_process_registry.py b/tests/tools/test_process_registry.py
-index 5c223ae3..ccd07f7f 100644
+index 18aa146a..85a79c4b 100644
 --- a/tests/tools/test_process_registry.py
 +++ b/tests/tools/test_process_registry.py
-@@ -3010,3 +3010,21 @@ def test_model_not_found_notice_absent_when_fallback_chain_configured(monkeypatc
+@@ -3003,3 +3003,21 @@ def test_model_not_found_notice_absent_when_fallback_chain_configured(monkeypatc
      text = _format_async(evt)
      assert text.count("SUBAGENT MODEL REJECTED") == 1
      assert "No fallback chain is configured" not in text
@@ -232,7 +265,7 @@ index 5c223ae3..ccd07f7f 100644
 +    session.notify_on_complete = True
 +    session.wake_when_unviewed = wake
 +
-+    registry._publish_finished(session, was_running=True)
++    registry._publish_finished(session, publish_completion=True)
 +
 +    event = registry.completion_queue.get_nowait()
 +    assert event["type"] == "completion" and event["session_id"] == "proc_wake"
@@ -241,10 +274,10 @@ index 5c223ae3..ccd07f7f 100644
 +    else:
 +        assert "wake_when_unviewed" not in event
 diff --git a/tools/terminal_tool.py b/tools/terminal_tool.py
-index 093da25d..da11a050 100644
+index f242cbb0..4b1bf72d 100644
 --- a/tools/terminal_tool.py
 +++ b/tools/terminal_tool.py
-@@ -1624,6 +1624,7 @@ def terminal_tool(
+@@ -1726,6 +1726,7 @@ def terminal_tool(
      watch_patterns: Optional[list[str]] = None,
      _host_local: bool = False,
      _completion_output_chars: int = 0,
@@ -252,7 +285,7 @@ index 093da25d..da11a050 100644
      heartbeat: int = 0,
      persist_on_release: bool = False,
  ) -> str:
-@@ -1646,6 +1647,8 @@ def terminal_tool(
+@@ -1748,6 +1749,8 @@ def terminal_tool(
      process_manage kill, and the user from the process UI (#41225).
      ``_completion_output_chars`` (internal) sizes the completion notification's output for a
      spawner whose output is the payload (a bot DM's reply); 0 keeps the usual tail.
@@ -261,7 +294,7 @@ index 093da25d..da11a050 100644
      ``_host_local`` forces the local backend for Hermes-owned control-plane
      children (kept in a separate env cache from the configured backend).
      """
-@@ -1720,6 +1723,7 @@ def terminal_tool(
+@@ -1794,6 +1797,7 @@ def terminal_tool(
                      watch_patterns=watch_patterns, approval_note=verdict.note,
                      pty_disabled_reason=_PTY_DISABLED_REASON if pty_disabled else None,
                      completion_output_chars=_completion_output_chars,
@@ -270,10 +303,10 @@ index 093da25d..da11a050 100644
                      persist_on_release=persist_on_release,
                      auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
 diff --git a/tools/terminal_tool_background.py b/tools/terminal_tool_background.py
-index b837c2e7..d91e09d3 100644
+index 03dcdc57..922707b7 100644
 --- a/tools/terminal_tool_background.py
 +++ b/tools/terminal_tool_background.py
-@@ -155,6 +155,7 @@ def spawn_background_process(
+@@ -184,6 +184,7 @@ def spawn_background_process(
      cwd_key: Optional[str] = None,
      notify_on_complete: bool, watch_patterns: Optional[list[str]], approval_note: Optional[str],
      completion_output_chars: int = 0,
@@ -281,11 +314,11 @@ index b837c2e7..d91e09d3 100644
      pty_disabled_reason: Optional[str],
      heartbeat_seconds: int = 0,
      persist_on_release: bool = False,
-@@ -223,6 +224,7 @@ def spawn_background_process(
-             result_data["notify_on_complete"] = True
+@@ -250,6 +251,7 @@ def spawn_background_process(
+         if notify_on_complete:
              if completion_output_chars:
                  proc_session.completion_output_chars = int(completion_output_chars)
 +            proc_session.wake_when_unviewed = bool(wake_when_unviewed)
-             if proc_session.watcher_platform:
-                 _register_completion_watcher(process_registry, proc_session, session_key)
-             from agent.delegation_context import is_delegated_child_context
+             # Not a bare flag write: a command that already exited would never queue its notice.
+             process_registry.arm_completion_notice(proc_session)
+             result_data["notify_on_complete"] = True

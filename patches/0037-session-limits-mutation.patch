@@ -1,8 +1,8 @@
 diff --git a/cli.py b/cli.py
-index a17f8267..0956c5d2 100644
+index 4743cb50..bdedf781 100644
 --- a/cli.py
 +++ b/cli.py
-@@ -1728,6 +1728,7 @@ def main(
+@@ -1761,6 +1761,7 @@ def main(
      w: bool = False,
      checkpoints: bool = False,
      pass_session_id: bool = False,
@@ -10,7 +10,7 @@ index a17f8267..0956c5d2 100644
      output_format: str = "text",
      ignore_user_config: bool = False,
      ignore_rules: bool = False,
-@@ -1799,6 +1800,7 @@ def main(
+@@ -1828,6 +1829,7 @@ def main(
          quiet = True
      cli = _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget,
                                 verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills)
@@ -41,10 +41,10 @@ index 00000000..3a8799b6
 +    policy = replace(old, config_json=json.dumps(config), request_json=json.dumps(request, sort_keys=True))
 +    return _rebind(authority, prepared, old, policy)
 diff --git a/gateway/session_mutations.py b/gateway/session_mutations.py
-index af251464..df092419 100644
+index 23c73c2d..b85cbe6f 100644
 --- a/gateway/session_mutations.py
 +++ b/gateway/session_mutations.py
-@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
+@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
  
  _METADATA = frozenset({'rename', 'archive', 'sidebar'})
  # Prepared off the commit like model, then published as a new frozen policy.
@@ -53,7 +53,22 @@ index af251464..df092419 100644
  # Commits whose next request re-sends the whole prompt (a route switch, a compaction, a new session).
  _CACHE_REWRITES = frozenset({'model', 'reset', 'compress'})
  # Controls that leave the transcript alone authorize on the lineage owner (see ``_owner_ref``).
-@@ -262,7 +262,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
+@@ -185,7 +185,13 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
+         receipt = await asyncio.to_thread(store.bindings.receipt, owner.session_id)
+     except AuthorityRefusal:
+         return result  # no frozen policy (a messaging chat): nothing to re-home
+-    if workspace_ready(restore_policy(receipt.policy)):
++    try:
++        ready = await asyncio.to_thread(workspace_ready, restore_policy(receipt.policy), authority)
++    except AuthorityRefusal as exc:
++        # The assignment is already committed: an unreadable workspace must not fail it.
++        logger.warning('Workspace check for session %s refused: %s', owner.session_id, exc.reason)
++        return result
++    if ready:
+         return result
+     folder = await asyncio.to_thread(active_project_primary_path, store.scope.profile_dir, project_id)
+     if folder is None:
+@@ -365,7 +371,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
              from gateway.session_mutation_compress import prepare_compress
              from gateway.session_mutation_policy import PREPARE
              from gateway.session_local_mcp import prepare_editor_mcp
@@ -78,7 +93,7 @@ index fa14fc09..e55c4a48 100644
          "Optional wall-clock budget in seconds for each conversation run. "
          "At 80%% elapsed the agent gets a one-time wrap-up notice, and "
 diff --git a/hermes_cli/gateway_chat.py b/hermes_cli/gateway_chat.py
-index d4395d72..1531ac69 100644
+index 8429447b..b0f2099d 100644
 --- a/hermes_cli/gateway_chat.py
 +++ b/hermes_cli/gateway_chat.py
 @@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
@@ -99,10 +114,10 @@ index d4395d72..1531ac69 100644
  }
  _SAFE_MODE_EXAMPLE = 'hermes chat --safe-mode --provider openrouter --model anthropic/claude-sonnet-4 -q "hello"'
 diff --git a/hermes_cli/main_tui_launch.py b/hermes_cli/main_tui_launch.py
-index 5a3d3b39..481b5da8 100644
+index 81b9ebd5..60c7f972 100644
 --- a/hermes_cli/main_tui_launch.py
 +++ b/hermes_cli/main_tui_launch.py
-@@ -336,7 +336,8 @@ def _require_bypass_model(env: dict, model: Optional[str], resume_session_id: Op
+@@ -344,7 +344,8 @@ def _require_bypass_model(env: dict, model: Optional[str], resume_session_id: Op
  # Launch flags the Ink client cannot carry into session.create yet. Refused (exit 2, as classic
  # chat refuses unsupported flags), never dropped: a dropped --api-key/--base-url would silently
  # run the session on the profile's own endpoint and credentials.
@@ -113,7 +128,7 @@ index 5a3d3b39..481b5da8 100644
  
  def _refuse_unforwarded_tui_flags(args) -> None:
 diff --git a/persistence/authority/runtime.py b/persistence/authority/runtime.py
-index 0f581d1f..768751d8 100644
+index 9aef832b..749e92c4 100644
 --- a/persistence/authority/runtime.py
 +++ b/persistence/authority/runtime.py
 @@ -8,6 +8,7 @@ Owner checks arrive as data: ``live_guard`` is the gateway's runtime-coordinatio
@@ -141,7 +156,7 @@ index 0f581d1f..768751d8 100644
  @dataclass(frozen=True, slots=True)
  class Compress(_Command):
      """``compress``: commit a prepared summary; a rotation moves the conversation's name to the new segment."""
-@@ -342,7 +353,7 @@ class Sidebar(_Command):
+@@ -347,7 +358,7 @@ class Sidebar(_Command):
  
  
  #: The closed command union of ``mutate`` and ``prepare_mutation``.
@@ -150,7 +165,7 @@ index 0f581d1f..768751d8 100644
  
  
  def _editor_fingerprint(value: Any) -> str | None:
-@@ -381,6 +392,10 @@ def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand |
+@@ -386,6 +397,10 @@ def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand |
          return EditorMcp(fingerprint)
      if operation == "edit_policy" and set(payload) == {"policy"} and isinstance(payload["policy"], str) and payload["policy"] in {"ask", "workspace_session", "session"}:
          return EditPolicy(payload["policy"])
@@ -161,7 +176,7 @@ index 0f581d1f..768751d8 100644
      return None
  
  
-@@ -429,6 +444,7 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
+@@ -442,6 +457,7 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
  _PARSERS = {
      "model": _parse_model, "branch": _parse_branch, "compress": _parse_compress,
      "reasoning": _parse_policy, "workspace": _parse_policy, "editor_mcp": _parse_policy, "edit_policy": _parse_policy,
@@ -170,7 +185,7 @@ index 0f581d1f..768751d8 100644
  }
  
 diff --git a/persistence/sqlite/authority/_mutation.py b/persistence/sqlite/authority/_mutation.py
-index d79dbae0..6887ac21 100644
+index b8874837..98093f24 100644
 --- a/persistence/sqlite/authority/_mutation.py
 +++ b/persistence/sqlite/authority/_mutation.py
 @@ -120,7 +120,7 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
@@ -183,10 +198,10 @@ index d79dbae0..6887ac21 100644
          return POLICY_HANDLERS[operation](holder, conn, session_id, payload, prepared)
      if operation == 'branch':
 diff --git a/persistence/sqlite/authority/_runtime_picks.py b/persistence/sqlite/authority/_runtime_picks.py
-index 82a5ea0d..83e560ee 100644
+index 28fdc985..a44b204a 100644
 --- a/persistence/sqlite/authority/_runtime_picks.py
 +++ b/persistence/sqlite/authority/_runtime_picks.py
-@@ -114,9 +114,14 @@ def edit_policy_in_transaction(holder, conn, session_id, payload, prepared):
+@@ -117,9 +117,14 @@ def edit_policy_in_transaction(holder, conn, session_id, payload, prepared):
                                                'execution_generation': generation}
  
  
@@ -203,7 +218,7 @@ index 82a5ea0d..83e560ee 100644
  
  _RECEIPTS = "FROM state_meta WHERE key GLOB 'gateway.mutation.v1.*' AND json_valid(value) "
 diff --git a/tests/contracts/authority/test_mutation_commands_contract.py b/tests/contracts/authority/test_mutation_commands_contract.py
-index 094a4c30..a687a06d 100644
+index d8931e82..7366864d 100644
 --- a/tests/contracts/authority/test_mutation_commands_contract.py
 +++ b/tests/contracts/authority/test_mutation_commands_contract.py
 @@ -18,6 +18,9 @@ VALID = [
@@ -226,14 +241,129 @@ index 094a4c30..a687a06d 100644
      ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
      ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
  ]
-@@ -50,8 +56,8 @@ def test_parse_mutation_refuses_what_validate_action_refuses(operation, payload)
-         rt.parse_mutation(operation, payload)
+diff --git a/tests/gateway/test_session_project_membership.py b/tests/gateway/test_session_project_membership.py
+index 3715e8ab..610c056f 100644
+--- a/tests/gateway/test_session_project_membership.py
++++ b/tests/gateway/test_session_project_membership.py
+@@ -322,6 +322,121 @@ async def test_move_to_project_rehomes_a_chat_whose_folder_is_gone(tmp_path, mon
+         store.close_all_db_handles()
  
  
--def test_the_union_is_closed_over_fourteen_operations():
--    assert len({command.operation for _op, _payload, command in VALID}) == 14
-+def test_the_union_is_closed_over_fifteen_operations():
-+    assert len({command.operation for _op, _payload, command in VALID}) == 15
-     assert {cls.operation for cls in rt.MutationCommand.__args__} == {command.operation for _op, _payload, command in VALID}
- 
- 
++@pytest.mark.asyncio
++async def test_move_to_project_keeps_a_picked_ssh_folder_that_only_the_host_has(tmp_path, monkeypatch):
++    """The readiness check behind the folder repair asks the SSH host, with the session's own key and off
++    the event loop: a folder missing on the gateway is not gone, so the chat keeps it."""
++    import asyncio
++    import json
++
++    from gateway.session_authority import initialize_session_authority
++    from gateway.session_controls import AuthorityConnection
++    from gateway.session_local import create_local_session
++    from gateway.session_mutations import mutate_session
++    from gateway.session_policy import restore_policy
++    from hermes_cli import ssh_workspace_fs
++    from tests.hermes_cli._ssh_host_fake import install
++
++    (tmp_path / "host" / "proj").mkdir(parents=True)
++    host = install(monkeypatch, tmp_path / "host")
++
++    def dial(**kwargs):
++        if kwargs["key_path"] != "/keys/custom":
++            raise OSError("permission denied")
++        return host
++
++    monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", dial)
++    asked_on_loop, execute = [], host.execute
++
++    def recording(*args, **kwargs):
++        asked_on_loop.append(asyncio._get_running_loop() is not None)
++        return execute(*args, **kwargs)
++
++    store, runner = _authority_fixture(tmp_path, monkeypatch)
++    runner._evict_cached_agent = lambda route: None
++    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
++    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
++    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
++    (get_hermes_home() / "config.yaml").write_text(json.dumps({"terminal": {  # JSON is YAML
++        "backend": "ssh", "ssh_host": "h", "ssh_user": "u", "ssh_key": "/keys/custom", "cwd": "/srv/app"}}),
++        encoding="utf-8")
++    target = tmp_path / "target"  # the fake host shares this disk: the project folder is on both sides
++    target.mkdir()
++    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
++        project = projects_db.create_project(conn, name="Target", primary_path=str(target))
++
++    try:
++        ref = create_local_session(authority, actor, {
++            "request_id": "c1", "source": "gui", "cwd": "/hostfs/proj", "cwd_explicit": True,
++            "model": "m", "toolsets": []})
++        monkeypatch.setattr(host, "execute", recording)
++
++        await mutate_session(authority, actor, ref, {
++            "session_id": ref.session_id, "request_id": "m1",
++            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
++            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
++
++        assert sessions.get(ref.session_id).project_id == project
++        assert restore_policy(bindings.receipt(ref.session_id).policy).cwd == "/hostfs/proj"
++        assert asked_on_loop and not any(asked_on_loop)
++    finally:
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_succeeds_when_the_workspace_check_is_refused(tmp_path, monkeypatch, caplog):
++    """The folder check runs after the assignment commits. A chat whose provider key was rotated, with no
++    cached secret (a gateway restart), refuses that check: the move still answers success and keeps the cwd."""
++    import json
++
++    from gateway import run
++    from gateway.session_authority import initialize_session_authority
++    from gateway.session_controls import AuthorityConnection
++    from gateway.session_local import create_local_session
++    from gateway.session_mutations import mutate_session
++    from gateway.session_policy import restore_policy
++
++    real_loader = run._load_gateway_config
++    store, runner = _authority_fixture(tmp_path, monkeypatch)
++    monkeypatch.setattr(run, "_load_gateway_config", real_loader)  # the fixture stubs the config reader
++    monkeypatch.setattr(run, "_hermes_home", get_hermes_home())  # fixed at first import otherwise
++    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
++    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
++    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
++
++    def configure(key):
++        config = json.dumps({"model": {"provider": "custom:relay", "default": "m"}, "custom_providers": [
++            {"name": "relay", "base_url": "http://x.invalid/v1", "api_key": key}]})  # JSON is YAML
++        for home in (get_hermes_home(), authority.persistence.scope.profile_dir):
++            (Path(home) / "config.yaml").write_text(config, encoding="utf-8")
++
++    configure("k-one")
++    work, target = tmp_path / "work", tmp_path / "target"
++    work.mkdir()
++    target.mkdir()
++    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
++        project = projects_db.create_project(conn, name="Target", primary_path=str(target))
++
++    try:
++        ref = create_local_session(authority, actor, {
++            "request_id": "c1", "source": "gui", "cwd": str(work), "cwd_explicit": True, "toolsets": []})
++        configure("k-two")
++        authority._local_config_secrets.clear()
++        work.rmdir()  # a readiness answer of "gone" would move the chat into the project folder
++
++        result = await mutate_session(authority, actor, ref, {
++            "session_id": ref.session_id, "request_id": "m1",
++            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
++            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
++
++        assert result["project_id"] == project
++        assert sessions.get(ref.session_id).project_id == project
++        assert restore_policy(bindings.receipt(ref.session_id).policy).cwd == str(work)
++        assert "refused: launch_credentials_unavailable" in caplog.text
++    finally:
++        store.close_all_db_handles()
++
++
+ @pytest.mark.asyncio
+ async def test_replayed_older_assignment_rehomes_into_the_current_project(tmp_path, monkeypatch):
+     """HADESK-859: the folder repair follows the chat's CURRENT project. A chat filed in A, then in B,
