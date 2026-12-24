@@ -7,6 +7,7 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from conftest import team_of, wait_status
 
@@ -425,6 +426,42 @@ def test_spawn_with_notification_tells_model_to_work_then_say_it_is_idle(mesh, h
     )
     assert "tell the user you are idle until it finishes" in result["detail"]
     assert "overlap its task or files" in result["detail"]
+
+
+def test_wait_timeout_without_notification_tells_model_to_wait_again(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 100")
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima"]
+    assert "call agent_wait again before ending your turn" in result["note"]
+    assert "stop waiting and tell the user" in result["note"]
+    assert "Hand the turn back" not in result["note"]
+
+
+def test_wait_timeout_note_moves_with_the_agent_elapsed_time(mesh, host, monkeypatch):
+    from agent_mesh import core
+
+    host.notify = False
+    _spawn(mesh, "lima", "@work 100")
+    offset = 0
+    clock = SimpleNamespace(
+        time=lambda: time.time() + offset, monotonic=time.monotonic, sleep=time.sleep
+    )
+    monkeypatch.setattr(core, "time", clock)
+    first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    offset = 600
+    second = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    # The core guardrail refuses identical repeated results, so the elapsed time must move.
+    assert first["note"] != second["note"]
+    assert "still running after 10m" in second["note"]
+
+
+def test_wait_timeout_with_notification_hands_the_turn_back(mesh, host):
+    _spawn(mesh, "lima", "@work 100")
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima"]
+    assert "Hand the turn back to the user" in result["note"]
+    assert "call agent_wait again" not in result["note"]
 
 
 def test_desktop_session_queues_runner_for_gateway_and_gets_result_by_injection(mesh, host):

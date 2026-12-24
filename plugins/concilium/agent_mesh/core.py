@@ -534,6 +534,14 @@ class Mesh:
                 f"Waited {int(timeout)}s; still running. Hand the turn back to the user with a 1-line status. "
                 "Do NOT perform unrelated scans, file reads, or background exploration while waiting."
             )
+            silent = [r for r in (state["agents"][a] for a in running) if r.get("notify") is False]
+            if silent:
+                oldest = min(r.get("started_at") or r["created_at"] for r in silent)
+                payload["note"] = (
+                    f"Waited {int(timeout)}s; still running after {_fmt_age(time.time() - oldest)}. This session "
+                    "cannot receive completion notifications: call agent_wait again before ending your turn. If the "
+                    "agent runs far longer than its task should take, stop waiting and tell the user it has not finished."
+                )
         if not explicit and not targets:
             payload["note"] = "No agent with an undelivered result."
         return _ok(**payload)
