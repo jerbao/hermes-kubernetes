@@ -79,7 +79,7 @@ def main():
         "-i",
         "deployment/hermes",
         "-c",
-        "dashboard",
+        "gateway",
         "--",
         "/opt/hermes/.venv/bin/python",
         "-c",
