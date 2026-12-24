@@ -34,18 +34,21 @@ index 7b5aca0e..d9b62d1f 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_controls.py b/gateway/session_controls.py
-index 7a53ee26..c904eb80 100644
+index 7a53ee26..477cff8b 100644
 --- a/gateway/session_controls.py
 +++ b/gateway/session_controls.py
-@@ -597,9 +597,14 @@ class AuthorityConnection:
+@@ -597,9 +597,17 @@ class AuthorityConnection:
                  sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
                  if store.sessions.get(sid) is None:
                      skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
 +            host_cwd = None
 +            if 'session:create' in self.actor.capabilities:
-+                # An unreachable SSH host takes seconds to fail: never on the owner loop.
++                # An unreachable SSH host takes seconds to fail: never on the owner loop. A retry's folder was
++                # checked at creation; None would make build_policy dial the host here.
 +                from gateway.session_policy import probe_host_cwd
-+                host_cwd = await asyncio.to_thread(probe_host_cwd, params)
++                from persistence.authority.bindings import local_session_id
++                sid = local_session_id(self.authority.profile_id, self.actor.subject, params.get('request_id'))
++                host_cwd = store.sessions.get(sid) is not None or await asyncio.to_thread(probe_host_cwd, params)
              # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
              ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
 -                                      client_local=self.native_owner,
@@ -939,10 +942,10 @@ index 60fbcad8..b614262d 100644
 +    return await _git_op(_web_git.branch_switch, _git_path(body.path, remote), body.branch, remote=remote)
 diff --git a/tests/gateway/test_session_policy_ssh_host_cwd.py b/tests/gateway/test_session_policy_ssh_host_cwd.py
 new file mode 100644
-index 00000000..b9096673
+index 00000000..c2fd0e88
 --- /dev/null
 +++ b/tests/gateway/test_session_policy_ssh_host_cwd.py
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,302 @@
 +"""An ssh session's folder is a folder on the host: build_policy accepts it and workspace_ready checks it there."""
 +import asyncio
 +import json
@@ -1127,9 +1130,12 @@ index 00000000..b9096673
 +    assert host_env.executed == []
 +
 +
-+async def _create(tmp_path, monkeypatch, terminal, capabilities=None, **params):
++async def _create(tmp_path, monkeypatch, terminal, capabilities=None, offline_retry=None, **params):
 +    """``session.create`` over an owner connection: its reply, the host questions (True when asked on the
-+    event loop) and the SSH connections dialled."""
++    event loop) and the SSH connections dialled.
++
++    With ``offline_retry``, the host then becomes unreachable and the request is sent again with those
++    params overridden: the reply is ``(first, retried)`` and both records cover the retry alone."""
 +    from gateway import session_policy
 +    from gateway.session_controls import AuthorityConnection
 +    from hermes_cli import ssh_workspace_fs
@@ -1153,8 +1159,19 @@ index 00000000..b9096673
 +        identity["capabilities"] = capabilities
 +    owner = AuthorityConnection(authority, object(), identity)
 +    try:
-+        reply = await owner.dispatch({"id": 1, "method": "session.create",
-+                                      "params": {"request_id": "r", **_params(**params)}})
++        request = {"request_id": "r", **_params(**params)}
++        reply = await owner.dispatch({"id": 1, "method": "session.create", "params": dict(request)})
++        if offline_retry is not None:
++            def unreachable(**kw):
++                dialled.append(kw)
++                raise OSError("host unreachable")
++
++            monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", unreachable)
++            ssh_workspace_fs._BACKENDS.clear()  # a cached connection would hide a new dial
++            asked.clear()
++            dialled.clear()
++            reply = reply, await owner.dispatch(
++                {"id": 2, "method": "session.create", "params": {**request, **offline_retry}})
 +    finally:
 +        await owner.close()
 +        store.close_all_db_handles()
@@ -1201,6 +1218,72 @@ index 00000000..b9096673
 +    assert "result" in reply, reply
 +    assert probe_host_cwd(_params(str(here), cwd_explicit=True, **{bypass: True})) is None
 +    assert asked == [] and dialled == []
++
++
++@pytest.mark.asyncio
++async def test_session_create_retry_returns_the_session_while_the_host_is_unreachable(tmp_path, monkeypatch):
++    (first, retried), asked, dialled = await _create(
++        tmp_path, monkeypatch, SSH, offline_retry={}, cwd="/hostfs/proj", cwd_explicit=True)
++
++    assert "result" in first and "result" in retried, (first, retried)
++    assert retried["result"]["session_id"] == first["result"]["session_id"]
++    assert asked == [] and dialled == []
++
++
++@pytest.mark.asyncio
++async def test_session_create_refuses_a_reused_request_id_with_another_cwd_without_the_host(tmp_path, monkeypatch):
++    (first, retried), asked, dialled = await _create(
++        tmp_path, monkeypatch, SSH, offline_retry={"cwd": "/hostfs/other"}, cwd="/hostfs/proj", cwd_explicit=True)
++
++    assert "result" in first, first
++    assert retried["error"]["data"]["field"] == "request_id", retried
++    assert asked == [] and dialled == []
++
++
++@pytest.mark.asyncio
++async def test_session_create_with_a_new_request_id_still_needs_the_host(tmp_path, monkeypatch):
++    (first, retried), asked, dialled = await _create(
++        tmp_path, monkeypatch, SSH, offline_retry={"request_id": "r2"}, cwd="/hostfs/proj", cwd_explicit=True)
++
++    assert "result" in first, first
++    assert retried["error"]["data"]["field"] == "cwd", retried
++    assert asked == [False] and len(dialled) == 1
+diff --git a/tests/gateway/test_session_resume_config_refresh.py b/tests/gateway/test_session_resume_config_refresh.py
+index 463c2966..09b3f0c1 100644
+--- a/tests/gateway/test_session_resume_config_refresh.py
++++ b/tests/gateway/test_session_resume_config_refresh.py
+@@ -16,6 +16,7 @@ from persistence_assembly import store_location
+ 
+ from tests.fixtures.storage_holder import policy_key, raw_holder
+ from tests.fixtures.storage_read import session_row
++from tests.hermes_cli._ssh_host_fake import HOST, install
+ from tests.waiting import async_wait_until
+ 
+ BEFORE = ('model: {default: m1, provider: custom, base_url: "http://127.0.0.1:9/v1"}\n'
+@@ -254,8 +255,9 @@ async def test_resume_keeps_a_moved_workspace_on_a_backend_with_its_own_cwd(tmp_
+     home = _home(monkeypatch)
+     remote = 'terminal: {backend: ssh, ssh_host: box.invalid, ssh_user: me}\n'
+     (home / 'config.yaml').write_text(BEFORE.replace('terminal: {backend: local}\n', remote))
+-    moved = tmp_path / 'project'
+-    moved.mkdir()
++    (tmp_path / 'project').mkdir()
++    install(monkeypatch, tmp_path)  # the move asks the SSH host whether the folder exists
++    moved = f'{HOST}/project'
+     store, authority = await _owner_authority(home)
+     owner = _connect(authority)
+     later = _connect(authority)
+@@ -401,8 +403,9 @@ async def test_a_branch_keeps_the_reasoning_and_workspace_its_parent_picked(tmp_
+     home = _home(monkeypatch)
+     remote = 'terminal: {backend: ssh, ssh_host: box.invalid, ssh_user: me}\n'
+     (home / 'config.yaml').write_text(BEFORE.replace('terminal: {backend: local}\n', remote))
+-    moved = tmp_path / 'project'
+-    moved.mkdir()
++    (tmp_path / 'project').mkdir()
++    install(monkeypatch, tmp_path)  # the move asks the SSH host whether the folder exists
++    moved = f'{HOST}/project'
+     store, authority = await _owner_authority(home)
+     owner, later = _connect(authority), _connect(authority)
+     try:
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
 index 00000000..84517bc6

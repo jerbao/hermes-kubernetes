@@ -38,7 +38,10 @@ def main():
             for name in set(local) | set(native["files"])
             if local.get(name, {}).get("sha256") != native["files"].get(name, {}).get("sha256")
         )
-        missing = sorted(set(local) - tracked)
+        # Usage counters stay uncommitted until real work is published.
+        missing = sorted(
+            name for name in set(local) - tracked if not name.endswith("/skills/.usage.json")
+        )
         installs = {}
         configured = set()
         for name, item in local.items():

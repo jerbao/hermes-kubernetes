@@ -393,6 +393,7 @@
         "hermes_cli/web_git.py",
         "hermes_cli/web_routers/git.py",
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
+        "tests/gateway/test_session_resume_config_refresh.py",
         "tests/gateway/test_session_ssh_workspace_move.py",
         "tests/hermes_cli/_ssh_host_fake.py",
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
@@ -402,6 +403,7 @@
       ],
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
+        "tests/gateway/test_session_resume_config_refresh.py",
         "tests/gateway/test_session_ssh_workspace_move.py",
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
         "tests/hermes_cli/test_web_git_ssh_routes.py",
