@@ -38,11 +38,6 @@ API_VALUED = {
     "p": "--preview",
 }
 API_LONG = {*API_VALUED.values(), "--input", "--cache", "--hostname"}
-# a shell alias that is one `git commit` or `git push` and hands its arguments to it
-FORWARDS = re.compile(
-    r"\s*(?:(\w+)\(\)\s*\{\s*)?git(?:\s+-c\s+[^\s;&|`$(){}]+)*\s+(?:commit|push)\b[^;&|`$(){}\n]*"
-    r'(?(1)"\$@"\s*;\s*\}\s*;\s*\1\s*)'
-)
 # strings and comments of a GraphQL query
 GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n\r])*"|#[^\n\r]*', re.S)
 GRAPHQL_PR = re.compile(
@@ -50,8 +45,23 @@ GRAPHQL_PR = re.compile(
 )
 
 
+def _raw(*cmd: str) -> str:
+    return subprocess.run(cmd, capture_output=True, text=True).stdout
+
+
 def _out(*cmd: str) -> str:
-    return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+    return _raw(*cmd).strip()
+
+
+def _forwards(real: str, opts: list[str], alias: str) -> bool:
+    """Whether the alias, as `git config` prints it, only hands its arguments to git."""
+    name, email = (
+        _raw(real, *opts, "config", "--get", "hermes.coauthor" + k)[:-1] for k in ("Name", "Email")
+    )
+    trailer = shlex.quote(f"Co-authored-by: {name} <{email}>")
+    # the text hermes_kubernetes/terminal/git_identity.py writes
+    ours = f'!f() {{ git -c trailer.ifexists=addIfDifferent commit --trailer {trailer} "$@"; }}; f'
+    return alias in ("!git commit\n", "!git push\n", ours + "\n")
 
 
 def _git(real: str, args: list[str]) -> tuple[list[str], str]:
@@ -65,19 +75,22 @@ def _git(real: str, args: list[str]) -> tuple[list[str], str]:
         if not sub or sub[0] in ("commit", "push"):
             return opts, shlex.join(["git", *args])
         key = "alias." + sub[0]
-        alias = _out(real, *opts, "config", "--get", key) or _out(
-            real, *opts, "config", "--get", key + ".command"
-        )
+        for name in (key, key + ".command"):
+            raw = _raw(real, *opts, "config", "--get", name)
+            if alias := raw.strip():
+                break
         if alias.startswith("!"):
             given = shlex.join(rest)
             text = alias[1:].replace('"$@"', given) + " " + given
-            # there `$1` in an argument is plain text; any other alias may run it
             if (
-                not FORWARDS.fullmatch(alias[1:])
-                and re.search(r"\$\{?[1-9@*]", text)
+                re.search(r"\$\{?[1-9@*]", text)
                 and {"commit", "hermes-commit", "push"} & {*rest}
+                and not _forwards(real, opts, raw)
             ):
-                raise ValueError(f"the git alias {sub[0]} takes the command as an argument")
+                raise ValueError(
+                    f"the git alias {sub[0]} may run its arguments; "
+                    "use git commit, git push or git hermes-commit directly"
+                )
             return opts, text
         # git itself refuses an alias loop
         if not alias or sub[0] in seen:

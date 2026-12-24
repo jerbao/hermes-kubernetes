@@ -3,6 +3,7 @@ remote and a fake gh."""
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from pathlib import Path
 import pytest
 
 PLUGIN = Path(__file__).resolve().parents[1]
+GIT_IDENTITY = PLUGIN.parents[1] / "hermes_kubernetes/terminal/git_identity.py"
 
 # split so that the commit gate does not read this file as carrying a marker
 MARKER = "# short" + "cut: no ledger line, later\n"
@@ -626,6 +628,16 @@ RESOLVE_A = (
 PUSH_F = PUSH_B + "f:refs/heads/z"
 SHELL_ALIAS = f"{ABSOLUTE_REMOTE} && {MARK_A} && git config alias.zz "
 FEWER = "has fewer open lines than shortcuts"
+MANY = "may run its arguments; use git commit, git push or git hermes-commit directly"
+MARKED_CONFIG = f"{ABSOLUTE_REMOTE} && {MARK_A} && git config "
+
+
+def forwarder(body: str) -> str:
+    return shlex.quote("!f() { " + body + ' "$@"; }; f')
+
+
+# writes a commit-msg hook that runs the message file
+HOOK = "mkdir ../h; printf '#!/bin/sh\\nsh \"$1\"\\n' > ../h/commit-msg; chmod +x ../h/commit-msg; "
 
 
 @pytest.mark.parametrize(
@@ -662,64 +674,64 @@ FEWER = "has fewer open lines than shortcuts"
         (
             MARKED + " && git config alias.zz '!f() { git ${1} -q; }; f'",
             "git zz push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             MARKED + " && git config alias.zz '!git \"$1\" -q; :'",
             "git zz push",
-            "takes the command as an argument",
+            MANY,
         ),
         (f"{MARKED_TAG} && {BARE}", PUSH_B + "t1", "ledger"),
         (f"{MARKED_ANNOTATED_TAG} && {BARE}", PUSH_B + "t1", "ledger"),
         (
             SHELL_ALIAS + """'!sh -c "$@"'""",
             "git zz 'git $1' x push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!"$@"'""",
             "git zz sh -c 'git $1' x push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!$SHELL -c "$@"'""",
             "SHELL=/bin/bash git zz 'git $1' x push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!"$@"'""",
             "printf 'git $1' > ../run; chmod +x ../run; git zz ../run push '$1'",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!trap "$@" EXIT; set -- push; :'""",
             "git zz 'git $1; : push' push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!f() { eval git commit --allow-empty "$@"; }; f'""",
             "git zz -qm 'x; git $1' push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!git commit -q --allow-empty -m x; $SHELL -c'""",
             "SHELL=/bin/bash git zz 'git $1' x push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!git commit -q --allow-empty -m x; sh -c'""",
             "git zz 'git $1' x push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!git commit -q --allow-empty -m "$("$@")"'""",
             "git zz bash -c 'git $1' x push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             SHELL_ALIAS + """'!git commit -q --allow-empty -m "$1"'""",
             "git zz push",
-            "takes the command as an argument",
+            MANY,
         ),
         (
             f"{ABSOLUTE_REMOTE} && {BOOK_A} && {MARK_A} && git push -q && {MARK_A} && {BARE}",
@@ -740,6 +752,40 @@ FEWER = "has fewer open lines than shortcuts"
             PUSH_F,
             "needs a ledger line and",
         ),
+        (SHELL_ALIAS + forwarder("git -c\neval push"), "git zz '; git $2 #' push", MANY),
+        (
+            SHELL_ALIAS + forwarder("git -c core.editor=sh commit --allow-empty -e"),
+            "git zz -m 'git $1 push' -m push",
+            MANY,
+        ),
+        (
+            SHELL_ALIAS + forwarder("git commit") + "$'\\n'",
+            "git zz sh -c 'git $1' x push",
+            MANY,
+        ),
+        (
+            SHELL_ALIAS + forwarder("git commit-x") + " && git config alias.commit-x '!sh -c'",
+            "git zz 'git $1' x push",
+            MANY,
+        ),
+        (
+            SHELL_ALIAS + forwarder("git -c x.y=' commit' q") + " && git config alias.q '!sh -c'",
+            "git zz 'git $1' x push",
+            MANY,
+        ),
+        (
+            SHELL_ALIAS + forwarder("git -c core.hooksPath=../h commit --allow-empty"),
+            HOOK + "git zz -m 'git $1 push' -m push",
+            MANY,
+        ),
+        (SHELL_ALIAS + "$'!git commit\\n'", "git zz sh -c 'git $1' x push", MANY),
+        (
+            MARKED_CONFIG + "alias.zz.command $'!git commit\\n'",
+            "git zz sh -c 'git $1' x push",
+            MANY,
+        ),
+        (SHELL_ALIAS + "'!git -C . commit'", "git zz --allow-empty -m 'costs $1' -m push", MANY),
+        (f"{MARKED} && git config alias.zz '!git push'", "git zz -o 'x $1' push", "push blocked"),
     ],
     ids=[
         "worktree-by-C",
@@ -770,6 +816,16 @@ FEWER = "has fewer open lines than shortcuts"
         "bare-only-a-resolved-line",
         "bare-line-only-in-another-branch",
         "bare-marked-tip-listed-second",
+        "shell-alias-newline-after-c",
+        "shell-alias-editor",
+        "shell-alias-function-newline-at-end",
+        "shell-alias-commit-prefixed-alias",
+        "shell-alias-quoted-config-value",
+        "shell-alias-hooks-path",
+        "plain-commit-newline-at-end",
+        "subsection-commit-newline-at-end",
+        "commit-with-C",
+        "plain-push-reads-the-ledger",
     ],
 )
 def test_marked_push_in_disguise_is_refused(box: Box, setup: str, command: str, why: str):
@@ -873,36 +929,65 @@ def test_commit_checks_the_files_it_takes(
         assert "x" in logs.splitlines()
 
 
-# `$1` in an argument of an alias that forwards "$@" is text, not the command
-FORWARDING_ALIAS = """git config alias.hc '!f() { git commit --trailer "X: y" "$@"; }; f'"""
+def configured(name: str = "Nyra") -> str:
+    """Shell text that installs hermes-commit with the real installer, in the Box HOME."""
+    identity = shlex.join([sys.executable, str(GIT_IDENTITY), "--coauthor-name", name])
+    return (
+        # the alias of SETUP is local and would hide the installed one
+        "git config --unset alias.hermes-commit && git config --global user.name t"
+        f" && git config --global user.email t@e && {identity} --coauthor-email 1+a@b.c"
+    )
 
 
-# the shape of the installed hermes-commit: `-c key=value` and a trailer with `<`, `>`, `+`, `@`
-CONFIGURED_ALIAS = (
-    """git config alias.hc '!f() { git -c trailer.ifexists=addIfDifferent commit"""
-    """ --trailer "X: y <1+a@b.c>" "$@"; }; f'"""
-)
 PLAIN_ALIAS = "git config alias.hc '!git commit'"
+# `$1` here is text: these aliases do not run their arguments
+DOLLAR = "-q --allow-empty -m 'run x.sh, costs $1' -m push"
 
 
 @pytest.mark.parametrize(
-    "alias",
-    [FORWARDING_ALIAS, CONFIGURED_ALIAS, PLAIN_ALIAS],
-    ids=["function", "configured", "plain"],
+    ("setup", "command"),
+    [
+        (configured(), f"git hermes-commit {DOLLAR}"),
+        (configured("Ny'ra (bot)"), f"git hermes-commit {DOLLAR}"),
+        (configured(" Nyra "), f"git hermes-commit {DOLLAR}"),
+        (PLAIN_ALIAS, f"git hc {DOLLAR}"),
+        ("git config alias.hc.command '!git commit'", f"git hc {DOLLAR}"),
+        # without `$1` in its text or arguments any alias may take these words
+        (
+            "git config alias.hc '!git -C . commit'",
+            "git hc -q --allow-empty -m 'run x.sh, costs 1' -m push",
+        ),
+    ],
+    ids=["configured", "quoted-name", "spaced-name", "plain", "subsection", "no-positional"],
 )
-def test_shell_alias_forwarding_its_arguments_passes(box: Box, alias: str):
-    box.out(alias)
-    box.passes("git hc -q --allow-empty -m 'run x.sh, costs $1' -m push")
-    assert box.out("git log -1 --format=%s").strip() == "run x.sh, costs $1"
+def test_shell_alias_forwarding_its_arguments_passes(box: Box, setup: str, command: str):
+    box.out(setup)
+    box.passes(command)
+    assert box.out("git log -1 --format=%s").strip().startswith("run x.sh, costs ")
 
 
 @pytest.mark.parametrize(
-    "alias", [FORWARDING_ALIAS, CONFIGURED_ALIAS], ids=["function", "configured"]
+    "change",
+    [
+        "git config --global hermes.coauthorName Other",
+        """git config --global alias.hermes-commit "$(git config alias.hermes-commit)"$'\\n'""",
+    ],
+    ids=["another-name", "newline-at-end"],
 )
-def test_marked_commit_through_a_forwarding_alias_is_refused(box: Box, alias: str):
-    box.out(alias)
+def test_changed_hermes_commit_alias_is_refused(box: Box, change: str):
+    box.out(f"{configured()} && {change}")
+    assert MANY in box.refused(f"git hermes-commit {DOLLAR}")
+
+
+@pytest.mark.parametrize(
+    ("setup", "command"),
+    [(configured(), "git hermes-commit"), (PLAIN_ALIAS, "git hc")],
+    ids=["configured", "plain"],
+)
+def test_marked_commit_through_a_forwarding_alias_is_refused(box: Box, setup: str, command: str):
+    box.out(setup)
     (box.work / "a.py").write_text(MARKER)
-    assert "commit blocked" in box.refused("git hc -qam 'costs $1'")
+    assert "commit blocked" in box.refused(f"{command} -qam 'costs $1'")
 
 
 # an alias that commits and pushes, run with its files taken from ../plain
