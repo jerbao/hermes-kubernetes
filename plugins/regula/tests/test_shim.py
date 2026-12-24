@@ -613,6 +613,19 @@ DOTFILES_PUSH = (
 # the marked commit leaves every branch and stays only in the tag
 MARKED_TAG = f"{MARKED} && git tag t1 && git reset -q --hard HEAD~"
 MARKED_ANNOTATED_TAG = f"{MARKED} && git tag -a t1 -m n && git reset -q --hard HEAD~"
+# these mark a.py on top of pushed history, where the ledger is counted per file
+MARK_A = "cat n.py >> a.py && git commit -qam marked"
+OPEN_LINE = "- [ ] 2026-01-01 a.py:1: later"
+BOOK_A = (
+    f"mkdir -p docs && echo '{OPEN_LINE}' >> docs/pending.md && git add docs && git commit -qm book"
+)
+RESOLVE_A = (
+    "mkdir -p docs && echo '- [x] 2026-01-01 a.py:1: done' >> docs/pending.md"
+    " && git add docs && git commit -qm done"
+)
+PUSH_F = PUSH_B + "f:refs/heads/z"
+SHELL_ALIAS = f"{ABSOLUTE_REMOTE} && {MARK_A} && git config alias.zz "
+FEWER = "has fewer open lines than shortcuts"
 
 
 @pytest.mark.parametrize(
@@ -658,6 +671,35 @@ MARKED_ANNOTATED_TAG = f"{MARKED} && git tag -a t1 -m n && git reset -q --hard H
         ),
         (f"{MARKED_TAG} && {BARE}", PUSH_B + "t1", "ledger"),
         (f"{MARKED_ANNOTATED_TAG} && {BARE}", PUSH_B + "t1", "ledger"),
+        (
+            SHELL_ALIAS + """'!sh -c "$@"'""",
+            "git zz 'git $1' x push",
+            "takes the command as an argument",
+        ),
+        (
+            SHELL_ALIAS + """'!"$@"'""",
+            "git zz sh -c 'git $1' x push",
+            "takes the command as an argument",
+        ),
+        (
+            f"{ABSOLUTE_REMOTE} && {BOOK_A} && {MARK_A} && git push -q && {MARK_A} && {BARE}",
+            PUSH_F,
+            FEWER,
+        ),
+        (f"{ABSOLUTE_REMOTE} && {RESOLVE_A} && {MARK_A} && {BARE}", PUSH_F, FEWER),
+        # the ledger of one tip must not count for another
+        (
+            f"{ABSOLUTE_REMOTE} && {MARK_A} && git switch -q -c other HEAD~ && {BOOK_A} && {BARE}",
+            PUSH_F,
+            "needs a ledger line and",
+        ),
+        # the clean tip is newer, so git lists it before the marked one
+        (
+            f"{ABSOLUTE_REMOTE} && {MARK_A} && git switch -q -c other HEAD~ && echo z >> a.py"
+            f" && GIT_COMMITTER_DATE=2030-01-01T00:00:00Z git commit -qam clean && {BARE}",
+            PUSH_F,
+            "needs a ledger line and",
+        ),
     ],
     ids=[
         "worktree-by-C",
@@ -674,6 +716,12 @@ MARKED_ANNOTATED_TAG = f"{MARKED} && git tag -a t1 -m n && git reset -q --hard H
         "shell-alias-quoted-argument",
         "bare-marked-only-in-a-tag",
         "bare-marked-only-in-an-annotated-tag",
+        "shell-alias-sh-c-argument",
+        "shell-alias-runs-its-arguments",
+        "bare-old-line-new-marker",
+        "bare-only-a-resolved-line",
+        "bare-line-only-in-another-branch",
+        "bare-marked-tip-listed-second",
     ],
 )
 def test_marked_push_in_disguise_is_refused(box: Box, setup: str, command: str, why: str):
@@ -705,8 +753,19 @@ BOOKED = (
         (DOTFILES.format("a.py"), DOTFILES_PUSH),
         (f"{BOOKED} && {BARE}", PUSH_B + "HEAD:refs/heads/z"),
         (f"{CLEAN} && git tag t1 && git tag -a t2 -m n && {BARE}", PUSH_B + "t1 t2"),
+        (f"{ABSOLUTE_REMOTE} && {BOOK_A} && {MARK_A} && {BOOK_A} && {MARK_A} && {BARE}", PUSH_F),
+        # a plain clone knows what is new, so one line per file is enough there
+        (f"{ABSOLUTE_REMOTE} && {BOOK_A} && {MARK_A} && {MARK_A}", "git push -q"),
     ],
-    ids=["bare", "mirror", "dotfiles", "bare-booked", "bare-tags"],
+    ids=[
+        "bare",
+        "mirror",
+        "dotfiles",
+        "bare-booked",
+        "bare-tags",
+        "bare-two-markers-two-lines",
+        "plain-two-markers-one-line",
+    ],
 )
 def test_clean_push_without_a_plain_clone_passes(box: Box, setup: str, command: str):
     (box.work / "n.py").write_text(MARKER)
@@ -780,6 +839,59 @@ def test_marked_commit_through_a_forwarding_alias_is_refused(box: Box):
     box.out(FORWARDING_ALIAS)
     (box.work / "a.py").write_text(MARKER)
     assert "commit blocked" in box.refused("git hc -qam 'costs $1'")
+
+
+# an alias that commits and pushes, run with its files taken from ../plain
+COMMIT_PUSH = (
+    f"{ABSOLUTE_REMOTE} && git config alias.cp"
+    " '!git commit -qm x && git push -q origin HEAD:refs/heads/z'"
+)
+STAGE_PLAIN = (
+    "mkdir -p ../plain && cp a.py ../plain && echo z >> ../plain/a.py"
+    " && git --work-tree=../plain add a.py"
+)
+ELSEWHERE_ENV = 'GIT_DIR="$PWD/.git" GIT_WORK_TREE="$PWD/../plain" git cp'
+ELSEWHERE_OPTIONS = 'git --git-dir="$PWD/.git" --work-tree="$PWD/../plain" cp'
+IGNORE_OWN = "echo .nyra/ >> .git/info/exclude"
+
+
+@pytest.mark.parametrize("command", [ELSEWHERE_ENV, ELSEWHERE_OPTIONS], ids=["env", "options"])
+@pytest.mark.parametrize(
+    ("ledger", "passes"),
+    [
+        (
+            f"{IGNORE_OWN} && {MARK_A} && mkdir -p ../plain/.nyra"
+            f" && echo '{OPEN_LINE}' > ../plain/.nyra/pending.md",
+            False,
+        ),
+        (
+            f"mkdir .nyra && echo '{OPEN_LINE}' > .nyra/pending.md && {IGNORE_OWN} && {MARK_A}",
+            True,
+        ),
+        (f"{BOOK_A} && {MARK_A}", True),
+    ],
+    ids=["only-in-the-other-folder", "ignored-only-in-the-clone", "tracked-absent-there"],
+)
+def test_push_after_commit_elsewhere_reads_the_ledger_of_the_clone(
+    box: Box, ledger: str, passes: bool, command: str
+):
+    (box.work / "n.py").write_text(MARKER)
+    box.out(f"{COMMIT_PUSH} && {ledger} && {STAGE_PLAIN}")
+    if passes:
+        box.passes(command)
+        assert "refs/heads/z" in box.out("git ls-remote origin")
+    else:
+        assert "push blocked" in box.refused(command)
+
+
+@pytest.mark.parametrize("command", [ELSEWHERE_ENV, ELSEWHERE_OPTIONS], ids=["env", "options"])
+def test_marked_commit_elsewhere_through_an_alias_is_refused(box: Box, command: str):
+    (box.work / "n.py").write_text(MARKER)
+    box.out(
+        f"{COMMIT_PUSH} && mkdir ../plain && cat a.py n.py > ../plain/a.py"
+        " && git --work-tree=../plain add a.py"
+    )
+    assert "commit blocked" in box.refused(command)
 
 
 def test_install_keeps_saved_values_until_new_ones_come(box: Box):

@@ -38,6 +38,7 @@ API_VALUED = {
     "p": "--preview",
 }
 API_LONG = {*API_VALUED.values(), "--input", "--cache", "--hostname"}
+SHELL = re.compile(r"\b(?:eval|(?:ba|da|z|k)?sh)\b")
 # strings and comments of a GraphQL query
 GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n\r])*"|#[^\n\r]*', re.S)
 GRAPHQL_PR = re.compile(
@@ -65,10 +66,12 @@ def _git(real: str, args: list[str]) -> tuple[list[str], str]:
         )
         if alias.startswith("!"):
             given = shlex.join(rest)
-            own = alias[1:].replace('"$@"', "")
-            if re.search(r"\$\{?[1-9@*]", own) and {"commit", "hermes-commit", "push"} & {*rest}:
+            text = alias[1:].replace('"$@"', given) + " " + given
+            # `$1` in an argument is plain text unless a shell runs that argument
+            code = text if SHELL.search(text) else alias[1:].replace('"$@"', "")
+            if re.search(r"\$\{?[1-9@*]", code) and {"commit", "hermes-commit", "push"} & {*rest}:
                 raise ValueError(f"the git alias {sub[0]} takes the command as an argument")
-            return opts, alias[1:].replace('"$@"', given) + " " + given
+            return opts, text
         # git itself refuses an alias loop
         if not alias or sub[0] in seen:
             return opts, ""
@@ -227,6 +230,8 @@ def check(real: str, name: str, args: list[str]) -> str | None:
         return refusal
     own, home, top = _clone(real, opts) if name == "git" else ("", os.getcwd(), "")
     for kind in kinds:
+        for key in ("GIT_DIR", "GIT_WORK_TREE") if name == "git" else ():
+            os.environ.pop(key, None)  # process env
         # a commit takes files from top; a push sends only the history of home
         where = top if kind == "commit" else home
         if kind == "commit" and own and top:

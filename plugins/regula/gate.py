@@ -277,9 +277,9 @@ def sh(*c):
         raise SystemExit(out(error=" ".join(c[:3]) + ": " + text[:200]))
     return text
 LEDGERS = ["docs/pending.md", OWN + "/pending.md", "docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
-def ledger(tips=()):
-    if tips:
-        return next((n for n in LEDGERS for t in tips if run("git", "cat-file", "-e", t + ":" + n)[0] == 0), None)
+def ledger(tip=""):
+    if tip:
+        return next((n for n in LEDGERS if run("git", "cat-file", "-e", tip + ":" + n)[0] == 0), None)
     return next((n for n in LEDGERS if os.path.isfile(os.path.join(root, n))), None)
 def ignored(name):
     return run("git", "check-ignore", "-q", name)[0] == 0
@@ -465,8 +465,8 @@ if a["mode"] == "push" and run("git", "rev-parse", "--is-inside-work-tree")[1] !
     tips = sh("git", "rev-list", "--no-walk", "--exclude=refs/remotes/*", "--all").split()
     # a release tag is usually part of a branch already
     tips = sh("git", "merge-base", "--independent", *tips).split() if tips else []
-    diff = "\n".join(unpushed(t) for t in tips)
-    raise SystemExit(out(diff=diff, agent=None, ledger=ledger(tips), ledger_text=None, origin="" if origin[0] else origin[1]))
+    tips = [{"diff": unpushed(t), "ledger": ledger(t)} for t in tips]
+    raise SystemExit(out(tips=tips, origin="" if origin[0] else origin[1]))
 agent = next((d for d in AGENTS if os.path.isdir(os.path.join(root, d))), None)
 # a repo with an agent folder but no ledger yet books into that folder's pending.md
 book = ledger() or (agent and agent + "/pending.md")
@@ -1716,7 +1716,8 @@ def _added(diff: str) -> dict[str, list[str]]:
     return files
 
 
-def _ledger(mode: str, data: dict[str, Any]) -> str | None:
+def _ledger(mode: str, data: dict[str, Any], whole: bool = False) -> str | None:
+    """whole: the diff may start at the first commit, since what the remote has is unknown."""
     added = _added(data["diff"])
     ledger = data.get("ledger")
     marks = [
@@ -1747,16 +1748,21 @@ def _ledger(mode: str, data: dict[str, Any]) -> str | None:
         )
     text = data.get("ledger_text")
     lines = text.splitlines() if text is not None else added.get(ledger, [])
+    need = Counter(f for f, _ in marks)
+    if whole:
+        # the diff also holds lines pushed long ago, which must not cover a new shortcut
+        lines = [l for l in lines if l.startswith("- [ ]")]
+    else:
+        need = dict.fromkeys(need, 1)
     loose = sorted(
-        {
-            f
-            for f, _ in marks
-            if not any(re.search(rf"(?<![\w/.]){re.escape(f)}:", l) for l in lines)
-        }
+        f
+        for f, n in need.items()
+        if sum(bool(re.search(rf"(?<![\w/.]){re.escape(f)}:", l)) for l in lines) < n
     )
     if loose:
+        lack = "has fewer open lines than shortcuts" if whole else "has no line"
         return (
-            f"regula: {mode} blocked: shortcut in {', '.join(loose)} has no line in {ledger}; add "
+            f"regula: {mode} blocked: shortcut in {', '.join(loose)} {lack} in {ledger}; add "
             f"{LEDGER_LINE} in the same commit"
         )
     bare = sorted({f for f, text in marks if BARE.match(text.strip())})
@@ -1800,6 +1806,9 @@ def check(
         return f"{INFRA} ({type(exc).__name__}: {exc})"
     if "error" in data:
         return f"{INFRA} ({data['error']})"
+    if "tips" in data:
+        found_in = (_ledger(kind, {**data, **tip}, whole=True) for tip in data["tips"])
+        return next(filter(None, found_in), None)
     return _pr(data) if kind == "pr" else _ledger(kind, data)
 
 
