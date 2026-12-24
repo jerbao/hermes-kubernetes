@@ -234,7 +234,7 @@ _PREFIX_OPERAND = {"timeout", "chrt", "flock"}
 _ASSIGN = re.compile(r"\w+(?:\[.*\])?\+?=", re.S)
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 _REPO = ("-R", "--repo")
-_PR = ("create", "new", "merge")
+_PR = ("create", "new", "merge", "revert")
 _DECLARE = {"export", "local", "declare", "typeset", "readonly"}
 _INTO_VARIABLE = {"read", "mapfile", "readarray"}
 _GIT_ARG = {
@@ -244,11 +244,12 @@ _GIT_ARG = {
     "--work-tree",
     "--namespace",
     "--config-env",
+    "--shallow-file",
     "--attr-source",
 }
 # used only on text that cannot be parsed: these words in this order, whatever stands between them
 _LOOSE = (
-    ("pr", ("gh", "pr", "(?:create|new|merge)")),
+    ("pr", ("gh", "pr", "(?:create|new|merge|revert)")),
     ("commit", ("git", "(?:hermes-)?commit")),
     ("push", ("git", "push")),
 )
@@ -960,7 +961,12 @@ def _commands(
             i = len(s) if end < 0 else end
         elif ch == "[" and (
             (array and word is None)
-            or (word and word.isidentifier() and _skip(seg, assigned) == len(seg))
+            or (
+                word
+                and word.isidentifier()
+                and (assigned := _resume(seg, assigned)) >= 0
+                and _skip(seg, assigned) == len(seg)
+            )
         ):
             # `a[1<<2]=x` and `a=([1<<2]=x)`: what is between the brackets is arithmetic
             sub, end = _index(s, i + 1)
@@ -1235,34 +1241,56 @@ def _strip(seg: list[str]) -> list[str]:
 
 def _skip(seg: list[str], i: int = 0) -> int:
     """The index of the program of the command that starts at seg[i]."""
-    while i < len(seg):
-        head = seg[i]
-        if posixpath.basename(head) in _PREFIX:
-            head = posixpath.basename(head)
-        if head and set(head) <= set("<>&|"):
-            i += 2
-        elif head in _KEYWORDS or _ASSIGN.match(head):
-            i += 1
-        elif head == "function":
-            i += 2
-        elif head == "coproc":
-            i += 2 if _named(seg[i : i + 3]) else 1
-        elif head in _PREFIX:
-            i += 1
-            while i < len(seg) and seg[i].startswith("-") and seg[i] != "--":
-                flag = seg[i]
-                i += 1
-                at = next((n for n, c in enumerate(flag) if n and c in _PREFIX[head]), 0)
-                short = not flag.startswith("--") and at and at == len(flag) - 1
-                if short or flag in _PREFIX_LONG:
-                    i += 1
-            if seg[i : i + 1] == ["--"]:
-                i += 1
-            if head in _PREFIX_OPERAND:
-                i += 1
-        else:
-            break
+    while i < len(seg) and (to := _step(seg, i)) > i:
+        i = to
     return min(i, len(seg))
+
+
+def _step(seg: list[str], i: int) -> int:
+    """The index after what stands before the program at seg[i]; i when that is the program."""
+    head = seg[i]
+    if posixpath.basename(head) in _PREFIX:
+        head = posixpath.basename(head)
+    if head and set(head) <= set("<>&|"):
+        return i + 2
+    if head in _KEYWORDS or _ASSIGN.match(head):
+        return i + 1
+    if head == "function":
+        return i + 2
+    if head == "coproc":
+        return i + (2 if _named(seg[i : i + 3]) else 1)
+    if head not in _PREFIX:
+        return i
+    i += 1
+    while i < len(seg) and seg[i].startswith("-") and seg[i] != "--":
+        flag = seg[i]
+        i += 1
+        at = next((n for n, c in enumerate(flag) if n and c in _PREFIX[head]), 0)
+        short = not flag.startswith("--") and at and at == len(flag) - 1
+        if short or flag in _PREFIX_LONG:
+            i += 1
+    if seg[i : i + 1] == ["--"]:
+        i += 1
+    return i + (head in _PREFIX_OPERAND)
+
+
+def _resume(seg: list[str], i: int) -> int:
+    """Where the next `_skip` of a seg still being read may start, so that no word is walked twice."""
+    while i < len(seg) and (to := _step(seg, i)) > i:
+        # the words still to come may be options of a prefix, or show that `coproc` has a name
+        if seg[i] == "coproc":
+            settled = i + 3 <= len(seg)
+        elif posixpath.basename(seg[i]) in _PREFIX:
+            settled = to < len(seg)
+            # these options are walked again for each word that follows
+            if to - i > 200:
+                raise ValueError("too many options before a program")
+        else:
+            settled = to <= len(seg)
+        if not settled:
+            break
+        i = to
+    return i
 
 
 def _one(seg: list[str]) -> str | None:
@@ -1390,7 +1418,9 @@ def where(command: str, cwd: str, kind: str) -> str:
                 continue
             if seg[0] == "pushd":
                 stack += (here,)
-            here, last = last if path == "-" else _join(here, path), here
+            to = last if path == "-" else _join(here, path)
+            # git cannot run in a folder whose path is longer than PATH_MAX
+            here, last = to if len(to) <= 4096 else here, here
         elif seg[:1] == ["popd"] and stack:
             n = next((a for a in seg[1:] if re.fullmatch(r"[+-]\d+", a)), "+0")
             # entry 0 is the current folder, and the last one is the oldest
@@ -1530,11 +1560,6 @@ def _unexpanded(args: dict[str, Any]) -> str | None:
 
 
 _VALUED = {
-    "-m",
-    "-F",
-    "-C",
-    "-c",
-    "-t",
     "--message",
     "--file",
     "--author",
@@ -1546,9 +1571,28 @@ _VALUED = {
     "--trailer",
     "--reuse-message",
     "--reedit-message",
-    "-S",
-    "--gpg-sign",
 }
+
+
+def _takes_files(args: list[str]) -> bool:
+    """Whether `git commit` with args takes files from the working tree, staged or not."""
+    rest = iter(args)
+    for t in rest:
+        if t in ("--", "--all") or t.startswith("--pathspec-f") or not t.startswith("-"):
+            return True
+        if t.startswith("--"):
+            if t in _VALUED:
+                next(rest, None)
+            continue
+        for i, c in enumerate(t[1:], 2):
+            if c == "a":
+                return True
+            if c in "mFCctSu":
+                # the rest of the group is the value; -S and -u never take the next word
+                if i == len(t) and c not in "Su":
+                    next(rest, None)
+                break
+    return False
 
 
 def _wide(command: str) -> str:
@@ -1559,28 +1603,7 @@ def _wide(command: str) -> str:
             return "add"
         if _one(seg) == "commit":
             rest = seg[next(i for i, t in enumerate(seg) if t in ("commit", "hermes-commit")) + 1 :]
-            if any(t in ("-a", "--all") or re.match(r"^-[a-zA-Z]*a[a-zA-Z]*$", t) for t in rest):
-                return "all"
-            # a pathspec commits those files from the working tree, staged or not
-            return (
-                "all"
-                if any(
-                    t == "--"
-                    or (
-                        not t.startswith("-")
-                        and (
-                            i == 0
-                            or not (
-                                rest[i - 1] in _VALUED
-                                # `-qm TEXT`: the last letter of the group takes the value
-                                or re.fullmatch(r"-[^-mFCctSu]*[mFCct]", rest[i - 1])
-                            )
-                        )
-                    )
-                    for i, t in enumerate(rest)
-                )
-                else ""
-            )
+            return "all" if _takes_files(rest) else ""
     return ""
 
 
@@ -1747,6 +1770,11 @@ def check(
         return (
             "regula: PR blocked: the command has more than one `gh pr create/merge` and this check reads "
             "one; run them one at a time, and write a file that mentions them in a separate command"
+        )
+    if kind == "pr" and any(_gh(s)[0][2] == "revert" for s in _prs(command)):
+        return (
+            "regula: PR blocked: gh pr revert opens a PR from a new commit that has no verdicts; run "
+            "git revert in a branch and open the PR with gh pr create"
         )
     if kind == "pr" and (arg := _unexpanded(_pr_args(command))):
         return (

@@ -26,6 +26,7 @@ VALUED = {
     "--namespace",
     "--config-env",
     "--attr-source",
+    "--shallow-file",
 }
 API_VALUED = {
     "X": "--method",
@@ -38,7 +39,7 @@ API_VALUED = {
 }
 API_LONG = {*API_VALUED.values(), "--input", "--cache", "--hostname"}
 # strings and comments of a GraphQL query
-GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n])*"|#[^\n]*', re.S)
+GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n\r])*"|#[^\n\r]*', re.S)
 GRAPHQL_PR = re.compile(
     r"\b(?:(?:merge|create|enqueue|revert)PullRequest|enablePullRequestAutoMerge)\b"
 )
@@ -58,10 +59,16 @@ def _git(real: str, args: list[str]) -> tuple[list[str], str]:
         opts, sub, rest = args[:i], args[i : i + 1], args[i + 1 :]
         if not sub or sub[0] in ("commit", "push"):
             return opts, shlex.join(["git", *args])
-        alias = _out(real, *opts, "config", "--get", "alias." + sub[0])
+        key = "alias." + sub[0]
+        alias = _out(real, *opts, "config", "--get", key) or _out(
+            real, *opts, "config", "--get", key + ".command"
+        )
         if alias.startswith("!"):
             given = shlex.join(rest)
-            return opts, alias[1:].replace('"$@"', given) + " " + given
+            text = alias[1:].replace('"$@"', given)
+            if re.search(r"\$\{?[1-9@*]", text) and {"commit", "hermes-commit", "push"} & {*rest}:
+                raise ValueError(f"the git alias {sub[0]} takes the command as an argument")
+            return opts, text + " " + given
         # git itself refuses an alias loop
         if not alias or sub[0] in seen:
             return opts, ""
@@ -69,14 +76,17 @@ def _git(real: str, args: list[str]) -> tuple[list[str], str]:
         args = [*opts, *shlex.split(alias), *rest]
 
 
-def _alias(real: str, args: list[str]) -> list[str] | None:
-    """args with a gh alias expanded as gh does; None when the alias cannot be read."""
-    for line in _out(real, "alias", "list").splitlines():
+def _alias(real: str, args: list[str], depth: int = 0) -> list[str] | None:
+    """args with gh aliases expanded as gh does; None when an alias cannot be read."""
+    listed = subprocess.run([real, "alias", "list"], capture_output=True, text=True)
+    if listed.returncode or depth > 8:
+        return None
+    for line in listed.stdout.splitlines():
         key, _, value = line.partition(": ")
-        words = key.rstrip(":").split()
+        # the list is YAML: a key or a value may be quoted, and a value may start a block
+        words = key.rstrip(":").strip("\"'").split()
         if line[:1].isspace() or not words or args[: len(words)] != words:
             continue
-        # the list is YAML: a value may be quoted or start a block
         if value[:1] in ("", "|", ">"):
             return None
         if value[0] == "'":
@@ -92,7 +102,8 @@ def _alias(real: str, args: list[str]) -> list[str] | None:
                 value = value.replace(f"${i}", arg)
             else:
                 extra.append(arg)
-        return [*shlex.split(value), *extra]
+        # an alias may name another one
+        return _alias(real, [*shlex.split(value), *extra], depth + 1)
     return args
 
 
@@ -111,6 +122,9 @@ def _api(args: list[str]) -> str | None:
             for i, c in enumerate(t[1:], 2):
                 if c in API_VALUED:
                     got.append((API_VALUED[c], t[i:].removeprefix("=") or next(rest, "")))
+                    break
+                # `-i=t`: the rest is the value of -i
+                if t[i : i + 1] == "=":
                     break
         else:
             plain.append(t)
@@ -133,8 +147,8 @@ def _api(args: list[str]) -> str | None:
         else:
             continue
         if file:
-            # a pipe can be read only once, and gh needs it
-            if not Path(file).is_file():
+            # a pipe can be read only once, and gh needs it; `-` is stdin even if a file has that name
+            if file == "-" or not Path(file).is_file():
                 return (
                     "regula: PR blocked: this gate reads a GraphQL query only from an argument or a "
                     f"regular file, not from {'stdin' if file == '-' else file}"
@@ -144,7 +158,7 @@ def _api(args: list[str]) -> str | None:
             try:
                 query = str(json.loads(query)["query"])
             except (ValueError, KeyError, TypeError):
-                pass
+                return f"regula: PR blocked: this gate finds no GraphQL query in the JSON of {file}"
         if GRAPHQL_PR.search(GRAPHQL_TEXT.sub(" ", query)):
             return refusal
     return None
@@ -153,6 +167,25 @@ def _api(args: list[str]) -> str | None:
 def _run(cmd: str, timeout: int) -> tuple[int, str]:
     r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, timeout=timeout)
     return r.returncode, r.stdout + r.stderr
+
+
+def _clone(real: str, opts: list[str]) -> tuple[str, str]:
+    """The folder of the clone whose history git uses, "" if none is found, and the folder of its files."""
+    own = _out(real, *opts, "rev-parse", "--absolute-git-dir")
+    top = _out(real, *opts, "rev-parse", "--show-toplevel")
+    # from here on each folder answers for itself
+    for key in ("GIT_DIR", "GIT_WORK_TREE"):
+        os.environ.pop(key, None)  # process env
+    if not own:
+        return "", top
+    # the git folder of a linked worktree names the .git file of that worktree
+    link = Path(own, "gitdir")
+    dot_git = os.path.join(own, link.read_text().strip()) if link.is_file() else own
+    for place in (top, os.path.dirname(dot_git)):
+        found = _out(real, "-C", place, "rev-parse", "--absolute-git-dir") if place else ""
+        if found and os.path.realpath(found) == os.path.realpath(own):
+            return _out(real, "-C", place, "rev-parse", "--show-toplevel"), top
+    return "", top
 
 
 def check(real: str, name: str, args: list[str]) -> str | None:
@@ -169,14 +202,7 @@ def check(real: str, name: str, args: list[str]) -> str | None:
     # the gate's own gh and git calls must not come back here; formatters stay reachable
     path = os.environ.get("PATH", "")  # process env
     os.environ["PATH"] = os.path.dirname(real) + ":" + path  # process env
-    if name == "git":
-        # --git-dir and --work-tree may name two clones: one has the index and history, one the files
-        folder, base = os.path.split(_out(real, *opts, "rev-parse", "--absolute-git-dir"))
-        places = [_out(real, *opts, "rev-parse", "--show-toplevel")]
-        if base == ".git":
-            places.append(_out(real, "-C", folder, "rev-parse", "--show-toplevel"))
-    else:
-        places = [os.getcwd()]
+    if name == "gh":
         words, repo = gate._gh(["gh", *args])
         if words[1:2] != ["api"] and not (words[1:2] == ["pr"] and "".join(words[2:3]) in gate._PR):
             expanded = _alias(real, words[1:])
@@ -199,15 +225,19 @@ def check(real: str, name: str, args: list[str]) -> str | None:
         return None
     if refusal := gate.unreadable(text):
         return refusal
-    for where in filter(None, dict.fromkeys(places)):
-        found = project.load(_run, where)
-        if found is None:
-            if "pr" in kinds:
+    home, top = _clone(real, opts) if name == "git" else (os.getcwd(), "")
+    for kind in kinds:
+        # a commit takes files from top; a push sends only the history of home
+        for where in dict.fromkeys([home, top] if kind == "commit" else [home]):
+            found = project.load(_run, where) if where else None
+            if found:
+                if refusal := gate.check(kind, text, _run, found, where):
+                    return refusal
+            elif kind == "pr":
                 return "regula: PR blocked: this gate checks the verdicts in a clone; run it inside one"
-            continue
-        for kind in kinds:
-            if refusal := gate.check(kind, text, _run, found, where):
-                return refusal
+            elif kind == "push":
+                # an unchecked commit is still caught here
+                return "regula: push blocked: this gate reads a clone with files; run it inside one"
     return None
 
 
@@ -226,8 +256,10 @@ def install(review: str, acceptance: str) -> None:
     shutil.copytree(HERE / "fundamentum", new / "fundamentum")
     (new / "shim.sh").chmod(0o755)
     conf = {"REGULA_REVIEW_STATUS": review, "REGULA_ACCEPTANCE_STATUS": acceptance}
+    before = home / "shim.json"
+    kept = json.loads(before.read_text()) if before.exists() else {}
     for key in ("REGULA_AGENT_DIR", "REGULA_OWNERS"):
-        conf[key] = os.environ.get(key, "")  # process env
+        conf[key] = os.environ.get(key, kept.get(key, ""))  # process env
     (new / "shim.json").write_text(json.dumps(conf))
     # while the folder is swapped the links dangle and PATH falls through to the real programs
     shutil.rmtree(home, ignore_errors=True)

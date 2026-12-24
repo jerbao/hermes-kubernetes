@@ -1,6 +1,7 @@
 """The gh and git wrapper (shim.sh, shim.py), installed in a throwaway HOME: real git, a local bare
 remote and a fake gh."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -30,7 +31,9 @@ body = sys.stdin.read() if os.environ.get("GH_STDIN") else ""
 if os.environ.get("GH_BROKEN"):
     sys.exit("gh is broken")
 if args[:2] == ["alias", "list"]:
-    print("m: pr merge\\nmm: pr merge $1 --squash")
+    if os.environ.get("GH_ALIAS_BROKEN"):
+        sys.exit("cannot list aliases")
+    print(os.environ.get("GH_ALIASES", "m: pr merge\\nmm: pr merge $1 --squash"))
 elif args[:2] == ["pr", "view"] and "--json" in args:
     head = subprocess.run(["/usr/bin/git", "rev-parse", "HEAD"], capture_output=True, text=True)
     print(json.dumps({"headRefOid": head.stdout.strip(), "baseRefName": "main"}))
@@ -339,15 +342,20 @@ def test_alias_loop_ends_with_the_error_from_git(box: Box):
 MERGE_MUTATION = "mutation{mergePullRequest(input:{}){clientMutationId}}"
 
 
+def write_query(box: Box, command: str, query: str):
+    # --input takes the whole JSON body, -F query=@ only the query
+    (box.work / "q").write_text(json.dumps({"query": query}) if "--input" in command else query)
+
+
 @pytest.mark.parametrize("command", ["gh api graphql -F query=@q", "gh api graphql --input q"])
 def test_graphql_merge_read_from_a_file_is_refused(box: Box, command: str):
-    (box.work / "q").write_text(MERGE_MUTATION)
-    assert "gh api" in box.refused(command, GREEN="1")
+    write_query(box, command, MERGE_MUTATION)
+    assert "not gh api" in box.refused(command, GREEN="1")
 
 
 @pytest.mark.parametrize("command", ["gh api graphql -F query=@q", "gh api graphql --input q"])
 def test_graphql_read_query_from_a_file_passes(box: Box, command: str):
-    (box.work / "q").write_text("query{viewer{login}}")
+    write_query(box, command, "query{viewer{login}}")
     box.passes(command)
     assert box.ran.exists()
 
@@ -451,20 +459,24 @@ def test_alias_with_a_positional_parameter_is_checked_as_pr_merge(box: Box):
 
 
 @pytest.mark.parametrize(
-    "command",
+    ("command", "subject"),
     [
-        "git commit -q -m x",
-        "git commit -qm x",
-        "git hermes-commit -q -m x",
-        "git hermes-commit -qm x",
+        ("git commit -q -m x", "x"),
+        ("git commit -qm x", "x"),
+        ("git hermes-commit -q -m x", "x"),
+        ("git hermes-commit -qm x", "x"),
+        # an `a` inside an attached value is not -a
+        ("git commit -q -mbanana", "banana"),
+        ("git commit -q -unormal -m x", "x"),
+        ("git commit -q -uall -m x", "x"),
     ],
 )
-def test_commit_ignores_a_marker_left_out_of_the_stage(box: Box, command: str):
+def test_commit_ignores_a_marker_left_out_of_the_stage(box: Box, command: str, subject: str):
     (box.work / "a.py").write_text(MARKER)
     (box.work / "clean.py").write_text("x = 1\n")
     box.out("git add clean.py")
     box.passes(command)
-    assert box.out("git log -1 --format=%s").strip() == "x"
+    assert box.out("git log -1 --format=%s").strip() == subject
 
 
 @pytest.mark.parametrize(
@@ -511,3 +523,188 @@ def test_install_keeps_the_agent_dir(box: Box):
     (box.work / ".zed").mkdir()
     (box.work / ".zed/pending.md").write_text("- [ ] 2026-01-01 n.py:1: later\n")
     box.passes("git add . && git commit -qm booked && git push -q")
+
+
+def test_commit_pathspec_from_file_sees_the_marker(box: Box):
+    (box.work / "n.py").write_text("x = 1\n")
+    box.out("git add n.py && git commit -qm clean")
+    (box.work / "n.py").write_text(MARKER)
+    (box.work / "list").write_text("n.py\n")
+    assert "commit blocked" in box.refused("git commit -qm x --pathspec-from-file=list")
+
+
+MERGE_BODY = json.dumps({"query": MERGE_MUTATION})
+
+
+@pytest.mark.parametrize(
+    ("files", "command", "why"),
+    [
+        ({}, "gh api -i=t repos/o/r/pulls/5/merge -X PUT", "not gh api"),
+        # a file named `-` must not stand in for stdin
+        (
+            {"-": json.dumps({"query": READ_QUERY})},
+            f"echo '{MERGE_BODY}' | gh api graphql --input -",
+            "not from stdin",
+        ),
+        # a carriage return ends a GraphQL comment
+        ({}, f"gh api graphql -f query=$'#\\r{MERGE_MUTATION}'", "not gh api"),
+        ({"q": "\ufeff" + MERGE_BODY}, "gh api graphql --input q", "PR blocked"),
+        (
+            {},
+            "gh api graphql -f query='mutation{revertPullRequest(input:{}){clientMutationId}}'",
+            "not gh api",
+        ),
+    ],
+    ids=["include-false", "stdin-with-a-dash-file", "cr-comment", "bom-body", "revert-mutation"],
+)
+def test_gh_api_disguised_pr_write_is_refused(box: Box, files: dict, command: str, why: str):
+    for name, text in files.items():
+        (box.work / name).write_text(text, encoding="utf-8")
+    assert why in box.refused(command, GREEN="1")
+
+
+def test_gh_pr_revert_is_refused_even_with_verdicts(box: Box):
+    assert "gh pr revert opens a PR" in box.refused("gh pr revert 5", GREEN="1")
+
+
+# `gh alias list` as gh prints it
+@pytest.mark.parametrize(
+    ("aliases", "command"),
+    [
+        ('"on": pr merge', "gh on 5"),
+        ("m1: pr merge\nq1: m1 --squash", "gh q1 5"),
+        ("issue zz: pr merge", "gh issue zz 5"),
+        ("pr zz: pr merge", "gh pr zz 5"),
+        ("zc: 'pr merge --subject \"a: b\"'", "gh zc 5"),
+    ],
+    ids=["quoted-key", "alias-of-alias", "under-issue", "under-pr", "quoted-value"],
+)
+def test_gh_alias_of_a_merge_is_checked(box: Box, aliases: str, command: str):
+    assert "t/review" in box.refused(command, GH_ALIASES=aliases)
+
+
+def test_unlisted_gh_aliases_refuse(box: Box):
+    error = box.refused("gh m 5", GREEN="1", GH_ALIAS_BROKEN="1")
+    assert "cannot read the gh alias m" in error
+
+
+# a relative remote would not resolve from outside the clone, hiding a push that got through
+ABSOLUTE_REMOTE = 'git remote set-url origin "$PWD/../remote.git"'
+MARKED = f"git add n.py && git commit -qm marked && {ABSOLUTE_REMOTE}"
+MARKED_WORKTREE = (
+    f"{ABSOLUTE_REMOTE} && git worktree add -q ../wt -b g && cp n.py ../wt/ && cd ../wt"
+    " && git add n.py && git commit -qm marked"
+)
+OTHER_CLONE = "git clone -q ../remote.git ../other && cd ../other && "
+
+
+@pytest.mark.parametrize(
+    ("setup", "command", "why"),
+    [
+        (MARKED_WORKTREE, "git -C .git/worktrees/wt push -q origin g", "ledger"),
+        (
+            MARKED_WORKTREE,
+            'cd / && git --git-dir="$OLDPWD/.git/worktrees/wt" push -q origin g',
+            "ledger",
+        ),
+        (
+            MARKED_WORKTREE,
+            OTHER_CLONE + 'git --git-dir="$OLDPWD/.git/worktrees/wt" push -q origin g',
+            "ledger",
+        ),
+        (
+            MARKED,
+            'git clone -q --bare . ../b.git && cd / && git --git-dir="$OLDPWD/../b.git" '
+            'push -q "$OLDPWD/../remote.git" f',
+            "reads a clone with files",
+        ),
+        (MARKED, OTHER_CLONE + 'GIT_DIR="$OLDPWD/.git" git push -q origin f', "ledger"),
+        (MARKED, "git -c alias.zz.command=push zz -q", "ledger"),
+        (MARKED, "git --shallow-file '' push -q", "ledger"),
+        (
+            MARKED + " && git config alias.zz '!f() { git ${1} -q; }; f'",
+            "git zz push",
+            "takes the command as an argument",
+        ),
+        (
+            MARKED + " && git config alias.zz '!git \"$1\" -q; :'",
+            "git zz push",
+            "takes the command as an argument",
+        ),
+    ],
+    ids=[
+        "worktree-by-C",
+        "worktree-by-git-dir",
+        "worktree-from-another-clone",
+        "bare-clone",
+        "git-dir-variable",
+        "alias-subsection",
+        "shallow-file",
+        "shell-alias-braced-argument",
+        "shell-alias-quoted-argument",
+    ],
+)
+def test_marked_push_in_disguise_is_refused(box: Box, setup: str, command: str, why: str):
+    (box.work / "n.py").write_text(MARKER)
+    box.out(setup)
+    assert why in box.refused(command)
+
+
+def test_push_of_a_clean_clone_from_a_marked_one_passes(box: Box):
+    box.out(f"git clone -q . ../clean && cd ../clean && {ABSOLUTE_REMOTE}")
+    (box.work / "n.py").write_text(MARKER)
+    box.out(MARKED)
+    box.passes("git --git-dir=../clean/.git push -q origin f:refs/heads/z")
+    assert "refs/heads/z" in box.out("git ls-remote origin")
+
+
+def test_install_keeps_saved_values_until_new_ones_come(box: Box):
+    saved = box.home / ".local/share/regula-shim/shim.json"
+    for env, want in [
+        ({"REGULA_AGENT_DIR": ".zed", "REGULA_OWNERS": "acme"}, [".zed", "acme"]),
+        ({}, [".zed", "acme"]),
+        ({"REGULA_AGENT_DIR": ".other", "REGULA_OWNERS": "globex"}, [".other", "globex"]),
+    ]:
+        assert box.install(**env).returncode == 0
+        conf = json.loads(saved.read_text())
+        assert [conf["REGULA_AGENT_DIR"], conf["REGULA_OWNERS"]] == want
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api -X PUT repos/o/r/pulls/5/%6Derge",
+        "gh api -X GET repos/o/r/pulls/5/merge -X PUT",
+    ],
+    ids=["percent-encoded", "last-method-wins"],
+)
+def test_gh_api_merge_spelled_differently_is_refused(box: Box, command: str):
+    assert "not gh api" in box.refused(command, GREEN="1")
+
+
+@pytest.mark.parametrize(
+    ("aliases", "why"),
+    [
+        ('zz: "pr merge"', "t/review"),
+        ("zz: |-\n    pr merge", "cannot read the gh alias zz"),
+    ],
+    ids=["double-quoted", "block"],
+)
+def test_gh_alias_in_another_yaml_form_is_not_skipped(box: Box, aliases: str, why: str):
+    assert why in box.refused("gh zz 5", GH_ALIASES=aliases)
+
+
+def test_pr_merge_outside_a_clone_is_refused(box: Box):
+    assert "run it inside one" in box.refused("cd / && gh pr merge 5", GREEN="1")
+
+
+def test_repo_option_wins_over_gh_repo_variable(box: Box):
+    box.passes("GH_REPO=a/b gh -R o/r pr merge 5", GREEN="1")
+    assert '"o=o", "-f", "n=r"' in box.calls.read_text()
+
+
+def test_option_value_named_like_a_builtin_does_not_hide_the_push(box: Box):
+    # shim.sh lets builtins straight through, so it must skip the value of --attr-source
+    (box.work / "n.py").write_text(MARKER)
+    box.out("git add n.py && git commit -qm marked && git branch status")
+    assert "push blocked" in box.refused("git --attr-source status push -q")

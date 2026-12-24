@@ -54,11 +54,11 @@ Confirm flow (`REGULA_CONFIRM=messaging`, the default): from a local session `/r
 
 Warning, logged at startup and added to `/regula list` when the terminal backend is `local`, `KUBERNETES_SERVICE_HOST` is set or `REGULA_CONFIRM=local`: this install lets the agent's OS user reach the gateway, so approvals hold only through a messaging chat. An isolated terminal backend closes this (Hermes security guide, "Container Isolation").
 
-Optional `gh` and `git` wrapper for the terminal host: the hook reads a command before the shell runs it, so it misses one held in a variable, a script or a subprocess. The wrapper runs the same commit, push and PR checks when `gh` or `git` starts, with the arguments expanded and the real folder. It acts only when `HERMES_AGENT` is set. Run it again after updating the plugin, since it installs a copy:
+Optional `gh` and `git` wrapper for the terminal host: the hook reads a command before the shell runs it, so it misses one held in a variable, a script or a subprocess. The wrapper runs the same commit, push and PR checks when `gh` or `git` starts, with the arguments expanded and the real folder. It acts only when `HERMES_AGENT` is set. Run it again after updating the plugin, since it installs a copy; `REGULA_AGENT_DIR` and `REGULA_OWNERS` are saved from the environment of the install, and a later install without them keeps the saved values:
 
 ```sh
 python3 plugins/regula/shim.py install <review status> <acceptance status>
 rm ~/.local/bin/gh ~/.local/bin/git   # turn off
 ```
 
-It complements the hook and is not a security barrier: a full path (`/usr/bin/git`), a replaced `PATH`, `env -i`, `git send-pack`, a mistyped command that `help.autocorrect` runs and a `git` started by git itself (`git rebase -x`, a hook file) skip it, and commit statuses are checked only by the hook. It refuses a `gh api graphql` query read from a pipe, since reading it would leave `gh` with nothing: pass the query as an argument or in a regular file.
+It complements the hook and is not a security barrier: a full path (`/usr/bin/git`), a replaced `PATH`, `env -i`, `git send-pack`, a mistyped command that `help.autocorrect` runs and a `git` started by git itself (`git rebase -x`, a hook file) skip it, and commit statuses are checked only by the hook. It refuses a `gh api graphql` query read from a pipe, since reading it would leave `gh` with nothing: pass the query as an argument or in a regular file. It also refuses a push from a bare clone, since the check reads a clone with files, and `gh pr revert`, which opens a PR from a commit without verdicts.

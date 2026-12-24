@@ -1551,3 +1551,88 @@ def test_nested_siblings_are_read_once(monkeypatch, nesting: str):
     assert gate.unreadable(command) is None
     assert gate.where(command, "/w", "push") == "/w"
     assert len(reads) < 1.5 * width * depth
+
+
+def test_pr_revert_blocks_without_runner(tmp_path):
+    assert "gh pr revert" in _unrun(tmp_path, "gh pr revert 5")
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        ("-qm x", ""),
+        ("-sm x", ""),
+        ("-qF msg", ""),
+        ("-qC HEAD", ""),
+        ("-am x", "all"),
+        ("-qam x", "all"),
+        ("-vm x f.py", "all"),
+        ("-m x -- f.py", "all"),
+        ("--pathspec-from-file list", "all"),
+    ],
+)
+def test_wide_reads_the_working_tree_only_when_commit_does(args, expected):
+    assert gate._wide(f"git commit {args}") == expected
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "gate.kinds('>a ' * 30000 + 'b[1] ' * 20000 + '; git push') == ['push']",
+        "gate._wide('git commit -' + 'a' * 190000 + '1') == 'all'",
+        "gate.where('pushd dddddddd;' * 13000 + 'git push', '/w', 'push').startswith('/w/')",
+        "'push' in gate.kinds(c := 'env ' + '-u a[1] ' * 4000 + 'git push') "
+        "and 'too many options' in gate.unreadable(c)",
+    ],
+    ids=["redirections-and-subscripts", "long-option-group", "deep-pushd", "prefix-options"],
+)
+def test_oversized_command_is_read_within_ten_seconds(code):
+    subprocess.run(
+        [sys.executable, "-c", f"import gate; assert {code}"], cwd=PLUGIN, check=True, timeout=10
+    )
+
+
+def test_a_few_prefix_options_are_not_refused():
+    command = "env " + "-u a[1] " * 5 + "git push"
+    assert "push" in gate.kinds(command)
+    assert gate.unreadable(command) is None
+
+
+@pytest.mark.parametrize("option", ["--config-env a.b=HOME", "--shallow-file x"])
+def test_git_option_with_a_separate_value_does_not_hide_the_push(option):
+    assert gate.kinds(f"git {option} push") == ["push"]
+
+
+def test_where_keeps_the_folder_stack_across_a_subshell():
+    assert gate.where("pushd d; (true); popd; git push", "/w", "push") == "/w"
+
+
+def test_more_than_64_files_waiting_to_be_sourced_are_refused():
+    names = [f"r{i}" for i in range(65)]
+    command = "".join(f". ./{n}; " for n in names)
+    command += "cat " + " ".join(f">{n}" for n in names) + " <<E\ntrue\nE\n"
+    assert "too many sourced files" in gate.unreadable(command)
+
+
+def test_parse_caches_are_emptied_after_a_command():
+    gate._parsed.cache_clear()
+    assert gate.kinds("bash <<E\necho $((1 + 1)) $(true)\ngit push\nE") == ["push"]
+    for cached in (gate._arithmetic, gate._read_once, gate._body):
+        assert cached.cache_info().currsize == 0, cached.__name__
+
+
+def test_substitutions_of_a_run_heredoc_are_read_once(monkeypatch):
+    # its body is read twice, so more substitutions than a bounded cache holds are read again
+    width = 260
+    command = "bash <<X\n" + "".join(f"$(a{i}) " for i in range(width)) + "\ngit push\nX\n"
+    reads = []
+    real = gate._commands
+
+    def counted(*args):
+        reads.append(None)
+        return real(*args)
+
+    monkeypatch.setattr(gate, "_commands", counted)
+    gate._parsed.cache_clear()
+    assert gate.kinds(command) == ["push"]
+    assert len(reads) < 1.5 * width

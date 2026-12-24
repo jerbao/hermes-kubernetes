@@ -9,7 +9,7 @@ if [ "$name" = git ]; then
   for a in "$@"; do
     if [ -n "$skip" ]; then skip=; continue; fi
     case $a in
-      -C|-c|--git-dir|--work-tree|--namespace|--config-env|--attr-source) skip=1 ;;
+      -C|-c|--git-dir|--work-tree|--namespace|--config-env|--attr-source|--shallow-file) skip=1 ;;
       -*) ;;
       # git ignores an alias named like a builtin, so these can never be a commit or a push
       add|blame|branch|cat-file|check-ignore|checkout|clone|config|describe|diff|fetch|for-each-ref|hash-object|init|log|ls-files|ls-remote|ls-tree|merge|merge-base|pull|rebase|remote|reset|restore|rev-list|rev-parse|show|stash|status|switch|symbolic-ref|tag|worktree) break ;;
@@ -17,9 +17,12 @@ if [ "$name" = git ]; then
     esac
   done
 else
-  case $1 in
-    issue|repo|run|workflow|release|auth|search|gist|label|secret|status|browse|config|alias|--version|'') ;;
-    pr) case $2 in view|list|checks|diff|status|checkout|comment|edit|review|ready) ;; *) gated=1 ;; esac ;;
+  # gh refuses an alias named like one of its commands, so only full command names go straight on
+  case "$1 $2" in
+    ' '|'--version '|'auth git-credential'|'auth status'|'auth token'|'auth login') ;;
+    'pr view'|'pr list'|'pr checks'|'pr diff'|'pr status'|'pr checkout'|'pr comment'|'pr edit'|'pr review'|'pr ready') ;;
+    'issue view'|'issue list'|'issue create'|'issue comment'|'issue edit'|'issue close') ;;
+    'run view'|'run list'|'run watch'|'repo view'|'repo list'|'repo clone'|'release view'|'release list') ;;
     *) gated=1 ;;
   esac
 fi
