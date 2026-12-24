@@ -641,8 +641,10 @@ def test_wait_note_ignores_parked_time_while_another_agent_works(mesh, host, mon
     first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
     now[0] += 5
     second = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
-    assert first.startswith("Still running after 120m00s.")
-    assert second.startswith("Still running after 120m05s.")
+    parked = "now parked: waiting for a reply, not working."
+    assert first.startswith(f"Launched 120m00s ago, {parked}")
+    assert second.startswith(f"Launched 120m05s ago, {parked}")
+    assert "Still running" not in first + second
 
 
 def test_wait_timeout_with_notification_hands_the_turn_back(mesh, host):

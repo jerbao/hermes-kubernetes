@@ -534,13 +534,18 @@ class Mesh:
         if interrupted:
             payload["note"] = "The user wrote: answer them now. The agents keep running."
         elif silent:
-            # Parked time is not work, but with only parked agents the clock must still move (see below).
-            working = [r for r in silent if r["status"] != "parked"] or silent
-            oldest = min(r.get("launched_at") or r["created_at"] for r in working)
+            working = [r for r in silent if r["status"] != "parked"]
+            oldest = min(r.get("launched_at") or r["created_at"] for r in working or silent)
             # Seconds always show: the core guardrail refuses repeated calls with identical results.
             minutes, seconds = divmod(int(max(0, time.time() - oldest)), 60)
+            elapsed = f"{minutes}m{seconds:02d}s"
+            progress = (
+                f"Still running after {elapsed}."
+                if working
+                else f"Launched {elapsed} ago, now parked: waiting for a reply, not working."
+            )
             payload["note"] = (
-                f"Still running after {minutes}m{seconds:02d}s. This session cannot receive completion "
+                f"{progress} This session cannot receive completion "
                 "notifications: call agent_wait again before ending your turn, only with the ids still running "
                 f"({', '.join(r['id'] for r in silent)}). If the agent runs far longer than its task should take, "
                 "stop waiting and tell the user it has not finished."
