@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -596,6 +597,165 @@ def test_gc_removes_at_most_5_worktrees_per_spawn(mesh, host, settings, tmp_path
     assert removed() == 5
     _next_spawn_gcs(mesh)
     assert removed() == 7
+
+
+# --- a removal that fails is recorded and never loses work ---------------------------------------------
+
+
+def _wt(team, agent_id="lima"):
+    return team.read()["agents"][agent_id]["worktree"]
+
+
+def _set_wt(team, agent_id="lima", **fields):
+    with team.update() as state:
+        state["agents"][agent_id]["worktree"].update(fields)
+
+
+def _folder_gone(path):
+    # `.codegraph/` may be recreated by the host's watcher after the removal
+    return not Path(path).exists() or os.listdir(path) == [".codegraph"]
+
+
+def _assert_failure_recorded(record):
+    assert record["removed"] is False
+    assert record["remove_failed_at"] and record["remove_error"]
+
+
+def _show(repo, branch, path):
+    return subprocess.run(
+        ["git", "show", f"{branch}:{path}"], cwd=repo, capture_output=True, text=True
+    ).stdout
+
+
+def test_gc_removes_integrated_worktree_whose_origin_repo_is_gone(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _set_wt(team, integrated=True)
+    shutil.rmtree(repo)
+    _next_spawn_gcs(mesh)
+    assert _folder_gone(wt["path"])
+    assert _wt(team)["removed"] is True
+
+
+def test_gc_keeps_unintegrated_worktree_whose_origin_repo_is_gone(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    shutil.rmtree(repo)
+    _next_spawn_gcs(mesh)
+    assert (Path(wt["path"]) / "a.txt").read_text().strip() == "one"
+    _assert_failure_recorded(_wt(team))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_gc_retries_a_half_deleted_worktree_and_keeps_the_work(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    sub = Path(wt["path"]) / "sub"
+    sub.mkdir()
+    (sub / "b.txt").write_text("two\n")
+    sub.chmod(0o555)
+    try:
+        _next_spawn_gcs(mesh)
+        assert (sub / "b.txt").exists()
+        _assert_failure_recorded(_wt(team))
+    finally:
+        if sub.exists():
+            sub.chmod(0o755)
+    _set_wt(team, remove_failed_at=time.time() - core.WORKTREE_IDLE_S - 1)
+    _next_spawn_gcs(mesh)
+    assert _folder_gone(wt["path"])
+    assert _wt(team)["removed"] is True and _wt(team)["branch_kept"] is True
+    assert wt["branch"].startswith("mesh/")
+    assert _show(repo, wt["branch"], "a.txt").strip() == "one"
+    assert _show(repo, wt["branch"], "sub/b.txt") == "two\n"
+
+
+@pytest.mark.parametrize("integrated", [False, True])
+def test_gc_leaves_a_locked_worktree_alone(mesh, host, settings, tmp_path, integrated):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _set_wt(team, integrated=integrated)
+    _git(repo, "worktree", "lock", wt["path"])
+    _next_spawn_gcs(mesh)
+    assert (Path(wt["path"]) / "a.txt").read_text().strip() == "one"
+    assert (Path(wt["path"]) / ".git").exists() and _listed(repo, wt["path"])
+    _assert_failure_recorded(_wt(team))
+
+
+def test_gc_failing_removals_do_not_starve_the_queue(mesh, host, settings, tmp_path, monkeypatch):
+    repo = _git_repo(tmp_path / "repo")
+    settings["worktree_root"] = str(tmp_path / "wts")
+    ids = [_spawn(mesh, "lima", "@write $WT/a.txt one", workdir=str(repo)) for _ in range(6)]
+    team = team_of(mesh)
+    for agent_id in ids:
+        host.finish(team.read()["agents"][agent_id]["process_id"])
+        wait_status(team, agent_id, {"done"})
+    with team.update() as state:
+        for agent_id in ids:
+            state["agents"][agent_id]["finished_at"] = time.time() - 4 * 24 * 3600
+    stuck, last = ids[:5], ids[5]
+    for agent_id in stuck:
+        _git(repo, "worktree", "lock", _wt(team, agent_id)["path"])
+    tried = []
+    real_remove = worktree.remove
+
+    def spy(*args, **kwargs):
+        tried.append(kwargs["agent_id"])
+        return real_remove(*args, **kwargs)
+
+    monkeypatch.setattr(worktree, "remove", spy)
+
+    _next_spawn_gcs(mesh)
+    assert tried == stuck
+    assert [_wt(team, i)["removed"] for i in stuck] == [False] * 5
+    _next_spawn_gcs(mesh)
+    assert tried == [*stuck, last]
+    assert _wt(team, last)["removed"] is True
+    _next_spawn_gcs(mesh)
+    assert tried == [*stuck, last]
+    for agent_id in stuck:
+        _set_wt(team, agent_id, remove_failed_at=time.time() - core.WORKTREE_IDLE_S - 1)
+    _next_spawn_gcs(mesh)
+    assert tried == [*stuck, last, *stuck]
+
+
+def test_close_reports_a_failed_removal(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path, age=0)
+    _git(repo, "worktree", "lock", wt["path"])
+    closed = json.loads(mesh.close({"id": "lima"}, session_id="s1"))["closed"][0]
+    assert "locked" in closed["worktree"] and not closed["worktree"].startswith("removed")
+    assert _wt(team)["removed"] is False
+    assert Path(wt["path"], "a.txt").exists()
+
+
+def test_wake_resets_the_integrated_and_saved_marks(mesh, host, settings, tmp_path):
+    _, team, _ = _aged_agent(mesh, host, settings, tmp_path, age=0)
+    _set_wt(team, integrated=True, saved=True)
+    mesh.send({"to": "lima", "message": "more", "wake": True}, session_id="s1")
+    assert _wt(team)["integrated"] is False and _wt(team)["saved"] is False
+
+
+def test_gc_commits_untracked_files_outside_a_sparse_checkout(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _git(wt["path"], "sparse-checkout", "set", "inside")
+    outside = Path(wt["path"]) / "outside"
+    outside.mkdir(exist_ok=True)
+    (outside / "new.txt").write_text("unsaved\n")
+    _next_spawn_gcs(mesh)
+    assert _folder_gone(wt["path"])
+    assert _show(repo, wt["branch"], "outside/new.txt") == "unsaved\n"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+def test_gc_deletes_nothing_when_git_add_fails(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    secret = Path(wt["path"]) / "unreadable.txt"
+    secret.write_text("x\n")
+    secret.chmod(0)
+    try:
+        _next_spawn_gcs(mesh)
+        assert secret.exists() and (Path(wt["path"]) / "a.txt").exists()
+        assert _listed(repo, wt["path"])
+        _assert_failure_recorded(_wt(team))
+    finally:
+        if secret.exists():
+            secret.chmod(0o644)
 
 
 # --- worktree.create prunes dead mesh/* branches on every spawn (_PRUNE_BRANCHES) ----------------------

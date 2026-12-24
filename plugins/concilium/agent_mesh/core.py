@@ -221,22 +221,23 @@ class Mesh:
                     and not wt.get("removed")
                     and a["status"] in TERMINAL_STATUSES
                     and now - (a.get("finished_at") or a.get("updated_at") or now) > WORKTREE_IDLE_S
+                    # a removal that keeps failing must not use up the budget of every spawn
+                    and now - (wt.get("remove_failed_at") or 0) > WORKTREE_IDLE_S
                 ):
                     budget -= 1
-                    with contextlib.suppress(Exception):
+                    try:
                         removed = worktree.remove(
                             self.host, task_id=None, worktree=wt, agent_id=agent_id
                         )
-                        if removed["ok"]:
-                            self._mark(
-                                team,
-                                agent_id,
-                                worktree={
-                                    **wt,
-                                    "removed": True,
-                                    "branch_kept": removed["branch_kept"],
-                                },
-                            )
+                    except Exception as exc:
+                        removed = {"ok": False, "output": repr(exc)}
+                    result = {"removed": removed["ok"]}
+                    if removed.get("saved"):
+                        result.update(saved=True, branch_kept=removed["branch_kept"])
+                    if not removed["ok"]:
+                        result.update(remove_failed_at=now, remove_error=removed["output"])
+                    with contextlib.suppress(Exception):
+                        self._mark(team, agent_id, worktree={**wt, **result})
             state = team.read()
             agents = state["agents"].values()
             if any(a["status"] in LIVE_STATUSES for a in agents) or any(
@@ -369,9 +370,9 @@ class Mesh:
             # started_at keeps the first start, because max_minutes counts from it.
             launched_at=time.time(),
         )
-        if record.get("worktree", {}) and record["worktree"].get("integrated"):
-            # Edits after a wake are new work: closing must not treat them as integrated.
-            reset["worktree"] = {**record["worktree"], "integrated": False}
+        if record.get("worktree"):
+            # Edits after a wake are new work: closing must not treat them as integrated or saved.
+            reset["worktree"] = {**record["worktree"], "integrated": False, "saved": False}
         if self.host.role() == "tui" and settings.get("runner_host", "gateway") == "gateway":
             # Desktop session: the bot runs in the gateway container; the result returns by injection.
             self._mark(
@@ -696,11 +697,10 @@ class Mesh:
         wt = record.get("worktree")
         if wt and not wt.get("removed"):
             removed = worktree.remove(self.host, task_id=task_id, worktree=wt, agent_id=agent_id)
-            self._mark(
-                team,
-                agent_id,
-                worktree={**wt, "removed": removed["ok"], "branch_kept": removed["branch_kept"]},
-            )
+            result = {"removed": removed["ok"]}
+            if removed["saved"]:
+                result.update(saved=True, branch_kept=removed["branch_kept"])
+            self._mark(team, agent_id, worktree={**wt, **result})
             out["worktree"] = (
                 (
                     "removed; unintegrated changes committed to branch " + wt["branch"]

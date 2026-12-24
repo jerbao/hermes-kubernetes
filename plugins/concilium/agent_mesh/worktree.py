@@ -134,27 +134,49 @@ def remove(
         _q(worktree["branch"]),
         _q(worktree["base"]),
     )
+    # an earlier try committed the work, then stopped halfway through the delete with .git already gone
+    saved = f"[ ! -e {wt}/.git ]" if worktree.get("saved") else "false"
     keep = (
         ""
         if worktree.get("integrated")
         else (
-            f"git -C {wt} add -A\n"
+            f"if {saved}; then kept={'1' if worktree.get('branch_kept') else ''}; else\n"
+            # without --sparse, git refuses files outside a sparse checkout and they would be deleted unsaved
+            f"git -C {wt} add -A --sparse || {{ echo 'MESH add failed'; exit 1; }}\n"
             f"if ! git -C {wt} diff --cached --quiet HEAD; then\n"
             f"  git -C {wt} -c user.name=agent-mesh -c user.email=agent-mesh@localhost commit -q --no-verify -m "
             f"{_q('mesh: unintegrated work of ' + agent_id)} || {{ echo 'MESH commit failed'; exit 1; }}\n"
             "fi\n"
-            f'if [ "$(git -C {wt} rev-list --count {base}..HEAD)" != 0 ]; then kept=1; fi\n'
+            f'if [ "$(git -C {wt} rev-list --count {base}..HEAD)" != 0 ]; then kept=1; fi\nfi\n'
         )
     )
-    script = (
-        f"kept=\nif [ -d {wt} ]; then\n{keep}git -C {repo} worktree remove --force {wt}\nfi\n"
+    # a CodeGraph watcher may recreate .codegraph/ in the folder right after the removal
+    finish = (
         f"git -C {repo} worktree prune\n"
         f'if [ -z "$kept" ]; then git -C {repo} branch -D {branch} >/dev/null 2>&1 || true; fi\n'
         'echo "MESH kept=${kept:-0}"\n'
+        f'if [ -d {wt} ] && [ -n "$(find {wt} -mindepth 1 -maxdepth 1 ! -name .codegraph)" ]; then\n'
+        "  echo 'MESH folder left'\nfi\n"
     )
-    result = host.terminal(f"bash -c {_q(script)}", task_id=task_id)
+    script = (
+        f"kept=\nif [ -d {wt} ]; then\n"
+        f'if [ -e "$(git -C {wt} rev-parse --absolute-git-dir 2>/dev/null)/locked" ]; then\n'
+        "  echo 'MESH worktree is locked'; exit 1\nfi\n"
+        f"{keep}git -C {repo} worktree remove --force {wt}\nfi\n{finish}"
+    )
+    result = host.terminal(f"bash -c {_q(script)}", task_id=task_id, timeout=600)
+    output = result["output"]
+    saved = result["exit_code"] == 0
+    branch_kept = "MESH kept=1" in output
+    if result["exit_code"] == 0 and "MESH folder left" in output:
+        # Reached only with the work integrated or committed. A separate call, so a command guard that
+        # refuses `rm -rf` does not also refuse the normal removal.
+        script = f"kept={'1' if branch_kept else ''}\nrm -rf -- {wt}\n{finish}"
+        result = host.terminal(f"bash -c {_q(script)}", task_id=task_id, timeout=600)
+        output = f"{output.strip()}\n{result['output']}"
     return {
-        "ok": result["exit_code"] == 0,
-        "branch_kept": "MESH kept=1" in result["output"],
-        "output": result["output"].strip()[-800:],
+        "ok": result["exit_code"] == 0 and "MESH folder left" not in result["output"],
+        "saved": saved,
+        "branch_kept": branch_kept,
+        "output": output.strip()[-800:],
     }
