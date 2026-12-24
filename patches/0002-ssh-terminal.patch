@@ -565,7 +565,7 @@ index 3daaf212..0fd052d6 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index 090f9d1d..4e2e82ac 100644
+index 090f9d1d..cb25c8cb 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,6 +2,7 @@
@@ -967,16 +967,28 @@ index 090f9d1d..4e2e82ac 100644
          return proc
  
      def _kill_process(self, proc):
-@@ -381,7 +647,8 @@ class SSHEnvironment(BaseEnvironment):
+@@ -381,16 +647,18 @@ class SSHEnvironment(BaseEnvironment):
          self.stop_all_processes()
          if self._sync_manager:
              logger.info("SSH: syncing files from sandbox...")
 -            self._sync_manager.sync_back()
+-        # Kills still in flight may ride the ControlMaster ``-O exit`` closes below: let them land
 +            with self._own_sync_home():
 +                self._sync_manager.sync_back()
-         # Kills still in flight may ride the ControlMaster ``-O exit`` closes below: let them land
++        # Kills still in flight may need the ControlMaster ``-O stop`` closes to new sessions below: let them land
          # first (bounded once for all of them; they were launched concurrently).
          wait_remote_kills(self._pending_remote_kills)
+         self._pending_remote_kills = []
++        # ``stop``, not ``exit``: other environments share this master, and ``exit`` ends their commands (255).
+         for socket in self._control_sockets():
+             if not socket.exists():
+                 continue
+             with contextlib.suppress(OSError, subprocess.SubprocessError):
+-                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "exit", f"{self.user}@{self.host}"]
++                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "stop", f"{self.user}@{self.host}"]
+                 subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
+             with contextlib.suppress(OSError):
+                 socket.unlink()
 diff --git a/tests/terminal_backends/test_credential_files_listing_cache.py b/tests/terminal_backends/test_credential_files_listing_cache.py
 new file mode 100644
 index 00000000..db45da25
@@ -2297,3 +2309,50 @@ index 00000000..cc455a3b
 +    assert (home / "skills/directory/index.md").read_text() == "mapped external skill"
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
+diff --git a/tests/terminal_backends/test_sync_back_backends.py b/tests/terminal_backends/test_sync_back_backends.py
+index 7dff9d59..efb19197 100644
+--- a/tests/terminal_backends/test_sync_back_backends.py
++++ b/tests/terminal_backends/test_sync_back_backends.py
+@@ -143,8 +143,8 @@ class TestSSHBulkDownload:
+ class TestSSHCleanup:
+     """Verify SSH cleanup() calls sync_back() before closing ControlMaster."""
+ 
+-    def test_ssh_cleanup_calls_sync_back_before_control_exit(self, monkeypatch):
+-        """sync_back() must run before the ControlMaster exit command."""
++    def test_ssh_cleanup_calls_sync_back_before_control_stop(self, monkeypatch):
++        """sync_back() must run before the ControlMaster stop command; never ``-O exit``."""
+         monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
+         monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
+         monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/u")
+@@ -167,21 +167,26 @@ class TestSSHCleanup:
+ 
+         env = SSHEnvironment(host="h", user="u")
+ 
+-        # Create a fake control socket so cleanup tries the SSH exit
++        # Create a fake control socket so cleanup tries the SSH stop
+         import tempfile
+         with tempfile.NamedTemporaryFile(delete=False, suffix=".sock") as tmp:
+             env.control_socket = Path(tmp.name)
+ 
++        control_cmds = []
++
+         def mock_run(cmd, **kwargs):
+-            cmd_str = " ".join(cmd)
+-            if "-O" in cmd and "exit" in cmd_str:
+-                call_order.append("control_exit")
++            if "-O" in cmd:
++                control_cmds.append(cmd)
++                call_order.append("control_" + cmd[cmd.index("-O") + 1])
+             return subprocess.CompletedProcess([], 0)
+ 
+         with patch.object(subprocess, "run", side_effect=mock_run):
+             env.cleanup()
+ 
+-        assert call_order.index("sync_back") < call_order.index("control_exit")
++        # The master is shared: ``exit`` would end other environments' running commands.
++        assert "control_exit" not in call_order
++        assert call_order.index("sync_back") < call_order.index("control_stop")
++        assert f"ControlPath={env.control_socket}" in control_cmds[0]
+ 
+ # =====================================================================
+ # Modal bulk download
