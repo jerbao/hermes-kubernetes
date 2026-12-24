@@ -566,7 +566,7 @@ index 3daaf212..0fd052d6 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index 090f9d1d..8b1fc418 100644
+index 090f9d1d..4e2e82ac 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,6 +2,7 @@
@@ -586,7 +586,15 @@ index 090f9d1d..8b1fc418 100644
  
  from hermes_constants import socket_safe_tmpdir
  from terminal_backends.environment import BaseEnvironment, EnvironmentConnectionError
-@@ -29,6 +30,164 @@ logger = logging.getLogger(__name__)
+@@ -21,6 +22,7 @@ from terminal_backends.file_sync import (
+ from terminal_backends.remote_common import (
+     bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
+     record_exec_group, resolve_passthrough_env, run_capture, wait_remote_kills)
++from utils import unlink_files_older_than
+ from utils.spill_safety import ensure_owned_private_dir
+ 
+ logger = logging.getLogger(__name__)
+@@ -29,6 +31,164 @@ logger = logging.getLogger(__name__)
  # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
  # Skip multiplexing there; each command pays a fresh connection but the backend works. See #73927.
  _SSH_MULTIPLEX = os.name != "nt"
@@ -751,7 +759,16 @@ index 090f9d1d..8b1fc418 100644
  
  
  def _ensure_ssh_available() -> None:
-@@ -139,12 +298,22 @@ class SSHEnvironment(BaseEnvironment):
+@@ -117,6 +277,8 @@ class SSHEnvironment(BaseEnvironment):
+         super().__init__(cwd=coerce_ssh_remote_cwd(cwd, "ssh"), timeout=timeout, persist_env=persistent)
+         self.host, self.user, self.port, self.key_path = host, user, port, key_path
+         self.control_dir, self._owns_control_dir = _open_control_dir()
++        # Logs left by a killed gateway; the age spares commands still running in another process.
++        unlink_files_older_than(self.control_dir, "*.log", 24 * 3600)
+         # Short, deterministic socket name: the path must stay under macOS's 104-byte sun_path
+         # limit (raw user@host:port + SSH's 16-byte suffix under a deep $TMPDIR exceeds it), and
+         # stability across reconnects keeps ControlMaster reuse working. A probe gets its own
+@@ -139,12 +301,22 @@ class SSHEnvironment(BaseEnvironment):
              return
          self._remote_home_detected = False
          self._remote_home = self._detect_remote_home()
@@ -776,7 +793,7 @@ index 090f9d1d..8b1fc418 100644
              self._sync_manager.sync(force=True)
          self.init_session()
  
-@@ -198,6 +367,20 @@ class SSHEnvironment(BaseEnvironment):
+@@ -198,6 +370,20 @@ class SSHEnvironment(BaseEnvironment):
          if result.returncode != 0:
              raise _sync_error(f"{reason}: {result.stderr.strip()}", subject)
  
@@ -797,7 +814,7 @@ index 090f9d1d..8b1fc418 100644
      def _establish_connection(self):
          try:
              result = self._run_ssh("echo 'SSH connection established'", timeout=15)
-@@ -224,9 +407,28 @@ class SSHEnvironment(BaseEnvironment):
+@@ -224,9 +410,28 @@ class SSHEnvironment(BaseEnvironment):
                  return result.stdout.strip()
          return "/root" if self.user == "root" else f"/home/{self.user}"
  
@@ -827,7 +844,7 @@ index 090f9d1d..8b1fc418 100644
          self._run_ssh(quoted_mkdir_command([base, f"{base}/skills", f"{base}/credentials", f"{base}/cache"]),
                        timeout=10)
  
-@@ -244,11 +446,11 @@ class SSHEnvironment(BaseEnvironment):
+@@ -244,11 +449,11 @@ class SSHEnvironment(BaseEnvironment):
          connection to remote ``tar x``, after a single batched ``mkdir -p``."""
          if not files:
              return
@@ -842,7 +859,7 @@ index 090f9d1d..8b1fc418 100644
  
          # Symlink staging avoids fragile GNU tar --transform rules. On Windows
          # without Developer Mode symlink creation raises OSError winerror 1314;
-@@ -311,14 +513,35 @@ class SSHEnvironment(BaseEnvironment):
+@@ -311,14 +516,35 @@ class SSHEnvironment(BaseEnvironment):
          """Download remote .hermes/ as a tar archive."""
          # Tar from / with the full path so archive entries keep absolute paths
          # (home/user/.hermes/skills/f.py), matching _pushed_hashes keys.
@@ -882,7 +899,7 @@ index 090f9d1d..8b1fc418 100644
          if result.returncode != 0:
              stderr = result.stderr.decode(errors="replace").strip()
              # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
-@@ -331,9 +554,20 @@ class SSHEnvironment(BaseEnvironment):
+@@ -331,14 +557,43 @@ class SSHEnvironment(BaseEnvironment):
                  raise _sync_error(f"SSH bulk download failed: {stderr}",
                                    f"File sync from {self.host}")
  
@@ -905,7 +922,53 @@ index 090f9d1d..8b1fc418 100644
  
      def _before_execute(self) -> None:
          if self._sync_manager is not None:
-@@ -381,7 +615,8 @@ class SSHEnvironment(BaseEnvironment):
+             self._sync_manager.sync()  # rate-limited internally
+ 
++    def _wait_for_process(self, proc, *args, **kwargs) -> dict:
++        """Base wait, then the ssh client's own log when ssh failed: exit 255 and no cwd marker, which
++        the wrapper prints once the remote command has run."""
++        client_log = getattr(proc, "_hermes_client_log", None)
++        try:
++            result = super()._wait_for_process(proc, *args, **kwargs)
++            output = result.get("output") or ""
++            ran = self._cwd_marker in output or self._cwd_marker in result.get("control_lines", {})
++            if client_log is not None and result.get("returncode") == 255 and not ran:
++                with contextlib.suppress(OSError):
++                    messages = client_log.read_text(encoding="utf-8", errors="replace")
++                    result["output"] = f"{output}\n{messages}" if output and not output.endswith("\n") else output + messages
++            return result
++        finally:
++            if client_log is not None:
++                with contextlib.suppress(OSError):
++                    client_log.unlink()
++
+     def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
+                   stdin_data: str | None = None) -> subprocess.Popen:
+         """Forward the passthrough allowlist (skill ``required_environment_variables`` +
+@@ -349,10 +604,21 @@ class SSHEnvironment(BaseEnvironment):
+         values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
+         script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
+-        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(script), login)
++        # The client's messages (a session refused by MaxSessions, host key notices) would otherwise
++        # merge into the command's output, which file tools parse. ERROR also silences the Banner,
++        # which ssh writes to stderr even with -E.
++        client_log = Path(self.control_socket).with_name(f"{uuid.uuid4().hex}.log")
++        log_args = ["-E", str(client_log), "-o", "LogLevel=ERROR"]
++        try:
++            client_log.touch(mode=0o600)
++        except OSError:  # ssh exits 1 without running the command when it cannot open the -E file
++            client_log, log_args = None, []
++        cmd = self._build_ssh_command(extra_args=log_args, send_env=values)
++        cmd += bash_argv(shlex.quote(script), login)
+         client_env = client_env_with(values)
+         proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+         proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
++        proc._hermes_client_log = client_log  # ty: ignore[missing-attribute]
+         return proc
+ 
+     def _kill_process(self, proc):
+@@ -381,7 +647,8 @@ class SSHEnvironment(BaseEnvironment):
          self.stop_all_processes()
          if self._sync_manager:
              logger.info("SSH: syncing files from sandbox...")
@@ -1809,6 +1872,186 @@ index 00000000..f891bba4
 +    with tarfile.open(archive) as tar:
 +        names = {member.name.split(".hermes/", 1)[1] for member in tar if member.isfile()}
 +    assert names == {"skills/tool/scripts/new.py", "cache/web/.git/page"}
+diff --git a/tests/terminal_backends/test_ssh_mux_fallback_noise.py b/tests/terminal_backends/test_ssh_mux_fallback_noise.py
+new file mode 100644
+index 00000000..4189ff8e
+--- /dev/null
++++ b/tests/terminal_backends/test_ssh_mux_fallback_noise.py
+@@ -0,0 +1,174 @@
++"""The ssh client's own messages stay out of command output unless ssh itself failed.
++
++A fake ``ssh`` on PATH honours ``-E`` and runs the command locally, so the real
++``SSHEnvironment.execute`` path runs end to end without an sshd.
++"""
++
++import os
++import shlex
++import sys
++import time
++
++import pytest
++
++from terminal_backends import ssh as ssh_env
++from terminal_backends.ssh import SSHEnvironment
++from tools import results
++from tools.file_operations import ShellFileOperations
++
++pytestmark = pytest.mark.platforms("posix")
++
++REFUSED = "mux_client_request_session: session request failed: Session open refused by peer"
++DISABLED = "ControlSocket /x.sock already exists, disabling multiplexing"
++UNREACHABLE = "ssh: connect to host example.invalid port 22: Connection refused"
++
++FAKE_SSH = f"""#!{sys.executable}
++import os, sys
++from pathlib import Path
++
++root = Path(__file__).parent
++args = sys.argv[1:]
++mode = (root / "mode").read_text()
++log = sys.stderr
++if "-E" in args:
++    path = args[args.index("-E") + 1]
++    try:  # like OpenSSH: no log, no command
++        log = open(path, "a", newline="")
++    except OSError as error:
++        print(f"Couldn't open logfile {{path}}: {{error.strerror}}", file=sys.stderr)
++        sys.exit(1)
++    with open(root / "logs", "a") as seen:
++        seen.write(f"{{os.stat(path).st_mode & 0o777:o}}\\n")
++# A server Banner goes to stderr even with -E; LogLevel=ERROR silences it.
++if "LogLevel=ERROR" not in args:
++    print("server banner", file=sys.stderr, flush=True)
++if mode in ("fail", "partial"):
++    if mode == "partial":
++        print("partial", end="", flush=True)
++    print({UNREACHABLE!r}, end="\\r\\n", file=log)
++    sys.exit(255)
++if mode == "refused":
++    print({REFUSED!r}, {DISABLED!r}, sep="\\r\\n", end="\\r\\n", file=log, flush=True)
++os.setpgrp()  # like an sshd session: the remote kill targets this group, not pytest's
++os.execvp("sh", ["sh", "-c", " ".join(args[args.index("u@example.invalid") + 1:])])
++"""
++
++
++@pytest.fixture
++def env(tmp_path, monkeypatch):
++    """A real SSHEnvironment whose sessions are refused by the master (``mode`` changes that)."""
++    client = tmp_path / "ssh"
++    client.write_text(FAKE_SSH)
++    client.chmod(0o755)
++    (tmp_path / "mode").write_text("refused")
++    (tmp_path / "ctl").mkdir()
++    (tmp_path / "work").mkdir()
++    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
++    monkeypatch.setattr(ssh_env, "_open_control_dir", lambda: (tmp_path / "ctl", False))
++    monkeypatch.setattr(SSHEnvironment, "get_temp_dir", lambda self: str(tmp_path))
++    environment = SSHEnvironment(host="example.invalid", user="u", cwd=str(tmp_path / "work"), sync_files=False)
++    yield environment
++    environment.cleanup()
++
++
++def test_refused_session_leaves_only_the_commands_output(env, tmp_path):
++    result = env.execute("printf 'hello\\n'; exit 3")
++    assert (result["output"], result["returncode"]) == ("hello\n", 3)
++
++    files = ShellFileOperations(env)
++    path = tmp_path / "work" / "notes.txt"
++    assert files.write_file(str(path), "alpha\nbeta\n").error is None
++    assert path.read_bytes() == b"alpha\nbeta\n"
++    read = files.read_file(str(path))
++    assert (read.error, read.content) == (None, "1|alpha\n2|beta")
++
++
++def test_command_printing_the_clients_words_keeps_every_byte(env):
++    own = "ControlSocket x already exists, disabling multiplexing\r\nrest\r\n"
++    assert env.execute(f"printf '%s' {shlex.quote(own)}")["output"] == own
++
++
++@pytest.mark.parametrize("mode, expected", [
++    pytest.param("fail", f"{UNREACHABLE}\n", id="never-ran"),
++    pytest.param("partial", f"partial\n{UNREACHABLE}\n", id="partial-output"),
++])
++def test_ssh_failure_shows_the_clients_message(env, tmp_path, mode, expected):
++    (tmp_path / "mode").write_text(mode)
++    result = env.execute("true")
++    assert (result["output"], result["returncode"]) == (expected, 255)
++
++
++@pytest.mark.parametrize("bounded", [False, True])
++def test_remote_status_255_after_a_normal_run_shows_no_client_message(env, bounded):
++    result = env.execute("printf 'done\\n'; (exit 255)", bounded_capture=bounded)
++    assert (result["output"], result["returncode"]) == ("done\n", 255)
++
++
++def test_spill_file_has_no_client_lines(env, monkeypatch):
++    monkeypatch.setattr(results, "get_max_bytes", lambda: 1000)
++    result = env.execute("seq 1 2000", bounded_capture=True)
++    with open(result["full_output_path"], encoding="utf-8", newline="") as spill:
++        full = spill.read()
++    # the spill is the raw stream, so the wrapper's cwd marker lines follow the command's output
++    expected = "".join(f"{n}\n" for n in range(1, 2001))
++    assert full.startswith(expected)
++    assert all(env._cwd_marker in line for line in full[len(expected):].split("\n") if line)
++
++
++def test_timeout_without_output_reports_only_the_timeout(env):
++    result = env.execute("sleep 30", timeout=1)
++    assert (result["output"], result["returncode"]) == ("[Command timed out after 1s]", 124)
++
++
++@pytest.mark.parametrize("mode, command, returncode", [
++    pytest.param("refused", "true", 0, id="success"),
++    pytest.param("fail", "true", 255, id="failure"),
++    pytest.param("refused", "sleep 30", 124, id="timeout"),
++])
++def test_client_log_is_deleted(env, tmp_path, mode, command, returncode):
++    (tmp_path / "mode").write_text(mode)
++    (tmp_path / "logs").write_text("")  # forget the constructor's sessions
++    assert env.execute(command, timeout=1 if returncode == 124 else 30)["returncode"] == returncode
++    assert (tmp_path / "logs").read_text(), "ssh was not given a log file"
++    assert not list((tmp_path / "ctl").glob("*.log"))
++
++
++def test_opening_an_environment_removes_only_old_client_logs(env, tmp_path):
++    old, recent, sock = (tmp_path / "ctl" / name for name in ("old.log", "recent.log", "old.sock"))
++    for path in (old, recent, sock):
++        path.touch()
++    day_ago = time.time() - 24 * 3600
++    for path, mtime in ((old, day_ago - 60), (recent, day_ago + 60), (sock, day_ago - 60)):
++        os.utime(path, (mtime, mtime))
++    SSHEnvironment(host="example.invalid", user="u", cwd=str(tmp_path / "work"), sync_files=False).cleanup()
++    assert [path.exists() for path in (old, recent, sock)] == [False, True, True]
++
++
++def test_client_log_is_created_private(env, tmp_path):
++    (tmp_path / "logs").write_text("")
++    previous = os.umask(0o022)
++    try:
++        env.execute("true")
++    finally:
++        os.umask(previous)
++    assert (tmp_path / "logs").read_text() == "600\n"
++
++
++# Without a log the client runs as it did without -E, so its stderr (here the banner) is in the output.
++@pytest.mark.parametrize("command, output, returncode", [
++    pytest.param("echo hello", "server banner\nhello\n", 0, id="success"),
++    pytest.param("exit 3", "server banner\n", 3, id="own-status"),
++])
++def test_command_runs_when_the_log_cannot_be_created(env, tmp_path, command, output, returncode):
++    (tmp_path / "mode").write_text("ok")
++    (tmp_path / "ctl").rmdir()  # unlike chmod, also stops root
++    result = env.execute(command)
++    assert (result["output"], result["returncode"]) == (output, returncode)
++
++
++def test_ssh_failure_is_reported_when_the_log_cannot_be_created(env, tmp_path):
++    (tmp_path / "mode").write_text("fail")
++    (tmp_path / "ctl").rmdir()
++    result = env.execute("true")
++    assert result["returncode"] == 255
++    assert UNREACHABLE in result["output"]
 diff --git a/tests/terminal_backends/test_ssh_profile_sync.py b/tests/terminal_backends/test_ssh_profile_sync.py
 new file mode 100644
 index 00000000..04789434
