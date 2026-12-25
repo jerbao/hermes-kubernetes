@@ -356,7 +356,9 @@ class Mesh:
         if not ok and not removed["branch_kept"] and wt.get("branch_kept"):
             # an earlier try saved the work, and this one failed before it could name the branch
             saved = wt.get("kept_branch") or wt["branch"]
-            removed = {**removed, "branch_kept": True, "branch": saved}
+            note = f"; if the branch is gone, its commit is in refs/mesh-removing/{wt['branch']}"
+            output = removed["output"] + note
+            removed = {**removed, "branch_kept": True, "branch": saved, "output": output}
         result = {
             "removed": ok,
             "branch_kept": removed["branch_kept"],
@@ -821,6 +823,8 @@ class Mesh:
         left = [f"{c['agent_id']}: {c['folder']}" for c in closed if c.get("folder")]
         if left:
             message += f" Folders not removed, check them, or <folder>.removing, for work ({', '.join(left)})."
+            if kept:
+                message += " If a branch is gone, look for its commit in refs/mesh-removing/."
         return {"message": message}
 
     def on_session_reset(

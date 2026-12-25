@@ -191,8 +191,8 @@ def remove(
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
         # whether the repository named by the arguments has every commit in $c
         'known() { [ -z "$c" ] || { c=$(printf "%s\\n" "$c" | git "$@" cat-file --batch-check 2>/dev/null) '
-        # no `case` in this script: the command guard of the terminal tool scans it twice when it has one
-        '&& [ "$c" = "${c#* missing}" ]; }; }\n'
+        # not `case`: the terminal's command guard would scan the script twice; not ${c#* missing}: quadratic
+        '&& [ "$c" = "${c/ missing/}" ]; }; }\n'
         # $1: a folder, $2: the same folder in the origin repository. git status does not show files in a
         # submodule that was never initialised.
         "subs() {\n"

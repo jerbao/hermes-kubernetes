@@ -1713,8 +1713,31 @@ def test_failure_with_nothing_saved_names_no_branch(mesh, host, settings, tmp_pa
     else:
         message = mesh.on_session_finalize(session_id="s1", reason="new_session")["message"]
         assert "Unintegrated changes" not in message, message
+    assert "refs/mesh-removing/" not in (closed["worktree"] if via == "close" else message)
     _assert_failure_recorded(_wt(team))
     assert not _wt(team)["branch_kept"]
+
+
+@needs_permissions
+@pytest.mark.parametrize("via", ["close", "new"])
+def test_later_failure_points_to_the_saved_commit_when_the_branch_is_gone(
+    mesh, host, stopped_after_rename, via
+):
+    repo, team, wt = stopped_after_rename
+    saved = _git(repo, "rev-parse", wt["branch"]).strip()
+    # update-ref: `git branch -D` refuses while the leftover folder still counts as a checkout
+    _git(repo, "update-ref", "-d", f"refs/heads/{wt['branch']}")
+    (_leftover(wt) / "late.txt").write_text("late\n")
+    ref = f"refs/mesh-removing/{wt['branch']}"
+    if via == "close":
+        closed = json.loads(mesh.close({"id": "lima"}, session_id="s1"))["closed"][0]
+        assert ref in closed["worktree"], closed
+    else:
+        message = mesh.on_session_finalize(session_id="s1", reason="new_session")["message"]
+        assert "refs/mesh-removing/" in message, message
+    assert "not saved, in" in _wt(team)["remove_error"]
+    assert not _branch_exists(repo, wt)
+    assert _git(repo, "rev-parse", "--verify", ref).strip() == saved
 
 
 # --- submodules never initialised or nested, a moved branch, the session's shell state --------------------
@@ -2094,6 +2117,26 @@ def test_submodule_without_a_remote_is_checked_in_one_batch(
     else:
         assert result["ok"], result
         assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+
+
+def test_long_submodule_history_without_a_remote_is_checked_quickly(mesh, host, settings, tmp_path):
+    repo, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    _init_submodules(wt)
+    lib = Path(wt["path"]) / "lib"
+    _git(lib, "remote", "remove", "origin")
+    start = _git(lib, "rev-parse", "HEAD").strip()
+    commit = "commit refs/heads/long\ncommitter t <t@t> 0 +0000\ndata 0\n"
+    stream = f"{commit}from {start}\n" + commit * 2999
+    subprocess.run(["git", "fast-import", "--quiet"], cwd=lib, input=stream, text=True, check=True)
+    assert _git(lib, "rev-list", "--count", f"{start}..long").strip() == "3000"
+    _git(repo / "lib", "fetch", "-q", str(lib), "long")
+    began = time.monotonic()
+    result = _remove(host, wt)
+    took = time.monotonic() - began
+    assert result["ok"], result
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+    # about 1 s when linear in the number of commits, about 60 s when quadratic
+    assert took < 20, took
 
 
 @pytest.mark.parametrize("other", [False, True], ids=["codegraph-only", "with-a-real-file"])
