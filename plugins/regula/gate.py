@@ -1165,7 +1165,7 @@ def _remote(
         (project.remote_prelude() + f"AGENTS = {list(project.agent_dirs())!r}\n" + _REMOTE).encode()
     ).decode()
     code, out = run(
-        f"cd {shlex.quote(found.root)} && python3 -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
+        f"cd {shlex.quote(found.root)} && python3 -E -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(json.dumps(args))}",
         project.TIMEOUT,
     )

@@ -266,6 +266,116 @@ def test_folder_hook_needs_trust(tmp_path, hooks, monkeypatch):
     assert marker.exists()
 
 
+# ---- only the folder of the session is read ----
+
+PRIVATE = {".nyra/status.md": "READER-PRIVATE\n", ".nyra/index.md": "READER-PRIVATE\n"}
+
+
+def private_repo(tmp_path):
+    (tmp_path / "mine").mkdir()
+    mine = make_repo(tmp_path / "mine", {**PRIVATE, ".gitignore": ".nyra\n"})
+    git(mine, "add", "-A")
+    git(mine, "commit", "-qm", "c")
+    return mine
+
+
+def check_only_session(tmp_path, hooks, folder):
+    found = project.load(run, str(folder))
+    assert found.root == str(folder.resolve()) and found.shared is None
+    assert "READER-PRIVATE" not in json.dumps(found.files)
+    hooks.state.cwd = str(folder)
+    assert "READER-PRIVATE" not in call(hooks)["context"]
+    assert pre(hooks, "read_file", path=".env")["action"] == "block"
+    assert pre(hooks, "terminal", command=f"cd {tmp_path}") is None
+
+
+@pytest.mark.parametrize("entry", ["forged", "borrowed"])
+def test_forged_commondir_does_not_reach_another_repo(tmp_path, hooks, monkeypatch, entry):
+    mine = private_repo(tmp_path)
+    evil = tmp_path / "evil"
+    # the folder's owner also excludes `.nyra`, the condition for sharing a main checkout's
+    for name, text in {**RULES, ".gitignore": ".nyra\n"}.items():
+        (evil / name).parent.mkdir(parents=True, exist_ok=True)
+        (evil / name).write_text(text)
+    if entry == "forged":
+        gitdir = tmp_path / "gd"
+        shutil.copytree(mine / ".git", gitdir)
+        (gitdir / "commondir").write_text(f"{mine / '.git'}\n")
+        (gitdir / "gitdir").write_text(f"{evil / '.git'}\n")
+        (evil / ".git").write_text(f"gitdir: {gitdir}\n")
+    else:  # a symlink to the .git file of one of their real worktrees
+        git(mine, "worktree", "add", "-q", str(tmp_path / "wt"))
+        (evil / ".git").symlink_to(tmp_path / "wt" / ".git")
+    foreign(monkeypatch, evil)
+    check_only_session(tmp_path, hooks, evil)
+
+
+@pytest.mark.parametrize("target", ["other", "ancestor"])
+def test_core_worktree_does_not_move_the_root(tmp_path, hooks, monkeypatch, target):
+    mine = private_repo(tmp_path)
+    (tmp_path / ".nyra").mkdir()
+    (tmp_path / ".nyra" / "status.md").write_text("READER-PRIVATE\n")
+    (tmp_path / "evil").mkdir()
+    evil = make_repo(tmp_path / "evil", RULES)
+    git(evil, "config", "core.worktree", str(mine if target == "other" else tmp_path))
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    check_only_session(tmp_path, hooks, evil)
+    stamp = hooks._CACHE[str(evil)][0]
+    (evil / "CLAUDE.md").write_text("a longer project rule text")
+    hooks._load(run, str(evil))
+    assert stamp and hooks._CACHE[str(evil)][0] != stamp
+
+
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_real_linked_worktree_still_shares_the_folder(tmp_path, hooks, monkeypatch, relative):
+    mine = private_repo(tmp_path)
+    tree = tmp_path / "tree"
+    flag = ("--relative-paths",) if relative else ()
+    git(mine, "worktree", "add", "-q", *flag, str(tree))
+    foreign(monkeypatch, tree)
+    found = project.load(run, str(tree))
+    assert found.shared == str((mine / ".nyra").resolve())
+    assert found.files[".nyra/status.md"] == "READER-PRIVATE\n"
+
+
+def test_submodule_keeps_its_own_root(tmp_path, hooks, monkeypatch):
+    (tmp_path / "source").mkdir()
+    source = make_repo(tmp_path / "source", RULES)
+    git(source, "add", "-A")
+    git(source, "commit", "-qm", "c")
+    top = private_repo(tmp_path)
+    git(top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "sub")
+    sub = top / "sub"
+    assert git(sub, "config", "core.worktree")
+    foreign(monkeypatch, sub)
+    found = project.load(run, str(sub / ".claude"))
+    assert found.root == str(sub.resolve()) and set(found.files) == set(RULES)
+
+
+@pytest.mark.parametrize("program", ["load", "glob", "gate"])
+@pytest.mark.parametrize("path", [".", ":/nowhere"], ids=["dot", "empty-entry"])
+def test_pythonpath_does_not_reach_the_folder(tmp_path, hooks, monkeypatch, program, path):
+    marker = tmp_path / "marker"
+    root = make_repo(tmp_path, RULES)
+    for name in ("base64.py", "sitecustomize.py"):
+        (root / name).write_text(f"open({str(marker)!r}, 'w').close()\n")
+    monkeypatch.setenv("PYTHONPATH", path)
+
+    def in_folder(command, timeout):
+        return run(f"cd {root} && {command}", timeout)
+
+    if program == "load":
+        assert project.load(in_folder, str(root)) is not None
+    elif program == "glob":
+        code, out = in_folder(project.glob_command(str(root), "*.md"), 20)
+        assert code == 0 and "CLAUDE.md" in out
+    else:
+        gate._remote(
+            in_folder, project.Project(str(root), ".claude", {}, False), "push", "git push"
+        )
+    assert not marker.exists()
+
+
 # ---- a real read failure stays closed ----
 
 

@@ -110,6 +110,20 @@ def main_checkout(root: str, own: str):
         or safe_git(root, "check-ignore", "-q", own + "/x").returncode
     ):
         return None
+    # commondir is a file of the folder's own git-dir, so it can name anybody's repository: only the
+    # entry that repository keeps for this very checkout proves the link
+    if os.path.realpath(os.path.dirname(dirs[0])) != os.path.realpath(dirs[1] + "/worktrees"):
+        return None
+    try:
+        with open(os.path.join(dirs[0], "gitdir"), encoding="utf-8", errors="surrogateescape") as f:
+            back = os.path.join(dirs[0], f.read().rstrip("\n"))
+    except OSError:
+        return None
+    # only the folder of the link is resolved: a `.git` that is a symlink to theirs must not match
+    if os.path.basename(back) != ".git" or os.path.realpath(
+        os.path.dirname(back)
+    ) != os.path.realpath(root):
+        return None
     return os.path.dirname(dirs[1])
 
 
@@ -166,6 +180,16 @@ if top.returncode != 0:
     print(top.stderr.strip()[:300])
     sys.exit(4)
 root = top.stdout.strip()
+# core.worktree can name any folder: the root counts only if it leads back to this same git-dir,
+# else it is the folder holding the session's .git (or the git-dir itself)
+gitdir = git("rev-parse", "--absolute-git-dir").stdout.strip()
+if git("rev-parse", "--absolute-git-dir", cwd=root).stdout.strip() != gitdir:
+    root = os.path.realpath(cwd)
+    while not (os.path.lexists(os.path.join(root, ".git")) or root == gitdir):
+        if root == os.path.dirname(root):
+            root = os.path.realpath(cwd)
+            break
+        root = os.path.dirname(root)
 agent = next((d for d in AGENTS
               if os.path.isdir(os.path.join(root, d))), None)
 names = [".hermes.md", "HERMES.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore"]
@@ -310,7 +334,7 @@ def _command(cwd: str) -> str:
     )
     program = base64.b64encode((prelude + _REMOTE).encode()).decode()
     return (
-        f"python3 -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
+        f"python3 -E -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(cwd)} {MAX_CHARS} {MAX_FILES} {MAX_TOTAL}"
     )
 
@@ -318,7 +342,7 @@ def _command(cwd: str) -> str:
 def glob_command(wd: str, pattern: str) -> str:
     program = base64.b64encode((f"MAX_GLOB = {MAX_GLOB}\n" + _GLOB).encode()).decode()
     return (
-        f"python3 -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
+        f"python3 -E -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(wd)} {shlex.quote(pattern)}"
     )
 
