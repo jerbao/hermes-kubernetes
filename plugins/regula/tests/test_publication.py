@@ -116,6 +116,9 @@ READ_ONLY = [
     "gh api repos/a/b -X PATCH -f description=x",
     "gh issue list --search 'visibility=public'",
     "gh api graphql -f query='{viewer{login}}'",
+    "gh api graphql -f query='{viewer{login,name}}'",
+    'gh api graphql -f query="{viewer{login,name}}"',
+    "gh api graphql -f query='{viewer{login}}' --jq '.data | {a,b}'",
     "ls repos",
     "glab repo view g/x",
     "glab repo list",
@@ -131,6 +134,9 @@ READ_ONLY = [
     "glab mr create -t t",
     "gh project delete 1 --owner o",
 ]
+
+
+UNREAD = "gh api graphql, with a query this check cannot read"
 
 
 def assert_asks_user(out, snippet):
@@ -152,12 +158,21 @@ def test_every_way_to_create_or_publish_asks_the_user(hooks, cmd):
         "gh api graphql -F query=$x@q.gql",
         "gh api graphql -F que${x}ry=@q.gql",
         "gh api graphql --in${x}put q.json",
+        "gh api graphql -F query=${x:-${y}}@q.gql",
+        "gh api graphql {-F,query=@q.gql}",
     ],
-    ids=["value", "field-name", "flag"],
+    ids=["value", "field-name", "flag", "nested-default", "brace-list"],
 )
 def test_query_file_behind_an_empty_expansion_asks_the_user(hooks, cmd):
     setup(hooks)
-    assert_asks_user(pre(hooks, "terminal", command=cmd), cmd)
+    assert_asks_user(pre(hooks, "terminal", command=cmd), UNREAD)
+
+
+def test_unread_query_approval_does_not_repeat_the_command(hooks):
+    setup(hooks)
+    out = pre(hooks, "terminal", command="export T=secretvalue; gh api graphql -F query=$x@q.gql")
+    assert_asks_user(out, UNREAD)
+    assert "secretvalue" not in out["message"]
 
 
 @pytest.mark.parametrize("sep", [" && ", "; ", " | ", "\n"])

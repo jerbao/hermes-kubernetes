@@ -287,7 +287,10 @@ def _publication(tool_name: str, args: Any) -> str | None:
                 if _posts(prog, g):
                     return _POST_MSG + shlex.join(part)
     # an expansion that prints nothing still names a file: `query=$x@q.gql`
-    return _REPO_MSG + text if isinstance(text, str) and gate.unread_query(text) else None
+    if isinstance(text, str) and gate.unread_query(text):
+        # not the command: the rest of it may hold a secret or push `gh` out of the approval card
+        return _REPO_MSG + "gh api graphql, with a query this check cannot read"
+    return None
 
 
 def _cwd(task_id: str) -> str | None:
@@ -768,7 +771,10 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                         "action": "block",
                         "message": f"{_FOLDER} {folder} is only known when the shell runs; write its path out",
                     }
-                where = base if folder is None else _abs(task_id, folder, True, deadline)
+                where = base if folder is None else folder
+                if where.startswith("~"):
+                    # only the home: a missing folder under it must reach the folder check below
+                    where = _abs(task_id, "~", True, deadline) + where[1:]
                 run = _bounded(_runner(task_id, where), deadline)
                 # the local runner cannot start in a missing folder
                 gone = where != base and _local() and not os.path.isdir(where)

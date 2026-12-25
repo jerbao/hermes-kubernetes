@@ -1873,6 +1873,9 @@ def test_nested_substitutions_around_a_heredoc_are_walked_once(monkeypatch):
         "$(true)eval 'git push'",
         "env $(true)git push",
         "git -C . $(true)push",
+        "git pu${x:-${y}}sh",
+        "git ${x:-${y:-${z}}} push",
+        'git "pu${x:-${y}}sh"',
     ],
 )
 def test_push_around_an_expansion_that_prints_nothing_is_seen(tmp_path, command):
@@ -1892,6 +1895,7 @@ def test_push_around_an_expansion_that_prints_nothing_is_seen(tmp_path, command)
         "git $(echo log) push",
         'git tag -m "$(true)" push',
         "git stash $(true)push",
+        "echo ${x:-${y}} push",
     ],
 )
 def test_expansion_that_leaves_no_push_is_free(tmp_path, command):
@@ -1910,6 +1914,7 @@ def test_where_of_a_push_glued_to_an_expansion_follows_the_cd(tmp_path):
     [
         ("$(true)git commit -m x", "commit", "commit"),
         ("gh pr $(true)merge 5", "gh-merge-5", "pr"),
+        ("gh pr mer${x:-${y}}ge 5", "gh-merge-5", "pr"),
     ],
 )
 def test_commit_and_merge_glued_to_an_expansion_are_seen(tmp_path, command, ran, kind):

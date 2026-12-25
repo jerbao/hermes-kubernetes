@@ -569,7 +569,9 @@ _TEXT = {**_LITERAL, ord("{"): 0xE014}
 _END = "\ue012"
 # before an expansion outside double quotes, which may become several words
 _SPLIT = "\ue013"
-_BACK = {**{v: k for k, v in _TEXT.items()}, ord(_END): None, ord(_SPLIT): None}
+# braces inside a `${...}`, so that its own `}` is the first one left
+_INNER = {**_TEXT, ord("}"): 0xE015}
+_BACK = {**{v: k for k, v in _INNER.items()}, ord(_END): None, ord(_SPLIT): None}
 # these become several words even inside double quotes
 _MANY = re.compile(r"\$(?:@|\{!?(?:@|\w+\[@\]))")
 _READ = re.compile(rf"[$`][^$`{_END}]*{_END}")
@@ -755,6 +757,7 @@ def _dollar(s: str, i: int, quoted: bool = False) -> tuple[str, list[list[str]],
         mark = _END
     elif s.startswith("${", i):
         segs, end = _braces(s, i + 2, quoted)
+        return "${" + s[i + 2 : end - 1].translate(_INNER) + "}", segs, end
     elif s.startswith("$[", i):
         segs, end = _index(s, i + 2)
     elif s.startswith("$$", i):
@@ -1732,10 +1735,12 @@ def unread_query(command: str) -> bool:
             _mentions(t, ("gh", "api", "graphql")) and re.search("query=@|--input", t)
             for t in (bare, _EMPTY.sub("", re.sub(r"\$\([^()]*\)|`[^`]*`", "", bare)))
         )
-    segs = _segments(command)
+    parsed = _parse(command)
     # an expansion inside a word may print nothing: `query=$x@q.gql`
-    for seg in segs + [[_EMPTY.sub("", t) for t in s if not _blank(t)] for s in _parse(command)]:
-        seg = _strip([t.translate(_BACK) for t in seg])
+    for raw in _segments(command) + [
+        [_EMPTY.sub("", t) for t in s if not _blank(t)] for s in parsed
+    ]:
+        seg = _strip([t.translate(_BACK) for t in raw])
         if not seg or posixpath.basename(seg[0]) != "gh":
             continue
         if (seg := _gh(seg)[0])[1:2] != ["api"]:
@@ -1743,6 +1748,16 @@ def unread_query(command: str) -> bool:
         endpoint, _, fields, body, _ = _api(seg)
         if endpoint.rstrip("/").split("/")[-1] == "graphql" and (
             body or any(f.startswith("query=@") for f in fields)
+        ):
+            return True
+    # `{-F,query=@q.gql}` becomes several arguments; only `parsed` still tells a quoted brace apart
+    for raw in parsed:
+        seg = _strip([t.translate(_BACK) for t in raw])
+        if (
+            seg
+            and posixpath.basename(seg[0]) == "gh"
+            and any("graphql" in t for t in seg)
+            and any(_BRACES.search(t) for t in raw)
         ):
             return True
     return False
@@ -1889,7 +1904,11 @@ def _join(here: str, path: str) -> str:
     # `~` is the terminal home, not a folder under `here`; the caller resolves it on the terminal
     to = path if path == "~" or path.startswith("~/") else posixpath.join(here, path)
     # `$D/..` is not `here`, so what the shell expands stays in the path for the caller to refuse
-    return to if re.search(r"[$`*?\[{]|(?:^|/)~[^/]", to) else posixpath.normpath(to)
+    if re.search(r"[$`*?\[{]|(?:^|/)~[^/]", to):
+        return to
+    flat = posixpath.normpath(to)
+    # `~/..` is above the home, which only the terminal knows
+    return to if to[0] == "~" and flat[0] != "~" else flat
 
 
 def signed(text: Any) -> str | None:

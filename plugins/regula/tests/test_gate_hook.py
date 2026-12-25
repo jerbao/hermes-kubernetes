@@ -773,6 +773,55 @@ def test_clean_commit_in_an_existing_folder_passes(
     assert out is None, out
 
 
+# the `hooks` fixture sets HOME to tmp_path
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+@pytest.mark.parametrize("env", ["local", "ssh"])
+@pytest.mark.parametrize(
+    "command",
+    ["cd ~/wor* && git commit -m a", "git -C ~/wor* commit -m a"],
+    ids=["cd", "git-C"],
+)
+def test_missing_folder_under_the_home_is_refused(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    mode,
+    env,
+    command,
+):
+    if mode == "shadow":
+        shadow(tmp_path, monkeypatch)
+    out = commit_through_the_hook(hooks, monkeypatch, tmp_path / "top", env, command, "x = 1\n")
+    assert out and out["action"] == "block", out
+    assert out["message"].startswith("regula: blocked: the folder"), out
+
+
+@pytest.mark.parametrize("env", ["local", "ssh"])
+@pytest.mark.parametrize(
+    "home, top, command",
+    [
+        (".", ".", "cd ~/work && git commit -m a"),
+        # the session folder has no `top/work`, so only the sibling of the home can be checked
+        ("home", "top", "cd ~/../top/work && git commit -m a"),
+    ],
+    ids=["under-home", "sibling-of-home"],
+)
+def test_commit_in_a_folder_named_from_the_home_reads_the_ledger(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    env,
+    home,
+    top,
+    command,
+):
+    (tmp_path / home).mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(tmp_path / home))
+    marked = "x = 1  # " + "shortcut: no cache, later\n"
+    out = commit_through_the_hook(hooks, monkeypatch, tmp_path / top, env, command, marked)
+    assert out and out["action"] == "block" and UNBOOKED in out["message"], out
+
+
 @pytest.mark.parametrize("env", ["local", "ssh"])
 def test_commit_in_a_bracket_folder_reads_the_ledger(
     hooks,  # noqa: F811
