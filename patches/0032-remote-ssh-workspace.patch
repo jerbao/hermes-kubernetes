@@ -1,5 +1,5 @@
 diff --git a/gateway/local_desktop_ui.py b/gateway/local_desktop_ui.py
-index 7b5aca0e..d9b62d1f 100644
+index 7b5aca0e..f378d930 100644
 --- a/gateway/local_desktop_ui.py
 +++ b/gateway/local_desktop_ui.py
 @@ -182,15 +182,26 @@ def _move_workspace(task_id, path):
@@ -20,7 +20,7 @@ index 7b5aca0e..d9b62d1f 100644
 +            # A gateway folder of the same name proves nothing about the host's.
 +            raise FileNotFoundError(f"the SSH host is unreachable, cannot check the folder: {path}")
 +    resolved = host.normalize(str(path)) if host is not None else os.path.abspath(os.path.expanduser(str(path)))
-+    if not (host.is_dir(resolved) if host is not None else os.path.isdir(resolved)):
++    if not (host.check_dir(resolved) if host is not None else os.path.isdir(resolved)):
 +        raise FileNotFoundError(f"folder does not exist: {resolved}")
      if policy is not None and policy.source not in ("gui", "tui"):
          return None  # a CLI chat on the gateway keeps its folder: only the active project changes
@@ -1825,10 +1825,10 @@ index d065892a..3c3a171a 100644
      try:
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 00000000..83b21c51
+index 00000000..ad998f8c
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
-@@ -0,0 +1,633 @@
+@@ -0,0 +1,656 @@
 +"""Move to project and ``desktop_project`` switch on an ssh session pick the folder on the host."""
 +import asyncio
 +import json
@@ -2085,6 +2085,29 @@ index 00000000..83b21c51
 +        await apply_pending_workspace(authority, SessionRef(authority.profile_id, sid), live)
 +
 +        assert f'Project move of {sid} not committed: invalid_params ({NO_ANSWER})' in caplog.messages
++        assert SSH_OUTPUT not in caplog.text
++        assert live.pending_workspace is None
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_desktop_project_switch_tells_the_model_ssh_gave_no_answer(tmp_path, monkeypatch, caplog):
++    from tools import project_tools
++
++    store, authority, owner, sid = await _routed(tmp_path, monkeypatch, ssh=True)
++    try:
++        assert local_desktop_ui._move_workspace(sid, '/hostfs/proj') == 'pending'  # caches the connection
++        live = authority.sessions[sid]
++        live.pending_workspace = None
++        monkeypatch.setattr(project_tools, '_workspace_callback', None)
++        local_desktop_ui._install_workspace_hook()
++        _ssh_exits_255(monkeypatch)
++
++        moved, why = project_tools._apply_workspace(sid, '/hostfs/proj', 'Proj')
++
++        assert (moved, why) == (False, f'workspace move failed: {NO_ANSWER}')
 +        assert SSH_OUTPUT not in caplog.text
 +        assert live.pending_workspace is None
 +    finally:
