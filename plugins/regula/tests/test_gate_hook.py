@@ -832,8 +832,9 @@ def test_commit_in_a_folder_named_from_the_home_reads_the_ledger(
         "HOME= cd && git commit -m a",
         "f() { cd && git commit -m a; }; HOME=/o; f",
         "f() { cd && git commit -m a; }; export HOME{,X}=/o; f",
+        "f() { cd && git commit -m a; }; export {PS1=$,HOME=/o}; f",
     ],
-    ids=["prefix", "function", "brace-after-name"],
+    ids=["prefix", "function", "brace-after-name", "brace-item-after-dollar"],
 )
 def test_bare_cd_after_setting_home_is_refused(
     hooks,  # noqa: F811

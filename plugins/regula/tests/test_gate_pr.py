@@ -2187,6 +2187,9 @@ def test_where_reads_a_bare_cd_as_the_home(command, expected):
         "f() { cd && git commit -m a; }; export HOME{,X}=/o; f",
         "f() { cd && git commit -m a; }; export HOME$E=/o; f",
         "f() { cd && git commit -m a; }; export HOME`true`=/o; f",
+        # a `$` that ends the brace item before HOME does not make it a `${HOME}` read
+        "f() { cd && git commit -m a; }; export {PS1=$,HOME=/o}; f",
+        "f() { cd && git commit -m a; }; export {X$,HOME}=/o; f",
         "for i in 1 2; do cd && git commit -m a; HOME=/o; done",
         "i=0; while [ $i -lt 2 ]; do cd; git commit -m a; HOME=/o; i=$((i+1)); done",
         "i=0; until [ $i -ge 2 ]; do cd; git commit -m a; HOME=/o; i=$((i+1)); done",

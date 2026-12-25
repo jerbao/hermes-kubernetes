@@ -1872,7 +1872,7 @@ def where(command: str, cwd: str, kind: str) -> list[str]:
     segs = _segments(command)
     # a loop, a function, a trap or a script file may run an earlier `cd` after a later HOME
     late = re.search(r"\b(?:for|while|until|select|function|trap)\b|\(\s*\)|<<", command)
-    sets = re.compile(r"(?:^|(?<!\$)[{,])HOME(?:[]+=[,}{$`]|$)")
+    sets = re.compile(r"(?:^|,|(?<!\$)\{)HOME(?:[]+=[,}{$`]|$)")
     if late and any(sets.search(t) for seg in segs for t in seg):
         home = "$HOME"
     for seg in segs:
