@@ -889,7 +889,7 @@ def _dropped(seg: list[str], valued: set[str] | None) -> list[str]:
     for n, t in enumerate(seg):
         before = seg[n - 1] if n else ""
         if before in valued if valued is not None else before.startswith("-"):
-            bare.append((n, t))
+            bare.append((n, _EMPTY.sub("", t) or t))
         elif not _blank(t):
             bare.append((n, _EMPTY.sub("", t)))
     words = [t for _, t in bare]
@@ -1728,11 +1728,14 @@ def unread_query(command: str) -> bool:
     except ValueError:
         # bash runs the lines before the one it cannot read
         bare = _unquoted(command)
-        return _mentions(bare, ("gh", "api", "graphql")) and bool(
-            re.search("query=@|--input", bare)
+        return any(
+            _mentions(t, ("gh", "api", "graphql")) and re.search("query=@|--input", t)
+            for t in (bare, _EMPTY.sub("", re.sub(r"\$\([^()]*\)|`[^`]*`", "", bare)))
         )
-    for seg in _segments(command):
-        seg = _strip(seg)
+    segs = _segments(command)
+    # an expansion inside a word may print nothing: `query=$x@q.gql`
+    for seg in segs + [[_EMPTY.sub("", t) for t in s if not _blank(t)] for s in _parse(command)]:
+        seg = _strip([t.translate(_BACK) for t in seg])
         if not seg or posixpath.basename(seg[0]) != "gh":
             continue
         if (seg := _gh(seg)[0])[1:2] != ["api"]:

@@ -425,6 +425,13 @@ def test_unread_graphql_query_in_text_that_does_not_parse_is_blocked(hooks):  # 
     assert out and out["action"] == "block" and "query is in a file or stdin" in out["message"], out
 
 
+def test_unread_graphql_query_behind_an_empty_expansion_is_blocked(hooks):  # noqa: F811
+    setup(hooks)
+    command = "gh api graph${x}ql -F query=@q.gql"
+    out = pre(hooks, "execute_code", code=f"import os\nos.system({command!r})")
+    assert out and out["action"] == "block" and "in a file or stdin" in out["message"], out
+
+
 @pytest.mark.parametrize("extra", [[], ["-F", "body=@reply.txt"]], ids=["query", "body-file"])
 def test_execute_code_with_an_inline_read_query_passes(hooks, extra):  # noqa: F811
     setup(hooks)

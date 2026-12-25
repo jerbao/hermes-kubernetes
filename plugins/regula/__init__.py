@@ -715,7 +715,7 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
     if not isinstance(text, str):
         return None
     commands = gate.code_commands(text) if tool_name == "execute_code" else []
-    if any("graphql" in c and gate.unread_query(c) for c in commands):
+    if any(gate.unread_query(c) for c in commands):
         # in the terminal the same call asks the user (`_publication`)
         return {
             "action": "block",
@@ -761,6 +761,11 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
         base = _abs(task_id, raw, _live(task_id), deadline)
         for k in (k for k in found_kinds if k != "status"):
             for folder in gate.where(text, base, k) if tool_name == "terminal" else [None]:
+                # over ssh a folder that does not exist reads as one without a project, which is not checked
+                if folder and re.search(r"[$`]", folder.removeprefix(base)):
+                    raise ValueError(
+                        f"the folder {folder} is only known when the shell runs; write its path out"
+                    )
                 where = base if folder is None else _abs(task_id, folder, True, deadline)
                 run = _bounded(_runner(task_id, where), deadline)
                 found = project.load(run, where, _COLD_TIMEOUT)

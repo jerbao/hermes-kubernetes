@@ -3,7 +3,9 @@
 import ast
 import itertools
 import subprocess
+import sys
 import time
+import types
 from collections import Counter
 from pathlib import Path
 
@@ -13,7 +15,7 @@ import gate
 from test_gate import pre, setup
 from test_gate_pr import bash_pushes, bash_runs, commit, git, mkrepo
 from test_hooks import hooks  # noqa: F401  (fixture)
-from test_live import spy_file_ops
+from test_live import ShOps, spy_file_ops
 
 
 @pytest.mark.parametrize(
@@ -525,3 +527,119 @@ def test_many_blank_words_before_a_script_are_read_fast():
     kinds = gate.kinds(command)
     assert time.process_time() - start < 5
     assert kinds == ["push"]
+
+
+LEDGER_CASES = [
+    "git -C work commit -m a",
+    "git $x -C work$(true) commit -m a",
+    "git -C work$x com${x}mit -m a",
+]
+UNKNOWN_FOLDER_CASES = [
+    "git -C work$x commit -m a",
+    "git --no-pager $x -C ${D:-work} commit -m a",
+    "cd $D && git commit -m a",
+    'cd "$(pwd)/work" && git commit -m a',
+]
+
+
+def commit_through_the_hook(hooks, monkeypatch, top, env, command, staged):
+    """pre_tool_call in `top`, with `staged` added in the repo `top`/work."""
+    for root in (top, top / "work"):
+        (root / ".nyra").mkdir(parents=True)
+        (root / ".nyra/pending.md").write_text("# pending\n")
+        (root / "AGENTS.md").write_text("# rules\n")
+        git(root, "init", "-q", "-b", "main")
+        git(root, "config", "user.name", "t")
+        git(root, "config", "user.email", "t@e")
+        git(root, "add", ".nyra", "AGENTS.md")
+        git(root, "commit", "-qm", "base")
+    (top / "work/a.py").write_text(staged)
+    git(top / "work", "add", "a.py")
+
+    class Ops(ShOps):
+        def _exec(self, command, timeout=None, cwd=None):
+            done = subprocess.run(
+                ["sh", "-c", command],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                cwd=cwd or top,
+            )
+            return types.SimpleNamespace(exit_code=done.returncode, stdout=done.stdout)
+
+    monkeypatch.setattr(sys.modules["tools.file_tools"], "_get_file_ops", lambda task_id: Ops())
+    monkeypatch.setattr(hooks, "_local", lambda: env == "local")
+    monkeypatch.setattr(hooks, "_live", lambda task_id: True)
+    hooks.state.cwd = str(top)
+    return pre(hooks, "terminal", command=command)
+
+
+@pytest.mark.parametrize("env", ["local", "ssh"])
+@pytest.mark.parametrize(
+    "command, why",
+    [(c, "has no line in .nyra/pending.md") for c in LEDGER_CASES]
+    + [(c, "only known when the shell runs") for c in UNKNOWN_FOLDER_CASES],
+)
+def test_commit_in_another_folder_with_an_unbooked_marker_is_blocked(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    env,
+    command,
+    why,
+):
+    marked = "x = 1  # " + "shortcut: no cache, later\n"
+    out = commit_through_the_hook(hooks, monkeypatch, tmp_path / "top", env, command, marked)
+    assert out and out["action"] == "block" and why in out["message"], out
+
+
+@pytest.mark.parametrize("env", ["local", "ssh"])
+@pytest.mark.parametrize(
+    "folder, command",
+    [
+        ("top", "git -C work commit -m a"),
+        ("top", "git -C work commit -m 'costs $5 `x`'"),
+        ("to$p", "git -C work commit -m a"),
+    ],
+    ids=["literal-folder", "quoted-message", "dollar-in-session-folder"],
+)
+def test_clean_commit_in_another_folder_passes(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    env,
+    folder,
+    command,
+):
+    out = commit_through_the_hook(hooks, monkeypatch, tmp_path / folder, env, command, "x = 1\n")
+    assert out is None, out
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git $x -C work$(true) commit -m a", "git -C work$x com${x}mit -m a"],
+)
+def test_where_drops_empty_expansions_from_the_folder(command):
+    assert gate.where(command, "/base", "commit") == ["/base/work"]
+
+
+@pytest.mark.parametrize("tail", ["", '\necho "'], ids=["parses", "does-not-parse"])
+@pytest.mark.parametrize(
+    "command, unread",
+    [
+        ("gh api graphql -F query=@q.gql", True),
+        ("gh api graphql -F query=$x@q.gql", True),
+        ("gh api graphql -F que${x}ry=@q.gql", True),
+        ("gh api graphql --in${x}put q.json", True),
+        ("gh $x api graphql -F query=@q.gql", True),
+        ("gh api graph${x}ql -F query=@q.gql", True),
+        ("gh api graphql -F query=$(true)@q.gql", True),
+        ("gh api graphql -F query=`true`@q.gql", True),
+        ("gh api graphql -f query='{viewer{login}}'", False),
+        ('gh api graphql -f query="$q"', False),
+        ("gh api graphql -f query='query($n:Int!){a(n:$n){b}}' -F n=$n", False),
+        ("gh api repos/a/b --input $f", False),
+    ],
+)
+def test_unread_query_sees_through_empty_expansions(command, unread, tail):
+    assert gate.unread_query(command + tail) is unread
