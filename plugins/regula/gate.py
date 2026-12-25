@@ -1629,7 +1629,10 @@ def _api_merge(seg: list[str]) -> str | None:
         query = next((f[len("query=") :] for f in reversed(fields) if f.startswith("query=")), "")
         texts = [_GRAPHQL_TEXT.sub(" ", query)]
         # the text inside `$(...)` is searched whole: its quotes belong to the shell, not to GraphQL
-        raw = next((f for f in reversed(_api(seg)[2]) if f.startswith("query=")), "")
+        given = _api(seg)[2]
+        # a field whose name holds an expansion may be the query
+        texts += [f.translate(_BACK) for f in given if _LIVE.search(f.partition("=")[0])]
+        raw = next((f for f in reversed(given) if f.startswith("query=")), "")
         # a plain `$x` or `${x}` prints no text of this command
         if _LIVE.search(re.sub(r"\$(?:\w+|\{\w+\})", "", raw)):
             texts.append(raw.translate(_BACK))
@@ -1763,11 +1766,11 @@ def unread_query(command: str) -> bool:
         seg = _strip([t.translate(_BACK) for t in raw])
         if not seg or posixpath.basename(seg[0]) != "gh":
             continue
-        # `gh >log $x api`: neither a redirection nor an expansion is the subcommand
+        # `gh >log $x api`, `gh --hostname $h api`: an expansion may print nothing or be a value
         plain = [t.translate(_BACK) for t in _words(_strip(raw)) if not _LIVE.search(t)]
-        sub = "".join(_gh(plain)[0][1:2])
+        subs = ["".join(_gh(p)[0][1:2]) for p in (_words(seg), plain)]
         if (
-            (sub == "api" or _BRACES.search(sub))
+            any(sub == "api" or _BRACES.search(sub) for sub in subs)
             and any("graphql" in t for t in seg)
             and any(_BRACES.search(t) for t in words)
         ):
@@ -1865,9 +1868,11 @@ def where(command: str, cwd: str, kind: str) -> list[str]:
     here, last, outer = cwd, cwd, []
     found: dict[str, None] = {}
     stack: tuple[str, ...] = ()
-    # a command that may set HOME sends a bare `cd` to a folder only the shell knows
-    home = "$HOME" if re.search(r"(?<![${])\bHOME\b", command) else "~"
+    home = "~"
     for seg in _segments(command):
+        # once HOME may be set, only the shell knows where a bare `cd` goes
+        if any(re.search(r"(?<!\$)(?<!\$\{)\bHOME\b", t) for t in seg):
+            home = "$HOME"
         # `env cd x` and the like run in another process and leave the shell where it was
         moves = not any(
             posixpath.basename(t) in _PREFIX and t not in _IN_SHELL

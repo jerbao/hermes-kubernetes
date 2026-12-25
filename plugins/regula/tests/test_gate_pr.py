@@ -2065,6 +2065,7 @@ _MERGE_LINES = """mutation {
     clientMutationId
   }
 }"""
+_M = "mutation{mergePullRequest(input:{pullRequestId:1}){clientMutationId}}"
 
 
 def _graphql(value):
@@ -2090,8 +2091,23 @@ def _both_tools(command):
         _graphql(f"`echo '{_MERGE}'`"),
         r"""gh api graphql -f query="mutation{mergePullRequest(input:{pullRequestId:\"$ID\"})"""
         '''{clientMutationId}}"''',
+        f"""gh api graphql -f "$(echo 'query={_M}')\"""",
+        f"""gh api graphql -f $E"query=$(echo '{_M}')\"""",
+        f'gh api graphql -f $E"query={_M}"',
+        f'gh api graphql -f "$(echo query)={_M}"',
     ],
-    ids=["heredoc", "heredoc-lines", "echo", "printf", "backticks", "inline-with-variable"],
+    ids=[
+        "heredoc",
+        "heredoc-lines",
+        "echo",
+        "printf",
+        "backticks",
+        "inline-with-variable",
+        "whole-field-echoed",
+        "expanded-name-echoed-query",
+        "expanded-name-literal-query",
+        "echoed-name",
+    ],
 )
 def test_merge_mutation_inside_a_substitution_is_a_pr(command):
     assert _both_tools(command) == (["pr"], ["pr"])
@@ -2134,10 +2150,15 @@ def test_graphql_that_does_not_merge_is_not_a_pr(command):
         ("cd && cd - && git commit", "/w"),
         ("(cd); git commit", "/w"),
         ("pushd; git commit", "/w"),
+        ("cd && git add docs/HOME.md && git commit -m a", "~"),
+        ('cd && git commit -m "set HOME"', "~"),
+        ("cd; HOME=/o; git commit -m a", "~"),
+        ("cd && git push # HOME", "~"),
     ],
 )
 def test_where_reads_a_bare_cd_as_the_home(command, expected):
-    assert gate.where(command, "/w", "commit") == [expected]
+    kind = "push" if "git push" in command else "commit"
+    assert gate.where(command, "/w", kind) == [expected]
 
 
 @pytest.mark.parametrize(
@@ -2147,6 +2168,8 @@ def test_where_reads_a_bare_cd_as_the_home(command, expected):
         "HOME=/o cd && git commit",
         "export HOME=/o; cd && git commit",
         "unset HOME; cd && git commit",
+        'export HO""ME=/o; cd && git commit -m a',
+        "export {HOME,X}=/o; cd && git commit -m a",
     ],
 )
 def test_where_does_not_guess_the_home_of_a_command_that_may_set_it(command):

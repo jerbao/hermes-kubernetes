@@ -406,8 +406,15 @@ def test_the_core_derives_one_allowlist_key_per_command(hooks, tmp_path):
         "gh api graphql -f query='{viewer{login}}' -f body=\"$(jq -c '{a,b}' x.json)\"",
         "gh api graphql -f query='{viewer{login}}' -F o={owner},{repo}",
         "gh issue create --title 'graphql bug' --label {bug,api}",
+        "gh $x pr list -S 'graphql {a,b}'",
     ],
-    ids=["heredoc-commas", "jq-in-substitution", "gh-placeholders", "label-braces"],
+    ids=[
+        "heredoc-commas",
+        "jq-in-substitution",
+        "gh-placeholders",
+        "label-braces",
+        "search-behind-a-variable",
+    ],
 )
 def test_braces_that_hide_no_query_file_are_not_an_unread_query(hooks, command):
     assert gate.unread_query(command) is False
@@ -426,6 +433,10 @@ def test_braces_that_hide_no_query_file_are_not_an_unread_query(hooks, command):
         "gh 2>/dev/null api graphql {-F,query=@q.gql}",
         "gh $x api graphql {-F,query=@q.gql}",
         "gh {api,graphql} --input q.json",
+        "$HOME/bin/gh api graphql {-F,query=@q.gql}",
+        'gh --hostname "$H" api graphql {-F,query=@q.gql}',
+        'gh -H "A: $T" api graphql {-F,query=@q.gql}',
+        "gh -X $M api graphql {-F,query=@q.gql}",
     ],
 )
 def test_brace_list_that_names_a_query_file_is_an_unread_query(hooks, command):

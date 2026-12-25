@@ -841,6 +841,24 @@ def test_bare_cd_after_setting_home_is_refused(
     assert "is only known when the shell runs" in out["message"], out
 
 
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+@pytest.mark.parametrize("env", ["local", "ssh"])
+def test_bare_cd_with_home_only_mentioned_after_it_passes(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    mode,
+    env,
+):
+    if mode == "shadow":
+        shadow(tmp_path, monkeypatch)
+    # the bare `cd` lands in the repo that has the staged file
+    monkeypatch.setenv("HOME", str(tmp_path / "top/work"))
+    command = 'cd && git commit -m "set HOME"'
+    out = commit_through_the_hook(hooks, monkeypatch, tmp_path / "top", env, command, "x = 1\n")
+    assert out is None, out
+
+
 @pytest.mark.parametrize("env", ["local", "ssh"])
 def test_commit_in_a_bracket_folder_reads_the_ledger(
     hooks,  # noqa: F811
