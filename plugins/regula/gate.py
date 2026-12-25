@@ -208,24 +208,37 @@ _PREFIX = {
     "flock": "wE",
 }
 _IN_SHELL = {"command", "builtin", "time"}
+# their long options that take the next word; `--opt[=value]` never does
 _PREFIX_LONG = {
-    "--user",
-    "--group",
-    "--signal",
-    "--kill-after",
-    "--adjustment",
-    "--max-args",
-    "--max-procs",
-    "--max-lines",
-    "--arg-file",
-    "--delimiter",
-    "--unset",
-    "--chdir",
-    "--class",
-    "--classdata",
-    "--input",
-    "--output",
-    "--error",
+    "sudo": (
+        "--user",
+        "--group",
+        "--chdir",
+        "--chroot",
+        "--close-from",
+        "--command-timeout",
+        "--host",
+        "--other-user",
+        "--prompt",
+        "--role",
+        "--type",
+    ),
+    "env": ("--unset", "--chdir", "--argv0"),
+    "time": ("--format", "--output"),
+    "xargs": (
+        "--arg-file",
+        "--delimiter",
+        "--max-args",
+        "--max-chars",
+        "--max-procs",
+        "--process-slot-var",
+    ),
+    "nice": ("--adjustment",),
+    "ionice": ("--class", "--classdata", "--pid", "--pgid", "--uid"),
+    "chrt": ("--sched-runtime", "--sched-period", "--sched-deadline"),
+    "timeout": ("--signal", "--kill-after"),
+    "stdbuf": ("--input", "--output", "--error"),
+    "flock": ("--wait", "--timeout", "--conflict-exit-code", "--start", "--length"),
 }
 # the duration, the priority and the lock file come before the command
 _PREFIX_OPERAND = {"timeout", "chrt", "flock"}
@@ -929,7 +942,7 @@ def _simple(seg: list[str]) -> list[list[str]]:
         script = " ".join(args if name == "eval" else args[:1])
         if sum(t.endswith("eval") for t in script.split()) > 32:
             raise _Unsplit("too many nested evals")
-    elif name == "-c" and "flock" in seg:
+    elif name in ("-c", "--command") and any(posixpath.basename(t) == "flock" for t in seg):
         script = " ".join(args[:1])
     elif name in _SHELLS:
         at = _script(args)
@@ -1551,7 +1564,8 @@ def _step(seg: list[str], i: int) -> int:
         i += 1
         at = next((n for n, c in enumerate(flag) if n and c in _PREFIX[head]), 0)
         short = not flag.startswith("--") and at and at == len(flag) - 1
-        if short or flag in _PREFIX_LONG:
+        # getopt takes any unambiguous start of a long option
+        if short or any(o.startswith(flag) for o in _PREFIX_LONG.get(head, ())):
             i += 1
     if seg[i : i + 1] == ["--"]:
         i += 1
@@ -2126,8 +2140,9 @@ def _takes_files(args: list[str]) -> bool:
 def _wide(command: str) -> str:
     """`git add` before the commit, or `commit -a`, stages after this hook runs: read the working tree too."""
     added = wide = ""
-    for seg in _segments(command):
-        seg = _strip(seg)
+    for seg in _parsed(command)[0]:
+        # redirections go first: once translated back, a quoted `>` looks like one
+        seg = [t.translate(_BACK) for t in _words(_strip(seg))]
         if seg and posixpath.basename(seg[0]) == "git" and "add" in seg:
             added = "add"
         if _one(seg) == "commit":

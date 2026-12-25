@@ -2205,3 +2205,90 @@ def test_where_does_not_guess_the_home_of_a_command_that_may_set_it(command):
 @pytest.mark.parametrize("home", ["$HOME", "${HOME}"])
 def test_where_still_reads_a_bare_cd_as_the_home_when_home_is_only_read(home):
     assert gate.where(f"cd && echo {home} && git commit", "/w", "commit") == ["~"]
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "sudo --user u",
+        "sudo --group g",
+        "sudo --chdir /w",
+        "sudo --chroot /w",
+        "sudo --close-from 3",
+        "sudo --command-timeout 5",
+        "sudo --host h",
+        "sudo --other-user u",
+        "sudo --prompt p",
+        "sudo --role r",
+        "sudo --type t",
+        "env --unset X",
+        "env --uns X",
+        "env --chdir .",
+        "env --argv0 git",
+        "/usr/bin/time --format %e",
+        "/usr/bin/time --output t",
+        "xargs --arg-file f",
+        "xargs --delimiter ,",
+        "xargs --max-args 1",
+        "xargs --max-chars 1000",
+        "xargs --max-procs 1",
+        "xargs --process-slot-var S",
+        "nice --adjustment 1",
+        "ionice --class 3",
+        "ionice --class 2 --classdata 7",
+        "chrt --sched-runtime 0 --other 0",
+        "chrt --sched-period 0 --other 0",
+        "chrt --sched-deadline 0 --other 0",
+        "timeout --signal INT 5",
+        "timeout --kill-after 1 5",
+        "stdbuf --input 0",
+        "stdbuf --output L",
+        "stdbuf --error 0",
+        "flock --wait 5 lock",
+        "flock --wai 5 lock",
+        "flock --timeout 5 lock",
+        "flock --conflict-exit-code 3 lock",
+        "flock --start 0 lock",
+        "flock --length 0 lock",
+    ],
+)
+def test_kinds_sees_past_a_long_prefix_option_with_a_separate_value(prefix):
+    assert gate.kinds(f"{prefix} git push") == ["push"]
+
+
+@pytest.mark.parametrize(
+    "prefix", ["setsid --wait", "xargs --max-lines", "xargs --replace", "sudo --preserve-env"]
+)
+def test_kinds_long_prefix_option_without_a_value_keeps_the_command(prefix):
+    assert gate.kinds(f"{prefix} git push") == ["push"]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "/usr/bin/flock lock -c 'git push'",
+        "flock lock --command 'git push'",
+        "flock --wait 5 lock --command 'git push'",
+    ],
+)
+def test_kinds_reads_the_flock_script(command):
+    assert gate.kinds(command) == ["push"]
+
+
+def test_kinds_flock_leaves_the_c_of_the_program_it_runs():
+    assert gate.kinds("flock lock echo -c 'git push'") == []
+
+
+@pytest.mark.parametrize(
+    "command,expected",
+    [
+        ("git commit -m x >/dev/null", ""),
+        ("git commit -m x 2>&1", ""),
+        ("git commit -F - <<'EOF'\nmsg\nEOF", ""),
+        ("git commit -m x '>'", "all"),
+        ("git commit -m x f.py >/dev/null", "all"),
+        ("git commit -am x >/dev/null", "all"),
+    ],
+)
+def test_wide_does_not_count_a_redirection_as_a_file(command, expected):
+    assert gate._wide(command) == expected
