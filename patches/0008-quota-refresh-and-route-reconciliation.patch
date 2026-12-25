@@ -228,7 +228,7 @@ index 24cbdba5..8044cbbc 100644
    profile: null | string | undefined,
    sessionId?: null | string,
 diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index ae1864a4..c81f2964 100644
+index ae1864a4..e39831b4 100644
 --- a/apps/shared/src/gateway-contract.generated.ts
 +++ b/apps/shared/src/gateway-contract.generated.ts
 @@ -904,6 +904,7 @@ export interface ModelOptionProvider {
@@ -279,7 +279,15 @@ index ae1864a4..c81f2964 100644
  }
  /** ``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance. */
  export interface AgentPluginRow {
-@@ -7366,6 +7375,8 @@ export interface RpcMethods {
+@@ -5383,6 +5392,7 @@ export interface CanonicalSessionInfo {
+   desktop_protocol: string
+   profile_name: string
+   cwd?: string | null
++  cwd_explicit?: boolean | null
+   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
+   launch_request?: Record<string, unknown> | null
+   client?: CanonicalClientLabel | null
+@@ -7366,6 +7376,8 @@ export interface RpcMethods {
    'model.options': { params: ModelOptionsParams; result: ModelOptionsResult }
    /** Save an API key for a provider and return its refreshed inventory row. */
    'model.save_key': { params: ModelSaveKeyParams; result: ModelSaveKeyResult }
@@ -288,7 +296,7 @@ index ae1864a4..c81f2964 100644
    /** Write onboarding.run in the root profile's config.yaml; answers the new state. */
    'onboarding.set_run': { params: OnboardingSetRunParams; result: OnboardingRunStateResult }
    /** Skip setup: end the session's onboarding run and close the card that waits. */
-@@ -7797,6 +7808,7 @@ export const RPC_METHODS = [
+@@ -7797,6 +7809,7 @@ export const RPC_METHODS = [
    'model.disconnect',
    'model.options',
    'model.save_key',
@@ -297,7 +305,7 @@ index ae1864a4..c81f2964 100644
    'onboarding.skip',
    'onboarding.start',
 diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index 347b8299..d82d1a38 100644
+index 347b8299..b4d6f87d 100644
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
 @@ -2202,6 +2202,24 @@
@@ -325,7 +333,26 @@ index 347b8299..d82d1a38 100644
      {
        "name": "onboarding.set_run",
        "summary": "Write onboarding.run in the root profile's config.yaml; answers the new state.",
-@@ -28454,6 +28472,18 @@
+@@ -11974,6 +11992,18 @@
+             "default": null,
+             "title": "Cwd"
+           },
++          "cwd_explicit": {
++            "anyOf": [
++              {
++                "type": "boolean"
++              },
++              {
++                "type": "null"
++              }
++            ],
++            "default": null,
++            "title": "Cwd Explicit"
++          },
+           "edit_approval_policy": {
+             "anyOf": [
+               {
+@@ -28454,6 +28484,18 @@
              "title": "Models",
              "type": "array"
            },
@@ -344,7 +371,7 @@ index 347b8299..d82d1a38 100644
            "total_models": {
              "anyOf": [
                {
-@@ -28988,6 +29018,51 @@
+@@ -28988,6 +29030,51 @@
          "title": "ModelSaveKeyResult",
          "type": "object"
        },
@@ -396,7 +423,7 @@ index 347b8299..d82d1a38 100644
        "NoticePayload": {
          "additionalProperties": false,
          "description": "``tui_gateway/model_switch.py`` capability-refresh notice.",
-@@ -32787,6 +32862,7 @@
+@@ -32787,6 +32874,7 @@
            "inspect",
            "install_desktop",
            "remove_desktop",
@@ -404,7 +431,7 @@ index 347b8299..d82d1a38 100644
            "update",
            "remove",
            "settings",
-@@ -32854,7 +32930,7 @@
+@@ -32854,7 +32942,7 @@
        },
        "PluginsManageParams": {
          "additionalProperties": false,
@@ -413,7 +440,7 @@ index 347b8299..d82d1a38 100644
          "properties": {
            "profile": {
              "anyOf": [
-@@ -33623,6 +33699,21 @@
+@@ -33623,6 +33711,21 @@
              ],
              "default": null,
              "title": "Check Hours"

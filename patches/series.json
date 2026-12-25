@@ -23,10 +23,11 @@
         "tests/terminal_backends/test_file_sync.py",
         "tests/terminal_backends/test_file_sync_back.py",
         "tests/terminal_backends/test_credential_files_listing_cache.py",
-        "tests/terminal_backends/test_sync_back_backends.py",
-        "tests/terminal_backends/test_ssh_mux_fallback_noise.py"
+        "tests/terminal_backends/test_ssh_mux_fallback_noise.py",
+        "tests/terminal_backends/test_sync_back_backends.py"
       ],
       "native_tests": [
+        "tests/terminal_backends/test_sync_back_backends.py",
         "tests/terminal_backends/test_ssh_command_batches.py",
         "tests/terminal_backends/test_file_sync.py",
         "tests/terminal_backends/test_file_sync_back.py",
@@ -34,7 +35,6 @@
         "tests/terminal_backends/test_ssh_profile_sync.py",
         "tests/terminal_backends/test_ssh_incremental_sync.py",
         "tests/terminal_backends/test_credential_files_listing_cache.py",
-        "tests/terminal_backends/test_sync_back_backends.py",
         "tests/terminal_backends/test_ssh_mux_fallback_noise.py"
       ]
     },
@@ -274,13 +274,17 @@
     },
     {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
-      "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note)",
+      "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note), and deliver the completion of one that ran past the retention time",
       "files": [
         "gateway/run_notifications.py",
         "gateway/session_automation.py",
         "gateway/session_completion_notes.py",
+        "tests/gateway/test_background_process_notifications.py",
+        "tests/gateway/test_internal_event_bypass_pairing.py",
         "tests/gateway/test_unviewed_completion_notes.py",
+        "tests/terminal_backends/test_process_registry_completion_races.py",
         "tests/tools/test_process_registry.py",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py",
         "terminal_backends/process_registry.py",
         "tools/terminal_tool.py",
         "tools/terminal_tool_background.py",
@@ -288,8 +292,12 @@
         "tests/gateway/test_session_queue_batch.py"
       ],
       "native_tests": [
+        "tests/gateway/test_background_process_notifications.py",
+        "tests/gateway/test_internal_event_bypass_pairing.py",
         "tests/gateway/test_unviewed_completion_notes.py",
-        "tests/tools/test_process_registry.py"
+        "tests/terminal_backends/test_process_registry_completion_races.py",
+        "tests/tools/test_process_registry.py",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py"
       ]
     },
     {
@@ -384,9 +392,11 @@
         "gateway/session_mutation_policy.py",
         "gateway/session_policy.py",
         "gateway/session_policy_refresh.py",
+        "hermes_cli/gateway_chat_commands.py",
         "hermes_cli/ssh_workspace_fs.py",
         "hermes_cli/web_git.py",
         "hermes_cli/web_routers/git.py",
+        "tui_gateway/contracts/canonical.py",
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
         "tests/gateway/test_session_resume_config_refresh.py",
         "tests/gateway/test_session_ssh_workspace_move.py",

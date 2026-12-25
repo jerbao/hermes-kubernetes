@@ -21,6 +21,7 @@
       "sha256": "84f2cbe804b28b0d8e627301b05f1f8dfacf2a1f305bf90acaac5b4dbae54706",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
+        "tests/terminal_backends/test_sync_back_backends.py",
         "tests/terminal_backends/test_ssh_command_batches.py",
         "tests/terminal_backends/test_file_sync.py",
         "tests/terminal_backends/test_file_sync_back.py",
@@ -28,7 +29,6 @@
         "tests/terminal_backends/test_ssh_profile_sync.py",
         "tests/terminal_backends/test_ssh_incremental_sync.py",
         "tests/terminal_backends/test_credential_files_listing_cache.py",
-        "tests/terminal_backends/test_sync_back_backends.py",
         "tests/terminal_backends/test_ssh_mux_fallback_noise.py"
       ]
     },
@@ -70,7 +70,7 @@
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "sha256": "5356dadac7abbefdd1e31f5d8b2cb987555a9d269597a6cf3c36b0d6b7170c67",
+      "sha256": "c3a120b448d5c634c80d4a28a70e975fe76fe7e73fdbda3bb085776e23f02012",
       "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
@@ -179,11 +179,15 @@
     },
     {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
-      "sha256": "6cc00718204f34b84fd54423677a421434b4499a79cdc6d07ccf73022862f7e5",
-      "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note)",
+      "sha256": "4a941ea5c81c86b5d4567508c14d5cc0b2af064ac78c42e79b8207140686f6b2",
+      "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note), and deliver the completion of one that ran past the retention time",
       "native_tests": [
+        "tests/gateway/test_background_process_notifications.py",
+        "tests/gateway/test_internal_event_bypass_pairing.py",
         "tests/gateway/test_unviewed_completion_notes.py",
-        "tests/tools/test_process_registry.py"
+        "tests/terminal_backends/test_process_registry_completion_races.py",
+        "tests/tools/test_process_registry.py",
+        "tests/tui_gateway/test_detached_process_notify_keepalive.py"
       ]
     },
     {
@@ -233,7 +237,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "e8554c1daea92516421077aa054816529fec52a6f6eb4feeb02653dea898b495",
+      "sha256": "683e96759e668b4aa300400c122e909579b8e56c0f698c7d1ecddf77bc64554c",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
@@ -400,6 +404,7 @@
     }
   ],
   "native_tests": [
+    "tests/terminal_backends/test_sync_back_backends.py",
     "tests/terminal_backends/test_ssh_command_batches.py",
     "tests/terminal_backends/test_file_sync.py",
     "tests/terminal_backends/test_file_sync_back.py",
@@ -407,7 +412,6 @@
     "tests/terminal_backends/test_ssh_profile_sync.py",
     "tests/terminal_backends/test_ssh_incremental_sync.py",
     "tests/terminal_backends/test_credential_files_listing_cache.py",
-    "tests/terminal_backends/test_sync_back_backends.py",
     "tests/terminal_backends/test_ssh_mux_fallback_noise.py",
     "tests/agent/test_anthropic_auxiliary_usage.py",
     "tests/tools/test_mcp_stdio_executor.py",
@@ -430,8 +434,12 @@
     "tests/agent/test_prompt_cache_boundary.py",
     "tests/tools/test_file_read_continue_hint.py",
     "tests/gateway/test_whatsapp_bridge_host_env.py",
+    "tests/gateway/test_background_process_notifications.py",
+    "tests/gateway/test_internal_event_bypass_pairing.py",
     "tests/gateway/test_unviewed_completion_notes.py",
+    "tests/terminal_backends/test_process_registry_completion_races.py",
     "tests/tools/test_process_registry.py",
+    "tests/tui_gateway/test_detached_process_notify_keepalive.py",
     "tests/tools/test_tool_search.py",
     "tests/tools/test_web_result_cache.py",
     "tests/tools/test_web_tools_truncate.py",
