@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -724,11 +725,11 @@ def test_close_reports_a_failed_removal(mesh, host, settings, tmp_path):
     assert Path(wt["path"], "a.txt").exists()
 
 
-def test_wake_resets_the_integrated_and_saved_marks(mesh, host, settings, tmp_path):
+def test_wake_resets_the_integrated_mark(mesh, host, settings, tmp_path):
     _, team, _ = _aged_agent(mesh, host, settings, tmp_path, age=0)
-    _set_wt(team, integrated=True, saved=True)
+    _set_wt(team, integrated=True)
     mesh.send({"to": "lima", "message": "more", "wake": True}, session_id="s1")
-    assert _wt(team)["integrated"] is False and _wt(team)["saved"] is False
+    assert _wt(team)["integrated"] is False
 
 
 def test_gc_commits_untracked_files_outside_a_sparse_checkout(mesh, host, settings, tmp_path):
@@ -756,6 +757,229 @@ def test_gc_deletes_nothing_when_git_add_fails(mesh, host, settings, tmp_path):
     finally:
         if secret.exists():
             secret.chmod(0o644)
+
+
+# --- a new try decides from the disk and the branch -----------------------------------------------------
+
+needs_permissions = pytest.mark.skipif(
+    os.geteuid() == 0, reason="root ignores directory permissions"
+)
+
+WORK = {"a.txt": "one", "sub/b.txt": "two\n"}
+
+
+@pytest.fixture
+def chmod():
+    """Change a mode, and give the owner access back at teardown."""
+    changed = []
+
+    def change(path, mode):
+        changed.append(Path(path))
+        Path(path).chmod(mode)
+
+    yield change
+    for path in changed:
+        if path.exists():
+            path.chmod(0o755)
+
+
+def _agent_with_work(mesh, host, settings, tmp_path, **kwargs):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path, **kwargs)
+    (Path(wt["path"]) / "sub").mkdir()
+    (Path(wt["path"]) / "sub" / "b.txt").write_text(WORK["sub/b.txt"])
+    return repo, team, wt
+
+
+def _retry_gc(mesh, team):
+    _set_wt(team, remove_failed_at=time.time() - core.WORKTREE_IDLE_S - 1)
+    _next_spawn_gcs(mesh)
+
+
+def _remove(host, wt):
+    return worktree.remove(host, task_id=None, worktree=wt, agent_id="lima")
+
+
+def _assert_work_on_branch(repo, wt):
+    for path, content in WORK.items():
+        assert _show(repo, wt["branch"], path).strip() == content.strip(), path
+
+
+def _assert_work_on_disk(wt):
+    for path, content in WORK.items():
+        assert (Path(wt["path"]) / path).read_text().strip() == content.strip(), path
+
+
+@needs_permissions
+def test_retry_after_the_folder_was_deleted_by_hand_keeps_the_branch(
+    mesh, host, settings, tmp_path, chmod
+):
+    repo, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    sub = Path(wt["path"]) / "sub"
+    chmod(sub, 0o555)
+    _next_spawn_gcs(mesh)
+    _assert_failure_recorded(_wt(team))
+    _assert_work_on_branch(repo, wt)
+    chmod(sub, 0o755)
+    shutil.rmtree(wt["path"])
+    _retry_gc(mesh, team)
+    assert _wt(team)["removed"] is True and _wt(team)["branch_kept"] is True
+    _assert_work_on_branch(repo, wt)
+
+
+def test_remove_twice_with_the_same_record_keeps_the_branch(mesh, host, settings, tmp_path):
+    repo, _, wt = _agent_with_work(mesh, host, settings, tmp_path, age=0)
+    for _ in range(2):
+        result = _remove(host, wt)
+        assert result["ok"] and result["branch_kept"], result
+        _assert_work_on_branch(repo, wt)
+    assert _folder_gone(wt["path"])
+
+
+@pytest.mark.parametrize("attempt", range(5))
+def test_parallel_removes_keep_every_file_on_the_branch(mesh, host, settings, tmp_path, attempt):
+    repo, _, wt = _agent_with_work(mesh, host, settings, tmp_path, age=0)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: _remove(host, wt), range(2)))
+    _assert_work_on_branch(repo, wt)
+    assert all(r["ok"] and r["branch_kept"] for r in results), results
+    assert _folder_gone(wt["path"])
+
+
+@needs_permissions
+def test_retry_finishes_after_the_worktree_folder_was_read_only(
+    mesh, host, settings, tmp_path, chmod
+):
+    repo, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    chmod(wt["path"], 0o555)
+    _next_spawn_gcs(mesh)
+    _assert_failure_recorded(_wt(team))
+    chmod(wt["path"], 0o755)
+    _retry_gc(mesh, team)
+    assert _folder_gone(wt["path"])
+    assert _wt(team)["removed"] is True and _wt(team)["branch_kept"] is True
+    _assert_work_on_branch(repo, wt)
+
+
+@needs_permissions
+@pytest.mark.parametrize("read_only", ["sub", "."])
+def test_retry_keeps_a_file_created_between_the_two_tries(
+    mesh, host, settings, tmp_path, chmod, read_only
+):
+    repo, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    folder = Path(wt["path"]) / read_only
+    chmod(folder, 0o555)
+    _next_spawn_gcs(mesh)
+    _assert_failure_recorded(_wt(team))
+    chmod(folder, 0o755)
+    late = Path(wt["path"]) / "late.txt"
+    late.write_text("late\n")
+    _retry_gc(mesh, team)
+    assert late.read_text() == "late\n"
+    _assert_failure_recorded(_wt(team))
+    assert "late.txt" in _wt(team)["remove_error"]
+    _assert_work_on_branch(repo, wt)
+
+
+def test_no_dot_git_inside_another_repository_deletes_nothing(mesh, host, settings, tmp_path):
+    outer = _git_repo(tmp_path / "wts")  # worktree_root is itself a repository
+    _, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    (Path(wt["path"]) / ".git").unlink()
+    head = _git(outer, "rev-parse", "HEAD")
+    _next_spawn_gcs(mesh)
+    _assert_work_on_disk(wt)
+    _assert_failure_recorded(_wt(team))
+    assert _git(outer, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("integrated", [False, True])
+def test_locked_worktree_without_dot_git_is_left_alone(mesh, host, settings, tmp_path, integrated):
+    repo, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    _set_wt(team, integrated=integrated)
+    _git(repo, "worktree", "lock", wt["path"])
+    (Path(wt["path"]) / ".git").unlink()
+    _next_spawn_gcs(mesh)
+    _assert_work_on_disk(wt)
+    _assert_failure_recorded(_wt(team))
+
+
+def test_nested_repository_with_a_commit_keeps_the_folder(mesh, host, settings, tmp_path):
+    _, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    nested = Path(wt["path"]) / "sub"
+    _git(nested, "init", "-q")
+    _git(nested, "add", "-A")
+    _git(nested, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "nested")
+    _next_spawn_gcs(mesh)
+    _assert_work_on_disk(wt)
+    assert (nested / ".git").is_dir()
+    _assert_failure_recorded(_wt(team))
+
+
+def test_detached_head_with_work_keeps_the_folder(mesh, host, settings, tmp_path):
+    _, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    _git(wt["path"], "checkout", "-q", "--detach")
+    _next_spawn_gcs(mesh)
+    _assert_work_on_disk(wt)
+    _assert_failure_recorded(_wt(team))
+
+
+@needs_permissions
+def test_unreadable_integrated_folder_is_not_reported_removed(
+    mesh, host, settings, tmp_path, chmod
+):
+    _, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    _set_wt(team, integrated=True)
+    chmod(wt["path"], 0)
+    _next_spawn_gcs(mesh)
+    assert Path(wt["path"]).exists()
+    _assert_failure_recorded(_wt(team))
+
+
+@needs_permissions
+def test_retry_removes_an_ignored_folder_after_its_gitignore_is_gone(
+    mesh, host, settings, tmp_path, chmod
+):
+    repo, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    gitignore = Path(wt["path"]) / ".gitignore"
+    gitignore.write_text("cache/\n")
+    cache = Path(wt["path"]) / "cache"
+    cache.mkdir()
+    (cache / "x").write_text("cache\n")
+    chmod(cache, 0o555)
+    _next_spawn_gcs(mesh)
+    _assert_failure_recorded(_wt(team))
+    assert (cache / "x").exists()
+    gitignore.unlink(missing_ok=True)
+    chmod(cache, 0o755)
+    _retry_gc(mesh, team)
+    assert _folder_gone(wt["path"])
+    assert _wt(team)["removed"] is True
+    _assert_work_on_branch(repo, wt)
+
+
+def test_failed_close_waits_the_idle_time_and_success_clears_the_error(
+    mesh, host, settings, tmp_path, monkeypatch
+):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _git(repo, "worktree", "lock", wt["path"])
+    mesh.close({"id": "lima"}, session_id="s1")
+    _assert_failure_recorded(_wt(team))
+    assert "locked" in _wt(team)["remove_error"]
+    _git(repo, "worktree", "unlock", wt["path"])
+    tried = []
+    real_remove = worktree.remove
+
+    def spy(*args, **kwargs):
+        tried.append(kwargs["agent_id"])
+        return real_remove(*args, **kwargs)
+
+    monkeypatch.setattr(worktree, "remove", spy)
+    _set_wt(team, remove_failed_at=time.time() - core.WORKTREE_IDLE_S + 60)
+    _next_spawn_gcs(mesh)
+    assert tried == []
+    _retry_gc(mesh, team)
+    assert tried == ["lima"]
+    assert _wt(team)["removed"] is True
+    assert _wt(team)["remove_failed_at"] is None and _wt(team)["remove_error"] is None
 
 
 # --- worktree.create prunes dead mesh/* branches on every spawn (_PRUNE_BRANCHES) ----------------------
