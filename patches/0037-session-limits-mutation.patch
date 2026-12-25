@@ -41,7 +41,7 @@ index 00000000..3a8799b6
 +    policy = replace(old, config_json=json.dumps(config), request_json=json.dumps(request, sort_keys=True))
 +    return _rebind(authority, prepared, old, policy)
 diff --git a/gateway/session_mutations.py b/gateway/session_mutations.py
-index 23c73c2d..97febb55 100644
+index 23c73c2d..5900d2ff 100644
 --- a/gateway/session_mutations.py
 +++ b/gateway/session_mutations.py
 @@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
@@ -53,18 +53,16 @@ index 23c73c2d..97febb55 100644
  # Commits whose next request re-sends the whole prompt (a route switch, a compaction, a new session).
  _CACHE_REWRITES = frozenset({'model', 'reset', 'compress'})
  # Controls that leave the transcript alone authorize on the lineage owner (see ``_owner_ref``).
-@@ -174,8 +174,9 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
+@@ -174,7 +174,7 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
      revision fence still refuses the move if any write landed after that snapshot. Returns *result*,
      or *result* with the post-repair revision when the move committed.
      """
 -    from gateway.session_policy import restore_policy, workspace_ready
 +    from gateway.session_policy import restore_policy, workspace_gone
      from hermes_cli.projects_db import active_project_primary_path
-+    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
      store = authority_persistence(authority)
      row = await asyncio.to_thread(store.sessions.get, owner.session_id)
-     project_id = getattr(row, 'project_id', None)
-@@ -185,7 +186,13 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
+@@ -185,7 +185,13 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
          receipt = await asyncio.to_thread(store.bindings.receipt, owner.session_id)
      except AuthorityRefusal:
          return result  # no frozen policy (a messaging chat): nothing to re-home
@@ -79,16 +77,18 @@ index 23c73c2d..97febb55 100644
          return result
      folder = await asyncio.to_thread(active_project_primary_path, store.scope.profile_dir, project_id)
      if folder is None:
-@@ -196,7 +203,7 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
-             'operation': 'workspace', 'payload': {'cwd': folder}}
-     try:
+@@ -198,8 +204,8 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
          await _mutate_session(authority, actor, owner, move, owner=owner)
--    except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
-+    except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS, OSError, SshWorkspaceFsError) as exc:
+     except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
          # The assignment stands; the chat keeps its refusal, which still names the way out.
-         logger.warning('Moving session %s into project folder %s refused: %s', owner.session_id, folder,
-                        getattr(exc, 'reason', exc))
-@@ -365,7 +372,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
+-        logger.warning('Moving session %s into project folder %s refused: %s', owner.session_id, folder,
+-                       getattr(exc, 'reason', exc))
++        logger.warning('Moving session %s into project folder %s refused: %s (%s)', owner.session_id, folder,
++                       getattr(exc, 'reason', exc), getattr(exc, 'detail', None))
+         return result
+     # The client fences its next write on the revision it is answered with: the post-repair one.
+     current = await asyncio.to_thread(store.sessions.get, ref.session_id)
+@@ -365,7 +371,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
              from gateway.session_mutation_compress import prepare_compress
              from gateway.session_mutation_policy import PREPARE
              from gateway.session_local_mcp import prepare_editor_mcp
@@ -284,16 +284,25 @@ index d8931e82..7366864d 100644
      ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
  ]
 diff --git a/tests/gateway/test_session_project_membership.py b/tests/gateway/test_session_project_membership.py
-index 3715e8ab..8185a1e9 100644
+index 3715e8ab..f09a3084 100644
 --- a/tests/gateway/test_session_project_membership.py
 +++ b/tests/gateway/test_session_project_membership.py
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
  """Tri-state session project membership persistence, canonical wire, and HTTP API contracts."""
 +import subprocess
++from functools import partial
  from pathlib import Path
  from types import SimpleNamespace
  
-@@ -322,6 +323,121 @@ async def test_move_to_project_rehomes_a_chat_whose_folder_is_gone(tmp_path, mon
+@@ -7,6 +9,7 @@ import pytest
+ from hermes_cli import projects_db
+ from hermes_constants import get_hermes_home
+ from persistence.core.errors import AuthorityRefusal
++from terminal_backends.environment import EnvironmentConnectionError
+ from tests.fixtures.storage_seed import seed_messages, seed_session
+ 
+ 
+@@ -322,6 +325,121 @@ async def test_move_to_project_rehomes_a_chat_whose_folder_is_gone(tmp_path, mon
          store.close_all_db_handles()
  
  
@@ -415,7 +424,7 @@ index 3715e8ab..8185a1e9 100644
  @pytest.mark.asyncio
  async def test_replayed_older_assignment_rehomes_into_the_current_project(tmp_path, monkeypatch):
      """HADESK-859: the folder repair follows the chat's CURRENT project. A chat filed in A, then in B,
-@@ -599,3 +715,230 @@ class TestHttpSessionProjectMembership:
+@@ -599,3 +717,255 @@ class TestHttpSessionProjectMembership:
          )
          assert r_bad.status_code == 422
          assert "invalid_project" in r_bad.text
@@ -622,13 +631,13 @@ index 3715e8ab..8185a1e9 100644
 +        store.close_all_db_handles()
 +
 +
-+def _ssh_does_not_start_for_git(host, folder):
++def _ssh_does_not_start_for_git(host, folder, error=FileNotFoundError(2, "No such file or directory", "ssh")):
 +    folder.rmdir()
 +    execute = host.execute
 +
 +    def no_ssh_process(command, *args, **kwargs):
 +        if command.startswith("git "):
-+            raise FileNotFoundError(2, "No such file or directory", "ssh")
++            raise error
 +        return execute(command, *args, **kwargs)
 +
 +    host.execute = no_ssh_process
@@ -638,6 +647,8 @@ index 3715e8ab..8185a1e9 100644
 +@pytest.mark.parametrize("before_move, suffix, logged", [
 +    pytest.param(_ssh_does_not_start_for_git, "", "No such file or directory", id="os_error"),
 +    pytest.param(lambda _host, folder: folder.rmdir(), "\0x", "Invalid path", id="ssh_workspace_fs_error"),
++    pytest.param(partial(_ssh_does_not_start_for_git, error=EnvironmentConnectionError("SSH connection lost")),
++                 "", "SSH connection lost", id="connection_error"),
 +])
 +async def test_move_to_project_accepts_the_assignment_when_the_folder_move_raises(
 +        tmp_path, monkeypatch, caplog, before_move, suffix, logged):
@@ -646,3 +657,26 @@ index 3715e8ab..8185a1e9 100644
 +
 +    assert (assigned, cwd) == (True, "/hostfs/proj")
 +    assert "into project folder" in caplog.text and logged in caplog.text
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_raises_an_os_error_that_follows_the_folder_move_commit(tmp_path, monkeypatch, caplog):
++    from gateway import session_local
++    from gateway.session_policy import restore_policy
++
++    committed = []
++
++    def fail_publication(authority, session_id, **_kwargs):
++        receipt = authority.persistence.bindings.receipt(session_id)  # what the database holds by now
++        committed.append(restore_policy(receipt.policy).cwd)
++        raise OSError("publication failed after commit")
++
++    def gone_then_fail_publication(_host, folder):
++        folder.rmdir()
++        monkeypatch.setattr(session_local, "publish_local_policy", fail_publication)
++
++    with pytest.raises(OSError, match="publication failed after commit"):
++        await _assign_project_to_ssh_chat(tmp_path, monkeypatch, before_move=gone_then_fail_publication)
++
++    assert committed == [str(tmp_path / "target")]
++    assert "refused" not in caplog.text

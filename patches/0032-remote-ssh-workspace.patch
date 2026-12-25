@@ -152,7 +152,7 @@ index 219ee3bf..b903444a 100644
          result = workspace_unavailable_result(policy)
          authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
 diff --git a/gateway/session_mutation_policy.py b/gateway/session_mutation_policy.py
-index ac60a245..bdc21157 100644
+index ac60a245..2ec2b648 100644
 --- a/gateway/session_mutation_policy.py
 +++ b/gateway/session_mutation_policy.py
 @@ -41,6 +41,15 @@ async def prepare_reasoning(authority, live, payload, prepared):
@@ -171,7 +171,7 @@ index ac60a245..bdc21157 100644
  async def prepare_workspace(authority, live, payload, prepared):
      """Move to project: execution cwd and TERMINAL_CWD move together (restore_policy's invariant)."""
      import os
-@@ -49,8 +58,19 @@ async def prepare_workspace(authority, live, payload, prepared):
+@@ -49,13 +58,29 @@ async def prepare_workspace(authority, live, payload, prepared):
      from tui_gateway import git_probe
      old = restore_policy(prepared['snapshot']['receipt']['policy'])
  
@@ -192,6 +192,17 @@ index ac60a245..bdc21157 100644
          cwd = os.path.abspath(os.path.expanduser(translate_cwd_for_wsl_backend(payload['cwd'])))
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
+         return cwd, git_probe.branch(cwd), git_probe.common_repo_root(cwd)
+-    cwd, branch, root = await asyncio.to_thread(probe)
++    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
++    from terminal_backends.environment import EnvironmentConnectionError
++    try:
++        cwd, branch, root = await asyncio.to_thread(probe)
++    except (OSError, SshWorkspaceFsError, EnvironmentConnectionError) as exc:
++        raise AuthorityRefusal('invalid_params', field='cwd', detail=str(exc)) from exc
+     terminal = json.loads(old.terminal_json)
+     terminal['TERMINAL_CWD'] = cwd
+     policy = replace(old, cwd=cwd, terminal_json=json.dumps(terminal))
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
 index ebb92e9d..db584259 100644
 --- a/gateway/session_policy.py
