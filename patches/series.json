@@ -217,7 +217,7 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire; keep thinking on for Claude Opus 5.6 and Sonnet 5.6 (upstream PR #174277), which answer a disable with HTTP 400",
+      "description": "Send only output_config.effort for MiniMax M3.1 and M4 on the Anthropic wire, never budget_tokens; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
       "files": [
         "agent/anthropic_adapter.py",
         "tests/agent/test_minimax_effort_thinking.py",
@@ -294,6 +294,7 @@
       "native_tests": [
         "tests/gateway/test_background_process_notifications.py",
         "tests/gateway/test_internal_event_bypass_pairing.py",
+        "tests/gateway/test_session_queue_batch.py",
         "tests/gateway/test_unviewed_completion_notes.py",
         "tests/terminal_backends/test_process_registry_completion_races.py",
         "tests/tools/test_process_registry.py",
@@ -463,7 +464,7 @@
     },
     {
       "path": "patches/0037-session-limits-mutation.patch",
-      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
+      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged. Moving a chat to a project checks the project folder on the SSH host, not on the gateway",
       "files": [
         "cli.py",
         "gateway/session_mutation_limits.py",
@@ -475,7 +476,8 @@
         "persistence/sqlite/authority/_mutation.py",
         "persistence/sqlite/authority/_runtime_picks.py",
         "tests/contracts/authority/test_mutation_commands_contract.py",
-        "tests/gateway/test_session_project_membership.py"
+        "tests/gateway/test_session_project_membership.py",
+        "hermes_cli/projects_db.py"
       ],
       "native_tests": [
         "tests/contracts/authority/test_mutation_commands_contract.py",
@@ -731,7 +733,7 @@
     },
     {
       "path": "patches/0046-delegation-route-toolsets.patch",
-      "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider; an empty intersection refuses the task instead of storing [] that a continue would widen). The spawn wiring (spawn.py, toolsets=route.toolsets) lives in 0029, which owns spawn.py",
+      "description": "Route toolsets that share nothing with the parent's refuse the task instead of storing [] that a continue would widen, and the delegation settings route validates and keeps a route's toolsets; the narrowing itself is upstream since v1.1.0",
       "files": [
         "tests/agent/subagents/test_delegation_route_fields.py",
         "agent/subagents/toolsets.py",
@@ -748,7 +750,7 @@
     },
     {
       "path": "patches/0047-claude-5-6-pricing.patch",
-      "description": "Backport Claude Opus 5.6 and Sonnet 5.6 prices (upstream PR #174277)",
+      "description": "Tests for the Claude Opus 5.6 and Sonnet 5.6 prices, which are upstream since v1.1.0",
       "files": [
         "tests/agent/test_usage_pricing.py"
       ],

@@ -136,6 +136,28 @@ index 81b9ebd5..60c7f972 100644
  
  
  def _refuse_unforwarded_tui_flags(args) -> None:
+diff --git a/hermes_cli/projects_db.py b/hermes_cli/projects_db.py
+index 7e6cf057..eaa22e16 100644
+--- a/hermes_cli/projects_db.py
++++ b/hermes_cli/projects_db.py
+@@ -615,13 +615,14 @@ def is_active_project_id(home: Path | str, project_id: str) -> bool:
+ 
+ 
+ def active_project_primary_path(home: Path | str, project_id: str) -> Optional[str]:
+-    """The primary folder of the unarchived project *project_id* when *home*'s profile can see it
+-    and that folder exists, else None. Read-only, like :func:`is_active_project_id`."""
++    """The primary folder of the unarchived project *project_id* when *home*'s profile can see it,
++    else None. The folder may exist only on the SSH host, so the caller checks it there.
++    Read-only, like :func:`is_active_project_id`."""
+     if not isinstance(project_id, str) or not project_id.strip():
+         return None
+     row = _open_project_row(home, project_id, "primary_path, archived")
+     path = row[0] if row is not None and not bool(row[1]) else None
+-    return path if isinstance(path, str) and path and os.path.isdir(path) else None
++    return path if isinstance(path, str) and path else None
+ 
+ 
+ def get_project(
 diff --git a/persistence/authority/runtime.py b/persistence/authority/runtime.py
 index 9aef832b..749e92c4 100644
 --- a/persistence/authority/runtime.py
@@ -251,7 +273,7 @@ index d8931e82..7366864d 100644
      ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
  ]
 diff --git a/tests/gateway/test_session_project_membership.py b/tests/gateway/test_session_project_membership.py
-index 3715e8ab..65d17633 100644
+index 3715e8ab..5df644b4 100644
 --- a/tests/gateway/test_session_project_membership.py
 +++ b/tests/gateway/test_session_project_membership.py
 @@ -1,4 +1,5 @@
@@ -382,15 +404,16 @@ index 3715e8ab..65d17633 100644
  @pytest.mark.asyncio
  async def test_replayed_older_assignment_rehomes_into_the_current_project(tmp_path, monkeypatch):
      """HADESK-859: the folder repair follows the chat's CURRENT project. A chat filed in A, then in B,
-@@ -599,3 +715,123 @@ class TestHttpSessionProjectMembership:
+@@ -599,3 +715,204 @@ class TestHttpSessionProjectMembership:
          )
          assert r_bad.status_code == 422
          assert "invalid_project" in r_bad.text
 +
 +
-+async def _assign_project_to_ssh_chat(tmp_path, monkeypatch, *, before_move):
-+    """A chat on a picked host-only folder, then assigned to a project whose folder exists.
-+    ``before_move(host, host_folder)`` breaks the host; returns (assigned, cwd, project folder)."""
++async def _assign_project_to_ssh_chat(tmp_path, monkeypatch, *, before_move, project_folder=None):
++    """A chat on a picked host-only folder, then assigned to a project. ``project_folder`` defaults
++    to a folder both gateway and host see. ``before_move(host, host_folder)`` changes the host;
++    returns (assigned, cwd, project folder)."""
 +    import json
 +
 +    from gateway.session_authority import initialize_session_authority
@@ -413,7 +436,7 @@ index 3715e8ab..65d17633 100644
 +    target = tmp_path / "target"
 +    target.mkdir()
 +    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
-+        project = projects_db.create_project(conn, name="Target", primary_path=str(target))
++        project = projects_db.create_project(conn, name="Target", primary_path=project_folder or str(target))
 +
 +    try:
 +        ref = create_local_session(authority, actor, {
@@ -425,7 +448,8 @@ index 3715e8ab..65d17633 100644
 +            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
 +            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
 +        return (sessions.get(ref.session_id).project_id == project,
-+                restore_policy(bindings.receipt(ref.session_id).policy).cwd, str(target))
++                restore_policy(bindings.receipt(ref.session_id).policy).cwd,
++                project_folder or str(target))
 +    finally:
 +        store.close_all_db_handles()
 +
@@ -465,23 +489,33 @@ index 3715e8ab..65d17633 100644
 +    assert (assigned, cwd) == (True, "/hostfs/proj")
 +
 +
++def _host_only_folder(tmp_path):
++    (tmp_path / "host" / "target").mkdir(parents=True)
++    return "/hostfs/target"
++
++
 +@pytest.mark.asyncio
-+async def test_move_to_project_rehomes_when_the_ssh_host_says_the_folder_is_gone(tmp_path, monkeypatch):
++@pytest.mark.parametrize("host_only", [False, True], ids=["shared_project", "host_only_project"])
++async def test_move_to_project_rehomes_when_the_ssh_host_says_the_folder_is_gone(tmp_path, monkeypatch, host_only):
 +    assigned, cwd, target = await _assign_project_to_ssh_chat(
-+        tmp_path, monkeypatch, before_move=lambda _host, folder: folder.rmdir())
++        tmp_path, monkeypatch, before_move=lambda _host, folder: folder.rmdir(),
++        project_folder=_host_only_folder(tmp_path) if host_only else None)
 +
 +    assert (assigned, cwd) == (True, target)
 +
 +
 +@pytest.mark.asyncio
-+async def test_move_to_project_rehomes_when_the_ssh_folder_became_a_link_to_a_file(tmp_path, monkeypatch):
++@pytest.mark.parametrize("host_only", [False, True], ids=["shared_project", "host_only_project"])
++async def test_move_to_project_rehomes_when_the_ssh_folder_became_a_link_to_a_file(tmp_path, monkeypatch, host_only):
 +    def link_to_file(_host, folder):
 +        folder.rmdir()
 +        file = folder.with_name("file")
 +        file.write_text("x")
 +        folder.symlink_to(file)
 +
-+    assigned, cwd, target = await _assign_project_to_ssh_chat(tmp_path, monkeypatch, before_move=link_to_file)
++    assigned, cwd, target = await _assign_project_to_ssh_chat(
++        tmp_path, monkeypatch, before_move=link_to_file,
++        project_folder=_host_only_folder(tmp_path) if host_only else None)
 +
 +    assert (assigned, cwd) == (True, target)
 +
@@ -506,3 +540,72 @@ index 3715e8ab..65d17633 100644
 +
 +    assert refused
 +    assert (assigned, cwd) == (True, "/hostfs/proj")
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_keeps_the_ssh_folder_when_only_the_gateway_has_the_project_folder(
++        tmp_path, monkeypatch, caplog):
++    def gone_and_hide_target(host, folder):
++        folder.rmdir()
++        execute = host.execute
++        # The fake host shares this disk, so hide the gateway's project folder from it.
++        monkeypatch.setattr(host, "execute", lambda command, *args, **kwargs: execute(
++            command.replace(str(tmp_path / "target"), str(tmp_path / "host" / "absent")), *args, **kwargs))
++
++    assigned, cwd, target = await _assign_project_to_ssh_chat(
++        tmp_path, monkeypatch, before_move=gone_and_hide_target)
++
++    assert Path(target).is_dir()
++    assert (assigned, cwd) == (True, "/hostfs/proj")
++    assert f"into project folder {target} refused: invalid_params" in caplog.text
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("linked", [False, True], ids=["folder", "link_to_folder"])
++async def test_move_to_project_keeps_a_live_ssh_folder_over_a_host_only_project(tmp_path, monkeypatch, linked):
++    def link_to_folder(_host, folder):
++        real = folder.with_name("real")
++        folder.rename(real)
++        folder.symlink_to(real)
++
++    assigned, cwd, _ = await _assign_project_to_ssh_chat(
++        tmp_path, monkeypatch, before_move=link_to_folder if linked else lambda _host, _folder: None,
++        project_folder=_host_only_folder(tmp_path))
++
++    assert (assigned, cwd) == (True, "/hostfs/proj")
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_accepts_a_missing_project_folder_for_a_local_chat(tmp_path, monkeypatch, caplog):
++    from gateway.session_authority import initialize_session_authority
++    from gateway.session_controls import AuthorityConnection
++    from gateway.session_local import create_local_session
++    from gateway.session_mutations import mutate_session
++    from gateway.session_policy import restore_policy
++
++    store, runner = _authority_fixture(tmp_path, monkeypatch)
++    runner._evict_cached_agent = lambda route: None
++    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
++    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
++    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
++    work, target = tmp_path / "work", tmp_path / "missing"
++    work.mkdir()
++    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
++        project = projects_db.create_project(conn, name="Target", primary_path=str(target))
++
++    try:
++        ref = create_local_session(authority, actor, {
++            "request_id": "c1", "source": "gui", "cwd": str(work), "model": "m", "toolsets": []})
++        work.rmdir()
++
++        result = await mutate_session(authority, actor, ref, {
++            "session_id": ref.session_id, "request_id": "m1",
++            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
++            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
++
++        assert result["project_id"] == project
++        assert sessions.get(ref.session_id).project_id == project
++        assert restore_policy(bindings.receipt(ref.session_id).policy).cwd == str(work)
++        assert f"into project folder {target} refused: invalid_params" in caplog.text
++    finally:
++        store.close_all_db_handles()

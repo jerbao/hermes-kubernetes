@@ -79,8 +79,9 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   executor pod reached over SSH instead of inside the Hermes pod.
 - **Keep chosen tools visible** (`0026`). `tools.tool_search.keep` pins named
   plugin or MCP tools so tool search does not hide them.
-- **Delegation routes can narrow tools** (`0046`). A delegation route may give
-  its subagents fewer toolsets than the parent, never more.
+- **Delegation routes refuse an empty tool set** (`0046`). A route whose
+  toolsets share nothing with the parent's refuses the task, and saving the
+  delegation settings keeps each route's toolsets.
 
 ### Models, providers and cost
 

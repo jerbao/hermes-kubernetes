@@ -143,7 +143,7 @@
     {
       "path": "patches/0020-minimax-m31-flash.patch",
       "sha256": "ce9da81b91c4f6316d4ea39e4e197d5c817291449221a7dc3982aa5033696728",
-      "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire; keep thinking on for Claude Opus 5.6 and Sonnet 5.6 (upstream PR #174277), which answer a disable with HTTP 400",
+      "description": "Send only output_config.effort for MiniMax M3.1 and M4 on the Anthropic wire, never budget_tokens; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
       "native_tests": [
         "tests/agent/test_minimax_effort_thinking.py",
         "tests/agent/test_anthropic_thinking_disable.py",
@@ -184,6 +184,7 @@
       "native_tests": [
         "tests/gateway/test_background_process_notifications.py",
         "tests/gateway/test_internal_event_bypass_pairing.py",
+        "tests/gateway/test_session_queue_batch.py",
         "tests/gateway/test_unviewed_completion_notes.py",
         "tests/terminal_backends/test_process_registry_completion_races.py",
         "tests/tools/test_process_registry.py",
@@ -280,8 +281,8 @@
     },
     {
       "path": "patches/0037-session-limits-mutation.patch",
-      "sha256": "7ececc9507b0cf5c3e2c769bb4886fa847774d8bc4334caf832e3c463e6037b8",
-      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
+      "sha256": "f43d21ab373e6f41e30c34dd6c42919b897340197c231ef53d6adbea65cfbd6b",
+      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged. Moving a chat to a project checks the project folder on the SSH host, not on the gateway",
       "native_tests": [
         "tests/contracts/authority/test_mutation_commands_contract.py",
         "tests/hermes_cli/test_resume_quiet_stderr.py",
@@ -390,7 +391,7 @@
     {
       "path": "patches/0046-delegation-route-toolsets.patch",
       "sha256": "10d774fa44aa9a8d3056dc84be815276d75b38a3f6ab75fc480e81d2f7c37200",
-      "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider; an empty intersection refuses the task instead of storing [] that a continue would widen). The spawn wiring (spawn.py, toolsets=route.toolsets) lives in 0029, which owns spawn.py",
+      "description": "Route toolsets that share nothing with the parent's refuse the task instead of storing [] that a continue would widen, and the delegation settings route validates and keeps a route's toolsets; the narrowing itself is upstream since v1.1.0",
       "native_tests": [
         "tests/agent/subagents/test_delegation_route_fields.py",
         "tests/hermes_cli/test_web_delegation_routing.py",
@@ -400,7 +401,7 @@
     {
       "path": "patches/0047-claude-5-6-pricing.patch",
       "sha256": "14597c13419c65138a5f60a05cc62ee1368799892a2ee1ec8b51a9cc1e53497a",
-      "description": "Backport Claude Opus 5.6 and Sonnet 5.6 prices (upstream PR #174277)",
+      "description": "Tests for the Claude Opus 5.6 and Sonnet 5.6 prices, which are upstream since v1.1.0",
       "native_tests": [
         "tests/agent/test_usage_pricing.py"
       ]
@@ -445,6 +446,7 @@
     "tests/gateway/test_whatsapp_bridge_host_env.py",
     "tests/gateway/test_background_process_notifications.py",
     "tests/gateway/test_internal_event_bypass_pairing.py",
+    "tests/gateway/test_session_queue_batch.py",
     "tests/gateway/test_unviewed_completion_notes.py",
     "tests/terminal_backends/test_process_registry_completion_races.py",
     "tests/tools/test_process_registry.py",
