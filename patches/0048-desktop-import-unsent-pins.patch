@@ -1,5 +1,5 @@
 diff --git a/apps/desktop/src/store/pinned-sessions.ts b/apps/desktop/src/store/pinned-sessions.ts
-index 865aa85c..ae3f95c3 100644
+index 865aa85c..1abea011 100644
 --- a/apps/desktop/src/store/pinned-sessions.ts
 +++ b/apps/desktop/src/store/pinned-sessions.ts
 @@ -1,9 +1,10 @@
@@ -66,7 +66,7 @@ index 865aa85c..ae3f95c3 100644
    const raw = readKey(PIN_INTENTS_STORAGE_KEY + scope)
  
    if (raw !== null) {
-@@ -114,6 +142,35 @@ export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY
+@@ -114,6 +142,64 @@ export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY
    includeProfile: false
  })
  
@@ -93,27 +93,59 @@ index 865aa85c..ae3f95c3 100644
 +    importedPins.add(key + id)
 +  }
 +
-+  // While storage refuses the journal, the old key is the only copy a restart can read.
-+  if (!unsent.some(id => unsavedIntents.get(scope)?.has(id))) {
-+    writeKey(key, null)
++  // While storage refuses the journal, the old key is the only copy a restart can read. An
++  // acknowledged pin leaves it: a restart would send it again over a newer unpin made elsewhere.
++  const waiting = unsent.filter(id => unsavedIntents.get(scope)?.get(id)?.intent?.pinned)
++
++  if (waiting.length < unsent.length) {
++    writeKey(key, waiting.length ? JSON.stringify(waiting) : null)
 +  }
++}
++
++// Another window's newer edit replaces the one storage refused here. Its acknowledgement removes it
++// from the journal again, so a later read could not tell that it was ever made.
++if (typeof window !== 'undefined') {
++  window.addEventListener('storage', event => {
++    if (!event.key?.startsWith(PIN_INTENTS_STORAGE_KEY) || !event.newValue) {
++      return
++    }
++
++    const unsaved = unsavedIntents.get(event.key.slice(PIN_INTENTS_STORAGE_KEY.length))
++
++    if (!unsaved) {
++      return
++    }
++
++    try {
++      for (const [id, { rev }] of Object.entries(intentCodec.decode(event.newValue))) {
++        if (rev > (unsaved.get(id)?.rev ?? Infinity)) {
++          unsaved.delete(id)
++        }
++      }
++    } catch {
++      // A malformed copy says nothing about this window's edits.
++    }
++  })
 +}
 +
  type PinIntentSink = (id: string, pinned: boolean) => void
  
  let pinIntentSink: null | PinIntentSink = null
 diff --git a/apps/desktop/src/store/session-pin-boot.test.ts b/apps/desktop/src/store/session-pin-boot.test.ts
-index e065ff40..694027c7 100644
+index e065ff40..5188d4de 100644
 --- a/apps/desktop/src/store/session-pin-boot.test.ts
 +++ b/apps/desktop/src/store/session-pin-boot.test.ts
-@@ -1,5 +1,5 @@
+@@ -1,7 +1,8 @@
  // @vitest-environment jsdom
 -import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 +import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
  
  import type { HermesConnection } from '@/global'
++import { pageStorage } from '@/test/page-storage'
  import type { SessionInfo } from '@/types/hermes'
-@@ -554,3 +554,217 @@ describe('pin and unpin intent survives a restart', () => {
+ 
+ // A cached pin is localStorage, not a click: replaying it at boot or after a
+@@ -554,3 +555,311 @@ describe('pin and unpin intent survives a restart', () => {
      expect(JSON.parse(window.localStorage.getItem('hermes.desktop.pinIntents') ?? '{}').u?.profile).toBe('default')
    })
  })
@@ -226,9 +258,9 @@ index e065ff40..694027c7 100644
 +    let storage: { mockRestore: () => void } | undefined
 +
 +    const refuseIntentWrites = () => {
-+      const setItem = Storage.prototype.setItem
++      const setItem = pageStorage().setItem
 +
-+      storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key, value) {
++      storage = vi.spyOn(pageStorage(), 'setItem').mockImplementation(function (this: Storage, key, value) {
 +        if (key.startsWith(INTENTS_KEY)) {
 +          throw new DOMException('full', 'QuotaExceededError')
 +        }
@@ -239,11 +271,30 @@ index e065ff40..694027c7 100644
 +
 +    const callsFor = (id: string) => patch.mock.calls.filter(call => call[0] === id).map(call => call[1])
 +
-+    async function bootFull(journal = '{}') {
-+      seed(UNSENT_KEY, ['unsent'])
-+      window.localStorage.setItem(INTENTS_KEY, journal)
++    /** Boots with `ids` still unsent and no row loaded yet; a null journal was never written. */
++    async function bootRefused(ids: string[], journal: null | string) {
++      seed(UNSENT_KEY, ids)
++
++      if (journal !== null) {
++        window.localStorage.setItem(INTENTS_KEY, journal)
++      }
++
 +      refuseIntentWrites()
-+      const app = await bootWithCachedPins(['unsent'])
++
++      return bootWithCachedPins(ids)
++    }
++
++    /** Another window saves a journal: its own storage accepts it, and this window hears of it. */
++    function otherWindowSaves(newValue: string, key = INTENTS_KEY) {
++      storage?.mockRestore()
++      const oldValue = window.localStorage.getItem(key)
++      window.localStorage.setItem(key, newValue)
++      refuseIntentWrites()
++      window.dispatchEvent(new StorageEvent('storage', { key, newValue, oldValue }))
++    }
++
++    async function bootFull(journal = '{}') {
++      const app = await bootRefused(['unsent'], journal)
 +      app.$sessions.set([row('unsent', { pinned: false })])
 +      await flush()
 +      await flush()
@@ -284,7 +335,7 @@ index e065ff40..694027c7 100644
 +      expect(window.localStorage.getItem(UNSENT_KEY)).toBeNull()
 +    })
 +
-+    it('does not journal or send an acknowledged pin again while the old key remains', async () => {
++    it('takes an acknowledged pin off the old key and does not journal or send it again', async () => {
 +      const { $sessions } = await bootFull()
 +      const { readPinIntents } = await import('./pinned-sessions')
 +
@@ -293,9 +344,84 @@ index e065ff40..694027c7 100644
 +        await flush()
 +      }
 +
-+      expect(window.localStorage.getItem(UNSENT_KEY)).toBe('["unsent"]')
++      expect(window.localStorage.getItem(UNSENT_KEY)).toBeNull()
 +      expect(readPinIntents().unsent).toBeUndefined()
 +      expect(callsFor('unsent')).toEqual([true])
++    })
++
++    it('does not send an acknowledged pin again after a restart when no journal was ever saved', async () => {
++      const first = await bootRefused(['unsent'], null)
++      first.$sessions.set([row('unsent', { pinned: false })])
++      await flush()
++      await flush()
++      expect(callsFor('unsent')).toEqual([true])
++      expect(window.localStorage.getItem(INTENTS_KEY)).toBeNull()
++
++      storage?.mockRestore()
++      patch.mockClear()
++      // Another client unpinned it meanwhile.
++      const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(first.$pinnedSessionIds.get())
++      $sessions.set([row('unsent', { pinned: false })])
++      await flush()
++
++      expect(patch).not.toHaveBeenCalled()
++      expect($pinnedSessionIds.get()).toEqual([])
++    })
++
++    it('keeps only the unacknowledged pin in the old key', async () => {
++      patch.mockImplementation(id => (id === 'two' ? Promise.reject(new Error('offline')) : Promise.resolve({ ok: true })))
++      const first = await bootRefused(['one', 'two'], '{}')
++      first.$sessions.set([row('one', { pinned: false }), row('two', { pinned: false })])
++      await flush()
++      await flush()
++      expect(window.localStorage.getItem(UNSENT_KEY)).toBe('["two"]')
++
++      storage?.mockRestore()
++      patch.mockReset()
++      patch.mockResolvedValue({ ok: true })
++      const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(first.$pinnedSessionIds.get())
++      $sessions.set([row('one', { pinned: false }), row('two', { pinned: false })])
++      await flush()
++
++      expect(callsFor('one')).toEqual([])
++      expect(callsFor('two')).toEqual([true])
++      expect($pinnedSessionIds.get()).toEqual(['two'])
++      expect(window.localStorage.getItem(UNSENT_KEY)).toBeNull()
++    })
++
++    it('drops the refused pin once another window saves a newer unpin, even after it is acknowledged', async () => {
++      const { $pinnedSessionIds, $sessions } = await bootRefused(['unsent'], '{}')
++      const { readPinIntents } = await import('./pinned-sessions')
++      const newer = { connectionId: null, pinned: false, profile: null, rev: readPinIntents().unsent.rev + 1 }
++
++      otherWindowSaves(JSON.stringify({ unsent: newer }))
++      otherWindowSaves('{}')
++      $sessions.set([row('unsent', { pinned: false })])
++      await flush()
++
++      expect(readPinIntents().unsent).toBeUndefined()
++      expect(patch).not.toHaveBeenCalled()
++      expect($pinnedSessionIds.get()).toEqual([])
++    })
++
++    const unpinJournal = (rev: number) =>
++      JSON.stringify({ unsent: { connectionId: null, pinned: false, profile: null, rev } })
++
++    it.each([
++      ['an older rev', INTENTS_KEY, (rev: number) => unpinJournal(rev - 1)],
++      ["another gateway's journal", scoped(INTENTS_KEY, 'https://gw-b.example'), (rev: number) => unpinJournal(rev + 1)],
++      ['malformed JSON', INTENTS_KEY, () => '{not json']
++    ])('keeps the refused pin when another window saves %s', async (_, key, saved) => {
++      const { $pinnedSessionIds, $sessions } = await bootRefused(['unsent'], '{}')
++      const { readPinIntents } = await import('./pinned-sessions')
++
++      otherWindowSaves(saved(readPinIntents().unsent.rev), key)
++      otherWindowSaves('{}', key)
++      $sessions.set([row('unsent', { pinned: false })])
++      await flush()
++
++      expect(callsFor('unsent')).toEqual([true])
++      expect($pinnedSessionIds.get()).toEqual(['unsent'])
 +    })
 +
 +    it('saves the edit held in memory along with the next one once storage accepts writes', async () => {

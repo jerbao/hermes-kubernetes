@@ -386,7 +386,7 @@ index d321a563..12f29ac7 100644
      if getattr(view, "launch_api_key", None) and "api_key" in accepted:
          request["api_key"] = view.launch_api_key
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 31575168..33f815b6 100644
+index 31575168..3a0102aa 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
 @@ -6,10 +6,12 @@ import base64
@@ -402,7 +402,7 @@ index 31575168..33f815b6 100644
  from dataclasses import dataclass
  from typing import Any, Iterator
  
-@@ -408,6 +410,48 @@ exit 1
+@@ -408,6 +410,53 @@ exit 1
          self._rename_supported = True
          return destination
  
@@ -414,10 +414,15 @@ index 31575168..33f815b6 100644
 +
 +    def lacks_dir(self, path: str) -> bool:
 +        """True only when the host answered that *path* is no directory; a failed call proves nothing,
-+        and neither does a closest existing ancestor this user may not search."""
++        and neither does a closest existing ancestor this user may not search, a link that does not
++        resolve (its target may be behind such a folder) or a path the host's home did not make absolute."""
 +        try:
-+            command = (f'p={shlex.quote(self.normalize(path))}; [ ! -d "$p" ] && {{ '
-+                       'while [ ! -d "$p" ]; do p=${p%/*}; [ -n "$p" ] || p=/; done; [ -x "$p" ]; }')
++            target = self.normalize(path)
++            if not target.startswith("/"):
++                return False
++            command = (f'p={shlex.quote(target)}; [ ! -d "$p" ] && {{ '
++                       'while [ ! -d "$p" ] && [ ! -L "$p" ]; do p=${p%/*}; [ -n "$p" ] || p=/; done; '
++                       '[ -d "$p" ] && [ -x "$p" ]; }')
 +            return self._execute(command).get("returncode") == 0
 +        except Exception:  # health: allow BLE001 -- a down host or bad path is "unknown", never "gone"
 +            return False
@@ -451,7 +456,7 @@ index 31575168..33f815b6 100644
  
  _SSH_RENAME_SCRIPT = r"""
  import ctypes, errno, json, os, platform, sys
-@@ -416,7 +460,8 @@ cfg = json.loads(sys.stdin.read())
+@@ -416,7 +465,8 @@ cfg = json.loads(sys.stdin.read())
  src = cfg["source"]
  dst = cfg["destination"]
  home = os.path.realpath(cfg["remote_home"] or os.path.expanduser("~"))
@@ -461,7 +466,7 @@ index 31575168..33f815b6 100644
  casefold_fs = sys.platform == "darwin"
  sfiles = set(cfg["sensitive_files"])
  sseqs = [tuple(s) for s in cfg["sensitive_dir_seqs"]]
-@@ -444,6 +489,9 @@ def under(p, base):
+@@ -444,6 +494,9 @@ def under(p, base):
      return kp == kb or kp.startswith(kb + "/")
  
  def under_hermes_protected(p):
@@ -471,7 +476,7 @@ index 31575168..33f815b6 100644
      kp, kh = k(p), k(hermes_root).rstrip("/")
      if not (kp == kh or kp.startswith(kh + "/")):
          return False
-@@ -476,7 +524,7 @@ def is_sensitive(p):
+@@ -476,7 +529,7 @@ def is_sensitive(p):
      return under_hermes_protected(p)
  
  def is_protected_root(p):
@@ -480,7 +485,7 @@ index 31575168..33f815b6 100644
  
  def check_pair(raw_p, resolved_p):
      if is_protected_root(raw_p) or is_protected_root(resolved_p):
-@@ -712,6 +760,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
+@@ -712,6 +765,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
      return None
  
  
@@ -2356,13 +2361,14 @@ index 00000000..e4914765
 +    monkeypatch.setattr(ssh_workspace_fs, "_BACKENDS", {})
 +    return env
 diff --git a/tests/hermes_cli/test_ssh_workspace_fs.py b/tests/hermes_cli/test_ssh_workspace_fs.py
-index b9a433ad..8d06c205 100644
+index b9a433ad..16a593b7 100644
 --- a/tests/hermes_cli/test_ssh_workspace_fs.py
 +++ b/tests/hermes_cli/test_ssh_workspace_fs.py
-@@ -1,11 +1,51 @@
+@@ -1,11 +1,112 @@
  import base64
  import io
 +import os
++import subprocess
  import threading
  
  import pytest
@@ -2408,6 +2414,66 @@ index b9a433ad..8d06c205 100644
 +    monkeypatch.setattr(env, "execute", execute)
 +
 +    assert SshWorkspaceFs(env).lacks_dir(f"{HOST}/gone") is False
++
++
++class ShEnv:
++    """Runs the adapter's commands in the local ``sh``."""
++
++    timeout = 5
++
++    def __init__(self, root, cwd=None):
++        self.root = root
++        self.cwd = cwd or str(root)
++        self._remote_home = self.cwd
++        self.calls = []
++
++    def execute(self, command, **kwargs):
++        self.calls.append(command)
++        proc = subprocess.run(["sh", "-c", command], cwd=self.root, capture_output=True, text=True,
++                              timeout=self.timeout, check=False)
++        return {"output": proc.stdout + proc.stderr, "returncode": proc.returncode}
++
++
++@pytest.mark.platforms("posix")
++@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
++def test_lacks_dir_is_false_for_links_into_a_folder_that_may_not_be_searched(tmp_path):
++    locked = tmp_path / "locked"
++    (locked / "child").mkdir(parents=True)
++    (tmp_path / "link").symlink_to(locked / "child")
++    (tmp_path / "other").symlink_to(locked / "child")
++    backend = SshWorkspaceFs(ShEnv(tmp_path))
++    mode = locked.stat().st_mode
++    locked.chmod(0o600)
++    try:
++        assert backend.lacks_dir(str(tmp_path / "link")) is False
++        assert backend.lacks_dir(str(tmp_path / "other" / "below")) is False
++    finally:
++        locked.chmod(mode)
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_is_false_for_a_broken_link(tmp_path):
++    (tmp_path / "broken").symlink_to(tmp_path / "never")
++
++    assert SshWorkspaceFs(ShEnv(tmp_path)).lacks_dir(str(tmp_path / "broken")) is False
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_looks_through_a_good_link(tmp_path):
++    (tmp_path / "real").mkdir()
++    (tmp_path / "good").symlink_to(tmp_path / "real")
++    backend = SshWorkspaceFs(ShEnv(tmp_path))
++
++    assert backend.lacks_dir(str(tmp_path / "good")) is False
++    assert backend.lacks_dir(str(tmp_path / "good" / "absent")) is True
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_runs_nothing_for_a_path_that_stays_relative(tmp_path):
++    env = ShEnv(tmp_path, cwd="~")
++
++    assert SshWorkspaceFs(env).lacks_dir("proj") is False
++    assert env.calls == []
  
  
  class FakeEnv:
