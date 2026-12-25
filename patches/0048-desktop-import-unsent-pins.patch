@@ -1,0 +1,174 @@
+diff --git a/apps/desktop/src/store/pinned-sessions.ts b/apps/desktop/src/store/pinned-sessions.ts
+index 865aa85c..859997f0 100644
+--- a/apps/desktop/src/store/pinned-sessions.ts
++++ b/apps/desktop/src/store/pinned-sessions.ts
+@@ -1,9 +1,10 @@
+ import { activeGatewayScopeSuffix, connectionScopedAtom, isLoadingScopedValue } from '@/lib/connection-scoped'
+ import { Codecs } from '@/lib/persisted'
+-import { readKey, writeKey } from '@/lib/storage'
++import { readKey, storedStringArray, writeKey } from '@/lib/storage'
+ 
+ const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
+ const PIN_INTENTS_STORAGE_KEY = 'hermes.desktop.pinIntents'
++const UNSENT_PINS_STORAGE_KEY = 'hermes.desktop.unsentPins'
+ 
+ /** A pin or unpin the user made here whose write the gateway has not acknowledged. */
+ export interface PinIntent {
+@@ -114,6 +115,26 @@ export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY
+   includeProfile: false
+ })
+ 
++/** Journal the pins an earlier build left unsent for this gateway, once; it recorded no owner. */
++export function importUnsentPins(): void {
++  const key = UNSENT_PINS_STORAGE_KEY + activeGatewayScopeSuffix()
++  const unsent = storedStringArray(key)
++
++  if (!unsent.length) {
++    return
++  }
++
++  const pinned = new Set($pinnedSessionIds.get())
++
++  for (const id of unsent) {
++    if (pinned.has(id) && !readPinIntents()[id]) {
++      updatePinIntent(id, { pinned: true, rev: Date.now(), profile: null, connectionId: null })
++    }
++  }
++
++  writeKey(key, null)
++}
++
+ type PinIntentSink = (id: string, pinned: boolean) => void
+ 
+ let pinIntentSink: null | PinIntentSink = null
+diff --git a/apps/desktop/src/store/session-pin-boot.test.ts b/apps/desktop/src/store/session-pin-boot.test.ts
+index e065ff40..e882f552 100644
+--- a/apps/desktop/src/store/session-pin-boot.test.ts
++++ b/apps/desktop/src/store/session-pin-boot.test.ts
+@@ -554,3 +554,106 @@ describe('pin and unpin intent survives a restart', () => {
+     expect(JSON.parse(window.localStorage.getItem('hermes.desktop.pinIntents') ?? '{}').u?.profile).toBe('default')
+   })
+ })
++
++// An earlier build listed the pins the gateway had not confirmed under its own
++// key; left unread, the first pinned=false page drops them without sending them.
++describe('pins an earlier build left unsent', () => {
++  const UNSENT_KEY = 'hermes.desktop.unsentPins'
++  const scoped = (key: string, baseUrl: string) => `${key}.remote.${encodeURIComponent(baseUrl)}`
++  const seed = (key: string, ids: string[]) => window.localStorage.setItem(key, JSON.stringify(ids))
++
++  it('sends an unsent pin, keeps it pinned and removes the old key', async () => {
++    seed(UNSENT_KEY, ['unsent'])
++    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(['unsent'])
++
++    $sessions.set([row('unsent', { pinned: false })])
++    await flush()
++
++    expect(patch.mock.calls).toEqual([['unsent', true, undefined]])
++    expect($pinnedSessionIds.get()).toEqual(['unsent'])
++    expect(window.localStorage.getItem(UNSENT_KEY)).toBeNull()
++  })
++
++  it('still drops a cached pin that was not listed as unsent', async () => {
++    seed(UNSENT_KEY, ['unsent'])
++    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(['cached', 'unsent'])
++
++    $sessions.set([row('cached', { pinned: false }), row('unsent', { pinned: false })])
++    await flush()
++
++    expect(patch.mock.calls).toEqual([['unsent', true, undefined]])
++    expect($pinnedSessionIds.get()).toEqual(['unsent'])
++  })
++
++  it('ignores an unsent id that is no longer pinned', async () => {
++    seed(UNSENT_KEY, ['removed'])
++    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins([])
++
++    $sessions.set([row('removed', { pinned: false })])
++    await flush()
++
++    expect(patch).not.toHaveBeenCalled()
++    expect($pinnedSessionIds.get()).toEqual([])
++    expect(window.localStorage.getItem(UNSENT_KEY)).toBeNull()
++  })
++
++  it('does not overwrite a newer intent for the same id', async () => {
++    seed(UNSENT_KEY, ['flipped'])
++    window.localStorage.setItem(
++      'hermes.desktop.pinIntents',
++      JSON.stringify({ flipped: { connectionId: null, pinned: false, profile: null, rev: 1 } })
++    )
++    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(['flipped'])
++
++    $sessions.set([row('flipped', { pinned: true })])
++    await flush()
++
++    expect(patch.mock.calls.map(call => call.slice(0, 2))).toEqual([['flipped', false]])
++    expect($pinnedSessionIds.get()).toEqual([])
++  })
++
++  it("imports a remote gateway's unsent pins only once the window switches to it", async () => {
++    const a = 'https://gw-a.example'
++    const b = 'https://gw-b.example'
++
++    for (const [baseUrl, id] of [
++      [a, 'a-pin'],
++      [b, 'b-pin']
++    ]) {
++      seed(scoped(PIN_KEY, baseUrl), [id])
++      seed(scoped(UNSENT_KEY, baseUrl), [id])
++    }
++
++    const { $pinnedSessionIds, $sessions, setConnection } = await bootWithCachedPins([])
++
++    expect(window.localStorage.getItem(scoped(UNSENT_KEY, a))).toBe('["a-pin"]')
++    expect(patch).not.toHaveBeenCalled()
++
++    setConnection(remote(a))
++    await flush()
++    $sessions.set([row('a-pin', { pinned: false })])
++    await flush()
++
++    expect(patch.mock.calls.map(call => call.slice(0, 2))).toEqual([['a-pin', true]])
++    expect($pinnedSessionIds.get()).toEqual(['a-pin'])
++    expect(window.localStorage.getItem(scoped(UNSENT_KEY, a))).toBeNull()
++    expect(window.localStorage.getItem(scoped(UNSENT_KEY, b))).toBe('["b-pin"]')
++  })
++
++  it('sends the pin again after a restart when the first write failed', async () => {
++    seed(UNSENT_KEY, ['retry'])
++    patch.mockRejectedValueOnce(new Error('offline'))
++    const first = await bootWithCachedPins(['retry'])
++    first.$sessions.set([row('retry', { pinned: false })])
++    await flush()
++    await flush()
++    patch.mockClear()
++
++    const { $pinnedSessionIds, $sessions } = await bootWithCachedPins(first.$pinnedSessionIds.get())
++    $sessions.set([row('retry', { pinned: false })])
++    await flush()
++
++    expect(patch.mock.calls).toEqual([['retry', true, { connectionId: null, pinnedRoute: true, profile: 'default' }]])
++    expect($pinnedSessionIds.get()).toEqual(['retry'])
++  })
++})
+diff --git a/apps/desktop/src/store/session-pin-sync.ts b/apps/desktop/src/store/session-pin-sync.ts
+index 0bdda764..2ab8a248 100644
+--- a/apps/desktop/src/store/session-pin-sync.ts
++++ b/apps/desktop/src/store/session-pin-sync.ts
+@@ -39,6 +39,7 @@ import {
+ import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+ import { $pinnedSessionIds, adoptPinnedSession, dropPinnedSession } from '@/store/layout'
+ import {
++  importUnsentPins,
+   type PinIntent,
+   type PinIntents,
+   readPinIntents,
+@@ -858,6 +859,7 @@ function reconcileInner(): void {
+   // The push pass below records the intent (`pending`, then `unconfirmed` via
+   // writePin) — only then may the pull read the page, where those fences stop
+   // the still-stale row from silently reverting the user's action (#74570).
++  importUnsentPins()
+   const intents = readPinIntents()
+   // A pin another window of this gateway made is the user's too, though that window's copy of the
+   // shared pin list may have been written over since.

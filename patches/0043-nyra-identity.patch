@@ -4080,6 +4080,83 @@ index 00000000..90020163
 +def test_project_dir_accepts_a_str_root(tmp_path):
 +    (tmp_path / ".hermes").mkdir()
 +    assert project_dir(str(tmp_path)) == tmp_path / ".hermes"
+diff --git a/tests/tools/test_image_generation_artifacts.py b/tests/tools/test_image_generation_artifacts.py
+index 5edf0c0b..8ed3357c 100644
+--- a/tests/tools/test_image_generation_artifacts.py
++++ b/tests/tools/test_image_generation_artifacts.py
+@@ -3,6 +3,8 @@ import json
+ import threading
+ from types import SimpleNamespace
+ 
++import pytest
++
+ 
+ def test_postprocess_adds_agent_visible_image_for_active_ssh_env(monkeypatch, tmp_path):
+     from tools import image_generation_tool
+@@ -147,3 +149,63 @@ def test_handle_image_generate_postprocesses_plugin_result(monkeypatch, tmp_path
+ 
+     assert seen_task_ids == ["plugin-task"]
+     assert result["agent_visible_image"] == "/home/remote/.hermes/cache/images/plugin.png"
++
++
++def _ssh_env(monkeypatch):
++    """A real SSHEnvironment, constructor included, with only the calls that reach the host stubbed."""
++    from terminal_backends import ssh
++
++    monkeypatch.setattr(ssh, "_ensure_ssh_available", lambda: None)
++    monkeypatch.setattr(ssh.SSHEnvironment, "_establish_connection", lambda self: None)
++    monkeypatch.setattr(ssh.SSHEnvironment, "_detect_remote_home", lambda self: "/home/remote")
++    monkeypatch.setattr(ssh.SSHEnvironment, "init_session", lambda self: None)
++    return ssh.SSHEnvironment(host="h", user="u", sync_files=False)
++
++
++def _cached_image(monkeypatch, tmp_path, profile):
++    root = tmp_path / ".nyra"
++    home = root if profile == "default" else root / "profiles" / profile
++    image = home / "cache" / "images" / "x.png"
++    image.parent.mkdir(parents=True)
++    image.write_bytes(b"png")
++    monkeypatch.setenv("HOME", str(tmp_path))
++    monkeypatch.setenv("HERMES_HOME", str(home))
++    return image
++
++
++@pytest.mark.parametrize("active", [True, False], ids=["active_env", "no_env"])
++@pytest.mark.parametrize("profile", ["default", "coder"])
++def test_shown_ssh_path_is_the_file_that_sync_uploads(monkeypatch, tmp_path, profile, active):
++    from terminal_backends.credential_files import to_agent_visible_cache_path
++    from tools import image_generation_tool
++
++    image = _cached_image(monkeypatch, tmp_path, profile)
++    monkeypatch.setenv("TERMINAL_ENV", "ssh")
++    env = _ssh_env(monkeypatch)
++    uploaded = [e.remote_path for e in env._sync_file_mapping() if e.host_path == str(image)]
++    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda _task_id: env if active else None)
++
++    raw = json.dumps({"success": True, "image": str(image)})
++    result = json.loads(image_generation_tool._postprocess_image_generate_result(raw))
++    shown = [result["agent_visible_image"], to_agent_visible_cache_path(str(image))]
++    env.cleanup()
++
++    assert len(uploaded) == 1
++    assert [path.replace("~", env._remote_home, 1) for path in shown] == uploaded * 2
++
++
++@pytest.mark.parametrize("backend", ["daytona", "vercel_sandbox"])
++def test_named_profile_sandbox_paths_stay_in_the_remote_hermes_home(monkeypatch, tmp_path, backend):
++    from terminal_backends.credential_files import to_agent_visible_cache_path
++    from tools import image_generation_tool
++
++    image = _cached_image(monkeypatch, tmp_path, "coder")
++    monkeypatch.setenv("TERMINAL_ENV", backend)
++    env = SimpleNamespace(_remote_home="/home/remote", _sync_manager=None)
++    monkeypatch.setattr(image_generation_tool, "_active_terminal_env", lambda _task_id: env)
++
++    raw = json.dumps({"success": True, "image": str(image)})
++    result = json.loads(image_generation_tool._postprocess_image_generate_result(raw))
++
++    assert result["agent_visible_image"] == "/home/remote/.hermes/cache/images/x.png"
++    assert to_agent_visible_cache_path(str(image)) == "~/.hermes/cache/images/x.png"
 diff --git a/tests/tools/test_skills_guard_nyra_home.py b/tests/tools/test_skills_guard_nyra_home.py
 new file mode 100644
 index 00000000..af28075d
@@ -4194,7 +4271,7 @@ index 015c3e80..39b792d5 100644
          server._sessions.pop("sid-a", None)
          server._sessions.pop("sid-b", None)
 diff --git a/tools/image_generation_tool.py b/tools/image_generation_tool.py
-index 9dbfd0d4..68156e84 100644
+index 9dbfd0d4..97e0d936 100644
 --- a/tools/image_generation_tool.py
 +++ b/tools/image_generation_tool.py
 @@ -294,7 +294,7 @@ def _upscale_image(image_url: str, original_prompt: str) -> Optional[dict[str, A
@@ -4202,10 +4279,28 @@ index 9dbfd0d4..68156e84 100644
  # No env yet: only deterministic cache roots translate side-effect free (SSH: tilde path; its
  # first sync uploads the cache file).
 -_CACHE_BASE_BY_BACKEND = {"docker": "/root/.hermes", "modal": "/root/.hermes", "ssh": "~/.hermes"}
-+_CACHE_BASE_BY_BACKEND = {"docker": "/root/.hermes", "modal": "/root/.hermes", "ssh": "~/.nyra"}
++_CACHE_BASE_BY_BACKEND = {"docker": "/root/.hermes", "modal": "/root/.hermes"}
  
  
  def _looks_like_absolute_file_path(value: str) -> bool:
+@@ -314,12 +314,17 @@ def _active_terminal_env(task_id: str | None):
+ 
+ def _agent_cache_base_for_env(env: Any) -> str | None:
+     if env is not None:
++        if (sync_base := getattr(env, "_sync_base", None)) is not None:
++            return sync_base()
+         remote_home = getattr(env, "_remote_home", None)
+         if remote_home:
+             return f"{str(remote_home).rstrip('/')}/.hermes"
+         if env.__class__.__name__ in _CONTAINER_HOME_ENVS:
+             return "/root/.hermes"
+     backend = (terminal_env("TERMINAL_ENV") or "local").strip().lower()
++    if backend == "ssh":
++        from terminal_backends.credential_files import home_relative_cache_base  # health: allow PLC0415 -- load terminal registry only for local images
++        return home_relative_cache_base(backend)
+     return _CACHE_BASE_BY_BACKEND.get(backend)
+ 
+ 
 diff --git a/tools/skills_guard.py b/tools/skills_guard.py
 index 98e1fdc4..1cab9f4d 100644
 --- a/tools/skills_guard.py

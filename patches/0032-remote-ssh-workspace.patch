@@ -193,7 +193,7 @@ index ac60a245..bdc21157 100644
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
-index ebb92e9d..98314848 100644
+index ebb92e9d..db584259 100644
 --- a/gateway/session_policy.py
 +++ b/gateway/session_policy.py
 @@ -472,8 +472,32 @@ def present_sections(config):
@@ -303,7 +303,7 @@ index ebb92e9d..98314848 100644
  def terminal_uses_host_cwd(terminal):
      """Whether the terminal works in the session's host cwd: the local backend, or docker mounting it at
      ``/workspace``. ssh, modal and the other sandboxes resolve their own cwd."""
-@@ -1358,11 +1426,13 @@ def policy_for_source(runner, source):
+@@ -1358,15 +1426,29 @@ def policy_for_source(runner, source):
      return None
  
  
@@ -318,7 +318,23 @@ index ebb92e9d..98314848 100644
      cwd = Path(policy.cwd)
      return cwd.is_absolute() and cwd.is_dir()
  
-@@ -1375,7 +1445,10 @@ def recover_workspace(authority, session_id, policy) -> str | None:
+ 
++def workspace_gone(policy, authority=None) -> bool:
++    """Whether the session's folder is confirmed missing. Not ``not workspace_ready``: an SSH host that
++    did not answer leaves a picked folder unknown, and a gateway folder of the same name says nothing about it."""
++    if (fs := remote_workspace(policy, authority)) is not None:
++        return fs.lacks_dir(policy.cwd)
++    terminal = json.loads(policy.terminal_json)
++    if names_ssh_host(terminal) and terminal.get('TERMINAL_CWD') == policy.cwd:
++        return False
++    cwd = Path(policy.cwd)
++    return not (cwd.is_absolute() and cwd.is_dir())
++
++
+ def recover_workspace(authority, session_id, policy) -> str | None:
+     """Before a turn: a session whose Hermes worktree (``<repo>/.worktrees/<name>``) was removed
+     gets a new tree at the same path, on its old branch when that survived, and its viewers a
+@@ -1375,7 +1457,10 @@ def recover_workspace(authority, session_id, policy) -> str | None:
      -> the recreated path, or None (folder present, or not a worktree Hermes can recreate: the
      turn is then refused ``workspace_unavailable`` as before).
      """
@@ -330,7 +346,7 @@ index ebb92e9d..98314848 100644
          return None
      from hermes_cli.tui_worktree_resume import recorded_tree_for, tree_rebuild_lock
      if (entry := recorded_tree_for(policy.cwd)) is None:
-@@ -1457,7 +1530,7 @@ def policy_scope(policy, *, authority=None, home=None):
+@@ -1457,7 +1542,7 @@ def policy_scope(policy, *, authority=None, home=None):
      if policy is None:
          yield
          return
@@ -370,7 +386,7 @@ index d321a563..12f29ac7 100644
      if getattr(view, "launch_api_key", None) and "api_key" in accepted:
          request["api_key"] = view.launch_api_key
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 31575168..3bf03879 100644
+index 31575168..7d16e234 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
 @@ -6,10 +6,12 @@ import base64
@@ -386,7 +402,7 @@ index 31575168..3bf03879 100644
  from dataclasses import dataclass
  from typing import Any, Iterator
  
-@@ -408,6 +410,38 @@ exit 1
+@@ -408,6 +410,45 @@ exit 1
          self._rename_supported = True
          return destination
  
@@ -394,6 +410,13 @@ index 31575168..3bf03879 100644
 +        try:
 +            return self._execute(f"test -d {shlex.quote(self.normalize(path))}").get("returncode") == 0
 +        except Exception:  # health: allow BLE001 -- a down host or bad path is "not a directory" to a readiness probe
++            return False
++
++    def lacks_dir(self, path: str) -> bool:
++        """True only when the host answered that *path* is no directory; a failed call proves nothing."""
++        try:
++            return self._execute(f"test ! -d {shlex.quote(self.normalize(path))}").get("returncode") == 0
++        except Exception:  # health: allow BLE001 -- a down host or bad path is "unknown", never "gone"
 +            return False
 +
 +    def common_repo_root(self, path: str) -> str:
@@ -425,7 +448,7 @@ index 31575168..3bf03879 100644
  
  _SSH_RENAME_SCRIPT = r"""
  import ctypes, errno, json, os, platform, sys
-@@ -416,7 +450,8 @@ cfg = json.loads(sys.stdin.read())
+@@ -416,7 +457,8 @@ cfg = json.loads(sys.stdin.read())
  src = cfg["source"]
  dst = cfg["destination"]
  home = os.path.realpath(cfg["remote_home"] or os.path.expanduser("~"))
@@ -435,7 +458,7 @@ index 31575168..3bf03879 100644
  casefold_fs = sys.platform == "darwin"
  sfiles = set(cfg["sensitive_files"])
  sseqs = [tuple(s) for s in cfg["sensitive_dir_seqs"]]
-@@ -444,6 +479,9 @@ def under(p, base):
+@@ -444,6 +486,9 @@ def under(p, base):
      return kp == kb or kp.startswith(kb + "/")
  
  def under_hermes_protected(p):
@@ -445,7 +468,7 @@ index 31575168..3bf03879 100644
      kp, kh = k(p), k(hermes_root).rstrip("/")
      if not (kp == kh or kp.startswith(kh + "/")):
          return False
-@@ -476,7 +514,7 @@ def is_sensitive(p):
+@@ -476,7 +521,7 @@ def is_sensitive(p):
      return under_hermes_protected(p)
  
  def is_protected_root(p):
@@ -454,7 +477,7 @@ index 31575168..3bf03879 100644
  
  def check_pair(raw_p, resolved_p):
      if is_protected_root(raw_p) or is_protected_root(resolved_p):
-@@ -712,6 +750,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
+@@ -712,6 +757,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
      return None
  
  

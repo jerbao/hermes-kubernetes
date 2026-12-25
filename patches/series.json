@@ -479,7 +479,8 @@
         "tests/contracts/authority/test_mutation_commands_contract.py",
         "tests/hermes_cli/test_resume_quiet_stderr.py",
         "tests/hermes_cli/test_gateway_session_store.py",
-        "tests/hermes_cli/test_chat_c_fail_loudly.py"
+        "tests/hermes_cli/test_chat_c_fail_loudly.py",
+        "tests/gateway/test_session_project_membership.py"
       ]
     },
     {
@@ -665,6 +666,7 @@
         "activate.ps1",
         "setup-hermes.ps1",
         "tests/hermes_cli/test_gateway_connections_ssh.py",
+        "tests/tools/test_image_generation_artifacts.py",
         "apps/desktop/electron/remote-lifecycle-dev-server.test.ts",
         "apps/desktop/electron/remote-lifecycle-spawn.test.ts"
       ],
@@ -704,7 +706,8 @@
         "tests/test_project_dir_nyra.py",
         "tests/agent/test_verify_manifest_nyra_dir.py",
         "tests/agent/test_project_skills_nyra_dir.py",
-        "tests/hermes_cli/test_gateway_connections_ssh.py"
+        "tests/hermes_cli/test_gateway_connections_ssh.py",
+        "tests/tools/test_image_generation_artifacts.py"
       ]
     },
     {
@@ -750,6 +753,16 @@
       "native_tests": [
         "tests/agent/test_usage_pricing.py"
       ]
+    },
+    {
+      "path": "patches/0048-desktop-import-unsent-pins.patch",
+      "description": "Desktop imports the pins an earlier build of this distribution left in hermes.desktop.unsentPins into the upstream pinIntents journal, once per gateway, so a pin the gateway never confirmed is still sent after the update",
+      "files": [
+        "apps/desktop/src/store/pinned-sessions.ts",
+        "apps/desktop/src/store/session-pin-sync.ts",
+        "apps/desktop/src/store/session-pin-boot.test.ts"
+      ],
+      "native_tests": []
     }
   ]
 }

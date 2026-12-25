@@ -118,6 +118,8 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   gateway's Desktop plugins.
 - **Session controls after a reconnect** (`0010`). They refresh when the
   gateway comes back.
+- **Pins from earlier builds** (`0048`). A pin the gateway had not confirmed
+  before the update is still sent after it.
 
 ### Sessions, background work and Kanban
 

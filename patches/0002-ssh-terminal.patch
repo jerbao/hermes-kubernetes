@@ -1,5 +1,5 @@
 diff --git a/terminal_backends/credential_files.py b/terminal_backends/credential_files.py
-index a2e1d0b0..4fd63b06 100644
+index a2e1d0b0..f2f47bf2 100644
 --- a/terminal_backends/credential_files.py
 +++ b/terminal_backends/credential_files.py
 @@ -20,6 +20,7 @@ from terminal_backends.terminal_scope import bound_terminal_task
@@ -96,7 +96,30 @@ index a2e1d0b0..4fd63b06 100644
  
  
  # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---
-@@ -499,20 +544,39 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+@@ -429,6 +474,13 @@ def from_agent_visible_cache_path(container_path: str, container_base: str = "/r
+ _HOME_RELATIVE_BACKENDS = frozenset({"ssh", "daytona", "vercel_sandbox"})
+ 
+ 
++def home_relative_cache_base(backend: str) -> str:
++    """Where file sync puts this profile's caches under the remote home; mirrors ``SSHEnvironment._sync_base``."""
++    from hermes_cli.profiles import get_active_profile_name  # health: allow PLC0415 -- profiles loads the CLI config
++    profile = get_active_profile_name() if backend == "ssh" else "default"
++    return "~/.hermes" if profile in ("default", "custom") else f"~/.hermes/profiles/{profile}"
++
++
+ def _terminal_backend() -> str:
+     """Active ``TERMINAL_ENV`` through the per-turn terminal scope (a routed multiplex profile's
+     backend, never the launch profile's process env)."""
+@@ -480,7 +532,7 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+     _ensure_terminal_env_bridged()
+     backend = _terminal_backend()
+     if backend in _HOME_RELATIVE_BACKENDS:
+-        container_base = "~/.hermes"
++        container_base = home_relative_cache_base(backend)
+     elif backend not in ("docker", "modal"):
+         try:
+             from agent.terminal_env_registry import provider_flag
+@@ -499,20 +551,39 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
      return mapped if mapped is not None else host_path
  
  
