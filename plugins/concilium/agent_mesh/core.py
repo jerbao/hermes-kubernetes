@@ -712,6 +712,8 @@ class Mesh:
         if wt and not wt.get("removed"):
             removed = self._remove_worktree(team, agent_id, wt, task_id=task_id)
             out["worktree"] = "removed" if removed["ok"] else removed["output"]
+            if not removed["ok"]:
+                out["folder"] = wt["path"]
             if removed["branch_kept"]:
                 out["branch"] = removed["branch"]
                 out["worktree"] += f"; unintegrated changes committed to branch {removed['branch']}"
@@ -809,6 +811,9 @@ class Mesh:
         message = f"agent-mesh: {len(closed)} agent(s) closed with the conversation."
         if kept:
             message += f" Unintegrated changes stayed on branches ({', '.join(kept)})."
+        left = [f"{c['agent_id']}: {c['folder']}" for c in closed if c.get("folder")]
+        if left:
+            message += f" Folders not removed, check them, or <folder>.removing, for work ({', '.join(left)})."
         return {"message": message}
 
     def on_session_reset(

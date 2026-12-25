@@ -725,11 +725,16 @@ def test_gc_failing_removals_do_not_starve_the_queue(mesh, host, settings, tmp_p
     assert tried == [*stuck, last, *stuck]
 
 
-def test_close_reports_a_failed_removal(mesh, host, settings, tmp_path):
+@pytest.mark.parametrize("via", ["close", "new"])
+def test_close_reports_a_failed_removal(mesh, host, settings, tmp_path, via):
     repo, team, wt = _aged_agent(mesh, host, settings, tmp_path, age=0)
     _git(repo, "worktree", "lock", wt["path"])
-    closed = json.loads(mesh.close({"id": "lima"}, session_id="s1"))["closed"][0]
-    assert "locked" in closed["worktree"] and not closed["worktree"].startswith("removed")
+    if via == "close":
+        closed = json.loads(mesh.close({"id": "lima"}, session_id="s1"))["closed"][0]
+        assert "locked" in closed["worktree"] and not closed["worktree"].startswith("removed")
+    else:
+        message = mesh.on_session_finalize(session_id="s1", reason="new_session")["message"]
+        assert f"lima: {wt['path']}" in message, message
     assert _wt(team)["removed"] is False
     assert Path(wt["path"], "a.txt").exists()
 
@@ -1254,6 +1259,20 @@ def test_new_conversation_message_names_only_agents_whose_work_reached_a_branch(
     assert "HEAD is detached" in _wt(team, other)["remove_error"]
     assert f"Unintegrated changes stayed on branches (lima: {wt['branch']})" in message, message
     assert _show(repo, wt["branch"], "a.txt") == "one\n"
+    stuck = _wt(team, other)["path"]
+    assert f"{other}: {stuck}" in message, message
+    assert f"lima: {wt['path']}" not in message, message
+    assert Path(stuck, "a.txt").read_text().strip() == "two"
+
+
+def test_new_conversation_message_lists_no_folder_when_every_removal_succeeds(
+    mesh, host, settings, tmp_path
+):
+    _, team, wt = _aged_agent(mesh, host, settings, tmp_path, age=0)
+    message = mesh.on_session_finalize(session_id="s1", reason="new_session")["message"]
+    assert _wt(team)["removed"] is True, _wt(team)["remove_error"]
+    assert f"lima: {wt['branch']}" in message, message
+    assert "Folders not removed" not in message and wt["path"] not in message, message
 
 
 # --- a removal that stopped after the rename, then the agent is used again --------------------------------
@@ -1615,6 +1634,7 @@ def test_failed_delete_still_names_the_branch_holding_the_work(
     else:
         message = mesh.on_session_finalize(session_id="s1", reason="new_session")["message"]
         assert f"lima: {wt['branch']}" in message, message
+        assert f"lima: {wt['path']}" in message, message
     assert _wt(team)["removed"] is False and _leftover(wt).exists()
     _assert_work_on_branch(repo, wt)
 
