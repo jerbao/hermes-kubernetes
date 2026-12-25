@@ -257,7 +257,7 @@ index 00000000..99a218f8
 +    return removed
 diff --git a/tests/gateway/test_attachment_cleanup.py b/tests/gateway/test_attachment_cleanup.py
 new file mode 100644
-index 00000000..6bbb6f16
+index 00000000..238b7da5
 --- /dev/null
 +++ b/tests/gateway/test_attachment_cleanup.py
 @@ -0,0 +1,491 @@
@@ -430,10 +430,10 @@ index 00000000..6bbb6f16
 +
 +
 +@pytest.mark.parametrize("text", [
-+    "abra attachments/report.pdf.",
-+    "arquivo: attachments/report.pdf:",
-+    "qual e attachments/report.pdf?",
-+    "abra “attachments/report.pdf”",
++    "open attachments/report.pdf.",
++    "file: attachments/report.pdf:",
++    "which is attachments/report.pdf?",
++    "open “attachments/report.pdf”",
 +])
 +def test_prose_punctuation_after_the_name_keeps_file(home, text):
 +    kept = attach(home, "report.pdf", 60)

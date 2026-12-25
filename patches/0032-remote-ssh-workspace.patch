@@ -386,7 +386,7 @@ index d321a563..12f29ac7 100644
      if getattr(view, "launch_api_key", None) and "api_key" in accepted:
          request["api_key"] = view.launch_api_key
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 31575168..3a0102aa 100644
+index 31575168..a49be5c6 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
 @@ -6,10 +6,12 @@ import base64
@@ -422,7 +422,7 @@ index 31575168..3a0102aa 100644
 +                return False
 +            command = (f'p={shlex.quote(target)}; [ ! -d "$p" ] && {{ '
 +                       'while [ ! -d "$p" ] && [ ! -L "$p" ]; do p=${p%/*}; [ -n "$p" ] || p=/; done; '
-+                       '[ -d "$p" ] && [ -x "$p" ]; }')
++                       '[ -e "$p" ] && { [ ! -d "$p" ] || [ -x "$p" ]; }; }')
 +            return self._execute(command).get("returncode") == 0
 +        except Exception:  # health: allow BLE001 -- a down host or bad path is "unknown", never "gone"
 +            return False
@@ -2361,10 +2361,10 @@ index 00000000..e4914765
 +    monkeypatch.setattr(ssh_workspace_fs, "_BACKENDS", {})
 +    return env
 diff --git a/tests/hermes_cli/test_ssh_workspace_fs.py b/tests/hermes_cli/test_ssh_workspace_fs.py
-index b9a433ad..16a593b7 100644
+index b9a433ad..46bcf3d5 100644
 --- a/tests/hermes_cli/test_ssh_workspace_fs.py
 +++ b/tests/hermes_cli/test_ssh_workspace_fs.py
-@@ -1,11 +1,112 @@
+@@ -1,11 +1,124 @@
  import base64
  import io
 +import os
@@ -2455,7 +2455,19 @@ index b9a433ad..16a593b7 100644
 +def test_lacks_dir_is_false_for_a_broken_link(tmp_path):
 +    (tmp_path / "broken").symlink_to(tmp_path / "never")
 +
-+    assert SshWorkspaceFs(ShEnv(tmp_path)).lacks_dir(str(tmp_path / "broken")) is False
++    backend = SshWorkspaceFs(ShEnv(tmp_path))
++    assert backend.lacks_dir(str(tmp_path / "broken")) is False
++    assert backend.lacks_dir(str(tmp_path / "broken" / "below")) is False
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_is_true_for_a_link_to_a_file(tmp_path):
++    (tmp_path / "file").write_text("x")
++    (tmp_path / "link").symlink_to(tmp_path / "file")
++    backend = SshWorkspaceFs(ShEnv(tmp_path))
++
++    assert backend.lacks_dir(str(tmp_path / "link")) is True
++    assert backend.lacks_dir(str(tmp_path / "link" / "below")) is True
 +
 +
 +@pytest.mark.platforms("posix")
