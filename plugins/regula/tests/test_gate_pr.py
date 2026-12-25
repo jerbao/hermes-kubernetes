@@ -2156,6 +2156,9 @@ def test_graphql_that_does_not_merge_is_not_a_pr(command):
         ("cd && git push # HOME", "~"),
         ('for i in 1 2; do cd && git commit -m "set HOME"; done', "~"),
         ("f() { cd && git commit -m a; }; f", "~"),
+        ('cd && git commit -m "HOME for all"', "~"),
+        ('cd && git commit -m "HOME: fix the trap"', "~"),
+        ("cd && git add HOME.md && git commit -m 'notes for x'", "~"),
     ],
 )
 def test_where_reads_a_bare_cd_as_the_home(command, expected):
@@ -2174,7 +2177,13 @@ def test_where_reads_a_bare_cd_as_the_home(command, expected):
         "export {HOME,X}=/o; cd && git commit -m a",
         # the `cd` is written before the HOME it runs after
         "f() { cd && git commit -m a; }; HOME=/o; f",
+        "f() { cd && git commit -m a; }; export {X,HOME}=/o; f",
+        "f() { cd && git commit -m a; }; HOME+=/o; f",
+        "f() { cd && git commit -m a; }; unset HOME; f",
         "for i in 1 2; do cd && git commit -m a; HOME=/o; done",
+        "i=0; while [ $i -lt 2 ]; do cd; git commit -m a; HOME=/o; i=$((i+1)); done",
+        "i=0; until [ $i -ge 2 ]; do cd; git commit -m a; HOME=/o; i=$((i+1)); done",
+        "select x in a b; do cd; git commit -m a; HOME=/o; done",
         "trap 'cd; git commit -m a' EXIT; HOME=/o",
         "cat > r.sh <<'EOF'\ncd\ngit commit -m a\nEOF\nHOME=/o bash r.sh",
     ],
