@@ -814,11 +814,17 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
     return None
 
 
-def _ask(tool_name: str, args: Any, published: str) -> dict[str, str]:
+def _ask(tool_name: str, args: Any, published: str, task_id: str) -> dict[str, str]:
     # without a rule_key the core uses the tool name, and one "always" would release every later request;
-    # an MCP tool is released by name, a shell command only with the same arguments
-    mcp = tool_name.startswith("mcp__")
-    scope = published if mcp else json.dumps(args, sort_keys=True, default=str)
+    # an MCP tool is released by name, a shell command only with the same arguments in the same folder
+    scope = published
+    if not tool_name.startswith("mcp__"):
+        try:
+            folder = _cwd(task_id)
+        except Exception as exc:  # the request must reach the user even without a folder
+            log.warning("regula: session folder unknown: %s", exc)
+            folder = None
+        scope = json.dumps([folder, args], sort_keys=True, default=str)
     digest = hashlib.sha256(f"{tool_name}\n{scope}".encode()).hexdigest()[:16]
     return {"action": "approve", "message": published, "rule_key": f"regula:publish:{digest}"}
 
@@ -873,7 +879,7 @@ def pre_tool_call(
     if got and got["action"] == "block":
         return got
     if published:
-        return _ask(tool_name, args, published)
+        return _ask(tool_name, args, published, task_id)
     if not verdict:
         if rules and not mcp and rules[0].broken:
             # last: the readable rules, and the user's say on this call, come first
@@ -1346,7 +1352,11 @@ def _switched(name: str, fn: Any) -> Any:
                 kwargs.get("tool_name", ""), kwargs.get("args")
             )
             # OFF lifts project rules and hooks, not the user's say on what gets published
-            return _ask(kwargs["tool_name"], kwargs.get("args"), published) if published else None
+            if not published:
+                return None
+            return _ask(
+                kwargs["tool_name"], kwargs.get("args"), published, kwargs.get("task_id", "")
+            )
         got = fn(*args, **kwargs)
         if current != "shadow" or name != "pre_tool_call" or not isinstance(got, dict):
             return got

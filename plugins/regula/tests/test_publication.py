@@ -310,12 +310,55 @@ def test_another_workdir_gives_another_approval_key(hooks):
     )
 
 
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_approval_key_is_per_session_folder(hooks, tmp_path, monkeypatch, mode):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "regula").mkdir()
+    if mode == "off":
+        (tmp_path / "regula" / "OFF").write_text("")
+    setup(hooks)
+    assert hooks.mode() == mode
+    command = "gh repo create a/b --public"
+    first = approval_key(hooks, command=command)
+    assert first == approval_key(hooks, command=command)
+    setup(hooks, cwd="/other")
+    assert first != approval_key(hooks, command=command)
+
+
+# in ON mode the rules load reads the folder first and blocks, so `_ask` is called directly there
+@pytest.mark.parametrize("through", ["off-hook", "ask"])
+def test_approval_is_still_asked_when_the_session_folder_fails(
+    hooks, tmp_path, monkeypatch, through
+):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "regula").mkdir()
+    if through == "off-hook":
+        (tmp_path / "regula" / "OFF").write_text("")
+    setup(hooks)
+    failed = []
+
+    def broken(task_id):
+        failed.append(task_id)
+        raise RuntimeError("no session")
+
+    monkeypatch.setattr(hooks, "_cwd", broken)
+    args = {"command": "gh repo create a/b --public"}
+    if through == "off-hook":
+        out = pre(hooks, "terminal", **args)
+    else:
+        out = hooks._ask("terminal", args, "needs the user", "t")
+    assert failed and out["action"] == "approve"
+    assert re.fullmatch(r"regula:publish:[0-9a-f]{16}", out["rule_key"])
+
+
 def test_mcp_approval_key_is_per_tool_not_per_arguments(hooks):
     setup(hooks)
     comment = "mcp__forgex__add_issue_comment"
     first = approval_key(hooks, comment, body="x")
     assert first == approval_key(hooks, comment, body="y")
     assert first != approval_key(hooks, "mcp__forgex__create_issue", body="x")
+    hooks.state.cwd = "/other"
+    assert first == approval_key(hooks, comment, body="x")
 
 
 def test_approval_key_does_not_carry_the_secrets_of_the_command(hooks):
@@ -377,7 +420,13 @@ def test_braces_that_hide_no_query_file_are_not_an_unread_query(hooks, command):
 
 @pytest.mark.parametrize(
     "command",
-    ["gh api graphql {-F,query=@q.gql}", "gh api graphql -F {query=@q.gql,a=b}"],
+    [
+        "gh api graphql {-F,query=@q.gql}",
+        "gh api graphql -F {query=@q.gql,a=b}",
+        "gh 2>/dev/null api graphql {-F,query=@q.gql}",
+        "gh $x api graphql {-F,query=@q.gql}",
+        "gh {api,graphql} --input q.json",
+    ],
 )
 def test_brace_list_that_names_a_query_file_is_an_unread_query(hooks, command):
     setup(hooks)

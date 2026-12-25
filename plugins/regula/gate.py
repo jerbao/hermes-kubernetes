@@ -1629,7 +1629,10 @@ def _api_merge(seg: list[str]) -> str | None:
         query = next((f[len("query=") :] for f in reversed(fields) if f.startswith("query=")), "")
         texts = [_GRAPHQL_TEXT.sub(" ", query)]
         # the text inside `$(...)` is searched whole: its quotes belong to the shell, not to GraphQL
-        texts += [t.translate(_BACK) for t in seg if _LIVE.search(t)]
+        raw = next((f for f in reversed(_api(seg)[2]) if f.startswith("query=")), "")
+        # a plain `$x` or `${x}` prints no text of this command
+        if _LIVE.search(re.sub(r"\$(?:\w+|\{\w+\})", "", raw)):
+            texts.append(raw.translate(_BACK))
         mutations = (re.search(r"\bmutation\b.*", t, re.S) for t in texts)
         return endpoint if any(m and _MERGE_QUERY.search(m.group()) for m in mutations) else None
     return endpoint if writes and _MERGE_PATH.search(endpoint) else None
@@ -1758,10 +1761,13 @@ def unread_query(command: str) -> bool:
         # neither `$(...)` nor gh's own `{owner}` is a brace list
         words = [re.sub(r"\{\w+\}", "", _EMPTY.sub("", t)) for t in raw]
         seg = _strip([t.translate(_BACK) for t in raw])
+        if not seg or posixpath.basename(seg[0]) != "gh":
+            continue
+        # `gh >log $x api`: neither a redirection nor an expansion is the subcommand
+        plain = [t.translate(_BACK) for t in _words(_strip(raw)) if not _LIVE.search(t)]
+        sub = "".join(_gh(plain)[0][1:2])
         if (
-            seg
-            and posixpath.basename(seg[0]) == "gh"
-            and _gh(seg)[0][1:2] == ["api"]
+            (sub == "api" or _BRACES.search(sub))
             and any("graphql" in t for t in seg)
             and any(_BRACES.search(t) for t in words)
         ):
@@ -1859,6 +1865,8 @@ def where(command: str, cwd: str, kind: str) -> list[str]:
     here, last, outer = cwd, cwd, []
     found: dict[str, None] = {}
     stack: tuple[str, ...] = ()
+    # a command that may set HOME sends a bare `cd` to a folder only the shell knows
+    home = "$HOME" if re.search(r"(?<![${])\bHOME\b", command) else "~"
     for seg in _segments(command):
         # `env cd x` and the like run in another process and leave the shell where it was
         moves = not any(
@@ -1881,7 +1889,7 @@ def where(command: str, cwd: str, kind: str) -> list[str]:
             path = next((a for a in args if a == "-" or not a.startswith("-")), None)
             if seg[0] == "pushd" and (path is None or "-n" in args):
                 continue
-            path = "~" if path is None else path
+            path = home if path is None else path
             if seg[0] == "pushd":
                 stack += (here,)
             to = last if path == "-" else _join(here, path)

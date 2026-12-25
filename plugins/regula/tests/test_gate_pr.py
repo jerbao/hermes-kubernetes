@@ -2088,8 +2088,10 @@ def _both_tools(command):
         _graphql(f"$(echo '{_MERGE}')"),
         _graphql(f"$(printf %s '{_MERGE}')"),
         _graphql(f"`echo '{_MERGE}'`"),
+        r"""gh api graphql -f query="mutation{mergePullRequest(input:{pullRequestId:\"$ID\"})"""
+        '''{clientMutationId}}"''',
     ],
-    ids=["heredoc", "heredoc-lines", "echo", "printf", "backticks"],
+    ids=["heredoc", "heredoc-lines", "echo", "printf", "backticks", "inline-with-variable"],
 )
 def test_merge_mutation_inside_a_substitution_is_a_pr(command):
     assert _both_tools(command) == (["pr"], ["pr"])
@@ -2102,8 +2104,23 @@ def test_merge_mutation_inside_a_substitution_is_a_pr(command):
         _heredoc('mutation{addStar(input:{starrableId:"i"}){clientMutationId}}'),
         'gh api graphql -f query=\'mutation{addComment(input:{subjectId:"i",'
         'body:"mergePullRequest"}){clientMutationId}}\'',
+        r"""gh api graphql -f query="mutation{addComment(input:{subjectId:\"$ID\","""
+        r'''body:\"mergePullRequest\"}){clientMutationId}}"''',
+        'gh api graphql -f query=\'mutation($b:String!){addComment(input:{subjectId:"i",body:$b})'
+        "{clientMutationId}}' -f b=\"$(cat <<'EOF'\nmutation mergePullRequest\nEOF\n)\"",
+        "gh api graphql -f query='query($q:String!){search(query:$q,type:ISSUE,first:1){issueCount}}'"
+        " -f q=\"$(echo 'mutation mergePullRequest')\"",
+        "gh api graphql -f query='{viewer{login}}' --jq \"$(echo '.mutation | .mergePullRequest')\"",
     ],
-    ids=["heredoc-read", "heredoc-other-mutation", "comment-quoting-merge"],
+    ids=[
+        "heredoc-read",
+        "heredoc-other-mutation",
+        "comment-quoting-merge",
+        "comment-with-variable",
+        "heredoc-in-another-field",
+        "search-text",
+        "jq-filter",
+    ],
 )
 def test_graphql_that_does_not_merge_is_not_a_pr(command):
     assert _both_tools(command) == ([], [])
@@ -2121,3 +2138,21 @@ def test_graphql_that_does_not_merge_is_not_a_pr(command):
 )
 def test_where_reads_a_bare_cd_as_the_home(command, expected):
     assert gate.where(command, "/w", "commit") == [expected]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "HOME= cd && git commit",
+        "HOME=/o cd && git commit",
+        "export HOME=/o; cd && git commit",
+        "unset HOME; cd && git commit",
+    ],
+)
+def test_where_does_not_guess_the_home_of_a_command_that_may_set_it(command):
+    assert gate.where(command, "/w", "commit") == ["/w/$HOME"]
+
+
+@pytest.mark.parametrize("home", ["$HOME", "${HOME}"])
+def test_where_still_reads_a_bare_cd_as_the_home_when_home_is_only_read(home):
+    assert gate.where(f"cd && echo {home} && git commit", "/w", "commit") == ["~"]
