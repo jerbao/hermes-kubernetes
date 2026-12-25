@@ -100,10 +100,10 @@ index e82fd9d3..0530e573 100644
      chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
 diff --git a/gateway/run_attachment_cleanup.py b/gateway/run_attachment_cleanup.py
 new file mode 100644
-index 00000000..99a218f8
+index 00000000..f128714c
 --- /dev/null
 +++ b/gateway/run_attachment_cleanup.py
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,152 @@
 +"""Delete chat attachments that no message has used for ``attachments.retention_days``.
 +
 +"Used" = the newest of the file's mtime and the latest message that references it, in any profile's
@@ -133,7 +133,7 @@ index 00000000..99a218f8
 +_BATCH_ROWS = 5000
 +_BUDGET_S = 2.0  # wall time per run; a full scan of a 2.4 GB state.db takes ~44 s
 +_USAGE_FILE = "cache/attachment-usage.json"  # outside attachments/, which file sync copies
-+_USAGE_VERSION = 3  # bump when _references matches more: rows below the saved marks must be read again
++_USAGE_VERSION = 3  # bump when _reference_forms matches more: rows below the saved marks must be read again
 +
 +
 +def _plain(text: str) -> str:
@@ -141,10 +141,10 @@ index 00000000..99a218f8
 +    return text.replace("\\", "").replace('"', "").replace("'", "")
 +
 +
-+def _references(plain_text: str, name: str) -> bool:
++def _reference_forms(name: str) -> set[str]:
 +    # no boundary check: prose ends names with '.', ':', '?', typographic quotes...; a false keep is the safe side
 +    # json.dumps: JSON columns may store non-ASCII names as \uXXXX
-+    return any("attachments/" + _plain(form) in plain_text for form in (name, json.dumps(name)))
++    return {"attachments/" + _plain(form) for form in (name, json.dumps(name))}
 +
 +
 +def _message_dbs(home: Path) -> list[Path]:
@@ -162,6 +162,7 @@ index 00000000..99a218f8
 +    """Fold up to one batch of messages with ``id > since`` into *used*. Returns the new high-water
 +    mark and whether the scan has caught up with the table. The mark is the AUTOINCREMENT id, not the
 +    unindexed timestamp, so each run seeks."""
++    forms = {name: _reference_forms(name) for name in names}
 +    uri = f"file:{db_path}?mode=ro"
 +    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
 +        top = db.execute("SELECT max(id) FROM messages").fetchone()[0] or 0
@@ -175,8 +176,8 @@ index 00000000..99a218f8
 +            text = content if role == "user" else tool_calls
 +            # the quote may close before the slash ("/x/attachments"/a.pdf), so look for it only in the plain text
 +            if isinstance(text, str) and "attachments" in text and "attachments/" in (text := _plain(text)):
-+                for name in names:
-+                    if timestamp > used.get(name, 0.0) and _references(text, name):
++                for name, spellings in forms.items():
++                    if timestamp > used.get(name, 0.0) and any(form in text for form in spellings):
 +                        used[name] = timestamp
 +            if time.monotonic() > deadline:
 +                return mark, False
@@ -257,10 +258,10 @@ index 00000000..99a218f8
 +    return removed
 diff --git a/tests/gateway/test_attachment_cleanup.py b/tests/gateway/test_attachment_cleanup.py
 new file mode 100644
-index 00000000..238b7da5
+index 00000000..982274a1
 --- /dev/null
 +++ b/tests/gateway/test_attachment_cleanup.py
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,505 @@
 +import json
 +import os
 +import sqlite3
@@ -709,6 +710,7 @@ index 00000000..238b7da5
 +    pytest.param('draft "final".pdf', r'cat "/opt/data/attachments/draft \"final\".pdf"', id="escaped-double-quotes"),
 +    pytest.param('résumé "final".pdf', """cat '/opt/data/attachments/résumé "final".pdf'""",
 +                 id="accent-and-quotes"),
++    pytest.param(r"a\b.pdf", r"cat '/opt/data/attachments/a\b.pdf'", id="backslash-in-name"),
 +])
 +def test_recent_tool_call_with_quoted_name_keeps_file(tmp_path, name, command, ensure_ascii):
 +    (tmp_path / "attachments").mkdir()
@@ -730,6 +732,19 @@ index 00000000..238b7da5
 +    db.close()
 +
 +    assert cleanup_attachments(tmp_path, 30) == 1 and not gone.exists()
++
++
++def test_reference_forms_are_computed_once_per_name_per_scan(home, monkeypatch):
++    import gateway.run_attachment_cleanup as mod
++    for name in ("a.zip", "b.zip", "c.zip"):
++        attach(home, name, 60)
++    for _ in range(4):
++        message(home, "user", 1, content="attachments/a.zip")
++    calls, real = [], mod._reference_forms
++    monkeypatch.setattr(mod, "_reference_forms", lambda name: (calls.append(name), real(name))[1])
++
++    assert cleanup_attachments(home, 30) == 2
++    assert sorted(calls) == ["a.zip", "b.zip", "c.zip"]
 +
 +
 +def test_version_2_usage_file_rereads_rows_below_its_mark(home):

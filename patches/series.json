@@ -533,7 +533,8 @@
         "tests/hermes_cli/test_webapp_desktop_plugins.py",
         "tests/tui_gateway/test_plugins_manage_settings.py",
         "tui_gateway/contracts/tools_mcp_plugins.py",
-        "tui_gateway/methods_tools.py"
+        "tui_gateway/methods_tools.py",
+        "apps/desktop/src/contrib/runtime-loader.test.ts"
       ],
       "native_tests": [
         "tests/hermes_cli/test_web_server_surface.py",
@@ -733,7 +734,7 @@
     },
     {
       "path": "patches/0046-delegation-route-toolsets.patch",
-      "description": "Route toolsets that share nothing with the parent's refuse the task instead of storing [] that a continue would widen, and the delegation settings route validates and keeps a route's toolsets; the narrowing itself is upstream since v1.1.0",
+      "description": "Refuse to build a child whose toolsets share nothing with the parent's, instead of storing [] that a continue would widen, report that refusal as a lifecycle error, and validate and trim a route's toolsets when the delegation settings are saved; the route check and keeping the toolsets on save are upstream since v1.1.0",
       "files": [
         "tests/agent/subagents/test_delegation_route_fields.py",
         "agent/subagents/toolsets.py",

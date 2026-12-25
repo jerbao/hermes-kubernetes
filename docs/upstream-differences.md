@@ -79,9 +79,9 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   executor pod reached over SSH instead of inside the Hermes pod.
 - **Keep chosen tools visible** (`0026`). `tools.tool_search.keep` pins named
   plugin or MCP tools so tool search does not hide them.
-- **Delegation routes refuse an empty tool set** (`0046`). A route whose
-  toolsets share nothing with the parent's refuses the task, and saving the
-  delegation settings keeps each route's toolsets.
+- **Delegation route toolsets** (`0046`). Upstream refuses a route that shares no
+  toolset with the parent; the patch also refuses it when the child is built, and
+  saving the delegation settings rejects an invalid toolset list.
 
 ### Models, providers and cost
 
@@ -90,8 +90,8 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   custom proxy providers, with every quota window shown in Desktop.
 - **Prompt cache lifetime** (`0021`). Cache markers say 5 minutes explicitly, so
   a proxy does not silently extend subagent caches to 1 hour.
-- **MiniMax models** (`0020`). Adds MiniMax-M3.1-Flash (backport) and
-  MiniMax-M4.
+- **MiniMax thinking effort** (`0020`). MiniMax M3.1 and M4 get only
+  `output_config.effort` on the Anthropic wire, never `budget_tokens`.
 - **Fallback hook** (`0039`). A plugin can ask for one compaction pass after the
   agent falls back to another provider.
 

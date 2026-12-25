@@ -364,8 +364,61 @@ index 00000000..98cde0a6
 +    expect(request).not.toHaveBeenCalled()
 +  })
 +})
+diff --git a/apps/desktop/src/contrib/runtime-loader.test.ts b/apps/desktop/src/contrib/runtime-loader.test.ts
+index b661adf4..3099b17f 100644
+--- a/apps/desktop/src/contrib/runtime-loader.test.ts
++++ b/apps/desktop/src/contrib/runtime-loader.test.ts
+@@ -1263,3 +1263,48 @@ describe('linked dev package: the source checkout drives the desktop half', () =
+     }
+   })
+ })
++
++describe('window-return rescan', () => {
++  it('rescans on focus once the last scan is 5 s old, well before the 30 s poll', async () => {
++    desktopPluginsRoot.mockResolvedValue('/local/.hermes/desktop-plugins')
++    readDir.mockResolvedValue({ entries: [] })
++    delete (window as unknown as { hermesDesktop: { watchDirectory?: unknown } }).hermesDesktop.watchDirectory
++
++    let now = 1_000_000
++    let onFocus: () => void = () => undefined
++
++    // Listeners left by earlier watchRuntimePlugins calls would also scan on a real focus event,
++    // so only this module instance's handler is captured and called.
++    const spies = [
++      vi.spyOn(Date, 'now').mockImplementation(() => now),
++      vi.spyOn(document, 'hasFocus').mockReturnValue(true),
++      vi.spyOn(window, 'setInterval').mockReturnValue(0 as never),
++      vi.spyOn(document, 'addEventListener').mockImplementation(() => undefined),
++      vi.spyOn(window, 'addEventListener').mockImplementation((type, listener) => {
++        if (type === 'focus') {
++          onFocus = listener as () => void
++        }
++      })
++    ]
++
++    try {
++      vi.resetModules()
++      const loader = await import('./runtime-loader')
++
++      loader.watchRuntimePlugins()
++      await vi.waitFor(() => expect(loader.$diskPluginsScanPending.get()).toBe(false))
++      desktopPluginsRoot.mockClear()
++
++      now += 4_999
++      onFocus()
++      await new Promise(resolve => setTimeout(resolve, 0))
++      expect(desktopPluginsRoot).not.toHaveBeenCalled()
++
++      now += 1
++      onFocus()
++      await vi.waitFor(() => expect(desktopPluginsRoot).toHaveBeenCalledTimes(1))
++    } finally {
++      spies.forEach(spy => spy.mockRestore())
++    }
++  })
++})
 diff --git a/apps/desktop/src/contrib/runtime-loader.ts b/apps/desktop/src/contrib/runtime-loader.ts
-index 6602a170..0578f99e 100644
+index 6602a170..b8bd3697 100644
 --- a/apps/desktop/src/contrib/runtime-loader.ts
 +++ b/apps/desktop/src/contrib/runtime-loader.ts
 @@ -39,14 +39,25 @@ import { INSTALL_ORIGIN, PACKAGE_MARKER } from '@hermes/shared'
@@ -625,6 +678,15 @@ index 6602a170..0578f99e 100644
    folderPath: string,
    segments: readonly string[]
  ): Promise<string | null> {
+@@ -943,7 +1022,7 @@ async function scanDiskPlugins(reloadKnown = false): Promise<void> {
+     return
+   }
+ 
+-  // Scans never overlap. A background tick (the 5s poll, a watch event) is dropped while one runs: the
++  // Scans never overlap. A background tick (the poll, a watch event) is dropped while one runs: the
+   // running scan covers it. A reload is waited for instead: its caller (an install that just landed or
+   // adopted a folder) reads the inventory straight after, which the running scan may have read too early.
+   while (scanInFlight) {
 @@ -969,13 +1048,21 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
        return
      }
@@ -847,7 +909,7 @@ index 6602a170..0578f99e 100644
 +  // Catch up promptly when the user returns from dropping/installing a plugin
 +  // externally, while coalescing rapid focus/blur flickers.
 +  const onWindowReturn = () => {
-+    if (Date.now() - lastPollAt >= DISK_POLL_MS) {
++    if (Date.now() - lastPollAt >= 5_000) {
 +      runPoll()
 +    }
 +  }

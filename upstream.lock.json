@@ -201,7 +201,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "4dbfd692ae5aa11b5608ecd7f992bec4a2abc641cf3b722a1c29a952f8c420b2",
+      "sha256": "8ad557e7ebf10a8d89e227474a5c5faebc31810ddf9a4b2aa29843762c59beff",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
@@ -281,7 +281,7 @@
     },
     {
       "path": "patches/0037-session-limits-mutation.patch",
-      "sha256": "f43d21ab373e6f41e30c34dd6c42919b897340197c231ef53d6adbea65cfbd6b",
+      "sha256": "b95908b8b7c1a82539f8523786ea8096b82b7d1d55d9e79126c5ab65a118c8df",
       "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged. Moving a chat to a project checks the project folder on the SSH host, not on the gateway",
       "native_tests": [
         "tests/contracts/authority/test_mutation_commands_contract.py",
@@ -309,7 +309,7 @@
     },
     {
       "path": "patches/0040-desktop-remote-plugins.patch",
-      "sha256": "6b4a64bba15c4976085606238736a9d810996dd4309e0f9ea33531ac844530e0",
+      "sha256": "526702f0574f9744ac118fb8046a01d27be30e5c4c68391c645abfff797f306a",
       "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
       "native_tests": [
         "tests/hermes_cli/test_web_server_surface.py",
@@ -391,7 +391,7 @@
     {
       "path": "patches/0046-delegation-route-toolsets.patch",
       "sha256": "10d774fa44aa9a8d3056dc84be815276d75b38a3f6ab75fc480e81d2f7c37200",
-      "description": "Route toolsets that share nothing with the parent's refuse the task instead of storing [] that a continue would widen, and the delegation settings route validates and keeps a route's toolsets; the narrowing itself is upstream since v1.1.0",
+      "description": "Refuse to build a child whose toolsets share nothing with the parent's, instead of storing [] that a continue would widen, report that refusal as a lifecycle error, and validate and trim a route's toolsets when the delegation settings are saved; the route check and keeping the toolsets on save are upstream since v1.1.0",
       "native_tests": [
         "tests/agent/subagents/test_delegation_route_fields.py",
         "tests/hermes_cli/test_web_delegation_routing.py",
