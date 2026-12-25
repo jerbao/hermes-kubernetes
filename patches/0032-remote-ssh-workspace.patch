@@ -152,7 +152,7 @@ index 219ee3bf..b903444a 100644
          result = workspace_unavailable_result(policy)
          authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
 diff --git a/gateway/session_mutation_policy.py b/gateway/session_mutation_policy.py
-index ac60a245..2ec2b648 100644
+index ac60a245..3556ccb8 100644
 --- a/gateway/session_mutation_policy.py
 +++ b/gateway/session_mutation_policy.py
 @@ -41,6 +41,15 @@ async def prepare_reasoning(authority, live, payload, prepared):
@@ -203,6 +203,16 @@ index ac60a245..2ec2b648 100644
      terminal = json.loads(old.terminal_json)
      terminal['TERMINAL_CWD'] = cwd
      policy = replace(old, cwd=cwd, terminal_json=json.dumps(terminal))
+@@ -86,7 +111,8 @@ async def apply_pending_workspace(authority, ref, live):
+         if getattr(exc, 'reason', 'session_busy') in ('session_busy', 'unknown_execution'):
+             live.pending_workspace = live.pending_workspace or cwd  # a worker still runs: the next boundary
+         else:
+-            logging.getLogger(__name__).warning('Project move of %s not committed: %s', ref.session_id, exc.reason)
++            logging.getLogger(__name__).warning('Project move of %s not committed: %s (%s)', ref.session_id,
++                                                exc.reason, getattr(exc, 'detail', None))
+     except Exception:  # health: allow BLE001 -- before the claim: escaping would kill or wedge the drain
+         logging.getLogger(__name__).exception('Project move of %s failed to commit', ref.session_id)
+ 
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
 index ebb92e9d..db584259 100644
 --- a/gateway/session_policy.py
@@ -1785,10 +1795,10 @@ index d065892a..3c3a171a 100644
      try:
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 00000000..1d9a6433
+index 00000000..ee2fb879
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
-@@ -0,0 +1,535 @@
+@@ -0,0 +1,573 @@
 +"""Move to project and ``desktop_project`` switch on an ssh session pick the folder on the host."""
 +import asyncio
 +import json
@@ -1800,6 +1810,7 @@ index 00000000..1d9a6433
 +
 +from gateway import local_desktop_ui
 +from hermes_cli.gateway_mutations import PreparedMutations
++from terminal_backends.environment import EnvironmentConnectionError
 +from tests.gateway.test_session_policy_verbs import _mutation
 +from tests.gateway.test_session_resume_config_refresh import _call, _connect, _home, _owner_authority
 +from tests.hermes_cli._ssh_host_fake import install
@@ -1949,6 +1960,43 @@ index 00000000..1d9a6433
 +        with pytest.raises(FileNotFoundError, match='folder does not exist: /hostfs/proj'):
 +            local_desktop_ui._move_workspace(sid, '/hostfs/proj')
 +        assert local_desktop_ui._move_workspace(sid, str(target)) == 'pending'
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('error', [OSError('ssh process did not start'),
++                                   EnvironmentConnectionError('SSH connection lost')],
++                         ids=['os_error', 'connection_error'])
++async def test_pending_move_logs_why_the_folder_probe_failed(tmp_path, monkeypatch, caplog, error):
++    from gateway.session_authority import SessionRef
++    from gateway.session_mutation_policy import apply_pending_workspace
++    from gateway.session_policy import policy_for_source
++    from tests.hermes_cli._ssh_host_fake import HostEnv
++
++    store, authority, owner, sid = await _routed(tmp_path, monkeypatch, ssh=True)
++    try:
++        live = authority.sessions[sid]
++        before = policy_for_source(authority.runner, live.source)
++        assert local_desktop_ui._move_workspace(sid, '/hostfs/proj') == 'pending'
++        execute, failed = HostEnv.execute, []
++
++        def fail_git(self, command, *args, **kwargs):
++            if command.startswith('git '):
++                failed.append(command)
++                raise error
++            return execute(self, command, *args, **kwargs)
++
++        monkeypatch.setattr(HostEnv, 'execute', fail_git)
++
++        await apply_pending_workspace(authority, SessionRef(authority.profile_id, sid), live)
++
++        assert failed
++        after = policy_for_source(authority.runner, live.source)
++        assert (after.cwd, after.terminal_json) == (before.cwd, before.terminal_json)
++        assert live.pending_workspace is None
++        assert f'Project move of {sid} not committed: invalid_params ({error})' in caplog.messages
 +    finally:
 +        await owner.close()
 +        store.close_all_db_handles()
