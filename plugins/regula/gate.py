@@ -583,8 +583,8 @@ _PRINTS = re.compile(
 _EMPTY = re.compile(rf"{_SPLIT}?[$`](?:[^$`{_END}]*{_END}|\{{[^{{}}]*\}}|\d|[A-Za-z_]\w*|[@*!])")
 _LIVE = re.compile(r"[$`]")
 _ESCAPED_LIVE = re.compile(rf"(?<!\\)((?:\\\\)*)\\(?={_SPLIT}?[$`])")
-# `{a,b}` outside quotes, which becomes several words
-_BRACES = re.compile(r"(?<!\$)\{.*(?:,|\.\.)")
+# `{a,b}` outside quotes, which becomes several words; read from the first `{` of a line, once
+_BRACES = re.compile(r"^(?:[^{\n]|(?<=\$)\{)*+\{.*(?:,|\.\.)", re.M)
 # where a sourced here-document is read from
 _STDIN = re.compile(r"/dev/(?:stdin|fd/\d+)|/proc/[^/]+/fd/\d+")
 # first word of the pseudo-commands for a here-document body and for text run as a script
@@ -871,13 +871,13 @@ def _written(seg: list[str]) -> list[str]:
     ]
 
 
-_VALUED = {*_GIT_ARG, "-R", "--repo", "--hostname"}
+_BEFORE_SUB = {*_GIT_ARG, "-R", "--repo", "--hostname"}
 
 
 def _joined(seg: list[str]) -> list[str]:
     """seg as bash runs it when the expansions in its program and subcommand print nothing, or []."""
     # an expansion after an option may be its value, which bash keeps, or an empty word, which it drops
-    for valued in (_VALUED, None):
+    for valued in (_BEFORE_SUB, None, set()):
         if joined := _dropped(seg, valued):
             return joined
     return []
@@ -1672,14 +1672,18 @@ def _mentions(text: str, words: tuple[str, ...]) -> bool:
     return True
 
 
+def _unquoted(command: str) -> str:
+    bare = _ANSI_QUOTED.sub(lambda m: _ESCAPE.sub(_ansi, m[1]), command)
+    return re.sub(r"\\\n|\$(?=['\"])|['\"\\]", "", bare)
+
+
 def kinds(command: str, loose: bool = False) -> list[str]:
     if not loose:
         try:
             return _kinds(_parse(command))
         except ValueError:
             pass
-    bare = _ANSI_QUOTED.sub(lambda m: _ESCAPE.sub(_ansi, m[1]), command)
-    bare = re.sub(r"\\\n|\$(?=['\"])|['\"\\]", "", bare)
+    bare = _unquoted(command)
     found = [k for k, words in _LOOSE if any(_mentions(c, words) for c in (command, bare))]
     found = list(dict.fromkeys(found))
     # one search per line: `/statuses/.*` would start again at each `/statuses/`
@@ -1719,6 +1723,14 @@ def typed_kinds(text: str) -> list[str]:
 
 def unread_query(command: str) -> bool:
     """A `gh api graphql` call whose query is in a file or stdin, so a merge in it is not seen."""
+    try:
+        _parse(command)
+    except ValueError:
+        # bash runs the lines before the one it cannot read
+        bare = _unquoted(command)
+        return _mentions(bare, ("gh", "api", "graphql")) and bool(
+            re.search("query=@|--input", bare)
+        )
     for seg in _segments(command):
         seg = _strip(seg)
         if not seg or posixpath.basename(seg[0]) != "gh":

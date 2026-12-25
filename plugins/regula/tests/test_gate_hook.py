@@ -1,7 +1,11 @@
 """regula: gate.code_kinds e o hook _gate (terminal fechado, process_manage)."""
 
+import ast
+import itertools
 import subprocess
 import time
+from collections import Counter
+from pathlib import Path
 
 import pytest
 
@@ -449,6 +453,70 @@ def test_push_after_a_word_that_expands_to_nothing_is_seen(tmp_path, command):
 def test_text_after_a_script_that_is_a_word_is_free(tmp_path, command):
     assert bash_pushes(tmp_path, command) == []
     assert "push" not in gate.kinds(command)
+
+
+def test_git_option_values_after_an_empty_expansion_are_seen(tmp_path):
+    missed = []
+    for prefix, empty, value, sub in itertools.product(
+        ["", "--no-pager ", "-p ", "--bare "],
+        ["$x ", "$(true) ", "${x} ", "`true` "],
+        ["-C ${D:-work} ", "-C $D ", "-c ${N:-a.b=c} ", "--git-dir ${G:-.git} "]
+        + ["--work-tree ${W:-.} "],
+        ["push", "$(true)push", "commit -m a", "$x commit -m a"],
+    ):
+        command = "D=work; git " + prefix + empty + value + sub
+        ran = [name for name, _ in bash_runs(tmp_path, command)]
+        assert ran in (["push"], ["commit"]), command
+        if ran[0] not in gate.kinds(command):
+            missed.append(command)
+    assert not missed, f"{len(missed)} missed:\n" + "\n".join(missed)
+
+
+@pytest.mark.parametrize("empty", ["$x", "$(true)"])
+def test_push_with_an_empty_word_between_an_option_and_its_value_is_seen(tmp_path, empty):
+    command = f"git -C {empty} work push"
+    assert bash_pushes(tmp_path, command) == ["work"]
+    assert "push" in gate.kinds(command)
+
+
+# a second definition silently replaces the first for every function of the module
+@pytest.mark.parametrize("module", ["gate.py", "__init__.py", "shim.py"])
+def test_no_module_level_name_is_defined_twice(module):
+    names = []
+    for node in ast.parse((Path(gate.__file__).parent / module).read_text()).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.append(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names += [
+                n.id
+                for t in targets
+                for n in ast.walk(t)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+            ]
+    assert [name for name, count in Counter(names).items() if count > 1] == []
+
+
+@pytest.mark.parametrize(
+    "command, unread",
+    [
+        ('gh api graphql -F query=@q.gql\necho "', True),
+        ('gh api graphql --input q.json\necho "', True),
+        ('gh api graphql -F query=@q.gql\r\necho "', True),
+        ("gh api graphql -f query='{viewer{login}}'\necho \"", False),
+        ('the gh docs say "', False),
+    ],
+    ids=["file", "input", "crlf", "inline", "prose"],
+)
+def test_graphql_query_file_is_noticed_in_text_that_does_not_parse(command, unread):
+    assert gate.unread_query(command) is unread
+
+
+def test_many_braces_in_a_pr_body_are_read_fast():
+    command = "gh pr merge 5 -b " + "{" * 200000
+    start = time.process_time()
+    gate._pr_args(command)
+    assert time.process_time() - start < 5
 
 
 def test_many_blank_words_before_a_script_are_read_fast():

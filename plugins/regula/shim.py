@@ -38,8 +38,10 @@ API_VALUED = {
     "p": "--preview",
 }
 API_LONG = {*API_VALUED.values(), "--input", "--cache", "--hostname"}
-# strings and comments of a GraphQL query
-GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?"""|"(?:\\.|[^"\\\n\r])*"|#[^\n\r]*', re.S)
+# strings and comments of a GraphQL query; a group matches when the string does not close
+GRAPHQL_TEXT = re.compile(
+    r'"""(?:\\"""|.)*?(?:"""|(\Z))|"(?:\\.|[^"\\\n\r])*+(?:"|())|#[^\n\r]*', re.S
+)
 GRAPHQL_PR = re.compile(
     r"\b(?:(?:merge|create|enqueue|revert)PullRequest|enablePullRequestAutoMerge)\b"
 )
@@ -183,7 +185,7 @@ def _api(args: list[str]) -> str | None:
                 query = str(json.loads(query)["query"])
             except (ValueError, KeyError, TypeError):
                 return f"regula: PR blocked: this gate finds no GraphQL query in the JSON of {file}"
-        if GRAPHQL_PR.search(GRAPHQL_TEXT.sub(" ", query)):
+        if GRAPHQL_PR.search(GRAPHQL_TEXT.sub(lambda m: m[0] if m.lastindex else " ", query)):
             return refusal
     return None
 

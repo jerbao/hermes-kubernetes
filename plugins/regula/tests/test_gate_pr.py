@@ -1709,7 +1709,8 @@ def bash_runs(tmp_path, command):
     fake = tmp_path / "fake"
     fake.mkdir(exist_ok=True)
     (fake / "git").write_text(
-        '#!/bin/sh\nwhile :; do case "$1" in -C) cd "$2"; shift 2;; -c) shift 2;; *) break;; esac; done\n'
+        '#!/bin/sh\nwhile :; do case "$1" in -C) cd "$2"; shift 2;; -c|--git-dir|--work-tree) shift 2;; '
+        "--no-pager|-p|--bare) shift;; *) break;; esac; done\n"
         'echo "$1 $PWD" >> "$LOG"\n'
     )
     (fake / "gh").write_text('#!/bin/sh\necho "gh-$2-$3 $PWD" >> "$LOG"\n')

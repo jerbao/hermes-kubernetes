@@ -7,9 +7,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+import shim
 
 PLUGIN = Path(__file__).resolve().parents[1]
 GIT_IDENTITY = PLUGIN.parents[1] / "hermes_kubernetes/terminal/git_identity.py"
@@ -342,6 +344,26 @@ def test_alias_loop_ends_with_the_error_from_git(box: Box):
 
 
 MERGE_MUTATION = "mutation{mergePullRequest(input:{}){clientMutationId}}"
+
+
+@pytest.mark.parametrize(
+    "query, refused",
+    [
+        ('mutation { x(a: "b\n) mergePullRequest }', True),
+        ('mutation { x(a: "b) mergePullRequest }', True),
+        ("# mergePullRequest\n{viewer{login}}", False),
+    ],
+    ids=["unclosed-quote", "unclosed-quote-same-line", "comment"],
+)
+def test_graphql_merge_after_an_unclosed_quote_is_refused(query: str, refused: bool):
+    assert (shim._api(["graphql", "-f", f"query={query}"]) is not None) is refused
+
+
+def test_graphql_query_of_many_escaped_quotes_is_checked_fast():
+    query = '\\"' * 100000
+    start = time.process_time()
+    assert shim._api(["graphql", "-f", f"query={query}"]) is None
+    assert time.process_time() - start < 5
 
 
 def write_query(box: Box, command: str, query: str):
