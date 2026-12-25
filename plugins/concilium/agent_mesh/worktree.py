@@ -159,7 +159,7 @@ def remove(
         # a CodeGraph watcher may recreate .codegraph/, also in a submodule, right after the removal
         'left() { [ -d "$1" ] && find "$1/" -mindepth 1 -name .codegraph -prune -o '
         "\\( ! -type d -o -empty \\) -print -quit 2>&1 | grep -q .; }\n"
-        'bare() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -z "$(ls -A "$1" 2>&1)" ]; }; }\n'
+        'bare() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -z "$(ls -A -I .codegraph "$1" 2>&1)" ]; }; }\n'
         'if ! d=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir); then\n'
         '  if left "$wt" || left "$old"; then fail "the origin repository is gone"; fi\n'
         # two removals at once: one would commit the folder the other is deleting
@@ -205,7 +205,7 @@ def remove(
         'm=$(g rev-parse --absolute-git-dir)/modules; o=$(git -C "$repo" rev-parse --absolute-git-dir)/modules\n'
         'if [ -d "$m" ]; then\n'
         "find \"$m\" -type d -name objects -print0 | while IFS= read -r -d '' x; do\n"
-        '  x=${x%/objects}; [ -e "$x/HEAD" ] || continue\n'
+        '  x=${x%/objects}; [ -e "$x/HEAD" ] && [ -d "$x/refs" ] || continue\n'
         '  c=$(git --git-dir="$x" --work-tree=/ rev-list HEAD --all --not --remotes) || exit 1\n'
         '  for c in $c; do git --git-dir="$o${x#"$m"}" --work-tree=/ cat-file -e "$c" 2>/dev/null || exit 1; done\n'
         "done || fail 'submodule with commits that exist nowhere else'\nfi\n"

@@ -1953,6 +1953,54 @@ def test_dropped_submodule(mesh, host, settings, tmp_path, drop, unpublished):
         assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
 
 
+@pytest.mark.parametrize("other", [False, True], ids=["codegraph-only", "with-a-real-file"])
+@pytest.mark.parametrize("deinit", [False, True], ids=["never-initialised", "deinit"])
+def test_codegraph_in_a_submodule_folder_without_dot_git(
+    mesh, host, settings, tmp_path, deinit, other
+):
+    _, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    lib = Path(wt["path"]) / "lib"
+    if deinit:
+        _init_submodules(wt)
+        _git(wt["path"], "submodule", "deinit", "-f", "lib")
+    assert not (lib / ".git").exists()
+    (lib / ".codegraph").mkdir(parents=True, exist_ok=True)
+    (lib / ".codegraph" / "codegraph.db").write_text("db\n")
+    if other:
+        (lib / "real.txt").write_text("real\n")
+    result = _remove(host, wt)
+    if other:
+        assert not result["ok"], result
+        assert (lib / "real.txt").read_text() == "real\n"
+    else:
+        assert result["ok"], result
+        assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+
+
+@pytest.mark.parametrize("unpublished", [True, False], ids=["unpublished", "published-only"])
+def test_submodule_remote_branch_under_objects(mesh, host, settings, tmp_path, unpublished):
+    repo, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    _init_submodules(wt)
+    lib = Path(wt["path"]) / "lib"
+    _git(repo.parent / "library", "branch", "objects/x")
+    _git(lib, "fetch", "-q")
+    git_dir = Path(_git(lib, "rev-parse", "--absolute-git-dir").strip())
+    origin = git_dir / "refs" / "remotes" / "origin"
+    assert (origin / "objects").is_dir() and (origin / "HEAD").exists()
+    if unpublished:
+        _ident(lib)
+        (lib / "app.py").write_text("unpublished\n")
+        _git(lib, "commit", "-qam", "work")
+    commit = _git(lib, "rev-parse", "HEAD").strip()
+    result = _remove(host, wt)
+    if unpublished:
+        assert not result["ok"], result
+        _git(tmp_path, f"--git-dir={git_dir}", "--work-tree=/", "cat-file", "-e", commit)
+    else:
+        assert result["ok"], result
+        assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+
+
 LATIN1 = b"caf\xe9.txt"
 
 
