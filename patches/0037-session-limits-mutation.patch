@@ -251,7 +251,7 @@ index d8931e82..7366864d 100644
      ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
  ]
 diff --git a/tests/gateway/test_session_project_membership.py b/tests/gateway/test_session_project_membership.py
-index 3715e8ab..00968689 100644
+index 3715e8ab..7c3fc73a 100644
 --- a/tests/gateway/test_session_project_membership.py
 +++ b/tests/gateway/test_session_project_membership.py
 @@ -1,4 +1,5 @@
@@ -382,7 +382,7 @@ index 3715e8ab..00968689 100644
  @pytest.mark.asyncio
  async def test_replayed_older_assignment_rehomes_into_the_current_project(tmp_path, monkeypatch):
      """HADESK-859: the folder repair follows the chat's CURRENT project. A chat filed in A, then in B,
-@@ -599,3 +715,100 @@ class TestHttpSessionProjectMembership:
+@@ -599,3 +715,110 @@ class TestHttpSessionProjectMembership:
          )
          assert r_bad.status_code == 422
          assert "invalid_project" in r_bad.text
@@ -437,17 +437,27 @@ index 3715e8ab..00968689 100644
 +    failed = []
 +
 +    def drop_one_check(host, _folder):
-+        execute = host.execute
++        from hermes_cli.ssh_workspace_fs import SshWorkspaceFs
++
++        execute, lacks_dir, checking = host.execute, SshWorkspaceFs.lacks_dir, []
 +
 +        def flaky(command, *args, **kwargs):
-+            if command.startswith("test ! -d") and not failed:
++            if checking and not failed:
 +                failed.append(command)
 +                if failure == "exception":
 +                    raise subprocess.TimeoutExpired("ssh", 30)
 +                return {"output": "ssh: connect to host h port 22: Connection timed out", "returncode": 255}
 +            return execute(command, *args, **kwargs)
 +
++        def check(fs, path):  # marks the calls made by the folder check, whatever their command text
++            checking.append(path)
++            try:
++                return lacks_dir(fs, path)
++            finally:
++                checking.pop()
++
 +        monkeypatch.setattr(host, "execute", flaky)
++        monkeypatch.setattr(SshWorkspaceFs, "lacks_dir", check)
 +
 +    assigned, cwd, _ = await _assign_project_to_ssh_chat(tmp_path, monkeypatch, before_move=drop_one_check)
 +

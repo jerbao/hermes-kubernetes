@@ -386,7 +386,7 @@ index d321a563..12f29ac7 100644
      if getattr(view, "launch_api_key", None) and "api_key" in accepted:
          request["api_key"] = view.launch_api_key
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 31575168..7d16e234 100644
+index 31575168..33f815b6 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
 @@ -6,10 +6,12 @@ import base64
@@ -402,7 +402,7 @@ index 31575168..7d16e234 100644
  from dataclasses import dataclass
  from typing import Any, Iterator
  
-@@ -408,6 +410,45 @@ exit 1
+@@ -408,6 +410,48 @@ exit 1
          self._rename_supported = True
          return destination
  
@@ -413,9 +413,12 @@ index 31575168..7d16e234 100644
 +            return False
 +
 +    def lacks_dir(self, path: str) -> bool:
-+        """True only when the host answered that *path* is no directory; a failed call proves nothing."""
++        """True only when the host answered that *path* is no directory; a failed call proves nothing,
++        and neither does a closest existing ancestor this user may not search."""
 +        try:
-+            return self._execute(f"test ! -d {shlex.quote(self.normalize(path))}").get("returncode") == 0
++            command = (f'p={shlex.quote(self.normalize(path))}; [ ! -d "$p" ] && {{ '
++                       'while [ ! -d "$p" ]; do p=${p%/*}; [ -n "$p" ] || p=/; done; [ -x "$p" ]; }')
++            return self._execute(command).get("returncode") == 0
 +        except Exception:  # health: allow BLE001 -- a down host or bad path is "unknown", never "gone"
 +            return False
 +
@@ -448,7 +451,7 @@ index 31575168..7d16e234 100644
  
  _SSH_RENAME_SCRIPT = r"""
  import ctypes, errno, json, os, platform, sys
-@@ -416,7 +457,8 @@ cfg = json.loads(sys.stdin.read())
+@@ -416,7 +460,8 @@ cfg = json.loads(sys.stdin.read())
  src = cfg["source"]
  dst = cfg["destination"]
  home = os.path.realpath(cfg["remote_home"] or os.path.expanduser("~"))
@@ -458,7 +461,7 @@ index 31575168..7d16e234 100644
  casefold_fs = sys.platform == "darwin"
  sfiles = set(cfg["sensitive_files"])
  sseqs = [tuple(s) for s in cfg["sensitive_dir_seqs"]]
-@@ -444,6 +486,9 @@ def under(p, base):
+@@ -444,6 +489,9 @@ def under(p, base):
      return kp == kb or kp.startswith(kb + "/")
  
  def under_hermes_protected(p):
@@ -468,7 +471,7 @@ index 31575168..7d16e234 100644
      kp, kh = k(p), k(hermes_root).rstrip("/")
      if not (kp == kh or kp.startswith(kh + "/")):
          return False
-@@ -476,7 +521,7 @@ def is_sensitive(p):
+@@ -476,7 +524,7 @@ def is_sensitive(p):
      return under_hermes_protected(p)
  
  def is_protected_root(p):
@@ -477,7 +480,7 @@ index 31575168..7d16e234 100644
  
  def check_pair(raw_p, resolved_p):
      if is_protected_root(raw_p) or is_protected_root(resolved_p):
-@@ -712,6 +757,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
+@@ -712,6 +760,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
      return None
  
  
@@ -2352,6 +2355,62 @@ index 00000000..e4914765
 +    monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", lambda **_kw: env)
 +    monkeypatch.setattr(ssh_workspace_fs, "_BACKENDS", {})
 +    return env
+diff --git a/tests/hermes_cli/test_ssh_workspace_fs.py b/tests/hermes_cli/test_ssh_workspace_fs.py
+index b9a433ad..8d06c205 100644
+--- a/tests/hermes_cli/test_ssh_workspace_fs.py
++++ b/tests/hermes_cli/test_ssh_workspace_fs.py
+@@ -1,11 +1,51 @@
+ import base64
+ import io
++import os
+ import threading
+ 
+ import pytest
+ 
+ from hermes_cli import ssh_workspace_fs
+ from hermes_cli.ssh_workspace_fs import SshWorkspaceFs, SshWorkspaceFsError
++from tests.hermes_cli._ssh_host_fake import HOST, HostEnv
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_answers_true_only_for_a_missing_folder(tmp_path):
++    (tmp_path / "parent" / "child").mkdir(parents=True)
++    backend = SshWorkspaceFs(HostEnv(tmp_path))
++
++    assert backend.lacks_dir(f"{HOST}/parent/child") is False
++    assert backend.lacks_dir(f"{HOST}/parent/gone") is True
++    assert backend.lacks_dir(f"{HOST}/gone/child") is True
++
++
++@pytest.mark.platforms("posix")
++@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
++def test_lacks_dir_is_false_when_the_parent_may_not_be_searched(tmp_path):
++    parent = tmp_path / "parent"
++    (parent / "child").mkdir(parents=True)
++    backend = SshWorkspaceFs(HostEnv(tmp_path))
++    mode = parent.stat().st_mode
++    parent.chmod(0o600)
++    try:
++        assert backend.lacks_dir(f"{HOST}/parent/child") is False
++    finally:
++        parent.chmod(mode)
++
++
++@pytest.mark.parametrize("failure", [OSError("host down"), {"returncode": 255, "output": "connection closed"}])
++def test_lacks_dir_is_false_when_the_call_fails(tmp_path, monkeypatch, failure):
++    env = HostEnv(tmp_path)
++
++    def execute(command, **kwargs):
++        if isinstance(failure, Exception):
++            raise failure
++        return failure
++
++    monkeypatch.setattr(env, "execute", execute)
++
++    assert SshWorkspaceFs(env).lacks_dir(f"{HOST}/gone") is False
+ 
+ 
+ class FakeEnv:
 diff --git a/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py b/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py
 new file mode 100644
 index 00000000..9e8c827a

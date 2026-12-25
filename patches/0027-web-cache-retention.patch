@@ -100,10 +100,10 @@ index e82fd9d3..0530e573 100644
      chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
 diff --git a/gateway/run_attachment_cleanup.py b/gateway/run_attachment_cleanup.py
 new file mode 100644
-index 00000000..986f9ca8
+index 00000000..211eab88
 --- /dev/null
 +++ b/gateway/run_attachment_cleanup.py
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,151 @@
 +"""Delete chat attachments that no message has used for ``attachments.retention_days``.
 +
 +"Used" = the newest of the file's mtime and the latest message that references it, in any profile's
@@ -136,11 +136,15 @@ index 00000000..986f9ca8
 +_USAGE_VERSION = 2  # bump when _references matches more: rows below the saved marks must be read again
 +
 +
-+def _references(text: str, name: str) -> bool:
++def _plain(text: str) -> str:
++    """*text* without the backslashes and quotes that shell and (nested) JSON quoting add around a name."""
++    return text.replace("\\", "").replace('"', "").replace("'", "")
++
++
++def _references(plain_text: str, name: str) -> bool:
 +    # no boundary check: prose ends names with '.', ':', '?', typographic quotes...; a false keep is the safe side
-+    # JSON columns escape non-ASCII names, twice when the tool arguments were already serialized
-+    once = json.dumps(name)[1:-1]
-+    return any("attachments/" + form in text for form in (name, once, json.dumps(once)[1:-1]))
++    # json.dumps: JSON columns may store non-ASCII names as \uXXXX
++    return any("attachments/" + _plain(form) in plain_text for form in (name, json.dumps(name)))
 +
 +
 +def _message_dbs(home: Path) -> list[Path]:
@@ -170,6 +174,7 @@ index 00000000..986f9ca8
 +            fetched += 1
 +            text = content if role == "user" else tool_calls
 +            if isinstance(text, str) and "attachments/" in text:
++                text = _plain(text)
 +                for name in names:
 +                    if timestamp > used.get(name, 0.0) and _references(text, name):
 +                        used[name] = timestamp
@@ -199,7 +204,7 @@ index 00000000..986f9ca8
 +    with suppress(OSError, ValueError, TypeError, AttributeError, KeyError):
 +        saved = json.loads(usage_path.read_text(encoding="utf-8"))
 +        if saved.get("version") != _USAGE_VERSION:
-+            saved = {}
++            saved["dbs"] = {}  # "used" stays: it is the only record of messages deleted since
 +        used = {k: float(v) for k, v in saved["used"].items()}
 +        last_cleanup = float(saved.get("last_cleanup", 0.0))
 +        marks = {k: dict(v) for k, v in saved["dbs"].items()}
@@ -252,10 +257,10 @@ index 00000000..986f9ca8
 +    return removed
 diff --git a/tests/gateway/test_attachment_cleanup.py b/tests/gateway/test_attachment_cleanup.py
 new file mode 100644
-index 00000000..57af1ed7
+index 00000000..40bb65bb
 --- /dev/null
 +++ b/tests/gateway/test_attachment_cleanup.py
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,469 @@
 +import json
 +import os
 +import sqlite3
@@ -664,6 +669,67 @@ index 00000000..57af1ed7
 +    message(home, "user", 1, content=json.dumps([{"type": "text", "text": "attachments/relatorio.pdf"}]))
 +
 +    assert cleanup_attachments(home, 30) == 1 and not gone.exists()
++
++
++def test_usage_file_without_version_keeps_use_recorded_for_a_deleted_session(tmp_path):
++    (tmp_path / "attachments").mkdir()
++    kept = attach(tmp_path, "used.pdf", 60)
++    db = SessionDB(tmp_path / "state.db")
++    db.create_session("s1", source="desktop")
++    db.append_message("s1", role="user", content="attachments/used.pdf", timestamp=time.time() - DAY)
++    assert db.delete_session("s1")
++    db.close()
++    raw = sqlite3.connect(tmp_path / "state.db")
++    assert raw.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
++    raw.close()
++    usage = tmp_path / "cache" / "attachment-usage.json"
++    usage.parent.mkdir(exist_ok=True)
++    usage.write_text(json.dumps({"used": {"used.pdf": time.time() - DAY}, "last_cleanup": 0, "dbs": {}}))
++
++    assert cleanup_attachments(tmp_path, 30) == 0 and kept.exists()
++
++
++def tool_call_row(tmp_path, command, ensure_ascii, age_days=1):
++    """Store a terminal tool call through the real writer."""
++    db = SessionDB(tmp_path / "state.db")
++    db.create_session("s1", source="desktop")
++    db.append_message("s1", role="assistant", content="", timestamp=time.time() - age_days * DAY, tool_calls=[
++        {"id": "c1", "type": "function", "function": {
++            "name": "terminal", "arguments": json.dumps({"command": command}, ensure_ascii=ensure_ascii)}}])
++    db.close()
++
++
++@pytest.mark.parametrize("ensure_ascii", [True, False])
++@pytest.mark.parametrize("name, command", [
++    pytest.param("meu arquivo.pdf", r"cat /opt/data/attachments/meu\ arquivo.pdf", id="backslash-space"),
++    pytest.param("meu arquivo.pdf", "cat '/opt/data/attachments/meu arquivo.pdf'", id="single-quoted-path"),
++    pytest.param("meu arquivo.pdf", "cat /opt/data/attachments/'meu arquivo.pdf'", id="single-quoted-name"),
++    pytest.param("d'agua.pdf", r"cat '/opt/data/attachments/d'\''agua.pdf'", id="apostrophe-in-name"),
++    pytest.param('plano "final".pdf', """cat '/opt/data/attachments/plano "final".pdf'""", id="double-quotes"),
++    pytest.param('plano "final".pdf', r'cat "/opt/data/attachments/plano \"final\".pdf"', id="escaped-double-quotes"),
++    pytest.param('relatório "final".pdf', """cat '/opt/data/attachments/relatório "final".pdf'""",
++                 id="accent-and-quotes"),
++])
++def test_recent_tool_call_with_quoted_name_keeps_file(tmp_path, name, command, ensure_ascii):
++    (tmp_path / "attachments").mkdir()
++    kept = attach(tmp_path, name, 60)
++    tool_call_row(tmp_path, command, ensure_ascii)
++
++    assert cleanup_attachments(tmp_path, 30) == 0 and kept.exists()
++
++
++@pytest.mark.parametrize("ensure_ascii", [True, False])
++@pytest.mark.parametrize("name", ["meu arquivo.pdf", "relatório.pdf", 'relatório "final".pdf'])
++def test_name_without_recent_citation_is_removed(tmp_path, name, ensure_ascii):
++    (tmp_path / "attachments").mkdir()
++    gone = attach(tmp_path, name, 90)
++    # an old citation of the file and a recent one of a different file
++    tool_call_row(tmp_path, f"cat 'attachments/{name}'", ensure_ascii, age_days=45)
++    db = SessionDB(tmp_path / "state.db")
++    db.append_message("s1", role="user", content="attachments/outro arquivo.pdf", timestamp=time.time() - DAY)
++    db.close()
++
++    assert cleanup_attachments(tmp_path, 30) == 1 and not gone.exists()
 diff --git a/tests/gateway/test_cron_delivery_housekeeping.py b/tests/gateway/test_cron_delivery_housekeeping.py
 index b228212a..443ab13c 100644
 --- a/tests/gateway/test_cron_delivery_housekeeping.py
