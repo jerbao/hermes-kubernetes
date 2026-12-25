@@ -2,6 +2,8 @@
 
 import ast
 import itertools
+import os
+import pwd
 import subprocess
 import sys
 import time
@@ -643,3 +645,84 @@ def test_where_drops_empty_expansions_from_the_folder(command):
 )
 def test_unread_query_sees_through_empty_expansions(command, unread, tail):
     assert gate.unread_query(command + tail) is unread
+
+
+MISSING = "does not exist on the terminal"
+UNBOOKED = "has no line in .nyra/pending.md"
+
+
+@pytest.mark.parametrize("env", ["local", "ssh"])
+@pytest.mark.parametrize(
+    "command, why",
+    [
+        ("cd wor* && git commit -m a", MISSING),
+        ("cd wor? && git commit -m a", MISSING),
+        ("cd w[o]rk && git commit -m a", MISSING),
+        ("cd {work,} && git commit -m a", MISSING),
+        ("cd ~+/work && git commit -m a", MISSING),
+        ("cd ~USER/work && git commit -m a", MISSING),
+        ("git -C ~USER/work commit -m a", MISSING),
+        ("cd nope; git -C work commit -m a", MISSING),
+        ("cd nope || cd work; git commit -m a", MISSING),
+        ("cd wor*/../work && git commit -m a", MISSING),
+        ("cd $D/.. && git commit -m a", "only known when the shell runs"),
+    ],
+)
+def test_commit_in_a_folder_the_gate_cannot_follow_is_blocked(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    env,
+    command,
+    why,
+):
+    top = tmp_path / "top"
+    # `~name` comes from the password database, not from the HOME the fixture sets
+    user = pwd.getpwuid(os.getuid())
+    home = f"~{user.pw_name}/{os.path.relpath(top, user.pw_dir)}"
+    command = command.replace("~USER", home)
+    # the local runner cannot start in a missing folder, so it refuses before `test -d`
+    if env == "local" and why == MISSING:
+        why = "could not evaluate the gate (FileNotFoundError"
+    marked = "x = 1  # " + "shortcut: no cache, later\n"
+    out = commit_through_the_hook(hooks, monkeypatch, top, env, command, marked)
+    assert out and out["action"] == "block" and why in out["message"], out
+
+
+@pytest.mark.parametrize("env", ["local", "ssh"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd work && git commit -m a",
+        "cd ../plain && git commit -m a",
+        "cd '../plain/[id]' && git commit -m a",
+        "cd 'work/app/[id]' && git commit -m a",
+    ],
+    ids=["repo", "no-project", "no-project-bracket", "repo-bracket"],
+)
+def test_clean_commit_in_an_existing_folder_passes(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    env,
+    command,
+):
+    (tmp_path / "plain/[id]").mkdir(parents=True)
+    (tmp_path / "top/work/app/[id]").mkdir(parents=True)
+    out = commit_through_the_hook(hooks, monkeypatch, tmp_path / "top", env, command, "x = 1\n")
+    assert out is None, out
+
+
+@pytest.mark.parametrize("env", ["local", "ssh"])
+def test_commit_in_a_bracket_folder_reads_the_ledger(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    env,
+):
+    top = tmp_path / "top"
+    (top / "work/app/[id]").mkdir(parents=True)
+    command = "cd 'work/app/[id]' && git commit -m a"
+    marked = "x = 1  # " + "shortcut: no cache, later\n"
+    out = commit_through_the_hook(hooks, monkeypatch, top, env, command, marked)
+    assert out and out["action"] == "block" and UNBOOKED in out["message"], out

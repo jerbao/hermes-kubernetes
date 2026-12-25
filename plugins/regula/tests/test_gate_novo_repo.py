@@ -31,6 +31,19 @@ def test_where_tilde_is_not_joined_to_cwd(command, want):
     assert gate.where(command, "/cwd", "commit") == [want]
 
 
+@pytest.mark.parametrize(
+    "command, want",
+    [
+        ("cd $D/.. && git commit -m a", "/cwd/$D/.."),
+        ("git -C $D/.. commit -m a", "/cwd/$D/.."),
+        ("cd wor*/.. && git commit -m a", "/cwd/wor*/.."),
+        ("git -C wor*/.. commit -m a", "/cwd/wor*/.."),
+    ],
+)
+def test_where_does_not_collapse_what_the_shell_expands(command, want):
+    assert gate.where(command, "/cwd", "commit") == [want]
+
+
 def test_gate_resolves_tilde_of_cd_in_terminal(
     hooks, monkeypatch, tmp_path
 ):  # HOME == tmp_path (fixture)

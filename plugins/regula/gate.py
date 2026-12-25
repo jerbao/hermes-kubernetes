@@ -1887,9 +1887,9 @@ def where(command: str, cwd: str, kind: str) -> list[str]:
 
 def _join(here: str, path: str) -> str:
     # `~` is the terminal home, not a folder under `here`; the caller resolves it on the terminal
-    return posixpath.normpath(
-        path if path == "~" or path.startswith("~/") else posixpath.join(here, path)
-    )
+    to = path if path == "~" or path.startswith("~/") else posixpath.join(here, path)
+    # `$D/..` is not `here`, so what the shell expands stays in the path for the caller to refuse
+    return to if re.search(r"[$`*?\[{]|(?:^|/)~[^/]", to) else posixpath.normpath(to)
 
 
 def signed(text: Any) -> str | None:

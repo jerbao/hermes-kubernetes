@@ -761,7 +761,6 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
         base = _abs(task_id, raw, _live(task_id), deadline)
         for k in (k for k in found_kinds if k != "status"):
             for folder in gate.where(text, base, k) if tool_name == "terminal" else [None]:
-                # over ssh a folder that does not exist reads as one without a project, which is not checked
                 if folder and re.search(r"[$`]", folder.removeprefix(base)):
                     raise ValueError(
                         f"the folder {folder} is only known when the shell runs; write its path out"
@@ -770,6 +769,12 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                 run = _bounded(_runner(task_id, where), deadline)
                 found = project.load(run, where, _COLD_TIMEOUT)
                 if found is None:
+                    # over ssh a missing folder also reads as one without a project: `cd wor*`, a `cd` that fails
+                    if where != base and run(f"test -d {shlex.quote(where)}", _COLD_TIMEOUT)[0]:
+                        raise ValueError(
+                            f"the folder {where} does not exist on the terminal; write its path out, "
+                            "or create it in an earlier command"
+                        )
                     continue
                 # each PR command in the code names its own PR, repository and host
                 named = [c for c in commands if k == "pr" and "pr" in gate.typed_kinds(c)]
