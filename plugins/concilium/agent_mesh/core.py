@@ -349,7 +349,7 @@ class Mesh:
         try:
             removed = worktree.remove(self.host, task_id=task_id, worktree=wt, agent_id=agent_id)
         except Exception as exc:
-            removed = {"ok": False, "branch_kept": False, "output": repr(exc)}
+            removed = {"ok": False, "branch_kept": False, "branch": None, "output": repr(exc)}
         ok = removed["ok"]
         result = {
             "removed": ok,
@@ -711,15 +711,10 @@ class Mesh:
         wt = record.get("worktree")
         if wt and not wt.get("removed"):
             removed = self._remove_worktree(team, agent_id, wt, task_id=task_id)
-            out["worktree"] = (
-                (
-                    "removed; unintegrated changes committed to branch " + wt["branch"]
-                    if removed["branch_kept"]
-                    else "removed"
-                )
-                if removed["ok"]
-                else removed["output"]
-            )
+            out["worktree"] = "removed" if removed["ok"] else removed["output"]
+            if removed["branch_kept"]:
+                out["branch"] = removed["branch"]
+                out["worktree"] += f"; unintegrated changes committed to branch {removed['branch']}"
         return out
 
     def integrate(
@@ -810,12 +805,10 @@ class Mesh:
         closed = self.close_team(team, reason="conversation reset (/new)")
         if not closed:
             return None
-        kept = [
-            c["agent_id"] for c in closed if "committed to branch" in str(c.get("worktree", ""))
-        ]
+        kept = [f"{c['agent_id']}: {c['branch']}" for c in closed if c.get("branch")]
         message = f"agent-mesh: {len(closed)} agent(s) closed with the conversation."
         if kept:
-            message += f" Unintegrated changes stayed on mesh/ branches ({', '.join(kept)})."
+            message += f" Unintegrated changes stayed on branches ({', '.join(kept)})."
         return {"message": message}
 
     def on_session_reset(
