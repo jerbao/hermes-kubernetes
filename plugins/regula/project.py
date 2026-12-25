@@ -110,20 +110,6 @@ def main_checkout(root: str, own: str):
         or safe_git(root, "check-ignore", "-q", own + "/x").returncode
     ):
         return None
-    # commondir is a file of the folder's own git-dir, so it can name anybody's repository: only the
-    # entry that repository keeps for this very checkout proves the link
-    if os.path.realpath(os.path.dirname(dirs[0])) != os.path.realpath(dirs[1] + "/worktrees"):
-        return None
-    try:
-        with open(os.path.join(dirs[0], "gitdir"), encoding="utf-8", errors="surrogateescape") as f:
-            back = os.path.join(dirs[0], f.read().rstrip("\n"))
-    except OSError:
-        return None
-    # only the folder of the link is resolved: a `.git` that is a symlink to theirs must not match
-    if os.path.basename(back) != ".git" or os.path.realpath(
-        os.path.dirname(back)
-    ) != os.path.realpath(root):
-        return None
     return os.path.dirname(dirs[1])
 
 
@@ -166,7 +152,7 @@ def refs(text: str) -> list[str]:
 
 
 _REMOTE = r"""
-import hashlib, json, os, shlex, sys
+import hashlib, json, os, shlex, subprocess, sys
 cwd, cap, max_files, max_total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 if not os.path.isdir(cwd):
     sys.exit(3)
@@ -180,10 +166,11 @@ if top.returncode != 0:
     print(top.stderr.strip()[:300])
     sys.exit(4)
 root = top.stdout.strip()
-# core.worktree can name any folder: the root counts only if it leads back to this same git-dir,
-# else it is the folder holding the session's .git (or the git-dir itself)
-gitdir = git("rev-parse", "--absolute-git-dir").stdout.strip()
-if git("rev-parse", "--absolute-git-dir", cwd=root).stdout.strip() != gitdir:
+# paths prove nothing about the owner, so git itself is asked, without safe.directory: in a folder it
+# refuses, core.worktree and commondir may name anybody's, and only the folder holding .git is read
+foreign = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-dir"], capture_output=True).returncode != 0
+if foreign:
+    gitdir = git("rev-parse", "--absolute-git-dir").stdout.strip()
     root = os.path.realpath(cwd)
     while not (os.path.lexists(os.path.join(root, ".git")) or root == gitdir):
         if root == os.path.dirname(root):
@@ -195,7 +182,7 @@ agent = next((d for d in AGENTS
 names = [".hermes.md", "HERMES.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore"]
 origin = git("remote", "get-url", "origin")
 third = classify(origin.stdout if origin.returncode == 0 else "", OWNERS) == "third-party"
-shared = main_checkout(root, OWN)
+shared = None if foreign else main_checkout(root, OWN)
 def home(n):
     own = shared and n in [OWN + "/" + d for d in DOC_NAMES]
     return shared if own and os.path.isfile(os.path.join(shared, n)) else root

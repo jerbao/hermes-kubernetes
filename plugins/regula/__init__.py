@@ -66,7 +66,7 @@ _STAMP = (
     # the same root as project.load
     r'cd {cwd} && g=$(git -c "safe.directory=*" rev-parse --absolute-git-dir) && '
     r'r=$(git -c "safe.directory=*" rev-parse --show-toplevel) && '
-    r'{{ [ "$(git -c "safe.directory=*" -C "$r" rev-parse --absolute-git-dir 2>/dev/null)" = "$g" ] || '
+    r"{{ git rev-parse --git-dir >/dev/null 2>&1 || "
     r'{{ r=$(pwd -P); while [ ! -e "$r/.git" ] && [ ! -L "$r/.git" ] && [ "$r" != "$g" ] && [ "$r" != / ]; '
     r'do r=$(dirname "$r"); done; [ "$r" != / ] || r=$(pwd -P); }}; }} && cd "$r" && {{ '
     r'find . -maxdepth 1 \( -name "*.md" -o -name .mcp.json -o -name .claudeignore \) -printf "%p %T@ %s\n" ; '
