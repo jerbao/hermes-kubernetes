@@ -62,6 +62,7 @@ _INFRA = (
     "regula: could not evaluate permissions",
     gate.INFRA,
 )
+_FOLDER = "regula: blocked: the folder"  # outside _INFRA: shadow must not lift it
 _STAMP = (
     r'cd {cwd} && r=$(git rev-parse --show-toplevel) && cd "$r" && {{ '
     r'find . -maxdepth 1 \( -name "*.md" -o -name .mcp.json -o -name .claudeignore \) -printf "%p %T@ %s\n" ; '
@@ -285,7 +286,8 @@ def _publication(tool_name: str, args: Any) -> str | None:
                     return _REPO_MSG + shlex.join(part)
                 if _posts(prog, g):
                     return _POST_MSG + shlex.join(part)
-    return None
+    # an expansion that prints nothing still names a file: `query=$x@q.gql`
+    return _REPO_MSG + text if isinstance(text, str) and gate.unread_query(text) else None
 
 
 def _cwd(task_id: str) -> str | None:
@@ -762,19 +764,30 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
         for k in (k for k in found_kinds if k != "status"):
             for folder in gate.where(text, base, k) if tool_name == "terminal" else [None]:
                 if folder and re.search(r"[$`]", folder.removeprefix(base)):
-                    raise ValueError(
-                        f"the folder {folder} is only known when the shell runs; write its path out"
-                    )
+                    return {
+                        "action": "block",
+                        "message": f"{_FOLDER} {folder} is only known when the shell runs; write its path out",
+                    }
                 where = base if folder is None else _abs(task_id, folder, True, deadline)
                 run = _bounded(_runner(task_id, where), deadline)
-                found = project.load(run, where, _COLD_TIMEOUT)
+                # the local runner cannot start in a missing folder
+                gone = where != base and _local() and not os.path.isdir(where)
+                found = None if gone else project.load(run, where, _COLD_TIMEOUT)
                 if found is None:
                     # over ssh a missing folder also reads as one without a project: `cd wor*`, a `cd` that fails
-                    if where != base and run(f"test -d {shlex.quote(where)}", _COLD_TIMEOUT)[0]:
-                        raise ValueError(
-                            f"the folder {where} does not exist on the terminal; write its path out, "
-                            "or create it in an earlier command"
-                        )
+                    code = gone or (
+                        where != base and run(f"test -d {shlex.quote(where)}", _COLD_TIMEOUT)[0]
+                    )
+                    if code == 1:
+                        return {
+                            "action": "block",
+                            "message": (
+                                f"{_FOLDER} {where} does not exist on the terminal; write its path out, "
+                                "or create it in an earlier command"
+                            ),
+                        }
+                    if code:
+                        raise ValueError(f"test -d {where}: exit code {code}")
                     continue
                 # each PR command in the code names its own PR, repository and host
                 named = [c for c in commands if k == "pr" and "pr" in gate.typed_kinds(c)]
@@ -987,6 +1000,7 @@ _REASONS = (
     ("regula: the terminal is not open yet", "terminal_not_open"),
     ("regula: PR blocked", "pr"),
     ("regula: blocked: this check could not read the command", "unreadable"),
+    (_FOLDER, "folder"),
     ("regula: glob expansion failed", "rule_glob"),
     ("regula: could not evaluate permissions", "permissions_load"),
     ("regula: project permissions could not be loaded", "permissions_load"),

@@ -146,6 +146,20 @@ def test_every_way_to_create_or_publish_asks_the_user(hooks, cmd):
     assert_asks_user(pre(hooks, "terminal", command=cmd), cmd)
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "gh api graphql -F query=$x@q.gql",
+        "gh api graphql -F que${x}ry=@q.gql",
+        "gh api graphql --in${x}put q.json",
+    ],
+    ids=["value", "field-name", "flag"],
+)
+def test_query_file_behind_an_empty_expansion_asks_the_user(hooks, cmd):
+    setup(hooks)
+    assert_asks_user(pre(hooks, "terminal", command=cmd), cmd)
+
+
 @pytest.mark.parametrize("sep", [" && ", "; ", " | ", "\n"])
 def test_chained_command_reports_only_the_gh_segment(hooks, sep):
     setup(hooks)
@@ -233,8 +247,9 @@ def test_off_mode_still_asks_the_user_and_leaves_the_rest_alone(hooks, tmp_path,
     assert pre(hooks, "terminal", command="ls") is None
 
 
-def test_commit_message_quoting_gh_is_not_publication(hooks):
+@pytest.mark.parametrize(
+    "message", ["doc: gh repo create x", "doc: gh api graphql -F query=@q.gql"]
+)
+def test_commit_message_quoting_gh_is_not_publication(hooks, message):
     # call _publication directly: `git commit` goes through the PR gate (gate.py), which needs a simulated terminal
-    assert (
-        hooks._publication("terminal", {"command": "git commit -m 'doc: gh repo create x'"}) is None
-    )
+    assert hooks._publication("terminal", {"command": f"git commit -m '{message}'"}) is None

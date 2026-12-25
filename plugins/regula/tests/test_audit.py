@@ -41,6 +41,17 @@ TABLE = [
     ("regula: hook h blocked: no", "hook", ""),
     ("pre_tool_call plugin callback timed out or is still running", "core_timeout", ""),
     ("regula: cannot resolve '/x' after an untrackable cd: cd x", "other", ""),
+    (
+        "regula: blocked: the folder /r/work$x is only known when the shell runs; write its path out",
+        "folder",
+        "",
+    ),
+    (
+        "regula: blocked: the folder /r/wor* does not exist on the terminal; write its path out, "
+        "or create it in an earlier command",
+        "folder",
+        "",
+    ),
     ("something else", "other", ""),
     ("", "other", ""),
 ]

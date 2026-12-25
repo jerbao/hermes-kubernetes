@@ -595,6 +595,69 @@ def test_commit_in_another_folder_with_an_unbooked_marker_is_blocked(
     assert out and out["action"] == "block" and why in out["message"], out
 
 
+def shadow(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    (tmp_path / "home/regula").mkdir(parents=True)
+    (tmp_path / "home/regula/SHADOW").write_text("")
+
+
+@pytest.mark.parametrize(
+    "env, command",
+    [
+        ("local", "git -C work$x commit -m a"),
+        ("ssh", "git -C work$x commit -m a"),
+        ("local", "cd wor* && git commit -m a"),
+        ("ssh", "cd wor* && git commit -m a"),
+    ],
+    ids=["variable-local", "variable-ssh", "missing-local", "missing-ssh"],
+)
+def test_shadow_keeps_a_folder_refusal_blocked(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    env,
+    command,
+):
+    shadow(tmp_path, monkeypatch)
+    out = commit_through_the_hook(hooks, monkeypatch, tmp_path / "top", env, command, "x = 1\n")
+    assert out and out["action"] == "block", out
+    assert out["message"].startswith("regula: blocked: the folder"), out
+    assert hooks._reason(out["message"]) == ("folder", "")
+
+
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+def test_lost_connection_in_test_d_is_an_infrastructure_failure(
+    hooks,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    mode,
+):
+    if mode == "shadow":
+        shadow(tmp_path, monkeypatch)
+    (tmp_path / "plain").mkdir()
+    real, probes = hooks._runner, []
+
+    def runner(task_id, cwd):
+        run = real(task_id, cwd)
+
+        def lost(command, timeout):
+            if command.startswith("test -d "):
+                probes.append(command)
+                return 255, ""
+            return run(command, timeout)
+
+        return lost
+
+    monkeypatch.setattr(hooks, "_runner", runner)
+    command = "cd ../plain && git commit -m a"
+    out = commit_through_the_hook(hooks, monkeypatch, tmp_path / "top", "ssh", command, "x = 1\n")
+    assert len(probes) == 1
+    if mode == "shadow":
+        assert out is None, out
+    else:
+        assert out and out["action"] == "block" and out["message"].startswith(gate.INFRA), out
+
+
 @pytest.mark.parametrize("env", ["local", "ssh"])
 @pytest.mark.parametrize(
     "folder, command",
@@ -681,9 +744,6 @@ def test_commit_in_a_folder_the_gate_cannot_follow_is_blocked(
     user = pwd.getpwuid(os.getuid())
     home = f"~{user.pw_name}/{os.path.relpath(top, user.pw_dir)}"
     command = command.replace("~USER", home)
-    # the local runner cannot start in a missing folder, so it refuses before `test -d`
-    if env == "local" and why == MISSING:
-        why = "could not evaluate the gate (FileNotFoundError"
     marked = "x = 1  # " + "shortcut: no cache, later\n"
     out = commit_through_the_hook(hooks, monkeypatch, top, env, command, marked)
     assert out and out["action"] == "block" and why in out["message"], out
