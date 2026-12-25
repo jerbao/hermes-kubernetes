@@ -1,7 +1,9 @@
+import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from hermes_kubernetes.operations import policy
 from hermes_kubernetes.operations.protocol import Client, OperationError, file_hash
@@ -141,6 +143,25 @@ class FilePolicyTests(unittest.TestCase):
         self.client.download(self.base / "config-copy", path="config.yaml")
         self.assertEqual((self.base / "config-copy").read_text(), BASE)
         self.refused(".env", "FAKE=2\n", "put-refused: credential-file")
+
+    def test_copied_list_refuses_proxy_token_and_codex_without_the_core(self):
+        self.addCleanup(policy._is_sensitive.cache_clear)
+        policy._is_sensitive.cache_clear()
+        with mock.patch.dict(sys.modules, {"hermes_cli.web_routers.files": None}):
+            self.assertIs(policy._is_sensitive(), policy._copied_is_sensitive)
+            for relative in (
+                "proxy_token",
+                "profiles/analista/proxy_token",
+                ".codex/auth.toml",
+                "profiles/analista/.codex/auth.toml",
+            ):
+                with self.subTest(relative):
+                    self.assertEqual(policy.check_get(relative, "state"), "credential-file")
+                    self.assertEqual(policy.check_put(relative, "state"), "credential-file")
+            for relative in ("proxy_token_notes.md", "codex/notes.md"):
+                with self.subTest(relative):
+                    self.assertIsNone(policy.check_get(relative, "state"))
+                    self.assertIsNone(policy.check_put(relative, "state"))
 
     def test_symlinked_desktop_plugins_does_not_get_around_the_rule(self):
         elsewhere = self.base / "elsewhere"
