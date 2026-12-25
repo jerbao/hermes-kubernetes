@@ -158,7 +158,7 @@ def remove(
         f"integrated() {{ {done}; }}\n"
         # a CodeGraph watcher may recreate .codegraph/, also in a submodule, right after the removal
         'left() { [ -d "$1" ] && find "$1/" -mindepth 1 -name .codegraph -prune -o '
-        "\\( ! -type d -o -empty \\) -print -quit 2>&1 | grep -q .; }\n"
+        "! -type d -print -quit 2>&1 | grep -q .; }\n"
         'bare() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -z "$(ls -A -I .codegraph "$1" 2>&1)" ]; }; }\n'
         'if ! d=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir); then\n'
         '  if left "$wt" || left "$old"; then fail "the origin repository is gone"; fi\n'
@@ -189,6 +189,10 @@ def remove(
         '|| fail "commit failed"\n'
         # git stores a nested repository as a bare pointer, without its files or its other branches
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
+        # whether the repository named by the arguments has every commit in $c
+        'known() { [ -z "$c" ] || { c=$(printf "%s\\n" "$c" | git "$@" cat-file --batch-check 2>/dev/null) '
+        # no `case` in this script: the command guard of the terminal tool scans it twice when it has one
+        '&& [ "$c" = "${c#* missing}" ]; }; }\n'
         # $1: a folder, $2: the same folder in the origin repository. git status does not show files in a
         # submodule that was never initialised.
         "subs() {\n"
@@ -197,7 +201,7 @@ def remove(
         '  unhide "$1/$n" && s=$(git -C "$1/$n" status --porcelain -unormal --ignore-submodules=none) '
         '&& [ -z "$s" ] || exit 1\n'
         '  c=$(git -C "$1/$n" rev-list HEAD --all --not --remotes) || exit 1\n'
-        '  for c in $c; do git -C "$2/$n" cat-file -e "$c" 2>/dev/null || exit 1; done\n'
+        '  known -C "$2/$n" || exit 1\n'
         '  subs "$1/$n" "$2/$n" || exit 1\n'
         "done\n}\n"
         'subs "$wt" "$repo" || fail \'nested repository with work that exists nowhere else\'\n'
@@ -207,7 +211,7 @@ def remove(
         "find \"$m\" -type d -name objects -print0 | while IFS= read -r -d '' x; do\n"
         '  x=${x%/objects}; [ -e "$x/HEAD" ] && [ -d "$x/refs" ] || continue\n'
         '  c=$(git --git-dir="$x" --work-tree=/ rev-list HEAD --all --not --remotes) || exit 1\n'
-        '  for c in $c; do git --git-dir="$o${x#"$m"}" --work-tree=/ cat-file -e "$c" 2>/dev/null || exit 1; done\n'
+        '  known --git-dir="$o${x#"$m"}" --work-tree=/ || exit 1\n'
         "done || fail 'submodule with commits that exist nowhere else'\nfi\n"
         's=$(g status --porcelain -unormal --ignore-submodules=none) && [ -z "$s" ] || fail "not saved: $s"\n'
         '[ -n "$(g for-each-ref --count=1 --contains HEAD refs/heads)" ] || integrated "$(g rev-parse HEAD)" || '

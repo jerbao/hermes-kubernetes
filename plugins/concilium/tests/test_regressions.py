@@ -1197,8 +1197,9 @@ def test_old_integrated_record_without_a_tree_removes_folder_and_keeps_branch(
     assert _folder_gone(wt["path"]) and _show(repo, wt["branch"], "a.txt") == "one\n"
 
 
+@pytest.mark.parametrize("wake", [None, "running", "finished-again"])
 def test_gc_leaves_an_agent_woken_during_an_earlier_removal(
-    mesh, host, settings, tmp_path, monkeypatch
+    mesh, host, settings, tmp_path, monkeypatch, wake
 ):
     repo, team, _ = _aged_agent(mesh, host, settings, tmp_path, age=0)
     other = _spawn(mesh, "lima", "@write $WT/a.txt two", workdir=str(repo))
@@ -1213,18 +1214,25 @@ def test_gc_leaves_an_agent_woken_during_an_earlier_removal(
 
     def wake_the_other_first(*args, **kwargs):
         tried.append(kwargs["agent_id"])
-        if kwargs["agent_id"] == "lima":
+        if wake and kwargs["agent_id"] == "lima":
             # no real runner: it could finish before _gc looks again
             with monkeypatch.context() as patched:
                 patched.setattr(host, "spawn", lambda *a, **k: {"process_id": "p", "notify": True})
                 mesh.send({"to": other, "message": "more", "wake": True}, session_id="s1")
+            if wake == "finished-again":
+                with team.update() as state:
+                    state["agents"][other].update(status="done", finished_at=time.time())
         return real_remove(*args, **kwargs)
 
     monkeypatch.setattr(worktree, "remove", wake_the_other_first)
     _next_spawn_gcs(mesh)
-    assert tried == ["lima"]
-    assert (Path(wt["path"]) / "a.txt").read_text() == "two\n"
-    assert not _wt(team, other).get("removed")
+    if wake:
+        assert tried == ["lima"]
+        assert (Path(wt["path"]) / "a.txt").read_text() == "two\n"
+        assert not _wt(team, other).get("removed")
+    else:
+        assert tried == ["lima", other]
+        assert _wt(team)["removed"] is True and _wt(team, other)["removed"] is True
 
 
 @pytest.mark.parametrize("name", ["post-commit", "post-index-change", "reference-transaction"])
@@ -1541,20 +1549,44 @@ def test_session_aliases_and_functions_do_not_reach_the_removal(
     assert not marks.exists(), marks.read_text()
 
 
-@pytest.mark.parametrize("other", [False, True])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "codegraph",
+        "empty-folders",
+        "file",
+        "broken-link",
+        pytest.param("unreadable", marks=needs_permissions),
+    ],
+)
 @pytest.mark.parametrize("suffix", ["", ".removing"])
-def test_only_codegraph_counts_as_an_empty_leftover(mesh, host, settings, tmp_path, suffix, other):
+def test_only_codegraph_and_empty_folders_count_as_an_empty_leftover(
+    mesh, host, settings, tmp_path, chmod, suffix, content
+):
     repo, _, wt = _agent_with_work(mesh, host, settings, tmp_path, age=0)
     assert _remove(host, wt)["ok"]
     folder = Path(f"{wt['path']}{suffix}")
-    (folder / ".codegraph").mkdir(parents=True, exist_ok=True)
-    if other:
-        (folder / "other.txt").write_text("other\n")
+    folder.mkdir(parents=True, exist_ok=True)
+    inner = folder / "empty" / "nested"
+    if content == "codegraph":
+        (folder / ".codegraph").mkdir(exist_ok=True)
+    else:
+        inner.mkdir(parents=True)
+    if content == "file":
+        (inner / "other.txt").write_text("other\n")
+    elif content == "broken-link":
+        (inner / "link").symlink_to("nowhere")
+    elif content == "unreadable":
+        chmod(inner, 0o000)
+    blocks = content not in ("codegraph", "empty-folders")
     result = _remove(host, wt)
-    assert result["ok"] is not other, result
-    assert (folder / ".codegraph").is_dir()
-    if other:
-        assert (folder / "other.txt").read_text() == "other\n"
+    assert result["ok"] is not blocks, result
+    if content == "file":
+        assert (inner / "other.txt").read_text() == "other\n"
+    elif content == "broken-link":
+        assert os.readlink(inner / "link") == "nowhere"
+    elif content == "unreadable":
+        assert inner.is_dir()
     _assert_work_on_branch(repo, wt)
 
 
@@ -1637,6 +1669,52 @@ def test_failed_delete_still_names_the_branch_holding_the_work(
         assert f"lima: {wt['path']}" in message, message
     assert _wt(team)["removed"] is False and _leftover(wt).exists()
     _assert_work_on_branch(repo, wt)
+
+
+@needs_permissions
+@pytest.mark.parametrize("via", ["close", "new"])
+@pytest.mark.parametrize("moved", [False, True], ids=["own-branch", "other-name"])
+def test_later_failure_still_names_the_branch_saved_earlier(
+    mesh, host, stopped_after_rename, moved, via
+):
+    repo, team, wt = stopped_after_rename
+    saved = _git(repo, "rev-parse", wt["branch"]).strip()
+    branch = wt["branch"]
+    if moved:
+        other = _git(repo, "commit-tree", "-m", "unrelated", "HEAD^{tree}").strip()
+        _git(repo, "update-ref", f"refs/heads/{branch}", other)
+        branch = f"{branch}-{_git(repo, 'rev-parse', '--short', saved).strip()}"
+        # this try saves under the other name, and the folder stays again
+        (_leftover(wt) / "sub").chmod(0o555)
+        _retry_gc(mesh, team)
+        _assert_failure_recorded(_wt(team))
+        (_leftover(wt) / "sub").chmod(0o755)
+    assert _git(repo, "rev-parse", branch).strip() == saved
+    (_leftover(wt) / "late.txt").write_text("late\n")
+    if via == "close":
+        closed = json.loads(mesh.close({"id": "lima"}, session_id="s1"))["closed"][0]
+        assert closed.get("branch") == branch, closed
+        assert closed["worktree"].endswith(f"committed to branch {branch}"), closed
+    else:
+        message = mesh.on_session_finalize(session_id="s1", reason="new_session")["message"]
+        assert f"(lima: {branch})" in message, message
+    assert "not saved, in" in _wt(team)["remove_error"]
+    assert _wt(team)["branch_kept"] is True
+    assert (_leftover(wt) / "late.txt").read_text() == "late\n"
+
+
+@pytest.mark.parametrize("via", ["close", "new"])
+def test_failure_with_nothing_saved_names_no_branch(mesh, host, settings, tmp_path, via):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path, age=0)
+    _git(repo, "worktree", "lock", wt["path"])
+    if via == "close":
+        closed = json.loads(mesh.close({"id": "lima"}, session_id="s1"))["closed"][0]
+        assert "branch" not in closed and "committed to" not in closed["worktree"], closed
+    else:
+        message = mesh.on_session_finalize(session_id="s1", reason="new_session")["message"]
+        assert "Unintegrated changes" not in message, message
+    _assert_failure_recorded(_wt(team))
+    assert not _wt(team)["branch_kept"]
 
 
 # --- submodules never initialised or nested, a moved branch, the session's shell state --------------------
@@ -1968,6 +2046,51 @@ def test_dropped_submodule(mesh, host, settings, tmp_path, drop, unpublished):
         assert not result["ok"], result
         # --work-tree: the module's core.worktree may name a folder that is gone
         _git(tmp_path, f"--git-dir={git_dir}", "--work-tree=/", "cat-file", "-e", commit)
+    else:
+        assert result["ok"], result
+        assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["all-in-origin", "one-missing"])
+@pytest.mark.parametrize(
+    "drop", [None, ("rm", "-f"), ("submodule", "deinit", "-f")], ids=["live", "rm", "deinit"]
+)
+def test_submodule_without_a_remote_is_checked_in_one_batch(
+    mesh, host, settings, tmp_path, monkeypatch, drop, missing
+):
+    repo, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    _init_submodules(wt)
+    lib = Path(wt["path"]) / "lib"
+    _ident(lib)
+    _git(lib, "remote", "remove", "origin")
+    start = _git(lib, "rev-parse", "HEAD").strip()
+    _git(lib, "checkout", "-q", "-b", "side")
+    # dated back, so that rev-list does not print it first
+    _git(lib, "commit", "-q", "--allow-empty", "-m", "side", date="2001-01-01T00:00:00Z")
+    side = _git(lib, "rev-parse", "HEAD").strip()
+    _git(lib, "checkout", "-q", "--detach", start)
+    for i in range(12):
+        _git(lib, "commit", "-q", "--allow-empty", "-m", f"work {i}")
+    listed = _git(lib, "rev-list", "HEAD", "--all", "--not", "--remotes").split()
+    assert len(listed) > 12 and listed[0] != side, listed
+    _git(repo / "lib", "fetch", "-q", str(lib), "HEAD", *([] if missing else ["side"]))
+    git_dir = _git(lib, "rev-parse", "--absolute-git-dir").strip()
+    if drop:
+        _git(wt["path"], *drop, "lib")
+    trace = tmp_path / "trace"
+    with monkeypatch.context() as patched:
+        patched.setenv("GIT_TRACE2_EVENT", str(trace))
+        result = _remove(host, wt)
+    checks = sum(
+        '"event":"start"' in line and '"cat-file"' in line
+        for line in trace.read_text().splitlines()
+    )
+    # at most one for the submodule folder and one for its git directory, however many commits
+    assert 0 < checks <= 2, checks
+    if missing:
+        assert not result["ok"], result
+        _git(tmp_path, f"--git-dir={git_dir}", "--work-tree=/", "cat-file", "-e", side)
+        assert drop or (lib / "app.py").exists()
     else:
         assert result["ok"], result
         assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))

@@ -209,29 +209,31 @@ class Mesh:
     def _gc(self) -> None:
         now = time.time()
         budget = WORKTREE_GC_PER_SPAWN
+
+        def idle(a: dict[str, Any]) -> bool:
+            wt = a.get("worktree")
+            return bool(
+                wt
+                and not wt.get("removed")
+                and a["status"] in TERMINAL_STATUSES
+                and now - (a.get("finished_at") or a.get("updated_at") or now) > WORKTREE_IDLE_S
+                # a removal that keeps failing must not use up the budget of every spawn
+                and now - (wt.get("remove_failed_at") or 0) > WORKTREE_IDLE_S
+            )
+
         for team in iter_teams(self.root):
             state = team.read()
             for agent_id, a in state["agents"].items():
-                wt = a.get("worktree")
                 # only the checkout goes: the agent stays done (still wakeable, result still collectable) and
                 # unintegrated work is committed to its branch first
-                if (
-                    budget
-                    and wt
-                    and not wt.get("removed")
-                    and a["status"] in TERMINAL_STATUSES
-                    and now - (a.get("finished_at") or a.get("updated_at") or now) > WORKTREE_IDLE_S
-                    # a removal that keeps failing must not use up the budget of every spawn
-                    and now - (wt.get("remove_failed_at") or 0) > WORKTREE_IDLE_S
-                ):
+                if budget and idle(a):
                     # the removals before this one take time, and the agent may have been woken meanwhile
                     current = team.read()["agents"][agent_id]
-                    if current["status"] not in TERMINAL_STATUSES:
+                    if not idle(current):
                         continue
-                    wt = current["worktree"]
                     budget -= 1
                     with contextlib.suppress(Exception):
-                        self._remove_worktree(team, agent_id, wt, task_id=None)
+                        self._remove_worktree(team, agent_id, current["worktree"], task_id=None)
             state = team.read()
             agents = state["agents"].values()
             if any(a["status"] in LIVE_STATUSES for a in agents) or any(
@@ -351,9 +353,14 @@ class Mesh:
         except Exception as exc:
             removed = {"ok": False, "branch_kept": False, "branch": None, "output": repr(exc)}
         ok = removed["ok"]
+        if not ok and not removed["branch_kept"] and wt.get("branch_kept"):
+            # an earlier try saved the work, and this one failed before it could name the branch
+            saved = wt.get("kept_branch") or wt["branch"]
+            removed = {**removed, "branch_kept": True, "branch": saved}
         result = {
             "removed": ok,
             "branch_kept": removed["branch_kept"],
+            "kept_branch": removed["branch"],
             "remove_failed_at": None if ok else time.time(),
             "remove_error": None if ok else removed["output"],
         }
