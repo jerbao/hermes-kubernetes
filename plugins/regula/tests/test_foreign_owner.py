@@ -7,13 +7,16 @@ taken out of the program regula sends to the shell must create the marker.
 import base64
 import json
 import re
+import shlex
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
 import gate
 import project
+import test_gate_pr as gh
 from test_gate import CFG, pre
 from test_hooks import call, hooks, make_repo  # noqa: F401  (fixture)
 from test_project import run
@@ -387,3 +390,126 @@ def test_broken_config_still_blocks_every_call(tmp_path, hooks, monkeypatch):
     for command in ("ls", f"cd {tmp_path}"):
         out = pre(hooks, "terminal", command=command)
         assert out["action"] == "block" and "bad config" in out["message"]
+
+
+# ---- the gate names the cause and the way out ----
+
+BLOCKED = (
+    "regula: could not evaluate the gate (this repository belongs to another user, "
+    "so git refuses to read it"
+)
+ALLOW = (
+    ". Only if the user trusts this repository, they can allow it with this command:\n"
+    "git config --global --add safe.directory "
+)
+REAL_GITCONFIG = Path.home() / ".gitconfig"
+LINE = "# Pending\n- [ ] 2026-12-06 a.py:1: x, y\n"
+
+
+def contents(path):
+    return path.read_bytes() if path.exists() else None
+
+
+class HomeRun(gh.Run):
+    """gh.Run reading the global git config from a disposable HOME instead of /dev/null."""
+
+    def __init__(self, root, home):
+        super().__init__(root)
+        home.mkdir()
+        self.config = home / ".gitconfig"
+        self.config.write_text("[user]\n\tname = keep\n")
+        self.home = str(home)
+
+    def shell(self, command):
+        env = {**gh._env(self.root), "HOME": self.home}
+        del env["GIT_CONFIG_GLOBAL"]
+        env.pop("XDG_CONFIG_HOME", None)
+        return subprocess.run(
+            command, shell=True, cwd=self.root, env=env, capture_output=True, text=True
+        )
+
+    def __call__(self, command, timeout):
+        done = self.shell(command)
+        return done.returncode, done.stdout
+
+    def check(self, kind):
+        return gate.check(kind, f"git {kind}", self, gh.found(self.root))
+
+
+def shortcut_repo(folder, kind):
+    """A repository where `kind` has a shortcut without a ledger line to block.
+
+    For push the line is committed and then removed: the host's git refuses the direct commit.
+    """
+    folder.mkdir(exist_ok=True)
+    root = gh.mkrepo(folder, {"docs/pending.md": "# Pending\n"})
+    gh.git(root, "checkout", "-q", "-b", "feat")
+    gh.write(root, {"a.py": "x = 1  # " + "shortcut: x, y\n"})
+    if kind == "push":
+        gh.commit(root, {"docs/pending.md": LINE})
+        gh.commit(root, {"docs/pending.md": "# Pending\n"})
+    gh.git(root, "add", "-A")
+    return root
+
+
+@pytest.mark.parametrize("kind", ["commit", "push"])
+@pytest.mark.parametrize(
+    "folder", ["plain", """it's a "quoted" $(touch pwned) `id`; repo"""], ids=["plain", "quoting"]
+)
+def test_gate_blocks_with_a_command_that_lets_it_judge(tmp_path, monkeypatch, kind, folder):
+    real = contents(REAL_GITCONFIG)
+    root = shortcut_repo(tmp_path / folder, kind)
+    run = HomeRun(root, tmp_path / "home")
+    before = run.config.read_text()
+    foreign(monkeypatch, root)
+
+    message = run.check(kind)
+    assert message == f"{BLOCKED}{ALLOW}{shlex.quote(str(root))}\n)"
+    assert run.config.read_text() == before  # the gate never trusts the folder by itself
+
+    command = message.splitlines()[1]
+    assert shlex.split(command)[-1] == str(root)
+    assert run.shell(command).returncode == 0
+    assert not (root / "pwned").exists()
+    listed = run.shell("git config --global --get-all safe.directory")
+    assert listed.stdout == f"{root}\n"
+
+    judged = run.check(kind)
+    assert judged.startswith(f"regula: {kind} blocked: shortcut in a.py has no line in ")
+    gh.write(root, {"docs/pending.md": LINE})
+    run.shell("git add -A" + (" && git commit -qm ledger" if kind == "push" else ""))
+    assert run.check(kind) is None
+    assert contents(REAL_GITCONFIG) == real
+
+
+@pytest.mark.parametrize("kind", ["commit", "push"])
+def test_gate_gives_no_command_for_a_root_that_safe_directory_reads_as_a_prefix(
+    tmp_path, monkeypatch, kind
+):
+    root = shortcut_repo(tmp_path / "p", kind)
+    root = root.rename(root.parent / "*")
+    run = HomeRun(root, tmp_path / "home")
+    foreign(monkeypatch, root)
+    assert run.check(kind) == f"{BLOCKED})"
+
+
+@pytest.mark.parametrize("kind", ["commit", "push"])
+@pytest.mark.parametrize("broken", ["config", "no-repository"])
+def test_gate_reports_other_git_failures_as_git_words_them(tmp_path, monkeypatch, kind, broken):
+    root = shortcut_repo(tmp_path / "p", kind)
+    run = HomeRun(root, tmp_path / "home")
+    if broken == "config":
+        (root / ".git" / "config").write_text("[core\n")
+    else:
+        shutil.rmtree(root / ".git")
+    message = run.check(kind)
+    assert message.startswith("regula: could not evaluate the gate (")
+    # outside a repository `git diff --cached` only knows its --no-index form; push stops at origin
+    words = {
+        ("commit", "config"): "bad config",
+        ("commit", "no-repository"): "unknown option `cached",
+        ("push", "config"): "(no remote named origin to compare the push against)",
+        ("push", "no-repository"): "(no remote named origin to compare the push against)",
+    }
+    assert words[kind, broken] in message
+    assert "safe.directory" not in message and "another user" not in message
