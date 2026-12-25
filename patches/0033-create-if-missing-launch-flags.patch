@@ -1,8 +1,8 @@
 diff --git a/hermes_cli/gateway_session_store.py b/hermes_cli/gateway_session_store.py
-index 77e2b237..5b619ad9 100644
+index b86561bb..9e1ec349 100644
 --- a/hermes_cli/gateway_session_store.py
 +++ b/hermes_cli/gateway_session_store.py
-@@ -43,7 +43,7 @@ _GATEWAY_OWNED = frozenset({
+@@ -48,7 +48,7 @@ _GATEWAY_OWNED = frozenset({
      "maybe_auto_prune_and_vacuum", "set_meta", "update_token_counts", "close",
  })
  # Mutations the owner refuses without the execution generation they were read at.
@@ -11,7 +11,7 @@ index 77e2b237..5b619ad9 100644
  _COUNTED_REPAIRS = frozenset({"prune_empty_ghost_sessions", "finalize_orphaned_compression_sessions"})
  # Launch options main's ``cli.main`` takes that are creation policy on the gateway session.
  _LAUNCH_POLICY = ("model", "provider", "toolsets", "reasoning", "api_key", "base_url", "max_turns",
-@@ -178,6 +178,8 @@ class GatewaySessionStore:
+@@ -215,6 +215,8 @@ class GatewaySessionStore:
                  if str(exc) in RESUME_REFUSALS:
                      return None
                  raise
@@ -20,7 +20,7 @@ index 77e2b237..5b619ad9 100644
              # The CLI sends a coding-posture toolset pick and an env-folded ignore_rules too; only a typed
              # -t / --ignore-rules is checked.
              _check_resume_launch({**(launch or {}), "toolsets": getattr(cli, "_typed_toolsets", None),
-@@ -185,6 +187,21 @@ class GatewaySessionStore:
+@@ -222,6 +224,21 @@ class GatewaySessionStore:
              return self._adopt(snapshot)
          return self.create(launch)
  
@@ -42,7 +42,7 @@ index 77e2b237..5b619ad9 100644
      def create(self, launch=None, title=None, *, record_cwd=True):
          """``session.create`` with the launch policy (and ``title``: the owner's resolve -> create ->
          title step); adopts and returns the new session id. ``record_cwd=False`` (``/new``,
-@@ -717,13 +734,14 @@ def session_store():
+@@ -775,13 +792,14 @@ def session_store():
      return GatewaySessionStore()
  
  
@@ -62,7 +62,7 @@ index 77e2b237..5b619ad9 100644
      params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.main._create_titled_session)
      params["row_cwd"] = ""
 diff --git a/hermes_cli/main.py b/hermes_cli/main.py
-index af96fddf..47c3e003 100644
+index 1177c1f3..bcdaf183 100644
 --- a/hermes_cli/main.py
 +++ b/hermes_cli/main.py
 @@ -167,7 +167,9 @@ def _early_interface_config_path() -> str:
@@ -76,7 +76,7 @@ index af96fddf..47c3e003 100644
  
  
  def _config_default_interface_early() -> str:
-@@ -1213,7 +1215,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
+@@ -1139,7 +1141,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
      return None
  
  
@@ -85,7 +85,7 @@ index af96fddf..47c3e003 100644
      """Create a fresh titled session (``chat -c <title> --create-if-missing``).
  
      The gateway is the single writer: it creates the session and records the title with user
-@@ -1225,7 +1227,7 @@ def _create_titled_session(title: str) -> Optional[str]:
+@@ -1151,7 +1153,7 @@ def _create_titled_session(title: str) -> Optional[str]:
      """
      try:
          from hermes_cli.gateway_session_store import create_titled_session
@@ -94,7 +94,7 @@ index af96fddf..47c3e003 100644
      except Exception:
          # Programmatic callers rely on --create-if-missing being deterministic;
          # swallow the failure but log the cause so it lands in errors.log
-@@ -1258,10 +1260,10 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
+@@ -1184,10 +1186,10 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
                  # and proceed. See #86794. The classic CLI's gateway writes it (the single writer);
                  # the TUI keeps main's local row.
                  if use_tui:
@@ -107,7 +107,7 @@ index af96fddf..47c3e003 100644
                  if new_sid:
                      args.resume = new_sid
                  else:
-@@ -1542,6 +1544,7 @@ def cmd_chat(args):
+@@ -1467,6 +1469,7 @@ def cmd_chat(args):
          "query": args.query,
          "oneshot": bool(getattr(args, "oneshot_exit", False)),
          "run_budget": getattr(args, "run_budget", None),
@@ -116,7 +116,7 @@ index af96fddf..47c3e003 100644
          "ignore_rules": getattr(args, "ignore_rules", False) or safe_mode,
          "ignore_user_config": getattr(args, "ignore_user_config", False) or safe_mode,
 diff --git a/tests/hermes_cli/test_chat_c_fail_loudly.py b/tests/hermes_cli/test_chat_c_fail_loudly.py
-index 1ea78d04..8b614b00 100644
+index e364f5ed..e468778e 100644
 --- a/tests/hermes_cli/test_chat_c_fail_loudly.py
 +++ b/tests/hermes_cli/test_chat_c_fail_loudly.py
 @@ -15,6 +15,8 @@ Two behaviors are fixed here:
@@ -137,7 +137,7 @@ index 1ea78d04..8b614b00 100644
          from persistence_assembly import open_persistence, profile_scope
          from tests.fixtures.storage_seed import seed_session
          with open_persistence(profile_scope()) as store:
-@@ -147,21 +149,18 @@ class TestChatCFailLoudlyOnStderr:
+@@ -136,21 +138,18 @@ class TestChatCFailLoudlyOnStderr:
  
          created = []
          monkeypatch.setattr(store_mod, "create_titled_session",
@@ -167,7 +167,7 @@ index 1ea78d04..8b614b00 100644
          assert not (isolated_home / "state.db").exists(), "the CLI must not write the titled row itself"
  
      def test_tui_create_if_missing_keeps_the_local_titled_row(self, isolated_home):
-@@ -176,3 +175,93 @@ class TestChatCFailLoudlyOnStderr:
+@@ -165,3 +164,93 @@ class TestChatCFailLoudlyOnStderr:
  
          with open_persistence(profile_scope()) as store:
              assert store.sessions.get_title(args.resume) == "Bot Chat"
@@ -262,10 +262,10 @@ index 1ea78d04..8b614b00 100644
 +                           env=env, capture_output=True, timeout=60)
 +    assert [p.returncode for p in runs] == [0, 0, 0, 2], [p.stderr[-1500:] for p in runs]
 diff --git a/tests/hermes_cli/test_gateway_session_store.py b/tests/hermes_cli/test_gateway_session_store.py
-index b4620a1b..fe5710be 100644
+index 0b735dfa..0bc6db6d 100644
 --- a/tests/hermes_cli/test_gateway_session_store.py
 +++ b/tests/hermes_cli/test_gateway_session_store.py
-@@ -467,6 +467,18 @@ def test_create_if_missing_titles_a_gateway_created_session(store, monkeypatch):
+@@ -569,6 +569,18 @@ def test_create_if_missing_titles_a_gateway_created_session(store, monkeypatch):
      assert params["title"] == "Fresh Named" and params["source"] and params["cwd"]
  
  
@@ -284,10 +284,10 @@ index b4620a1b..fe5710be 100644
  def test_bare_continue_finds_the_last_session_the_cli_created(tmp_path, monkeypatch):
      """Bare ``-c`` (main.py ``_resolve_last_session``) reads main's labels too: a gateway row labelled
      ``local`` that the CLI created is CLI history."""
-@@ -934,3 +946,51 @@ def test_clear_banner_shows_the_new_gateway_sessions_tools_and_short_label(store
-     assert banner["session_id"] == "ab12cd34"
+@@ -1027,3 +1039,51 @@ def test_clear_banner_shows_the_new_gateway_sessions_tools_and_short_label(store
      assert sorted(t["function"]["name"] for t in banner["tools"]) == ["mcp__zeta__ro_probe", "read_file"]
      assert banner["get_toolset_for_tool"]("mcp__zeta__ro_probe") == "mcp-zeta"
+     assert banner["mcp_status"] == [zeta]  # the new session's servers, not a local probe
 +
 +
 +def _frozen_limits(client, launch_request):

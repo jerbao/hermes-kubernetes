@@ -1,19 +1,19 @@
 diff --git a/terminal_backends/environment_session_env.py b/terminal_backends/environment_session_env.py
-index b7b771ff..c06ffec5 100644
+index 47dc678c..f9c75da0 100644
 --- a/terminal_backends/environment_session_env.py
 +++ b/terminal_backends/environment_session_env.py
-@@ -136,7 +136,8 @@ def _can_capture_pipestatus(command: str) -> bool:
+@@ -144,7 +144,8 @@ def _can_capture_pipestatus(command: str) -> bool:
  def _cwd_marker_printf(marker: str) -> str:
      """Emit the CWD marker on its own line (leading ``\\n`` guards against a
      command whose output lacks a trailing newline; ``_split_cwd_marker`` strips it)."""
--    return f"printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
+-    return _marker_line_printf(marker, '"$(pwd -P)"')
 +    # Keep xtrace's format string out of the merged marker stream.
-+    return f"{{ set +x; }} 2>/dev/null; printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
++    return "{ set +x; } 2>/dev/null; " + _marker_line_printf(marker, '"$(pwd -P)"')
  
  
  def _any_case(glob: str) -> str:
 diff --git a/tests/terminal_backends/test_base_environment.py b/tests/terminal_backends/test_base_environment.py
-index 1ac7a42c..a37c7c31 100644
+index f8492010..d9251408 100644
 --- a/tests/terminal_backends/test_base_environment.py
 +++ b/tests/terminal_backends/test_base_environment.py
 @@ -5,13 +5,16 @@ init_session() failure handling, and the CWD marker contract.

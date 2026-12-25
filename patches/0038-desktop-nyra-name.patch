@@ -31,7 +31,7 @@ index 4ff43183..5f532045 100644
    await import('./main')
  }
 diff --git a/apps/desktop/electron/product-identity.test.ts b/apps/desktop/electron/product-identity.test.ts
-index e5681115..3730d05c 100644
+index 5781b7fe..a99eaa24 100644
 --- a/apps/desktop/electron/product-identity.test.ts
 +++ b/apps/desktop/electron/product-identity.test.ts
 @@ -15,6 +15,7 @@ import type { AppInfo as BuilderAppInfo, Configuration, Metadata, Packager, Prot
@@ -42,7 +42,7 @@ index e5681115..3730d05c 100644
  import type { applyDesktopIdentity, ProductIdentity } from './product-identity'
  
  type PackagingConfiguration = Omit<Configuration, 'extraMetadata' | 'mac' | 'msix' | 'protocols' | 'win'> & {
-@@ -118,9 +119,9 @@ test('nonstable runtime pins userData before the app name can change', async ():
+@@ -175,9 +176,9 @@ test('nonstable runtime pins userData before the app name can change', async ():
  })
  
  test.each([
@@ -55,7 +55,7 @@ index e5681115..3730d05c 100644
  ] as const)(
    '%s separates stable, canary and independent commits',
    async (
-@@ -306,3 +307,204 @@ test('store carries the Partner Center MSIX identity and no other variant does',
+@@ -384,3 +385,204 @@ test('store carries the Partner Center MSIX identity and no other variant does',
      assert.equal((await identityForVariant(v)).storeMsix, undefined, `variant ${v} must carry no storeMsix`)
    }
  })
@@ -261,7 +261,7 @@ index e5681115..3730d05c 100644
 +  assert.ok(!call.includes('com.nousresearch'), call)
 +})
 diff --git a/apps/desktop/electron/product-identity.ts b/apps/desktop/electron/product-identity.ts
-index 8ca5f6cf..5ccfc364 100644
+index 3d345d7f..cf1181d2 100644
 --- a/apps/desktop/electron/product-identity.ts
 +++ b/apps/desktop/electron/product-identity.ts
 @@ -5,7 +5,7 @@
@@ -273,7 +273,7 @@ index 8ca5f6cf..5ccfc364 100644
  // without this rename it breaks due to some bundler injection of the same name
  import { createRequire as nodeCreateRequire } from 'node:module'
  import path from 'node:path'
-@@ -23,6 +23,50 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
+@@ -25,6 +25,50 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
      ? Object.freeze(nodeCreateRequire(import.meta.url)('../product-identity.cjs') as ProductIdentity)
      : Object.freeze(__HERMES_PRODUCT_IDENTITY__)
  
@@ -323,9 +323,9 @@ index 8ca5f6cf..5ccfc364 100644
 +
  /** Pin before the first userData lookup and single-instance lock. Electron's
   * later display-name changes must not redirect an installed build's state.
-  * Stable keeps its historical userData and runtime naming behavior.
+  * Stable full Desktop and Store share the historical directory. Light
 diff --git a/apps/desktop/package.json b/apps/desktop/package.json
-index 7bf60de0..c816c89d 100644
+index 2375474a..aeb9fab5 100644
 --- a/apps/desktop/package.json
 +++ b/apps/desktop/package.json
 @@ -1,6 +1,6 @@

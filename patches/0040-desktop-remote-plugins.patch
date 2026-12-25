@@ -28,19 +28,19 @@ index 8a99eb62..10d108eb 100644
  
    if (result.ok) {
 diff --git a/apps/desktop/src/contrib/plugins-store.ts b/apps/desktop/src/contrib/plugins-store.ts
-index 714946a8..7038a745 100644
+index 50a43409..c4595418 100644
 --- a/apps/desktop/src/contrib/plugins-store.ts
 +++ b/apps/desktop/src/contrib/plugins-store.ts
-@@ -30,6 +30,8 @@ export interface PluginRecord {
-   packageName?: string
-   /** Where that package came from (catalog sidecar or git remote), when known. */
+@@ -32,6 +32,8 @@ export interface PluginRecord {
    packageOrigin?: PackageOrigin
+   /** That package's `plugin.yaml` version when the app copied this half (the package marker). */
+   packageVersion?: string
 +  /** Loaded from the remote gateway's `desktop-plugins/`: on/off is that gateway's, never this PC's choice. */
 +  remote?: boolean
  }
  
  /** Where a disk plugin came from: a package half's marker origin, or the catalog entry a standalone plugin's
-@@ -90,10 +92,12 @@ function saveDecisions(next: Record<string, boolean>) {
+@@ -92,10 +94,12 @@ function saveDecisions(next: Record<string, boolean>) {
  
  export const $pluginRecords = atom<Record<string, PluginRecord>>({})
  
@@ -54,7 +54,7 @@ index 714946a8..7038a745 100644
  }
  
  /** Loader-owned lifecycle handles, keyed by plugin id. */
-@@ -172,17 +176,30 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean,
+@@ -174,17 +178,30 @@ async function enableDesktopPlugins(matches: (record: PluginRecord) => boolean,
    }
  }
  
@@ -364,8 +364,61 @@ index 00000000..98cde0a6
 +    expect(request).not.toHaveBeenCalled()
 +  })
 +})
+diff --git a/apps/desktop/src/contrib/runtime-loader.test.ts b/apps/desktop/src/contrib/runtime-loader.test.ts
+index b661adf4..3099b17f 100644
+--- a/apps/desktop/src/contrib/runtime-loader.test.ts
++++ b/apps/desktop/src/contrib/runtime-loader.test.ts
+@@ -1263,3 +1263,48 @@ describe('linked dev package: the source checkout drives the desktop half', () =
+     }
+   })
+ })
++
++describe('window-return rescan', () => {
++  it('rescans on focus once the last scan is 5 s old, well before the 30 s poll', async () => {
++    desktopPluginsRoot.mockResolvedValue('/local/.hermes/desktop-plugins')
++    readDir.mockResolvedValue({ entries: [] })
++    delete (window as unknown as { hermesDesktop: { watchDirectory?: unknown } }).hermesDesktop.watchDirectory
++
++    let now = 1_000_000
++    let onFocus: () => void = () => undefined
++
++    // Listeners left by earlier watchRuntimePlugins calls would also scan on a real focus event,
++    // so only this module instance's handler is captured and called.
++    const spies = [
++      vi.spyOn(Date, 'now').mockImplementation(() => now),
++      vi.spyOn(document, 'hasFocus').mockReturnValue(true),
++      vi.spyOn(window, 'setInterval').mockReturnValue(0 as never),
++      vi.spyOn(document, 'addEventListener').mockImplementation(() => undefined),
++      vi.spyOn(window, 'addEventListener').mockImplementation((type, listener) => {
++        if (type === 'focus') {
++          onFocus = listener as () => void
++        }
++      })
++    ]
++
++    try {
++      vi.resetModules()
++      const loader = await import('./runtime-loader')
++
++      loader.watchRuntimePlugins()
++      await vi.waitFor(() => expect(loader.$diskPluginsScanPending.get()).toBe(false))
++      desktopPluginsRoot.mockClear()
++
++      now += 4_999
++      onFocus()
++      await new Promise(resolve => setTimeout(resolve, 0))
++      expect(desktopPluginsRoot).not.toHaveBeenCalled()
++
++      now += 1
++      onFocus()
++      await vi.waitFor(() => expect(desktopPluginsRoot).toHaveBeenCalledTimes(1))
++    } finally {
++      spies.forEach(spy => spy.mockRestore())
++    }
++  })
++})
 diff --git a/apps/desktop/src/contrib/runtime-loader.ts b/apps/desktop/src/contrib/runtime-loader.ts
-index a89ae9b6..2f7eaed7 100644
+index 6602a170..b8bd3697 100644
 --- a/apps/desktop/src/contrib/runtime-loader.ts
 +++ b/apps/desktop/src/contrib/runtime-loader.ts
 @@ -39,14 +39,25 @@ import { INSTALL_ORIGIN, PACKAGE_MARKER } from '@hermes/shared'
@@ -394,16 +447,16 @@ index a89ae9b6..2f7eaed7 100644
    dropPlugin,
    type PackageOrigin,
    pluginActive,
-@@ -67,6 +78,8 @@ interface LoadOptions {
-   /** Agent package whose desktop half this is (unified packages). */
+@@ -68,6 +79,8 @@ interface LoadOptions {
    packageName?: string
    packageOrigin?: PackageOrigin
+   packageVersion?: string
 +  /** Read from the remote gateway's `desktop-plugins/`: its on/off is that gateway's, not this PC's. */
 +  remote?: RemoteSwitchTarget
  }
  
  /** Live runtime plugins: id -> disposers (unload/reload support). */
-@@ -444,12 +457,17 @@ export async function loadRuntimePlugin(
+@@ -445,12 +458,17 @@ export async function loadRuntimePlugin(
      // undiscoverable while (on shells without the bundled twin) the same
      // folder actively breaks the feature it shadows. The inventory row
      // carries the file path so Capabilities → Plugins can reveal it for deletion.
@@ -424,7 +477,7 @@ index a89ae9b6..2f7eaed7 100644
          kind: options.kind ?? 'disk',
          file: options.file,
          status: 'disabled'
-@@ -458,16 +476,40 @@ export async function loadRuntimePlugin(
+@@ -459,16 +477,40 @@ export async function loadRuntimePlugin(
        return null
      }
  
@@ -438,15 +491,15 @@ index a89ae9b6..2f7eaed7 100644
 +    if (owner && options.remote && !owner.remote) {
 +      unloadRuntimePlugin(plugin.id)
 +      dropPlugin(plugin.id)
- 
--    if (owner && owner.file !== options.file) {
++
 +      // Cleared so the local entry's next reload (shadowed, null) doesn't unload the gateway's copy as its "previous id".
 +      for (const entry of disk.values()) {
 +        if (!entry.remote && entry.id === plugin.id) {
 +          entry.id = null
 +        }
 +      }
-+
+ 
+-    if (owner && owner.file !== options.file) {
 +      publishPlugin({
 +        id: `${plugin.id}:disk-shadowed`,
 +        name: `${owner.name} (stale disk copy)`,
@@ -471,17 +524,17 @@ index a89ae9b6..2f7eaed7 100644
      const capabilities = declaredCapabilities(plugin)
  
      const record = {
-@@ -478,7 +520,8 @@ export async function loadRuntimePlugin(
-       kind: options.kind ?? 'disk',
+@@ -480,7 +522,8 @@ export async function loadRuntimePlugin(
        file: options.file,
        packageName: options.packageName,
--      packageOrigin: options.packageOrigin
-+      packageOrigin: options.packageOrigin,
+       packageOrigin: options.packageOrigin,
+-      packageVersion: options.packageVersion
++      packageVersion: options.packageVersion,
 +      ...(options.remote ? { remote: true } : {})
      }
  
      const failRegistration = (error: unknown) => {
-@@ -529,13 +572,26 @@ export async function loadRuntimePlugin(
+@@ -531,13 +574,26 @@ export async function loadRuntimePlugin(
        }
      }
  
@@ -510,7 +563,7 @@ index a89ae9b6..2f7eaed7 100644
        activate()
      }
  
-@@ -581,17 +637,37 @@ const DISK_POLL_MS = 5_000
+@@ -584,17 +640,37 @@ const DISK_POLL_MS = 30_000
  
  interface DiskRoot {
    dir: string
@@ -551,7 +604,7 @@ index a89ae9b6..2f7eaed7 100644
  }
  
  /** Marker Electron writes beside a materialized unified-package half (`PACKAGE_MARKER`). Its presence
-@@ -609,7 +685,7 @@ interface PackageMarker {
+@@ -613,7 +689,7 @@ interface PackageMarker {
  /** The installer-written JSON files in a plugin folder, parsed (`null` when absent or unreadable), from one
   *  listing of the folder. */
  async function readFolderJson(
@@ -560,16 +613,16 @@ index a89ae9b6..2f7eaed7 100644
    folder: string,
    names: readonly string[]
  ): Promise<(null | Record<string, unknown>)[]> {
-@@ -665,7 +741,7 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
+@@ -674,7 +750,7 @@ function packageMarker(parsed: null | Record<string, unknown>): null | PackageMa
   *  standalone plugin, which carries the catalog entry it was installed from, if any. A scan reads this for a
   *  new folder and, on a reload, again for a known one: an install can change what a loaded folder is. */
  async function readFolderIdentity(
 -  desktop: Window['hermesDesktop'],
 +  desktop: PluginDoor,
    folder: string
- ): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'sourceFile'>> {
+ ): Promise<Pick<DiskPlugin, 'defaultEnabled' | 'packageName' | 'packageOrigin' | 'packageVersion' | 'sourceFile'>> {
    const [markerJson, originJson] = await readFolderJson(desktop, folder, [PACKAGE_MARKER, INSTALL_ORIGIN])
-@@ -684,6 +760,8 @@ async function readFolderIdentity(
+@@ -694,6 +770,8 @@ async function readFolderIdentity(
  interface DiskPlugin {
    /** Root posture, forwarded on every (re)load of this entry. */
    defaultEnabled?: boolean
@@ -578,7 +631,7 @@ index a89ae9b6..2f7eaed7 100644
    file: string
    /** Agent package this folder is the desktop half of (unified packages). */
    packageName?: string
-@@ -692,6 +770,8 @@ interface DiskPlugin {
+@@ -703,6 +781,8 @@ interface DiskPlugin {
    id: null | string
    /** Origin label (folder name) — the toast/inventory name for load errors. */
    origin: string
@@ -587,7 +640,7 @@ index a89ae9b6..2f7eaed7 100644
    /** Linked dev package only: the SOURCE `desktop/plugin.js` this copy came from. */
    sourceFile?: string
    /** Watch on `sourceFile` — a save re-syncs the copy, then reloads it. */
-@@ -727,9 +807,7 @@ class PluginSourceOversizeError extends Error {}
+@@ -740,9 +820,7 @@ class PluginSourceOversizeError extends Error {}
   *  IPC (16 MiB cap, no truncation). Older shells predate it and only offer
   *  the preview read, which silently truncates at 512 KiB — there the read
   *  fails loudly instead of handing a partial file to the evaluator. */
@@ -598,7 +651,7 @@ index a89ae9b6..2f7eaed7 100644
    if (desktop.readPluginSource) {
      return (await desktop.readPluginSource(file)).text
    }
-@@ -756,13 +834,14 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+@@ -769,14 +847,15 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
    const prevId = entry.id
  
    try {
@@ -609,13 +662,14 @@ index a89ae9b6..2f7eaed7 100644
        defaultEnabled: entry.defaultEnabled,
        file: entry.file,
        packageName: entry.packageName,
--      packageOrigin: entry.packageOrigin
-+      packageOrigin: entry.packageOrigin,
+       packageOrigin: entry.packageOrigin,
+-      packageVersion: entry.packageVersion
++      packageVersion: entry.packageVersion,
 +      remote: entry.remote
      })
  
      // loadRuntimePlugin only disposes the NEW id, so the previous incarnation
-@@ -811,7 +890,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
+@@ -825,7 +904,7 @@ async function loadDiskPlugin(entry: DiskPlugin): Promise<boolean> {
  }
  
  async function resolveDiskPluginEntry(
@@ -624,7 +678,16 @@ index a89ae9b6..2f7eaed7 100644
    folderPath: string,
    segments: readonly string[]
  ): Promise<string | null> {
-@@ -943,13 +1022,21 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+@@ -943,7 +1022,7 @@ async function scanDiskPlugins(reloadKnown = false): Promise<void> {
+     return
+   }
+ 
+-  // Scans never overlap. A background tick (the 5s poll, a watch event) is dropped while one runs: the
++  // Scans never overlap. A background tick (the poll, a watch event) is dropped while one runs: the
+   // running scan covers it. A reload is waited for instead: its caller (an install that just landed or
+   // adopted a folder) reads the inventory straight after, which the running scan may have read too early.
+   while (scanInFlight) {
+@@ -969,13 +1048,21 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
        return
      }
  
@@ -647,7 +710,7 @@ index a89ae9b6..2f7eaed7 100644
        } catch {
          continue // Root missing (no plugins yet) — the poll/watch reconciles.
        }
-@@ -962,7 +1049,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+@@ -988,7 +1075,7 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
          let file: string | null
  
          try {
@@ -656,7 +719,7 @@ index a89ae9b6..2f7eaed7 100644
          } catch {
            continue // Folder changed during the metadata walk; the next tick reconciles.
          }
-@@ -971,45 +1058,59 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+@@ -997,45 +1084,59 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
            continue // Ordinary agent package with no Desktop half — not an error.
          }
  
@@ -676,12 +739,12 @@ index a89ae9b6..2f7eaed7 100644
              // plugin): re-read it, or the card keeps offering Install until restart.
 -            Object.assign(known, await readFolderIdentity(desktop, dir.path))
 +            const identity = await readFolderIdentity(door, dir.path)
-+
-+            Object.assign(known, identity, root.scope ? { remote: remoteTarget(dir.name, identity) } : {})
  
 -            if (await loadDiskPlugin(known)) {
 -              await watchDiskPluginFile(desktop, known)
 -              await watchDiskPluginSource(desktop, known)
++            Object.assign(known, identity, root.scope ? { remote: remoteTarget(dir.name, identity) } : {})
++
 +            if ((await loadDiskPlugin(known)) && watcher) {
 +              await watchDiskPluginFile(watcher, known)
 +              await watchDiskPluginSource(watcher, known)
@@ -727,7 +790,7 @@ index a89ae9b6..2f7eaed7 100644
        }
      }
  
-@@ -1019,13 +1120,25 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
+@@ -1045,13 +1146,25 @@ async function scanOnce(desktop: NonNullable<Window['hermesDesktop']>, reloadKno
          continue
        }
  
@@ -753,7 +816,7 @@ index a89ae9b6..2f7eaed7 100644
  /** Forget a disk entry whose folder is gone: unload its registration, drop
   *  its inventory rows and its preview-script grants, stop its file watch. */
  function retireDiskPlugin(file: string, record: DiskPlugin): void {
-@@ -1156,7 +1269,7 @@ export function watchRuntimePlugins(): void {
+@@ -1182,7 +1295,7 @@ export function watchRuntimePlugins(): void {
        return false
      }
  
@@ -762,57 +825,98 @@ index a89ae9b6..2f7eaed7 100644
  
      if (roots.length === 0) {
        return false
-@@ -1181,26 +1294,36 @@ export function watchRuntimePlugins(): void {
-     return all
+@@ -1208,56 +1321,51 @@ export function watchRuntimePlugins(): void {
    }
  
+   let lastPollAt = Date.now()
+-  void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
+-  void startDirWatches().then(watched => {
+-    if (watched) {
+-      return
+-    }
+ 
+-    let retired = false
+-    const retireFallbackPoll = () => {
+-      if (retired) {
+-        return
+-      }
 +  // Joining or leaving a remote gateway swaps whose plugins this window runs.
 +  let connectedTo = remoteDoorKey()
-+
+ 
+-      retired = true
+-      window.clearInterval(timer)
+-      window.removeEventListener('focus', onWindowReturn)
+-      document.removeEventListener('visibilitychange', onWindowReturn)
 +  $connection.listen(() => {
 +    if (remoteDoorKey() !== connectedTo) {
 +      connectedTo = remoteDoorKey()
 +      void scanDiskPlugins(true)
-+    }
-+  })
-+
-+  let localWatched = false
-+
-   void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
-   void startDirWatches().then(watched => {
--    if (watched) {
-+    localWatched = watched
-+  })
-+
-+  // The poll covers what no fs watch can: unwatched local roots, and a remote gateway's root.
-+  window.setInterval(() => {
-+    if (document.visibilityState !== 'visible' || (localWatched && !remoteDoorKey())) {
-       return
      }
++  })
  
--    const timer = window.setInterval(() => {
--      if (document.visibilityState !== 'visible') {
+-    const runFallbackPoll = () => {
+-      // Older shells / Webapp without watchDirectory fall back to this poll.
+-      // Skip while unfocused or hidden (macOS keeps a background BrowserWindow
+-      // "visible") so an idle window does not issue root/list pairs for nothing.
+-      if (document.visibilityState !== 'visible' || !document.hasFocus()) {
 -        return
 -      }
--
++  let localWatched = false
+ 
+-      lastPollAt = Date.now()
 -      void scanDiskPlugins()
-+    void scanDiskPlugins()
++  void scanDiskPlugins().then(() => $diskPluginsScanPending.set(false))
++  void startDirWatches().then(watched => {
++    localWatched = watched
++  })
  
 -      // A root may have appeared since — upgrade to the watches and retire
 -      // this poll once every root is covered.
 -      void startDirWatches().then(upgraded => {
 -        if (upgraded) {
--          window.clearInterval(timer)
+-          retireFallbackPoll()
 -        }
+-      })
++  // The poll covers what no fs watch can: unwatched local roots, and a remote gateway's root.
++  // Skipped while unfocused: macOS keeps a background window "visible".
++  const runPoll = () => {
++    if (document.visibilityState !== 'visible' || !document.hasFocus() || (localWatched && !remoteDoorKey())) {
++      return
+     }
+ 
+-    // Catch up promptly when the user returns from dropping/installing a plugin
+-    // externally, while coalescing rapid focus/blur flickers.
+-    const onWindowReturn = () => {
+-      if (Date.now() - lastPollAt < 5_000) {
+-        return
+-      }
++    lastPollAt = Date.now()
++    void scanDiskPlugins()
+ 
+-      runFallbackPoll()
 +    // A root may have appeared since — upgrade to the watches once every local root is covered.
 +    if (!localWatched) {
 +      void startDirWatches().then(watched => {
 +        localWatched = watched
-       })
--    }, DISK_POLL_MS)
++      })
+     }
++  }
+ 
+-    const timer = window.setInterval(runFallbackPoll, DISK_POLL_MS)
+-    window.addEventListener('focus', onWindowReturn)
+-    document.addEventListener('visibilitychange', onWindowReturn)
 -  })
++  // Catch up promptly when the user returns from dropping/installing a plugin
++  // externally, while coalescing rapid focus/blur flickers.
++  const onWindowReturn = () => {
++    if (Date.now() - lastPollAt >= 5_000) {
++      runPoll()
 +    }
-+  }, DISK_POLL_MS)
++  }
++
++  window.setInterval(runPoll, DISK_POLL_MS)
++  window.addEventListener('focus', onWindowReturn)
++  document.addEventListener('visibilitychange', onWindowReturn)
  }
 diff --git a/apps/desktop/src/lib/remote-desktop-plugins.ts b/apps/desktop/src/lib/remote-desktop-plugins.ts
 new file mode 100644
@@ -1006,7 +1110,7 @@ index 4d85e1ee..ea347463 100644
      """Delete one installed desktop plugin folder from this host.
  
 diff --git a/hermes_cli/web_routers/desktop_plugins.py b/hermes_cli/web_routers/desktop_plugins.py
-index 131e0ad6..acc30e01 100644
+index 164de947..d16c0a60 100644
 --- a/hermes_cli/web_routers/desktop_plugins.py
 +++ b/hermes_cli/web_routers/desktop_plugins.py
 @@ -9,8 +9,9 @@ The routes answer only what the loader reads: the root, its plugin folders, and
@@ -1022,7 +1126,7 @@ index 131e0ad6..acc30e01 100644
  
  from __future__ import annotations
 diff --git a/hermes_cli/web_server_surface.py b/hermes_cli/web_server_surface.py
-index d98e6937..7a7e107c 100644
+index eb6a1aef..52c26223 100644
 --- a/hermes_cli/web_server_surface.py
 +++ b/hermes_cli/web_server_surface.py
 @@ -41,8 +41,8 @@ class SurfacePolicy:
@@ -1038,7 +1142,7 @@ index d98e6937..7a7e107c 100644
      #: (native Desktop reaches the same file through its preload capability, not over HTTP).
 @@ -68,7 +68,7 @@ POLICIES: dict[str, SurfacePolicy] = {
      "gateway": SurfacePolicy(
-         serves_spa=True, html_token=True, host_terminal=False, launch_link=False, gateway_ticket=False,
+         serves_spa=True, html_token=True, host_terminal=True, launch_link=False, gateway_ticket=False,
          own_origin_cookie_writes=False, web_access=True, browser_files=False,
 -        desktop_plugins=False, ui_preferences=False, client_direct_voice=True),
 +        desktop_plugins=True, ui_preferences=False, client_direct_voice=True),
@@ -1180,10 +1284,10 @@ index 55a27d9c..43439a7d 100644
  {
    "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
 diff --git a/tui_gateway/contracts/tools_mcp_plugins.py b/tui_gateway/contracts/tools_mcp_plugins.py
-index 56d0d149..337953b2 100644
+index e160c6b9..72716525 100644
 --- a/tui_gateway/contracts/tools_mcp_plugins.py
 +++ b/tui_gateway/contracts/tools_mcp_plugins.py
-@@ -637,6 +637,7 @@ class PluginsAction(WireEnum):
+@@ -645,6 +645,7 @@ class PluginsAction(WireEnum):
      inspect = "inspect"
      install_desktop = "install_desktop"
      remove_desktop = "remove_desktop"
@@ -1191,7 +1295,7 @@ index 56d0d149..337953b2 100644
      update = "update"
      remove = "remove"
      settings = "settings"
-@@ -654,7 +655,8 @@ class PluginsManageParams(ProfileParams):
+@@ -674,7 +675,8 @@ class PluginsManageParams(ProfileParams):
      ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always
      with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto
      the host that serves this client; ``remove_desktop``: ``name``
@@ -1199,9 +1303,9 @@ index 56d0d149..337953b2 100644
 +    (+ ``force`` for a package's own half); ``toggle_desktop``: ``name`` + ``enable`` (a standalone desktop
 +    plugin of this host, on or off for every remote Desktop, in ``desktop_plugins.enabled``); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
      that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
-     security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
-     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
-@@ -944,6 +946,9 @@ class PluginsManageResult(Result):
+     security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)
+     (+ ``force`` to remove a plugin that runs a profile elsewhere);
+@@ -974,6 +976,9 @@ class PluginsManageResult(Result):
      # ``auto_update`` → the profile's ``plugins.auto_apply`` and ``plugins.auto_update_check_hours``.
      auto_apply: bool | None = None
      check_hours: float | None = None
@@ -1212,10 +1316,10 @@ index 56d0d149..337953b2 100644
  
  method("plugins.manage", params=PluginsManageParams, result=PluginsManageResult,
 diff --git a/tui_gateway/methods_tools.py b/tui_gateway/methods_tools.py
-index 77bd120d..f3c4a8c0 100644
+index 892add9a..10580250 100644
 --- a/tui_gateway/methods_tools.py
 +++ b/tui_gateway/methods_tools.py
-@@ -1692,7 +1692,19 @@ def _with_activation(result: dict, name: str) -> dict:
+@@ -1733,7 +1733,19 @@ def _with_activation(result: dict, name: str) -> dict:
  def _plugins_list(rid, params):
      rows = _plugin_rows()
      user_count = sum(1 for r in rows if r["source"] != "bundled")
@@ -1236,7 +1340,7 @@ index 77bd120d..f3c4a8c0 100644
  
  
  def _plugins_toggle(rid, params):
-@@ -1892,6 +1904,7 @@ def _plugins_presence(rid, params):
+@@ -1937,6 +1949,7 @@ def _plugins_presence(rid, params):
  _PLUGINS_ACTIONS = {"list": _plugins_list, "onboarding": _plugins_onboarding, "presence": _plugins_presence,
                      "toggle": _plugins_toggle, "install": _plugins_install, "inspect": _plugins_inspect,
                      "install_desktop": _plugins_install_desktop, "remove_desktop": _plugins_remove_desktop,

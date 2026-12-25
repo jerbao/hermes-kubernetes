@@ -39,7 +39,7 @@ index 831c8b3c..65b96bb9 100644
  
  
 diff --git a/tests/agent/test_runtime_cwd.py b/tests/agent/test_runtime_cwd.py
-index c463c2d7..22641051 100644
+index 1104862b..6dada1eb 100644
 --- a/tests/agent/test_runtime_cwd.py
 +++ b/tests/agent/test_runtime_cwd.py
 @@ -1,11 +1,13 @@
@@ -56,7 +56,7 @@ index c463c2d7..22641051 100644
  from agent.runtime_cwd import (
      clear_session_cwd,
      resolve_agent_cwd,
-@@ -80,3 +82,56 @@ class TestSessionCwdOverride:
+@@ -64,3 +66,56 @@ class TestSessionCwdOverride:
          finally:
              rt._SESSION_CWD.reset(token)
  

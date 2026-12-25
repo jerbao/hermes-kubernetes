@@ -1,5 +1,5 @@
 diff --git a/optional-skills/software-development/hermes-agent-skill-authoring/SKILL.md b/optional-skills/software-development/hermes-agent-skill-authoring/SKILL.md
-index b58f1180..a539ae8d 100644
+index c66f399a..fa91cc06 100644
 --- a/optional-skills/software-development/hermes-agent-skill-authoring/SKILL.md
 +++ b/optional-skills/software-development/hermes-agent-skill-authoring/SKILL.md
 @@ -13,6 +13,33 @@ metadata:
@@ -37,7 +37,7 @@ index b58f1180..a539ae8d 100644
  
  There are two places a SKILL.md can live:
 diff --git a/skills/autonomous-ai-agents/hermes-agent/SKILL.md b/skills/autonomous-ai-agents/hermes-agent/SKILL.md
-index 90b3a15a..68d4ef9a 100644
+index 2cd4f1c7..f76fe21b 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/SKILL.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/SKILL.md
 @@ -14,6 +14,35 @@ metadata:
@@ -77,7 +77,7 @@ index 90b3a15a..68d4ef9a 100644
  
  What makes Hermes different:
 diff --git a/skills/autonomous-ai-agents/hermes-agent/references/cli-reference.md b/skills/autonomous-ai-agents/hermes-agent/references/cli-reference.md
-index a198f213..1b191b0c 100644
+index 2ec03b65..35de2059 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/references/cli-reference.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/references/cli-reference.md
 @@ -1,5 +1,23 @@
@@ -102,10 +102,10 @@ index a198f213..1b191b0c 100644
 +
 +
  Live sources when anything looks stale: `hermes --help`, `hermes <command> --help`,
- https://hermes-agent.nousresearch.com/docs/reference/cli-commands
+ https://hermesagent.com/docs/reference/cli-commands
  
 diff --git a/skills/autonomous-ai-agents/hermes-agent/references/configuration.md b/skills/autonomous-ai-agents/hermes-agent/references/configuration.md
-index 09a8a5d9..613de9a1 100644
+index 449448c4..abc81872 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/references/configuration.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/references/configuration.md
 @@ -1,5 +1,23 @@
@@ -130,10 +130,10 @@ index 09a8a5d9..613de9a1 100644
 +
 +
  Edit with `hermes config edit` or `hermes config set section.key value`.
- Full reference: https://hermes-agent.nousresearch.com/docs/user-guide/configuration
+ Full reference: https://hermesagent.com/docs/user-guide/configuration
  
 diff --git a/skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md b/skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md
-index 017296d8..00756c6a 100644
+index 7e7f4bd5..0317d92e 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/references/contributor-guide.md
 @@ -1,5 +1,27 @@
@@ -161,11 +161,11 @@ index 017296d8..00756c6a 100644
 +that checkout does not change the running pod. Use an isolated development home.
 +
 +
- For occasional contributors and PR authors. Full developer docs: https://hermes-agent.nousresearch.com/docs/developer-guide/
+ For occasional contributors and PR authors. Full developer docs: https://hermesagent.com/docs/developer-guide/
  
  ### Project Layout
 diff --git a/skills/autonomous-ai-agents/hermes-agent/references/desktop-plugins.md b/skills/autonomous-ai-agents/hermes-agent/references/desktop-plugins.md
-index e82778d3..fe419348 100644
+index 30705b6e..475cbb19 100644
 --- a/skills/autonomous-ai-agents/hermes-agent/references/desktop-plugins.md
 +++ b/skills/autonomous-ai-agents/hermes-agent/references/desktop-plugins.md
 @@ -1,5 +1,23 @@

@@ -57,7 +57,8 @@
         "tools/mcp/connection.py",
         "tools/mcp_tool_executor.py",
         "tools/mcp/transport.py",
-        "tests/tools/test_mcp_stdio_executor.py"
+        "tests/tools/test_mcp_stdio_executor.py",
+        "hermes_cli/config_schema.py"
       ],
       "native_tests": [
         "tests/tools/test_mcp_stdio_executor.py"
@@ -125,7 +126,7 @@
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "files": [
         "persistence/sqlite/_holder.py",
-        "hermes_cli/goals.py",
+        "hermes_cli/goals/manager.py",
         "hermes_cli/loops.py",
         "tui_gateway/methods_session_control.py",
         "tui_gateway/server.py",
@@ -145,8 +146,7 @@
         "apps/desktop/src/store/session-control.ts",
         "apps/desktop/src/store/session-control.test.ts",
         "apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts",
-        "apps/desktop/src/app/gateway/hooks/use-gateway-boot.test.tsx",
-        "apps/desktop/src/test/fake-gateway-socket.ts"
+        "apps/desktop/src/app/gateway/hooks/use-gateway-boot.test.tsx"
       ],
       "native_tests": []
     },
@@ -217,7 +217,7 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "description": "Backport MiniMax-M3.1-Flash (upstream PR #141412) and add MiniMax-M4: catalog, 1M context, output_config.effort on the Anthropic wire; keep thinking on for Claude Opus 5.6 and Sonnet 5.6 (upstream PR #174277), which answer a disable with HTTP 400",
+      "description": "Send only output_config.effort for MiniMax M3.1 and M4 on the Anthropic wire, never budget_tokens; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
       "files": [
         "agent/anthropic_adapter.py",
         "tests/agent/test_minimax_effort_thinking.py",
@@ -251,8 +251,8 @@
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
       "description": "Name the continuation offset when a refused read_file re-read follows a truncated read",
       "files": [
-        "tools/file_tools.py",
-        "tools/file_tools_read_tracking.py",
+        "tools/builtin/files/tool.py",
+        "tools/builtin/files/tracking.py",
         "tests/tools/test_file_read_continue_hint.py"
       ],
       "native_tests": [
@@ -287,11 +287,14 @@
         "tests/tui_gateway/test_detached_process_notify_keepalive.py",
         "terminal_backends/process_registry.py",
         "tools/terminal_tool.py",
-        "tools/terminal_tool_background.py"
+        "tools/terminal_tool_background.py",
+        "gateway/session_queue_batch.py",
+        "tests/gateway/test_session_queue_batch.py"
       ],
       "native_tests": [
         "tests/gateway/test_background_process_notifications.py",
         "tests/gateway/test_internal_event_bypass_pairing.py",
+        "tests/gateway/test_session_queue_batch.py",
         "tests/gateway/test_unviewed_completion_notes.py",
         "tests/terminal_backends/test_process_registry_completion_races.py",
         "tests/tools/test_process_registry.py",
@@ -381,18 +384,6 @@
       ]
     },
     {
-      "path": "patches/0031-desktop-pin-sync-unverified-cache.patch",
-      "description": "Backport NousResearch/hermes-agent#161348: cached pins are unverified until a server row answers, so a cold start no longer re-pins chats unpinned on another client (#152798)",
-      "files": [
-        "apps/desktop/src/store/gateway-switch.ts",
-        "apps/desktop/src/store/pinned-sessions.ts",
-        "apps/desktop/src/store/session-pin-boot.test.ts",
-        "apps/desktop/src/store/session-pin-sync.ts",
-        "apps/desktop/src/store/session-pin-sync.test.ts"
-      ],
-      "native_tests": []
-    },
-    {
       "path": "patches/0032-remote-ssh-workspace.patch",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "files": [
@@ -411,15 +402,15 @@
         "tests/gateway/test_session_resume_config_refresh.py",
         "tests/gateway/test_session_ssh_workspace_move.py",
         "tests/hermes_cli/_ssh_host_fake.py",
+        "tests/hermes_cli/test_ssh_workspace_fs.py",
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
-        "tests/hermes_cli/test_web_git_ssh_routes.py",
-        "tests/hermes_cli/test_web_server_git.py",
-        "tests/hermes_cli/test_web_read_confinement.py"
+        "tests/hermes_cli/test_web_git_ssh_routes.py"
       ],
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
         "tests/gateway/test_session_resume_config_refresh.py",
         "tests/gateway/test_session_ssh_workspace_move.py",
+        "tests/hermes_cli/test_ssh_workspace_fs.py",
         "tests/hermes_cli/test_ssh_workspace_fs_run_argv.py",
         "tests/hermes_cli/test_web_git_ssh_routes.py",
         "tests/gateway/test_session_policy_remote_cwd.py",
@@ -448,9 +439,7 @@
         "apps/desktop/electron/main.ts",
         "apps/desktop/index.html",
         "apps/desktop/src/main.tsx",
-        "apps/desktop/src/store/browser-tab-title.ts",
         "apps/desktop/scripts/set-exe-identity.mjs",
-        "apps/desktop/src/store/browser-tab-title.test.ts",
         "apps/desktop/scripts/set-exe-identity.test.mjs",
         "apps/desktop/electron/hud-hyprland.test.ts"
       ],
@@ -475,7 +464,7 @@
     },
     {
       "path": "patches/0037-session-limits-mutation.patch",
-      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged",
+      "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged. Moving a chat to a project checks the project folder on the SSH host, not on the gateway",
       "files": [
         "cli.py",
         "gateway/session_mutation_limits.py",
@@ -487,13 +476,15 @@
         "persistence/sqlite/authority/_mutation.py",
         "persistence/sqlite/authority/_runtime_picks.py",
         "tests/contracts/authority/test_mutation_commands_contract.py",
-        "tests/hermes_cli/test_resume_quiet_stderr.py"
+        "tests/gateway/test_session_project_membership.py",
+        "hermes_cli/projects_db.py"
       ],
       "native_tests": [
         "tests/contracts/authority/test_mutation_commands_contract.py",
         "tests/hermes_cli/test_resume_quiet_stderr.py",
         "tests/hermes_cli/test_gateway_session_store.py",
-        "tests/hermes_cli/test_chat_c_fail_loudly.py"
+        "tests/hermes_cli/test_chat_c_fail_loudly.py",
+        "tests/gateway/test_session_project_membership.py"
       ]
     },
     {
@@ -542,7 +533,8 @@
         "tests/hermes_cli/test_webapp_desktop_plugins.py",
         "tests/tui_gateway/test_plugins_manage_settings.py",
         "tui_gateway/contracts/tools_mcp_plugins.py",
-        "tui_gateway/methods_tools.py"
+        "tui_gateway/methods_tools.py",
+        "apps/desktop/src/contrib/runtime-loader.test.ts"
       ],
       "native_tests": [
         "tests/hermes_cli/test_web_server_surface.py",
@@ -578,7 +570,7 @@
       "path": "patches/0043-nyra-identity.patch",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "files": [
-        "agent/credential_pool.py",
+        "agent/credential_pool/pool.py",
         "agent/nous_rate_guard.py",
         "agent/redact.py",
         "agent/transports/codex_app_server.py",
@@ -630,7 +622,7 @@
         "pm/shell.py",
         "scripts/install.ps1",
         "scripts/install.sh",
-        "skills/productivity/google-workspace/scripts/_hermes_home.py",
+        "optional-skills/productivity/google-workspace/scripts/_hermes_home.py",
         "skills/research/grounded-citations/scripts/_hermes_home.py",
         "terminal_backends/local.py",
         "tools/image_generation_tool.py",
@@ -679,6 +671,7 @@
         "activate.ps1",
         "setup-hermes.ps1",
         "tests/hermes_cli/test_gateway_connections_ssh.py",
+        "tests/tools/test_image_generation_artifacts.py",
         "apps/desktop/electron/remote-lifecycle-dev-server.test.ts",
         "apps/desktop/electron/remote-lifecycle-spawn.test.ts"
       ],
@@ -718,7 +711,8 @@
         "tests/test_project_dir_nyra.py",
         "tests/agent/test_verify_manifest_nyra_dir.py",
         "tests/agent/test_project_skills_nyra_dir.py",
-        "tests/hermes_cli/test_gateway_connections_ssh.py"
+        "tests/hermes_cli/test_gateway_connections_ssh.py",
+        "tests/tools/test_image_generation_artifacts.py"
       ]
     },
     {
@@ -739,26 +733,11 @@
       ]
     },
     {
-      "path": "patches/0045-desktop-answer-before-background-fold.patch",
-      "description": "Backport of upstream 61d58e3a5b, 8f5c2508ea and b8d667eff5: the answer written before a background delivery or late work stays visible under \"Worked for\"",
-      "files": [
-        "apps/desktop/src/components/assistant-ui/thread/response-group.tsx",
-        "apps/desktop/src/components/assistant-ui/thread/turn-work-fold.tsx",
-        "apps/desktop/src/components/assistant-ui/thread/turn-work-fold.test.ts",
-        "apps/desktop/src/components/assistant-ui/thread/response-group-background-fold.test.ts"
-      ],
-      "native_tests": []
-    },
-    {
       "path": "patches/0046-delegation-route-toolsets.patch",
-      "description": "A delegation route may narrow its subagents with toolsets (intersected with the parent's, never wider; an empty intersection refuses the task instead of storing [] that a continue would widen). The spawn wiring (spawn.py, toolsets=route.toolsets) lives in 0029, which owns spawn.py",
+      "description": "Refuse to build a child whose toolsets share nothing with the parent's, instead of storing [] that a continue would widen, report that refusal as a lifecycle error, and validate and trim a route's toolsets when the delegation settings are saved; the route check and keeping the toolsets on save are upstream since v1.1.0",
       "files": [
-        "agent/subagents/routes.py",
-        "agent/delegation_provider.py",
-        "website/docs/developer-guide/delegation-provider-plugin.md",
         "tests/agent/subagents/test_delegation_route_fields.py",
         "agent/subagents/toolsets.py",
-        "agent/subagents/continuation.py",
         "hermes_cli/web_routers/delegation.py",
         "agent/subagent_lifecycle.py",
         "tests/hermes_cli/test_web_delegation_routing.py",
@@ -772,14 +751,23 @@
     },
     {
       "path": "patches/0047-claude-5-6-pricing.patch",
-      "description": "Backport Claude Opus 5.6 and Sonnet 5.6 prices (upstream PR #174277)",
+      "description": "Tests for the Claude Opus 5.6 and Sonnet 5.6 prices, which are upstream since v1.1.0",
       "files": [
-        "agent/usage_pricing.py",
         "tests/agent/test_usage_pricing.py"
       ],
       "native_tests": [
         "tests/agent/test_usage_pricing.py"
       ]
+    },
+    {
+      "path": "patches/0048-desktop-import-unsent-pins.patch",
+      "description": "Desktop imports the pins an earlier build of this distribution left in hermes.desktop.unsentPins into the upstream pinIntents journal, once per gateway, so a pin the gateway never confirmed is still sent after the update",
+      "files": [
+        "apps/desktop/src/store/pinned-sessions.ts",
+        "apps/desktop/src/store/session-pin-sync.ts",
+        "apps/desktop/src/store/session-pin-boot.test.ts"
+      ],
+      "native_tests": []
     }
   ]
 }

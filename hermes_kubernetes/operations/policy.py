@@ -6,7 +6,7 @@ from pathlib import PurePosixPath
 
 import yaml
 
-# Copy of hermes_cli/web_routers/files.py _is_sensitive_path (core v1.0.0), used when the core
+# Copy of hermes_cli/web_routers/files.py _is_sensitive_path (core v1.1.0), used when the core
 # cannot be imported (tests, a server started outside the image).
 _SENSITIVE_NAMES = frozenset(
     {
@@ -28,6 +28,7 @@ _SENSITIVE_NAMES = frozenset(
         "bws_cache.enc.json",
         "op_cache.json",
         "photon-sidecar.json",
+        "proxy_token",
         ".netrc",
         "_netrc",
         ".pgpass",
@@ -52,6 +53,7 @@ _SENSITIVE_DIRS = tuple(
         ".kube",
         ".docker",
         ".azure",
+        ".codex",
         ".config/gh",
         ".config/gcloud",
     )

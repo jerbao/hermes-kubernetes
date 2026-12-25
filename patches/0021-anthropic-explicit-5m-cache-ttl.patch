@@ -1,5 +1,5 @@
 diff --git a/agent/prompt_caching.py b/agent/prompt_caching.py
-index cabb9965..13b79881 100644
+index 0ce80a36..5f14ce78 100644
 --- a/agent/prompt_caching.py
 +++ b/agent/prompt_caching.py
 @@ -118,9 +118,16 @@ def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool
@@ -22,7 +22,7 @@ index cabb9965..13b79881 100644
  
  
  # Alibaba-family providers (Qwen routes): five-minute context cache, 1h tier rejected. Shared
-@@ -486,7 +493,7 @@ def build_prompt_cache_plan(
+@@ -504,7 +511,7 @@ def build_prompt_cache_plan(
          return PromptCachePlan(messages=planned_messages, tools=planned_tools)
  
      messages = _strip_prior_decoration(list(api_messages or []))
@@ -31,7 +31,7 @@ index cabb9965..13b79881 100644
      if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
          # Tool-cache layout: only the static prefix carries a system-side marker; the
          # volatile suffix's budget is spent on the tools array.
-@@ -520,7 +527,7 @@ def apply_anthropic_cache_control(
+@@ -538,7 +545,7 @@ def apply_anthropic_cache_control(
          return api_messages
  
      messages = _strip_prior_decoration(list(api_messages))
@@ -72,7 +72,7 @@ index e95332af..a802f78f 100644
  
      def test_empty_user_message_string_gets_placeholder(self):
 diff --git a/tests/agent/test_prompt_cache_boundary.py b/tests/agent/test_prompt_cache_boundary.py
-index 40eb5b6f..3b09eb87 100644
+index 50387f44..6ee73c44 100644
 --- a/tests/agent/test_prompt_cache_boundary.py
 +++ b/tests/agent/test_prompt_cache_boundary.py
 @@ -30,6 +30,7 @@ from agent.prompt_caching import (
@@ -83,7 +83,7 @@ index 40eb5b6f..3b09eb87 100644
  
  SKILL_BODY = "Inspect the report carefully and preserve the stable instructions."
  
-@@ -193,7 +194,7 @@ class TestRequestLocalSplit:
+@@ -164,7 +165,7 @@ class TestRequestLocalSplit:
  
          assert messages == [{"role": "user", "content": original}]
          assert isinstance(plan.messages[0]["content"], list)
@@ -92,7 +92,7 @@ index 40eb5b6f..3b09eb87 100644
          assert "cache_control" not in plan.messages[0]["content"][1]
  
      @pytest.mark.parametrize("later_turns", [0, 4], ids=["holds-a-marker", "outside-the-marker-window"])
-@@ -296,7 +297,7 @@ class TestRealBuilders:
+@@ -267,7 +268,7 @@ class TestRealBuilders:
  
          assert len(first_blocks) == len(second_blocks) == 2
          assert first_blocks[0] == second_blocks[0]
@@ -102,32 +102,49 @@ index 40eb5b6f..3b09eb87 100644
          assert "ticket=one" not in first_blocks[0]["text"]
          assert "cache_control" not in first_blocks[1]
 diff --git a/tests/agent/test_prompt_cache_ttl_propagation.py b/tests/agent/test_prompt_cache_ttl_propagation.py
-index 668af181..716590ed 100644
+index e0f6ee2a..6b4a2a22 100644
 --- a/tests/agent/test_prompt_cache_ttl_propagation.py
 +++ b/tests/agent/test_prompt_cache_ttl_propagation.py
-@@ -150,7 +150,7 @@ class TestMoACacheControlThreadsTtl:
+@@ -149,6 +149,26 @@ class TestMoACacheControlThreadsTtl:
              "MoA decoration must clamp 1h to 5m on Qwen destinations"
          )
  
--    def test_moa_decoration_defaults_to_5m_without_ttl(self):
 +    def test_moa_decoration_defaults_to_explicit_5m_on_native_wire(self):
-         from agent.moa_loop import _maybe_apply_moa_cache_control
- 
-         messages = [
-@@ -168,7 +168,7 @@ class TestMoACacheControlThreadsTtl:
-         )
-         markers = _collect_cache_controls(out)
-         assert markers
--        assert all("ttl" not in m for m in markers)
++        from agent.moa_loop import _maybe_apply_moa_cache_control
++
++        messages = [
++            {"role": "system", "content": "sys"},
++            {"role": "user", "content": "q1"},
++        ]
++        runtime = {
++            "provider": "anthropic",
++            "model": "claude-opus-4.8",
++            "base_url": "",
++            "api_mode": "anthropic_messages",
++        }
++        out = _maybe_apply_moa_cache_control(
++            messages, runtime, cache_disabled=False
++        )
++        markers = _collect_cache_controls(out)
++        assert markers
 +        assert all(m.get("ttl") == "5m" for m in markers)
- 
++
  
  class TestAuxFallbackReplanThreadsTtl:
+     """#84733 follow-up: the auxiliary fallback replan path threads the
 diff --git a/tests/agent/test_prompt_caching.py b/tests/agent/test_prompt_caching.py
-index d1904d41..c1bcc02a 100644
+index 3275bc4b..92d5e486 100644
 --- a/tests/agent/test_prompt_caching.py
 +++ b/tests/agent/test_prompt_caching.py
-@@ -21,6 +21,7 @@ from agent.prompt_caching import (
+@@ -8,6 +8,7 @@ import pytest
+ 
+ from agent.prompt_caching import (
+     _apply_cache_marker,
++    _build_marker,
+     _can_carry_marker,
+     _count_cache_markers,
+     apply_anthropic_cache_control,
+@@ -20,6 +21,7 @@ from agent.prompt_caching import (
  
  
  MARKER = {"type": "ephemeral"}
@@ -135,7 +152,7 @@ index d1904d41..c1bcc02a 100644
  
  
  def _native_marker_indexes(messages):
-@@ -118,7 +119,7 @@ class TestPromptCachePlan:
+@@ -117,7 +119,7 @@ class TestPromptCachePlan:
          assert plan.messages is not messages
          assert plan.tools is not tools
          assert "cache_control" not in tools[-1]
@@ -144,7 +161,7 @@ index d1904d41..c1bcc02a 100644
          assert _count_cache_markers(plan.messages, plan.tools) == 4
  
      def test_shares_only_unmodified_history_rows(self):
-@@ -216,7 +217,7 @@ class TestPromptCachePlan:
+@@ -215,7 +217,7 @@ class TestPromptCachePlan:
          for part in system_content:
              assert part.get("text"), "no empty text blocks on the wire"
          assert any("cache_control" in part for part in system_content)
@@ -153,16 +170,7 @@ index d1904d41..c1bcc02a 100644
  
      def test_tool_strip_is_request_local(self):
          tools = _tool_heavy_native_tools()
-@@ -364,7 +365,7 @@ class TestApplyAnthropicCacheControl:
-             messages = copy.deepcopy(api_messages)
-             if not messages:
-                 return messages
--            marker = _build_marker(cache_ttl)
-+            marker = _build_marker(cache_ttl, native_anthropic=native_anthropic)
-             used = 0
-             if messages[0].get("role") == "system":
-                 _apply_cache_marker(messages[0], marker, native_anthropic=native_anthropic)
-@@ -857,6 +858,18 @@ class TestOpenCodeGoOneHourPrecedence:
+@@ -734,6 +736,18 @@ class TestOpenCodeGoOneHourPrecedence:
          assert all("ttl" not in m for m in markers), markers
  
  

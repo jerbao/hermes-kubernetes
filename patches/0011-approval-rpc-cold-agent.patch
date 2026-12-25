@@ -83,10 +83,10 @@ index 00000000..1ab1fb7b
 +                                      "params": {"session_id": "unknown-cold-session"}})
 +    assert response["error"]["code"] == 4001
 diff --git a/tui_gateway/methods_prompt.py b/tui_gateway/methods_prompt.py
-index c3b63fb7..414e9d0e 100644
+index 856a29a7..b4689e20 100644
 --- a/tui_gateway/methods_prompt.py
 +++ b/tui_gateway/methods_prompt.py
-@@ -1350,6 +1350,8 @@ def _(rid, params: dict) -> dict:
+@@ -1461,6 +1461,8 @@ def _(rid, params: dict) -> dict:
      return _ok(rid, {"status": "expired"})
  
  
@@ -95,16 +95,16 @@ index c3b63fb7..414e9d0e 100644
  @method("approval.pending")
  def _(rid, params: dict) -> dict:
      session, err = _sess_nowait(params, rid)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
-@@ -1366,7 +1368,7 @@ def _(rid, params: dict) -> dict:
+@@ -1477,7 +1479,7 @@ def _(rid, params: dict) -> dict:
  
  @method("approval.received")
  def _(rid, params: dict) -> dict:
 -    session, err = _sess(params, rid)
 +    session, err = _sess_nowait(params, rid)
      if err:
-         return err
+         return _owner_approvals(rid, "approval.received", params, err)
      if not isinstance(request_id := params.get("request_id"), str) or not request_id:
-@@ -1377,7 +1379,7 @@ def _(rid, params: dict) -> dict:
+@@ -1488,7 +1490,7 @@ def _(rid, params: dict) -> dict:
  
  @method("approval.respond")
  def _(rid, params: dict) -> dict:
