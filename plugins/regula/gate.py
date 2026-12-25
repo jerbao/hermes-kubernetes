@@ -301,7 +301,7 @@ _LOOSE = (
 )
 
 _REMOTE = r'''
-import json, os, re, subprocess, sys
+import json, os, re, shlex, subprocess, sys
 a = json.loads(sys.argv[1])
 root = a["root"]
 def run(*c):
@@ -315,6 +315,14 @@ def sh(*c):
     if code:
         raise SystemExit(out(error=" ".join(c[:3]) + ": " + text[:200]))
     return text
+code, text = run("git", "rev-parse", "--git-dir")
+if code and "detected dubious ownership" in text:
+    why = "this repository belongs to another user, so git refuses to read it"
+    # safe.directory reads a trailing /* as every repository under the folder
+    if not root.endswith("/*"):
+        why += (". Only if the user trusts this repository, they can allow it with this command:\n"
+                "git config --global --add safe.directory " + shlex.quote(root) + "\n")
+    raise SystemExit(out(error=why))
 origin = run("git", "remote", "get-url", "origin")
 LEDGERS = ["docs/pending.md", OWN + "/pending.md", "docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
 if classify("" if origin[0] else origin[1], OWNERS) == "third-party":
