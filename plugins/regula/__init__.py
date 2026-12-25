@@ -814,6 +814,15 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
     return None
 
 
+def _ask(tool_name: str, args: Any, published: str) -> dict[str, str]:
+    # without a rule_key the core uses the tool name, and one "always" would release every later request;
+    # an MCP tool is released by name, a shell command only with the same arguments
+    mcp = tool_name.startswith("mcp__")
+    scope = published if mcp else json.dumps(args, sort_keys=True, default=str)
+    digest = hashlib.sha256(f"{tool_name}\n{scope}".encode()).hexdigest()[:16]
+    return {"action": "approve", "message": published, "rule_key": f"regula:publish:{digest}"}
+
+
 def pre_tool_call(
     tool_name: str = "", args: Any = None, task_id: str = "", session_id: str = "", **_: Any
 ) -> dict[str, str] | None:
@@ -864,8 +873,7 @@ def pre_tool_call(
     if got and got["action"] == "block":
         return got
     if published:
-        # no rule_key: the allowlist key hashes the message, so an "always" answer covers this exact command only
-        return {"action": "approve", "message": published}
+        return _ask(tool_name, args, published)
     if not verdict:
         if rules and not mcp and rules[0].broken:
             # last: the readable rules, and the user's say on this call, come first
@@ -1338,7 +1346,7 @@ def _switched(name: str, fn: Any) -> Any:
                 kwargs.get("tool_name", ""), kwargs.get("args")
             )
             # OFF lifts project rules and hooks, not the user's say on what gets published
-            return {"action": "approve", "message": published} if published else None
+            return _ask(kwargs["tool_name"], kwargs.get("args"), published) if published else None
         got = fn(*args, **kwargs)
         if current != "shadow" or name != "pre_tool_call" or not isinstance(got, dict):
             return got

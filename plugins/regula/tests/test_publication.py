@@ -1,7 +1,14 @@
 """regula: pre_tool_call asks the user before creating or publishing a repository (_publication)."""
 
+import json
+import os
+import re
+import subprocess
+import sys
+
 import pytest
 
+import gate
 from test_gate import pre, setup
 from test_hooks import hooks  # noqa: F401  (fixture)
 
@@ -140,7 +147,7 @@ UNREAD = "gh api graphql, with a query this check cannot read"
 
 
 def assert_asks_user(out, snippet):
-    assert out["action"] == "approve" and "rule_key" not in out
+    assert out["action"] == "approve" and out["rule_key"].startswith("regula:publish:")
     assert (
         out["message"] == f"Creating, publishing or deleting a repository needs the user: {snippet}"
     )
@@ -229,7 +236,7 @@ def test_applies_without_project_rules_loaded(hooks):
 def test_disguised_forms_ask_the_user_with_normalized_command(hooks, cmd, snippet):
     setup(hooks)
     out = pre(hooks, "terminal", command=cmd)
-    assert out["action"] == "approve" and "rule_key" not in out
+    assert out["action"] == "approve" and out["rule_key"].startswith("regula:publish:")
     assert out["message"].startswith(
         "Creating, publishing or deleting a repository needs the user: "
     )
@@ -268,3 +275,111 @@ def test_off_mode_still_asks_the_user_and_leaves_the_rest_alone(hooks, tmp_path,
 def test_commit_message_quoting_gh_is_not_publication(hooks, message):
     # call _publication directly: `git commit` goes through the PR gate (gate.py), which needs a simulated terminal
     assert hooks._publication("terminal", {"command": f"git commit -m '{message}'"}) is None
+
+
+def approval_key(hooks, tool="terminal", **args):
+    out = pre(hooks, tool, **args)
+    assert out["action"] == "approve"
+    return out["rule_key"]
+
+
+def test_same_command_gives_the_same_approval_key(hooks):
+    setup(hooks)
+    command = "gh repo create a/b --public"
+    assert approval_key(hooks, command=command) == approval_key(hooks, command=command)
+
+
+@pytest.mark.parametrize(
+    "one, other",
+    [
+        ("gh api graphql --input a.json", "gh api graphql --input b.json"),
+        ("gh repo create a/b --public", "gh repo delete a/b --yes"),
+    ],
+    ids=["same-message", "create-delete"],
+)
+def test_different_commands_give_different_approval_keys(hooks, one, other):
+    setup(hooks)
+    assert approval_key(hooks, command=one) != approval_key(hooks, command=other)
+
+
+def test_another_workdir_gives_another_approval_key(hooks):
+    setup(hooks)
+    command = "gh repo create a/b --public"
+    assert approval_key(hooks, command=command, workdir="/repo") != approval_key(
+        hooks, command=command, workdir="/other"
+    )
+
+
+def test_mcp_approval_key_is_per_tool_not_per_arguments(hooks):
+    setup(hooks)
+    comment = "mcp__forgex__add_issue_comment"
+    first = approval_key(hooks, comment, body="x")
+    assert first == approval_key(hooks, comment, body="y")
+    assert first != approval_key(hooks, "mcp__forgex__create_issue", body="x")
+
+
+def test_approval_key_does_not_carry_the_secrets_of_the_command(hooks):
+    setup(hooks)
+    key = approval_key(hooks, command="GH_TOKEN=ghp_secretvalue gh repo create a/b --public")
+    assert re.fullmatch(r"regula:publish:[0-9a-f]{16}", key)
+
+
+# run apart from pytest: the `hooks` fixture fakes `tools.approval`, which the real gate resolves to
+RESOLVER = """
+import json, sys
+import hermes_cli.plugins as plugins
+import approval.gate as gate
+
+seen = []
+gate._run_approval_gate = lambda **kw: seen.append(kw["pattern_key"]) or {"approved": True}
+for out in json.loads(sys.argv[1]):
+    directive = plugins._PreToolCallDirective(**out)
+    assert plugins._resolve_block_from_details(directive, "terminal") is None
+print(json.dumps(seen))
+"""
+
+
+def test_the_core_derives_one_allowlist_key_per_command(hooks, tmp_path):
+    pytest.importorskip("hermes_cli.plugins")
+    setup(hooks)
+    outs = [pre(hooks, "terminal", command=f"gh api graphql --input {n}.json") for n in "ab"]
+    done = subprocess.run(
+        [sys.executable, "-c", RESOLVER, json.dumps(outs)],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout.splitlines()[-1])
+    assert seen == [f"plugin_rule:{out['rule_key']}" for out in outs] and seen[0] != seen[1]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh api graphql -f query=\"$(cat <<'EOF'\n{viewer{login,name}}\nEOF\n)\"",
+        "gh api graphql -f query='{viewer{login}}' -f body=\"$(jq -c '{a,b}' x.json)\"",
+        "gh api graphql -f query='{viewer{login}}' -F o={owner},{repo}",
+        "gh issue create --title 'graphql bug' --label {bug,api}",
+    ],
+    ids=["heredoc-commas", "jq-in-substitution", "gh-placeholders", "label-braces"],
+)
+def test_braces_that_hide_no_query_file_are_not_an_unread_query(hooks, command):
+    assert gate.unread_query(command) is False
+    out = hooks._publication("terminal", {"command": command})
+    if command.startswith("gh issue"):
+        assert out.startswith("Posting or editing text on a forge needs the user: ")
+    else:
+        assert out is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["gh api graphql {-F,query=@q.gql}", "gh api graphql -F {query=@q.gql,a=b}"],
+)
+def test_brace_list_that_names_a_query_file_is_an_unread_query(hooks, command):
+    setup(hooks)
+    assert gate.unread_query(command) is True
+    assert_asks_user(pre(hooks, "terminal", command=command), UNREAD)

@@ -1627,8 +1627,11 @@ def _api_merge(seg: list[str]) -> str | None:
     endpoint, writes, fields, _, _ = _api(_typed(seg))
     if endpoint.rstrip("/").split("/")[-1] == "graphql":
         query = next((f[len("query=") :] for f in reversed(fields) if f.startswith("query=")), "")
-        mutation = re.search(r"\bmutation\b.*", _GRAPHQL_TEXT.sub(" ", query), re.S)
-        return endpoint if mutation and _MERGE_QUERY.search(mutation.group()) else None
+        texts = [_GRAPHQL_TEXT.sub(" ", query)]
+        # the text inside `$(...)` is searched whole: its quotes belong to the shell, not to GraphQL
+        texts += [t.translate(_BACK) for t in seg if _LIVE.search(t)]
+        mutations = (re.search(r"\bmutation\b.*", t, re.S) for t in texts)
+        return endpoint if any(m and _MERGE_QUERY.search(m.group()) for m in mutations) else None
     return endpoint if writes and _MERGE_PATH.search(endpoint) else None
 
 
@@ -1752,12 +1755,15 @@ def unread_query(command: str) -> bool:
             return True
     # `{-F,query=@q.gql}` becomes several arguments; only `parsed` still tells a quoted brace apart
     for raw in parsed:
+        # neither `$(...)` nor gh's own `{owner}` is a brace list
+        words = [re.sub(r"\{\w+\}", "", _EMPTY.sub("", t)) for t in raw]
         seg = _strip([t.translate(_BACK) for t in raw])
         if (
             seg
             and posixpath.basename(seg[0]) == "gh"
+            and _gh(seg)[0][1:2] == ["api"]
             and any("graphql" in t for t in seg)
-            and any(_BRACES.search(t) for t in raw)
+            and any(_BRACES.search(t) for t in words)
         ):
             return True
     return False
@@ -1873,8 +1879,9 @@ def where(command: str, cwd: str, kind: str) -> list[str]:
                 if not any(t and set(t) <= set("<>&|") for t in (before, a))
             ]
             path = next((a for a in args if a == "-" or not a.startswith("-")), None)
-            if path is None or (seg[0] == "pushd" and "-n" in args):
+            if seg[0] == "pushd" and (path is None or "-n" in args):
                 continue
+            path = "~" if path is None else path
             if seg[0] == "pushd":
                 stack += (here,)
             to = last if path == "-" else _join(here, path)

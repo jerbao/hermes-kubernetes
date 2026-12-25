@@ -2057,3 +2057,67 @@ def test_empty_option_value_does_not_swallow_the_repo(tmp_path, command):
     fixture.write_text(json.dumps(data))
     msg = pr(root, command)
     assert msg and unsigned[:7] in msg and not msg.startswith(INFRA), msg
+
+
+_MERGE = 'mutation{mergePullRequest(input:{pullRequestId:"i"}){clientMutationId}}'
+_MERGE_LINES = """mutation {
+  mergePullRequest(input: {pullRequestId: "i"}) {
+    clientMutationId
+  }
+}"""
+
+
+def _graphql(value):
+    return f'gh api graphql -f query="{value}"'
+
+
+def _heredoc(body):
+    return _graphql(f"$(cat <<'EOF'\n{body}\nEOF\n)")
+
+
+def _both_tools(command):
+    code = f"subprocess.run({command!r}, shell=True)"
+    return gate.kinds(command), gate.code_kinds(code)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        _heredoc(_MERGE),
+        _heredoc(_MERGE_LINES),
+        _graphql(f"$(echo '{_MERGE}')"),
+        _graphql(f"$(printf %s '{_MERGE}')"),
+        _graphql(f"`echo '{_MERGE}'`"),
+    ],
+    ids=["heredoc", "heredoc-lines", "echo", "printf", "backticks"],
+)
+def test_merge_mutation_inside_a_substitution_is_a_pr(command):
+    assert _both_tools(command) == (["pr"], ["pr"])
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        _heredoc("query{viewer{login}}"),
+        _heredoc('mutation{addStar(input:{starrableId:"i"}){clientMutationId}}'),
+        'gh api graphql -f query=\'mutation{addComment(input:{subjectId:"i",'
+        'body:"mergePullRequest"}){clientMutationId}}\'',
+    ],
+    ids=["heredoc-read", "heredoc-other-mutation", "comment-quoting-merge"],
+)
+def test_graphql_that_does_not_merge_is_not_a_pr(command):
+    assert _both_tools(command) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "command, expected",
+    [
+        ("cd && git commit", "~"),
+        ("cd; cd x && git commit", "~/x"),
+        ("cd && cd - && git commit", "/w"),
+        ("(cd); git commit", "/w"),
+        ("pushd; git commit", "/w"),
+    ],
+)
+def test_where_reads_a_bare_cd_as_the_home(command, expected):
+    assert gate.where(command, "/w", "commit") == [expected]

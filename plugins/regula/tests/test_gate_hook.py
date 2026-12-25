@@ -803,8 +803,10 @@ def test_missing_folder_under_the_home_is_refused(
         (".", ".", "cd ~/work && git commit -m a"),
         # the session folder has no `top/work`, so only the sibling of the home can be checked
         ("home", "top", "cd ~/../top/work && git commit -m a"),
+        # only the home has the marker staged: the session folder is clean
+        ("top/work", "top", "cd && git commit -m a"),
     ],
-    ids=["under-home", "sibling-of-home"],
+    ids=["under-home", "sibling-of-home", "bare-cd"],
 )
 def test_commit_in_a_folder_named_from_the_home_reads_the_ledger(
     hooks,  # noqa: F811
@@ -815,7 +817,7 @@ def test_commit_in_a_folder_named_from_the_home_reads_the_ledger(
     top,
     command,
 ):
-    (tmp_path / home).mkdir(exist_ok=True)
+    (tmp_path / home).mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("HOME", str(tmp_path / home))
     marked = "x = 1  # " + "shortcut: no cache, later\n"
     out = commit_through_the_hook(hooks, monkeypatch, tmp_path / top, env, command, marked)
