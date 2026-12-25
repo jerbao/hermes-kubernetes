@@ -1883,3 +1883,167 @@ def test_prune_counts_commit_already_on_a_non_mesh_branch_as_empty(mesh, host, s
     _git(repo, "branch", "feat/y", "mesh/x/integrado")
     _spawn_in(mesh, repo)
     assert "mesh/x/integrado" not in _branches(repo) and "feat/y" in _branches(repo)
+
+
+# --- work a submodule or a git setting can hide from the removal ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "hidden", ["assume-unchanged", "skip-worktree", "untracked-local", "untracked-global"]
+)
+def test_hidden_work_in_a_submodule_keeps_the_folder(
+    mesh, host, settings, tmp_path, monkeypatch, hidden
+):
+    _, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    _init_submodules(wt)
+    lib = Path(wt["path"]) / "lib"
+    if hidden.startswith("untracked"):
+        work = lib / "new.txt"
+    else:
+        work = lib / "app.py"
+        _git(lib, "update-index", f"--{hidden}", "app.py")
+    work.write_text("hidden\n")
+    if hidden == "untracked-local":
+        _git(lib, "config", "status.showUntrackedFiles", "no")
+    elif hidden == "untracked-global":
+        config = tmp_path / "gitconfig"
+        config.write_text("[status]\n\tshowUntrackedFiles = no\n")
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    result = _remove(host, wt)
+    assert work.exists() and work.read_text() == "hidden\n", result
+    assert not result["ok"], result
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_flagged_edit_in_a_second_level_submodule_keeps_the_folder(
+    mesh, host, settings, tmp_path, flag
+):
+    _, _, wt = _aged_agent(mesh, host, settings, tmp_path, age=0, prepare=_add_two_level_submodule)
+    _init_submodules(wt)
+    work = Path(wt["path"]) / "lib" / "inner" / "app.py"
+    _git(work.parent, "update-index", flag, "app.py")
+    work.write_text("hidden\n")
+    result = _remove(host, wt)
+    assert work.exists() and work.read_text() == "hidden\n", result
+    assert not result["ok"], result
+
+
+@pytest.mark.parametrize("unpublished", [True, False], ids=["unpublished", "published-only"])
+@pytest.mark.parametrize(
+    "drop", [("rm", "-f"), ("submodule", "deinit", "-f")], ids=["rm", "deinit"]
+)
+def test_dropped_submodule(mesh, host, settings, tmp_path, drop, unpublished):
+    _, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    _init_submodules(wt)
+    lib = Path(wt["path"]) / "lib"
+    git_dir = _git(lib, "rev-parse", "--absolute-git-dir").strip()
+    if unpublished:
+        _ident(lib)
+        (lib / "app.py").write_text("unpublished\n")
+        _git(lib, "commit", "-qam", "work")
+    commit = _git(lib, "rev-parse", "HEAD").strip()
+    _git(wt["path"], *drop, "lib")
+    result = _remove(host, wt)
+    if unpublished:
+        assert not result["ok"], result
+        # --work-tree: the module's core.worktree may name a folder that is gone
+        _git(tmp_path, f"--git-dir={git_dir}", "--work-tree=/", "cat-file", "-e", commit)
+    else:
+        assert result["ok"], result
+        assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+
+
+LATIN1 = b"caf\xe9.txt"
+
+
+def _add_latin1_file(repo):
+    with open(os.path.join(os.fsencode(repo), LATIN1), "wb") as f:
+        f.write(b"old\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "latin1")
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_flagged_edit_of_a_non_utf8_name_reaches_the_branch(
+    mesh, host, settings, tmp_path, monkeypatch, flag
+):
+    repo, _, wt = _aged_agent(mesh, host, settings, tmp_path, age=0, prepare=_add_latin1_file)
+    path = os.fsencode(wt["path"])
+    subprocess.run([b"git", b"update-index", flag.encode(), LATIN1], cwd=path, check=True)
+    with open(os.path.join(path, LATIN1), "wb") as f:
+        f.write(b"hidden\n")
+    _in_session(monkeypatch, host, "export LC_ALL=C.UTF-8")
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    shown = subprocess.run(
+        [b"git", b"show", os.fsencode(result["branch"]) + b":" + LATIN1],
+        cwd=repo,
+        capture_output=True,
+    )
+    assert shown.stdout == b"hidden\n", shown.stderr
+
+
+@needs_permissions
+def test_saved_commit_outlives_the_other_agent_whose_branch_holds_it(
+    host, tmp_path, stopped_after_rename
+):
+    repo, _, wt = stopped_after_rename
+    saved = _git(repo, "rev-parse", wt["branch"]).strip()
+    _git(repo, "checkout", "-q", "--detach", saved)
+    other = worktree.create(
+        host, task_id=None, repo=str(repo), root=str(tmp_path / "wts"), team="t", agent_id="other"
+    )
+    assert "error" not in other, other
+    _git(repo, "checkout", "-q", "-")
+    # update-ref: `git branch -D` refuses while the leftover folder still counts as a checkout
+    _git(repo, "update-ref", "-d", f"refs/heads/{wt['branch']}")
+    assert _git(repo, "for-each-ref", "--format=%(refname)", "--contains", saved).split() == [
+        f"refs/heads/{other['branch']}",
+        f"refs/mesh-removing/{wt['branch']}",
+    ]
+    result = _remove(host, wt)
+    assert result["ok"], result
+    result = worktree.remove(host, task_id=None, worktree=other, agent_id="other")
+    assert result["ok"], result
+    assert _git(repo, "for-each-ref", "--contains", saved), "the saved commit is on no ref"
+
+
+@pytest.mark.parametrize("other", [False, True], ids=["codegraph-only", "with-a-real-file"])
+def test_codegraph_recreated_in_a_submodule_after_the_delete(
+    mesh, host, settings, tmp_path, monkeypatch, other
+):
+    _, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    _init_submodules(wt)
+    lib = Path(wt["path"]) / "lib"
+    after_delete = 'git -C "$repo" worktree prune'
+    real, injected = host.terminal, []
+
+    def recreate(command, **kwargs):
+        if after_delete in command and not injected:
+            injected.append(True)
+            folder = shlex.quote(str(lib))
+            write = f"mkdir -p {folder}/.codegraph; echo db > {folder}/.codegraph/codegraph.db\n"
+            if other:
+                write += f"echo real > {folder}/real.txt\n"
+            command = command.replace(after_delete, write + after_delete, 1)
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(host, "terminal", recreate)
+    first = _remove(host, wt)
+    assert injected, "the prune is no longer where the folder is recreated"
+    assert (lib / ".codegraph").is_dir(), first
+    second = _remove(host, wt)
+    if other:
+        assert not first["ok"] and not second["ok"], (first, second)
+        assert (lib / "real.txt").read_text() == "real\n"
+    else:
+        assert second["ok"], (first, second)
+
+
+def test_untracked_file_is_saved_when_status_hides_untracked(mesh, host, settings, tmp_path):
+    repo, _, wt = _aged_agent(mesh, host, settings, tmp_path, age=0)
+    _git(repo, "config", "status.showUntrackedFiles", "no")
+    (Path(wt["path"]) / "new.txt").write_text("new\n")
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _show(repo, result["branch"], "new.txt") == "new\n"

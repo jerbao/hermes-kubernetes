@@ -156,8 +156,9 @@ def remove(
         f'old="$wt.removing"; ref={_q("refs/mesh-removing/" + branch)}\n'
         'fail() { echo "MESH $1"; exit 1; }\n'
         f"integrated() {{ {done}; }}\n"
-        # a CodeGraph watcher may recreate .codegraph/ in the folder right after the removal
-        'left() { [ -d "$1" ] && ls -A "$1" 2>&1 | grep -qvxF .codegraph; }\n'
+        # a CodeGraph watcher may recreate .codegraph/, also in a submodule, right after the removal
+        'left() { [ -d "$1" ] && find "$1/" -mindepth 1 -name .codegraph -prune -o '
+        "\\( ! -type d -o -empty \\) -print -quit 2>&1 | grep -q .; }\n"
         'bare() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -z "$(ls -A "$1" 2>&1)" ]; }; }\n'
         'if ! d=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir); then\n'
         '  if left "$wt" || left "$old"; then fail "the origin repository is gone"; fi\n'
@@ -173,11 +174,14 @@ def remove(
         '[ ! -e "$(g rev-parse --absolute-git-dir)/locked" ] || fail "worktree is locked"\n'
         # git add skips a changed file that carries one of these flags; a missing skip-worktree file is not a
         # deletion, a sparse checkout leaves it out
-        "if g ls-files -v | grep -q '^[a-zS] '; then\n"
-        "g ls-files -v -z | grep -z '^[a-z] ' | cut -z -c3- | g update-index -z --no-assume-unchanged --stdin\n"
-        "g ls-files -v -z | grep -z '^S ' | cut -z -c3- | while IFS= read -r -d '' f; do\n"
-        '  if [ -e "$wt/$f" ] || [ -L "$wt/$f" ]; then printf \'%s\\0\' "$f"; fi\n'
-        "done | g update-index -z --no-skip-worktree --stdin\nfi\n"
+        "unhide() {\n"
+        "if git -C \"$1\" ls-files -v | grep -q '^[a-zS] '; then\n"
+        "git -C \"$1\" ls-files -v -z | grep -za '^[a-z] ' | cut -z -b3- | "
+        'git -C "$1" update-index -z --no-assume-unchanged --stdin &&\n'
+        "git -C \"$1\" ls-files -v -z | grep -za '^S ' | cut -z -b3- | while IFS= read -r -d '' f; do\n"
+        '  if [ -e "$1/$f" ] || [ -L "$1/$f" ]; then printf \'%s\\0\' "$f"; fi\n'
+        'done | git -C "$1" update-index -z --no-skip-worktree --stdin\nfi\n}\n'
+        'unhide "$wt" || fail "could not read the index"\n'
         # without --sparse, git refuses files outside a sparse checkout and they would be deleted unsaved
         'g add -A --sparse || fail "add failed"\n'
         "g diff --cached --quiet HEAD || g -c user.name=agent-mesh -c user.email=agent-mesh@localhost "
@@ -188,14 +192,24 @@ def remove(
         # $1: a folder, $2: the same folder in the origin repository. git status does not show files in a
         # submodule that was never initialised.
         "subs() {\n"
-        "git -C \"$1\" ls-files -s -z | grep -z '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
+        "git -C \"$1\" ls-files -s -z | grep -za '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
         '  if [ ! -e "$1/$n/.git" ]; then bare "$1/$n" || exit 1; continue; fi\n'
+        '  unhide "$1/$n" && s=$(git -C "$1/$n" status --porcelain -unormal --ignore-submodules=none) '
+        '&& [ -z "$s" ] || exit 1\n'
         '  c=$(git -C "$1/$n" rev-list HEAD --all --not --remotes) || exit 1\n'
         '  for c in $c; do git -C "$2/$n" cat-file -e "$c" 2>/dev/null || exit 1; done\n'
         '  subs "$1/$n" "$2/$n" || exit 1\n'
         "done\n}\n"
         'subs "$wt" "$repo" || fail \'nested repository with work that exists nowhere else\'\n'
-        's=$(g status --porcelain --ignore-submodules=none) && [ -z "$s" ] || fail "not saved: $s"\n'
+        # git keeps the commits of a submodule after `git rm` or `deinit`, but deletes them with the worktree
+        'm=$(g rev-parse --absolute-git-dir)/modules; o=$(git -C "$repo" rev-parse --absolute-git-dir)/modules\n'
+        'if [ -d "$m" ]; then\n'
+        "find \"$m\" -type d -name objects -print0 | while IFS= read -r -d '' x; do\n"
+        '  x=${x%/objects}; [ -e "$x/HEAD" ] || continue\n'
+        '  c=$(git --git-dir="$x" --work-tree=/ rev-list HEAD --all --not --remotes) || exit 1\n'
+        '  for c in $c; do git --git-dir="$o${x#"$m"}" --work-tree=/ cat-file -e "$c" 2>/dev/null || exit 1; done\n'
+        "done || fail 'submodule with commits that exist nowhere else'\nfi\n"
+        's=$(g status --porcelain -unormal --ignore-submodules=none) && [ -z "$s" ] || fail "not saved: $s"\n'
         '[ -n "$(g for-each-ref --count=1 --contains HEAD refs/heads)" ] || integrated "$(g rev-parse HEAD)" || '
         'fail "HEAD is detached"\n'
         'git -C "$repo" update-ref "$ref" "$(g rev-parse HEAD)" || fail "could not pin the saved commit"\n'
@@ -206,9 +220,9 @@ def remove(
         'within() { r merge-base --is-ancestor "$1" "$2" 2>/dev/null; }\n'
         'if r rev-parse -q --verify "$ref" >/dev/null && [ "$(r rev-list --count "$base..$ref")" != 0 ] '
         '&& ! integrated "$ref"; then\n'
-        # the agent may have left its work on a branch of its own
+        # the agent may have left its work on a branch of its own; another agent's mesh/ branch does not count
         '  kept=1; within "$ref" "refs/heads/$b" || '
-        "on=$(r for-each-ref --count=1 --contains \"$ref\" --format='%(refname:short)' refs/heads)\n"
+        "on=$(r for-each-ref --contains \"$ref\" --format='%(refname:short)' refs/heads | grep -v '^mesh/' | head -n 1)\n"
         # somebody deleted or moved the branch between two tries: the pinned commit is the only copy left
         '  if [ -z "$on" ]; then\n'
         '    on=$b; ! r rev-parse -q --verify "refs/heads/$b" >/dev/null || within "refs/heads/$b" "$ref" || '
@@ -228,7 +242,7 @@ def remove(
         'mv -T "$wt" "$old" || fail "rename failed"\n'
         'git -C "$repo" worktree repair "$old" >/dev/null 2>&1\n'
         # a write that arrived between the status and the rename: the next try saves it
-        's=$(git -C "$old" status --porcelain --ignore-submodules=all) && [ -z "$s" ] || {\n'
+        's=$(git -C "$old" status --porcelain -unormal --ignore-submodules=all) && [ -z "$s" ] || {\n'
         '  mv -T "$old" "$wt"; git -C "$repo" worktree repair "$wt" >/dev/null 2>&1; fail "changed meanwhile: $s"; }\n'
         f'git -C "$repo" worktree remove --force "$old"\nfi\n{finish}'
     )
@@ -243,7 +257,7 @@ def remove(
         '  k read-tree "$ref" && k ls-files -d -z > "$t/gone" && k update-index -z --skip-worktree --stdin < "$t/gone" '
         '|| fail "could not check $old"\n'
         "  k update-index -q --refresh >/dev/null 2>&1\n"
-        "  k ls-files -s -z | grep -z '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
+        "  k ls-files -s -z | grep -za '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
         '    bare "$old/$n" || exit 1\n  done || fail "not saved, in $old: a submodule still has files"\n'
         "  s=$(k diff-files --name-only --ignore-submodules=all && k ls-files -o --exclude-standard -x .codegraph) "
         '&& [ -z "$s" ] || fail "not saved, in $old: $s"\nfi\n'
