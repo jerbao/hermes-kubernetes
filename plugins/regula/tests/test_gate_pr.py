@@ -2159,6 +2159,9 @@ def test_graphql_that_does_not_merge_is_not_a_pr(command):
         ('cd && git commit -m "HOME for all"', "~"),
         ('cd && git commit -m "HOME: fix the trap"', "~"),
         ("cd && git add HOME.md && git commit -m 'notes for x'", "~"),
+        # `${HOME}` reads it
+        ('cd && git add "${HOME}/.bashrc" && git commit -m "fix for bash"', "~"),
+        ("cd && git commit -m a && for f in ${HOME}/x; do echo $f; done", "~"),
     ],
 )
 def test_where_reads_a_bare_cd_as_the_home(command, expected):
@@ -2180,6 +2183,10 @@ def test_where_reads_a_bare_cd_as_the_home(command, expected):
         "f() { cd && git commit -m a; }; export {X,HOME}=/o; f",
         "f() { cd && git commit -m a; }; HOME+=/o; f",
         "f() { cd && git commit -m a; }; unset HOME; f",
+        # a brace or an expansion after the name may still spell HOME
+        "f() { cd && git commit -m a; }; export HOME{,X}=/o; f",
+        "f() { cd && git commit -m a; }; export HOME$E=/o; f",
+        "f() { cd && git commit -m a; }; export HOME`true`=/o; f",
         "for i in 1 2; do cd && git commit -m a; HOME=/o; done",
         "i=0; while [ $i -lt 2 ]; do cd; git commit -m a; HOME=/o; i=$((i+1)); done",
         "i=0; until [ $i -ge 2 ]; do cd; git commit -m a; HOME=/o; i=$((i+1)); done",

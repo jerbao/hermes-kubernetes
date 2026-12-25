@@ -828,8 +828,12 @@ def test_commit_in_a_folder_named_from_the_home_reads_the_ledger(
 @pytest.mark.parametrize("env", ["local", "ssh"])
 @pytest.mark.parametrize(
     "command",
-    ["HOME= cd && git commit -m a", "f() { cd && git commit -m a; }; HOME=/o; f"],
-    ids=["prefix", "function"],
+    [
+        "HOME= cd && git commit -m a",
+        "f() { cd && git commit -m a; }; HOME=/o; f",
+        "f() { cd && git commit -m a; }; export HOME{,X}=/o; f",
+    ],
+    ids=["prefix", "function", "brace-after-name"],
 )
 def test_bare_cd_after_setting_home_is_refused(
     hooks,  # noqa: F811
@@ -850,8 +854,12 @@ def test_bare_cd_after_setting_home_is_refused(
 @pytest.mark.parametrize("env", ["local", "ssh"])
 @pytest.mark.parametrize(
     "command",
-    ['cd && git commit -m "set HOME"', 'cd && git commit -m "HOME for all"'],
-    ids=["set-home", "home-for-all"],
+    [
+        'cd && git commit -m "set HOME"',
+        'cd && git commit -m "HOME for all"',
+        "cd && git commit -m a && for f in ${HOME}/x; do echo $f; done",
+    ],
+    ids=["set-home", "home-for-all", "home-read-in-loop"],
 )
 def test_bare_cd_with_home_only_mentioned_after_it_passes(
     hooks,  # noqa: F811
