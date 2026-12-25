@@ -591,3 +591,46 @@ def test_gate_reports_other_git_failures_as_git_words_them(tmp_path, monkeypatch
     }
     assert words[kind, broken] in message
     assert "safe.directory" not in message and "another user" not in message
+
+
+def refused_work_tree(tmp_path, monkeypatch):
+    """The session's repository is allowed; its core.worktree is a refused folder naming `mine`."""
+    mine = private_repo(tmp_path)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    (tree / ".gitignore").write_text(".nyra\n")
+    gitdir = tmp_path / "gd"
+    shutil.copytree(mine / ".git", gitdir)
+    (gitdir / "commondir").write_text(f"{mine / '.git'}\n")
+    (tree / ".git").write_text(f"gitdir: {gitdir}\n")
+    (tmp_path / "own").mkdir()
+    own = make_repo(tmp_path / "own", {})
+    git(own, "config", "core.worktree", str(tree))
+    config = tmp_path / ".gitconfig"  # HOME is tmp_path (hooks fixture)
+    config.write_text(f"[safe]\n\tdirectory = {own}\n\tdirectory = {own}/.git\n")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")
+    foreign(monkeypatch, tree)
+    return mine, own, tree, config
+
+
+def test_refused_work_tree_of_an_allowed_repo_does_not_share(tmp_path, hooks, monkeypatch):
+    _, own, tree, _ = refused_work_tree(tmp_path, monkeypatch)
+    found = project.load(run, str(own))
+    assert found.root == str(tree.resolve()) and found.shared is None
+    assert "READER-PRIVATE" not in json.dumps(found.files)
+    hooks.state.cwd = str(own)
+    assert "READER-PRIVATE" not in call(hooks)["context"]
+
+
+def test_allowing_the_work_tree_changes_the_stamp_and_reloads(tmp_path, hooks, monkeypatch):
+    mine, own, tree, config = refused_work_tree(tmp_path, monkeypatch)
+    hooks._load(run, str(own))
+    stamp, found = hooks._CACHE[str(own)]
+    hooks._load(run, str(own))
+    assert stamp and hooks._CACHE[str(own)][1] is found
+    with config.open("a") as f:
+        f.write(f"\tdirectory = {tree}\n")
+    hooks._load(run, str(own))
+    after, reloaded = hooks._CACHE[str(own)]
+    assert after != stamp and reloaded is not found
+    assert reloaded.shared == str((mine / ".nyra").resolve())
