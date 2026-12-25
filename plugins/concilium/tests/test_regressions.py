@@ -1619,6 +1619,184 @@ def test_failed_delete_still_names_the_branch_holding_the_work(
     _assert_work_on_branch(repo, wt)
 
 
+# --- submodules never initialised or nested, a moved branch, the session's shell state --------------------
+
+
+def _agent_with_library(mesh, host, settings, tmp_path, **kwargs):
+    """A finished agent in a repo with submodule `lib`, left uninitialised as create() leaves it."""
+    return _aged_agent(
+        mesh, host, settings, tmp_path, age=0, prepare=lambda r: _add_submodule(r, None), **kwargs
+    )
+
+
+def _init_submodules(wt):
+    allow = "protocol.file.allow=always"
+    _git(wt["path"], "-c", allow, "submodule", "update", "--init", "--recursive", "-q")
+
+
+def test_file_in_a_never_initialised_submodule_keeps_the_folder(mesh, host, settings, tmp_path):
+    _, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    work = Path(wt["path"]) / "lib" / "work.txt"
+    assert not (work.parent / ".git").exists()
+    work.write_text("work\n")
+    result = _remove(host, wt)
+    assert work.exists() and work.read_text() == "work\n", result
+    assert not result["ok"], result
+
+
+def test_empty_uninitialised_submodule_does_not_block_the_removal(mesh, host, settings, tmp_path):
+    _, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    assert not list((Path(wt["path"]) / "lib").iterdir())
+    result = _remove(host, wt)
+    assert result["ok"], result
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+
+
+@pytest.mark.parametrize("initialised", [True, False], ids=["with-dot-git", "without-dot-git"])
+def test_retry_keeps_a_submodule_file_in_the_leftover_folder(
+    mesh, host, settings, tmp_path, monkeypatch, initialised
+):
+    _, _, wt = _agent_with_library(mesh, host, settings, tmp_path)
+    if initialised:
+        _init_submodules(wt)
+    delete = 'git -C "$repo" worktree remove --force'
+    real = host.terminal
+
+    def killed_before_the_delete(command, **kwargs):
+        assert delete in command, "the delete is no longer where the removal is cut"
+        return real(command.replace(delete, "kill -9 $BASHPID\n" + delete, 1), **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(host, "terminal", killed_before_the_delete)
+        assert not _remove(host, wt)["ok"]
+    lib = _leftover(wt) / "lib"
+    assert (lib / ".git").exists() is initialised
+    # no commit here: after the rename, git does not run inside the submodule
+    (lib / "late.txt").write_text("late\n")
+    result = _remove(host, wt)
+    assert (lib / "late.txt").exists(), result
+    assert not result["ok"], result
+
+
+def _add_two_level_submodule(repo):
+    inner = _git_repo(repo.parent / "inner")
+    library = _git_repo(repo.parent / "library")
+    for outer, sub, name in ((library, inner, "inner"), (repo, library, "lib")):
+        _git(outer, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), name)
+        _git(outer, "commit", "-qm", "submodule")
+
+
+@pytest.mark.parametrize("side_commit", [True, False], ids=["side-branch-commit", "published-only"])
+def test_second_level_submodule(mesh, host, settings, tmp_path, side_commit):
+    _, _, wt = _aged_agent(mesh, host, settings, tmp_path, age=0, prepare=_add_two_level_submodule)
+    _init_submodules(wt)
+    inner = Path(wt["path"]) / "lib" / "inner"
+    assert (inner / "app.py").exists()
+    if side_commit:
+        _ident(inner)
+        start = _git(inner, "rev-parse", "HEAD").strip()
+        _git(inner, "checkout", "-q", "-b", "side")
+        (inner / "side.txt").write_text("side\n")
+        _git(inner, "add", "-A")
+        _git(inner, "commit", "-qm", "side")
+        _git(inner, "checkout", "-q", start)
+    result = _remove(host, wt)
+    if side_commit:
+        assert inner.is_dir(), "the only copy of the side branch was deleted"
+        assert _show(inner, "side", "side.txt") == "side\n"
+        assert not result["ok"], result
+    else:
+        assert result["ok"], result
+        assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+
+
+@needs_permissions
+def test_retry_keeps_the_saved_commit_when_the_branch_was_moved(host, stopped_after_rename):
+    repo, _, wt = stopped_after_rename
+    saved = _git(repo, "rev-parse", wt["branch"]).strip()
+    other = _git(repo, "commit-tree", "-m", "unrelated", "HEAD^{tree}").strip()
+    _git(repo, "update-ref", f"refs/heads/{wt['branch']}", other)
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "for-each-ref", "--contains", saved, "refs/heads/"), result
+    assert _git(repo, "rev-parse", wt["branch"]).strip() == other, result
+    _git(repo, "merge-base", "--is-ancestor", saved, f"refs/heads/{result['branch']}")
+    _assert_work_on_branch(repo, {**wt, "branch": result["branch"]})
+
+
+def _in_session(monkeypatch, host, state):
+    """Every command is eval'ed in a shell that already ran `state`, like the real terminal."""
+    real = host.terminal
+
+    def run(command, **kwargs):
+        return real(f"{state}\neval {shlex.quote(command)}", **kwargs)
+
+    monkeypatch.setattr(host, "terminal", run)
+
+
+def _refs_and_files(repo):
+    return [
+        _git(repo, *args)
+        for args in (
+            ("symbolic-ref", "HEAD"),
+            ("for-each-ref",),
+            ("status", "--porcelain"),
+            ("worktree", "list", "--porcelain"),
+        )
+    ]
+
+
+@pytest.mark.parametrize("target", ["repo", "third"])
+def test_exported_git_dir_does_not_redirect_the_worktree(host, tmp_path, monkeypatch, target):
+    repo = _git_repo(tmp_path / "repo")
+    third = _git_repo(tmp_path / "third")
+    checkout = _git(repo, "symbolic-ref", "HEAD"), _git(repo, "rev-parse", "HEAD")
+    untouched = _refs_and_files(third)
+    git_dir = {"repo": repo, "third": third}[target] / ".git"
+    _in_session(monkeypatch, host, f"export GIT_DIR={shlex.quote(str(git_dir))}")
+
+    wt = worktree.create(
+        host, task_id=None, repo=str(repo), root=str(tmp_path / "wts"), team="t", agent_id="lima"
+    )
+    assert "error" not in wt and wt["repo"] == str(repo.resolve()), wt
+    (Path(wt["path"]) / "a.txt").write_text("one\n")
+    shown = worktree.diff(host, task_id=None, worktree=wt)
+    assert shown["exit_code"] == 0 and "+one" in shown["diff"], shown
+    applied = worktree.apply(host, task_id=None, worktree=wt)
+    assert applied["status"] == "applied", applied
+    assert (repo / "a.txt").read_text() == "one\n"
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch"] == wt["branch"], result
+    assert _show(repo, wt["branch"], "a.txt") == "one\n"
+    assert (_git(repo, "symbolic-ref", "HEAD"), _git(repo, "rev-parse", "HEAD")) == checkout
+    assert _refs_and_files(third) == untouched
+
+
+def test_pipefail_in_the_session_does_not_block_the_removal(
+    mesh, host, settings, tmp_path, monkeypatch
+):
+    repo, _, wt = _agent_with_work(mesh, host, settings, tmp_path, age=0)
+    _in_session(monkeypatch, host, "set -o pipefail")
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+    _assert_work_on_branch(repo, wt)
+
+
+def test_removal_names_the_own_branch_used_after_a_commit_on_mesh(mesh, host, settings, tmp_path):
+    repo, _, wt = _agent_with_work(mesh, host, settings, tmp_path, age=0)
+    path = Path(wt["path"])
+    _ident(path)
+    _git(path, "add", "-A")
+    _git(path, "commit", "-qm", "first")
+    _git(path, "checkout", "-q", "-b", "bot-branch")
+    (path / "later.txt").write_text("later\n")
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert result["branch"] == "bot-branch", result
+    assert _show(repo, "bot-branch", "later.txt") == "later\n"
+
+
 # --- worktree.create prunes dead mesh/* branches on every spawn (_PRUNE_BRANCHES) ----------------------
 
 

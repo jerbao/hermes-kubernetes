@@ -28,6 +28,8 @@ _PRUNE_BRANCHES = (
     "  fi\n"
     "done\n"
 )
+# An exported GIT_DIR (or a sibling) would send every git command to another repository.
+_OWN_GIT_ENV = "unset $(git rev-parse --local-env-vars)\n"
 
 
 def _q(value: str) -> str:
@@ -58,7 +60,7 @@ def create(
     branch = f"mesh/{team}/{agent_id}"
     root_expr = root.replace("~", "$HOME", 1) if root.startswith("~") else _q(root)
     script = (
-        "set -e\n"
+        f"set -e\n{_OWN_GIT_ENV}"
         f"repo=$(git -C {_q(repo)} rev-parse --show-toplevel)\n"
         'head=$(git -C "$repo" rev-parse HEAD)\n'
         f"{_PRUNE_BRANCHES}"
@@ -98,7 +100,7 @@ def create(
 def diff(host: Any, *, task_id: str | None, worktree: dict[str, Any]) -> dict[str, Any]:
     wt, repo, base = _q(worktree["path"]), _q(worktree["repo"]), _q(worktree["base"])
     script = (
-        f"set -e\n{_own_root(wt, repo)}git -C {wt} add -A\ngit -C {wt} diff --cached --stat {base}\n"
+        f"set -e\n{_OWN_GIT_ENV}{_own_root(wt, repo)}git -C {wt} add -A\ngit -C {wt} diff --cached --stat {base}\n"
         f"echo ---\ngit -C {wt} diff --cached {base}"
     )
     result = host.terminal(f"bash -c {_q(script)}", task_id=task_id)
@@ -110,7 +112,7 @@ def diff(host: Any, *, task_id: str | None, worktree: dict[str, Any]) -> dict[st
 def apply(host: Any, *, task_id: str | None, worktree: dict[str, Any]) -> dict[str, Any]:
     wt, repo, base = _q(worktree["path"]), _q(worktree["repo"]), _q(worktree["base"])
     script = (
-        f"set -e\n{_own_root(wt, repo)}"
+        f"set -e\n{_OWN_GIT_ENV}{_own_root(wt, repo)}"
         "patch=$(mktemp)\ntrap 'rm -f \"$patch\"' EXIT\n"
         f"git -C {wt} add -A\n"
         f'git -C {wt} diff --cached --binary {base} > "$patch"\n'
@@ -156,6 +158,7 @@ def remove(
         f"integrated() {{ {done}; }}\n"
         # a CodeGraph watcher may recreate .codegraph/ in the folder right after the removal
         'left() { [ -d "$1" ] && ls -A "$1" 2>&1 | grep -qvxF .codegraph; }\n'
+        'bare() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -z "$(ls -A "$1" 2>&1)" ]; }; }\n'
         'if ! d=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir); then\n'
         '  if left "$wt" || left "$old"; then fail "the origin repository is gone"; fi\n'
         # two removals at once: one would commit the folder the other is deleting
@@ -182,11 +185,16 @@ def remove(
         '|| fail "commit failed"\n'
         # git stores a nested repository as a bare pointer, without its files or its other branches
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
-        "g ls-files -s -z | grep -z '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
-        '  [ -e "$wt/$n/.git" ] || continue\n'
-        '  c=$(git -C "$wt/$n" rev-list HEAD --all --not --remotes) || exit 1\n'
-        '  for c in $c; do git -C "$repo/$n" cat-file -e "$c" 2>/dev/null || exit 1; done\n'
-        "done || fail 'nested repository with commits that exist nowhere else'\n"
+        # $1: a folder, $2: the same folder in the origin repository. git status does not show files in a
+        # submodule that was never initialised.
+        "subs() {\n"
+        "git -C \"$1\" ls-files -s -z | grep -z '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
+        '  if [ ! -e "$1/$n/.git" ]; then bare "$1/$n" || exit 1; continue; fi\n'
+        '  c=$(git -C "$1/$n" rev-list HEAD --all --not --remotes) || exit 1\n'
+        '  for c in $c; do git -C "$2/$n" cat-file -e "$c" 2>/dev/null || exit 1; done\n'
+        '  subs "$1/$n" "$2/$n" || exit 1\n'
+        "done\n}\n"
+        'subs "$wt" "$repo" || fail \'nested repository with work that exists nowhere else\'\n'
         's=$(g status --porcelain --ignore-submodules=none) && [ -z "$s" ] || fail "not saved: $s"\n'
         '[ -n "$(g for-each-ref --count=1 --contains HEAD refs/heads)" ] || integrated "$(g rev-parse HEAD)" || '
         'fail "HEAD is detached"\n'
@@ -195,18 +203,23 @@ def remove(
     finish = (
         'git -C "$repo" worktree prune\nkept=0; on=$b\n'
         'r() { git -C "$repo" "$@"; }\n'
-        'if r rev-parse -q --verify "refs/heads/$b" >/dev/null && [ "$(r rev-list --count "$base..$b")" != 0 ] '
-        '&& ! integrated "$b"; then kept=1\n'
-        # the agent may have left its work on a branch of its own
-        'elif r rev-parse -q --verify "$ref" >/dev/null && [ "$(r rev-list --count "$base..$ref")" != 0 ] '
+        'within() { r merge-base --is-ancestor "$1" "$2" 2>/dev/null; }\n'
+        'if r rev-parse -q --verify "$ref" >/dev/null && [ "$(r rev-list --count "$base..$ref")" != 0 ] '
         '&& ! integrated "$ref"; then\n'
-        "  kept=1; on=$(r for-each-ref --count=1 --contains \"$ref\" --format='%(refname:short)' refs/heads)\n"
-        # somebody deleted the branch between two tries: the pinned commit is the only copy left
-        '  if [ -z "$on" ]; then r branch -f "$b" "$ref" || fail "the saved commit is only on $ref"; on=$b; fi\nfi\n'
+        # the agent may have left its work on a branch of its own
+        '  kept=1; within "$ref" "refs/heads/$b" || '
+        "on=$(r for-each-ref --count=1 --contains \"$ref\" --format='%(refname:short)' refs/heads)\n"
+        # somebody deleted or moved the branch between two tries: the pinned commit is the only copy left
+        '  if [ -z "$on" ]; then\n'
+        '    on=$b; ! r rev-parse -q --verify "refs/heads/$b" >/dev/null || within "refs/heads/$b" "$ref" || '
+        'on="$b-$(r rev-parse --short "$ref")"\n'
+        '    r branch -f "$on" "$ref" || fail "the saved commit is only on $ref"\n  fi\n'
+        'elif r rev-parse -q --verify "refs/heads/$b" >/dev/null && [ "$(r rev-list --count "$base..$b")" != 0 ] '
+        '&& ! integrated "$b"; then kept=1\nfi\n'
         'echo "MESH kept=$kept $on"\n'
         'if left "$wt" || left "$old"; then echo "MESH folder left"; else\n'
         # spelled out, not through r, so a command guard sees what it is
-        '  if [ $kept = 0 ] || [ "$on" != "$b" ]; then git -C "$repo" branch -D "$b" >/dev/null 2>&1; fi\n'
+        '  if [ $kept = 0 ] || { [ "$on" != "$b" ] && within "refs/heads/$b" "refs/heads/$on"; }; then git -C "$repo" branch -D "$b" >/dev/null 2>&1; fi\n'
         '  r update-ref -d "$ref" 2>/dev/null\nfi\ntrue\n} 9>&-\n'
     )
     normal = (
@@ -230,6 +243,8 @@ def remove(
         '  k read-tree "$ref" && k ls-files -d -z > "$t/gone" && k update-index -z --skip-worktree --stdin < "$t/gone" '
         '|| fail "could not check $old"\n'
         "  k update-index -q --refresh >/dev/null 2>&1\n"
+        "  k ls-files -s -z | grep -z '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
+        '    bare "$old/$n" || exit 1\n  done || fail "not saved, in $old: a submodule still has files"\n'
         "  s=$(k diff-files --name-only --ignore-submodules=all && k ls-files -o --exclude-standard -x .codegraph) "
         '&& [ -z "$s" ] || fail "not saved, in $old: $s"\nfi\n'
         f'rm -rf -- "$old"\n{finish}'
@@ -238,7 +253,8 @@ def remove(
     def run(script: str) -> dict[str, Any]:
         # A subshell, not `bash -c`: a command guard reads a quoted script twice. The session's aliases and
         # functions must not reach it, and aliases expand when the subshell is parsed, so they go first.
-        command = f"unalias -a\n(\nunset -f $(compgen -A function)\n{script}\n)"
+        clean = f"unset -f $(compgen -A function)\nset +o pipefail\n{_OWN_GIT_ENV}"
+        command = f"unalias -a\n(\n{clean}{script}\n)"
         return host.terminal(command, task_id=task_id, timeout=600)
 
     result = run(normal)
