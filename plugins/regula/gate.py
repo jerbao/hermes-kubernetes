@@ -231,7 +231,6 @@ _PREFIX_LONG = {
 _PREFIX_OPERAND = {"timeout", "chrt", "flock"}
 _ASSIGN = re.compile(r"\w+(?:\[.*\])?\+?=", re.S)
 _SHELLS = {"bash", "sh", "zsh", "dash"}
-_REPO = ("-R", "--repo")
 _PR = ("create", "new", "merge", "revert")
 _DECLARE = {"export", "local", "declare", "typeset", "readonly"}
 _INTO_VARIABLE = {"read", "mapfile", "readarray"}
@@ -245,9 +244,65 @@ _GIT_ARG = {
     "--shallow-file",
     "--attr-source",
 }
+# `gh pr` options that take a value, by their short name
+_PR_VALUED = {
+    "merge": {
+        "R": "repo",
+        "A": "author-email",
+        "b": "body",
+        "F": "body-file",
+        "t": "subject",
+        "match-head-commit": "match-head-commit",
+    },
+    "create": {
+        "R": "repo",
+        "a": "assignee",
+        "B": "base",
+        "b": "body",
+        "F": "body-file",
+        "H": "head",
+        "l": "label",
+        "m": "milestone",
+        "p": "project",
+        "r": "reviewer",
+        "T": "template",
+        "t": "title",
+        "recover": "recover",
+        "attach": "attach",
+    },
+}
+_MERGE_PATH = re.compile(r"/pulls/[^/?]+/merge/?(?:\?.*)?$")
+_PR_URL = re.compile(
+    r"(?i)https?://(?P<host>[^/]+)/(?P<repo>[^/]+/[^/]+)/pull/(?P<number>\d+)(?:[/?#].*)?$"
+)
+_MERGE_TARGET = re.compile(
+    r"(?:https?://[^/]+/(?:api/v3/)?|/)?repos/"
+    r"(?P<repo>[\w.-]+/[\w.-]+|\{owner\}/\{repo\}|:owner/:repo)/pulls/(?P<number>\d+)/merge/?(?:\?.*)?$"
+)
+_MERGE_QUERY = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
+# block strings, strings and comments; an unclosed one runs to the end, so a scan stays linear
+_GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|.)*?(?:"""|\Z)|"(?:\\.|[^"\\])*\\?(?:"|\Z)|#[^\n]*', re.S)
+# `gh api` and `glab api` options that take a value, by their short name
+_API_VALUED = {
+    "form": "F",
+    "output": "output",
+    "placeholder": "placeholder",
+    "repo": "R",
+    "method": "X",
+    "raw-field": "f",
+    "field": "F",
+    "input": "input",
+    "header": "H",
+    "jq": "q",
+    "template": "t",
+    "preview": "p",
+    "cache": "cache",
+    "hostname": "hostname",
+}
 # used only on text that cannot be parsed: these words in this order, whatever stands between them
 _LOOSE = (
     ("pr", ("gh", "pr", "(?:create|new|merge|revert)")),
+    ("pr", ("gh", "api", rf"(?:pulls/[^/\s]+/merge|{_MERGE_QUERY.pattern})")),
     ("commit", ("git", "(?:hermes-)?commit")),
     ("push", ("git", "push")),
 )
@@ -274,15 +329,22 @@ def sh(*c):
     if code:
         raise SystemExit(out(error=" ".join(c[:3]) + ": " + text[:200]))
     return text
+origin = run("git", "remote", "get-url", "origin")
 LEDGERS = ["docs/pending.md", OWN + "/pending.md", "docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
+if classify("" if origin[0] else origin[1], OWNERS) == "third-party":
+    LEDGERS.insert(0, LEDGERS.pop(1))
+shared = main_checkout(root, OWN)
+def at(name):
+    p = os.path.join(shared, name) if shared and name == OWN + "/pending.md" else ""
+    return p if os.path.isfile(p) else os.path.join(root, name)
 def ledger(tip=""):
     if tip:
         return next((n for n in LEDGERS if run("git", "cat-file", "-e", tip + ":" + n)[0] == 0), None)
-    return next((n for n in LEDGERS if os.path.isfile(os.path.join(root, n))), None)
+    return next((n for n in LEDGERS if os.path.isfile(at(n))), None)
 def ignored(name):
     return run("git", "check-ignore", "-q", name)[0] == 0
 def disk(name):
-    with open(os.path.join(root, name), encoding="utf-8", errors="replace") as fh:
+    with open(at(name), encoding="utf-8", errors="replace") as fh:
         return fh.read(1000000)
 def default_branch():
     code, text = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
@@ -384,12 +446,15 @@ if a["mode"] == "pr":
     if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
         # the fork may be renamed and --head is the agent's word: take only a fork of this very repo
         who = a["head"].split(":", 1)[0]
-        # gh also accepts --head <base owner>:<branch>, and /forks never lists the base repo itself
-        if who.lower() != sh("gh", "api", "repos/" + status_repo, "--jq", ".owner.login").strip().lower():
-            # match in Python: who never enters the jq program, and GitHub logins are case-insensitive
-            forks = (r.partition("\t") for r in sh("gh", "api", "--paginate", "repos/" + status_repo + "/forks",
-                                                   "--jq", ".[] | [.owner.login, .full_name] | @tsv").splitlines())
-            status_repo = next((name for login, _, name in forks if name and login.lower() == who.lower()), "")
+        # gh also accepts --head <base owner>:<branch>, and the base repo is not a fork of itself
+        upstream = sh("gh", "api", "repos/" + status_repo, "--jq", ".full_name").strip().lower()
+        if who.lower() != upstream.split("/", 1)[0]:
+            # who's own forks, not the upstream's: a popular upstream has thousands. who goes in as a variable.
+            query = ("query($w:String!,$endCursor:String){repositoryOwner(login:$w){repositories(first:100,after:$endCursor,"
+                     "isFork:true,ownerAffiliations:OWNER){pageInfo{hasNextPage endCursor} nodes{nameWithOwner parent{nameWithOwner}}}}}")
+            forks = (r.partition("\t") for r in sh("gh", "api", "graphql", "--paginate", "-f", "query=" + query, "-f", "w=" + who, "--jq",
+                                                   ".data.repositoryOwner.repositories.nodes[]? | [.parent.nameWithOwner, .nameWithOwner] | @tsv").splitlines())
+            status_repo = next((name for parent, _, name in forks if name and parent.lower() == upstream), "")
             if not status_repo:
                 raise SystemExit(out(error="no fork of this repo owned by " + who))
     revs = [sha] + sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
@@ -457,7 +522,6 @@ if a["mode"] == "pr":
     if book and ignored(book):
         booked += [l for l in disk(book).splitlines() if l.startswith("- [ ]")]
     raise SystemExit(out(sha=sha, files=files, statuses=seen, inherited=inherited, homolog=text, body=body, booked=booked))
-origin = run("git", "remote", "get-url", "origin")
 if a["mode"] == "push" and run("git", "rev-parse", "--is-inside-work-tree")[1] != "true":
     # root is a git folder without files: read the ledger from the commits, and every ref, since --mirror sends all
     tips = sh("git", "rev-list", "--no-walk", "--exclude=refs/remotes/*", "--all").split()
@@ -469,7 +533,7 @@ agent = next((d for d in AGENTS if os.path.isdir(os.path.join(root, d))), None)
 # a repo with an agent folder but no ledger yet books into that folder's pending.md
 book = ledger() or (agent and agent + "/pending.md")
 # an excluded ledger never shows in a diff, so the gate reads the file itself
-text = disk(book) if book and os.path.isfile(os.path.join(root, book)) and ignored(book) else None
+text = disk(book) if book and os.path.isfile(at(book)) and ignored(book) else None
 if a["mode"] == "commit":
     diff = sh("git", "diff", "--cached", "-U0", "--no-color")
     if a.get("wide"):
@@ -489,31 +553,38 @@ else:
         diff = sh("git", "diff", "-U0", "--no-color", "@{upstream}..HEAD")
     else:
         diff = unpushed("HEAD")
-out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0] else origin[1])
+out(diff=diff, agent=agent, ledger=book, ledger_text=text, origin="" if origin[0] else origin[1],
+    shared=shared, ledger_path=at(book) if book and at(book) != os.path.join(root, book) else None)
 '''
 
 
 # Characters the shell reads as text here (quoted or escaped) are swapped for private-use ones, so what is
 # left of `$`, a backquote or an operator is live.
-_OPS = {ord(c): 0xE000 + i for i, c in enumerate(";&|()<>\n")}
-_LITERAL = {**_OPS, ord("$"): 0xE010, ord("`"): 0xE011}
+_LITERAL = {ord(c): 0xE000 + i for i, c in enumerate(";&|()<>\n")}
+# in double quotes, where `$` and a backquote stay live
+_OPS = {**_LITERAL, ord("{"): 0xE014}
+_LITERAL |= {ord("$"): 0xE010, ord("`"): 0xE011}
+_TEXT = {**_LITERAL, ord("{"): 0xE014}
 # ends the text of a command substitution, whose commands were already read
 _END = "\ue012"
 # before an expansion outside double quotes, which may become several words
 _SPLIT = "\ue013"
-_BACK = {**{v: k for k, v in _LITERAL.items()}, ord(_END): None, ord(_SPLIT): None}
+_BACK = {**{v: k for k, v in _TEXT.items()}, ord(_END): None, ord(_SPLIT): None}
 # these become several words even inside double quotes
 _MANY = re.compile(r"\$(?:@|\{!?(?:@|\w+\[@\]))")
 _READ = re.compile(rf"[$`][^$`{_END}]*{_END}")
 # a word that is only the output of unquoted command substitutions
-_OUTPUT = re.compile(rf"(?:{_SPLIT}[$`][^{_END}]*{_END})+")
+_OUTPUT = re.compile(rf"(?:{_SPLIT}(?:\$\ue003|`)[^{_END}]*{_END})+")
 # the same, when it surely prints a word: `$(echo sudo)`
 _PRINTS = re.compile(
     rf"{_SPLIT}[$`]\ue003?[ \t]*(?:echo|printf)[ \t]+\w[\w ./-]*[\ue004\ue011]{_END}"
 )
 # an expansion that may leave nothing of itself in the word around it
-_EMPTY = re.compile(rf"{_SPLIT}?[$`](?:[^$`{_END}]*{_END}|\{{\w+\}}|\w+|[@*])")
+_EMPTY = re.compile(rf"{_SPLIT}?[$`](?:[^$`{_END}]*{_END}|\{{[^{{}}]*\}}|\d|[A-Za-z_]\w*|[@*!])")
 _LIVE = re.compile(r"[$`]")
+_ESCAPED_LIVE = re.compile(rf"(?<!\\)((?:\\\\)*)\\(?={_SPLIT}?[$`])")
+# `{a,b}` outside quotes, which becomes several words
+_BRACES = re.compile(r"(?<!\$)\{.*(?:,|\.\.)")
 # where a sourced here-document is read from
 _STDIN = re.compile(r"/dev/(?:stdin|fd/\d+)|/proc/[^/]+/fd/\d+")
 # first word of the pseudo-commands for a here-document body and for text run as a script
@@ -747,8 +818,8 @@ def _heredoc(
     return "\n".join(body), len(s), False
 
 
-def _script(args: list[str]) -> str | None:
-    """The text `bash -c` runs: the first word that is not an option, in whatever order they come."""
+def _script(args: list[str]) -> int | None:
+    """The index of the text `bash -c` runs: the first word that is not an option, in any order."""
     found, i = False, 0
     while i < len(args) and args[i][:1] in ("-", "+") and args[i] not in ("-", "--"):
         flag = args[i]
@@ -757,7 +828,7 @@ def _script(args: list[str]) -> str | None:
             i += 1
         found |= flag[0] == "-" and flag[1:2] != "-" and "c" in flag
     i += args[i : i + 1] == ["--"]
-    return args[i] if found and i < len(args) else None
+    return i if found and i < len(args) else None
 
 
 def _program(seg: list[str]) -> list[str]:
@@ -800,20 +871,37 @@ def _written(seg: list[str]) -> list[str]:
     ]
 
 
+_VALUED = {*_GIT_ARG, "-R", "--repo", "--hostname"}
+
+
 def _joined(seg: list[str]) -> list[str]:
     """seg as bash runs it when the expansions in its program and subcommand print nothing, or []."""
-    bare = [
-        (n, _EMPTY.sub("", t))
-        for n, t in enumerate(seg)
-        # an unquoted expansion that prints nothing leaves no word at all
-        if t[:1] != _SPLIT or _PRINTS.fullmatch(t) or _EMPTY.sub("", t)
-    ]
+    # an expansion after an option may be its value, which bash keeps, or an empty word, which it drops
+    for valued in (_VALUED, None):
+        if joined := _dropped(seg, valued):
+            return joined
+    return []
+
+
+def _dropped(seg: list[str], valued: set[str] | None) -> list[str]:
+    """_joined, keeping the words after the options in valued, or after any option when it is None."""
+    bare = []
+    for n, t in enumerate(seg):
+        before = seg[n - 1] if n else ""
+        if before in valued if valued is not None else before.startswith("-"):
+            bare.append((n, t))
+        elif not _blank(t):
+            bare.append((n, _EMPTY.sub("", t)))
     words = [t for _, t in bare]
     if words == seg:
         return []
-    program = _strip(words)[:1]
-    if program and posixpath.basename(program[0]) in ("eval", *_SHELLS):
+    at = _skip(words)
+    program = posixpath.basename(words[at]) if at < len(words) else ""
+    if program in ("eval", "trap", *_SHELLS):
         return words
+    if program in ("cd", "pushd", "popd"):
+        moved = words[: at + 1] + seg[bare[at][0] + 1 :]
+        return moved if _strip(seg)[:1] != [program] else []
     if _one(seg) or not _one(words):
         return []
     # the arguments keep their expansions: a PR check refuses the ones it cannot read
@@ -823,18 +911,26 @@ def _joined(seg: list[str]) -> list[str]:
     return joined if _one(joined) else words
 
 
+def _blank(word: str) -> bool:
+    """Whether word is only unquoted expansions, which leave no word at all when they print nothing."""
+    return word[:1] == _SPLIT and not _PRINTS.fullmatch(word) and not _EMPTY.sub("", word)
+
+
 def _simple(seg: list[str]) -> list[list[str]]:
     bare = _strip(seg)
     name = posixpath.basename(bare[0]) if bare else ""
     args = bare[1:]
-    script = None
+    script, at = None, 0
     if name in ("eval", "trap"):
         args = args[args[:1] == ["--"] :]
         script = " ".join(args if name == "eval" else args[:1])
+        if sum(t.endswith("eval") for t in script.split()) > 32:
+            raise _Unsplit("too many nested evals")
     elif name == "-c" and "flock" in seg:
         script = " ".join(args[:1])
     elif name in _SHELLS:
-        script = _script(args)
+        at = _script(args)
+        script = None if at is None else args[at]
     if script is None:
         program = _program(seg)
         if len(program) < len(seg):
@@ -842,8 +938,17 @@ def _simple(seg: list[str]) -> list[list[str]]:
         if joined := _joined(seg):
             return [seg, *_simple(joined)]
         return [seg] if seg else []
-    segs = _commands(_READ.sub("$_", script).translate(_BACK))[0]
-    return [[_RUN], *(segs if name == "eval" else _scoped(segs))]
+    # an unquoted expansion that prints nothing is no word, so the next one is the script
+    rest = []
+    if name != "eval" and _blank(script):
+        after = next((n for n in range(at, len(args)) if not _blank(args[n])), len(args))
+        rest = _simple([*seg[: len(seg) - len(args)], *args[:at], *args[after:]])
+    # the outer shell already expanded what is live here, so a backslash left before it escapes nothing
+    script = _ESCAPED_LIVE.sub(r"\1", _READ.sub("${_}", script))
+    segs = _commands(script.translate(_BACK))[0]
+    # `GH_REPO=o/r bash -c '...'` sets the variable for the commands inside
+    before = seg[: len(seg) - len(bare)]
+    return [[_RUN, *before], *(segs if name == "eval" else _scoped(segs)), *rest]
 
 
 def _prose(seg: list[str]) -> bool:
@@ -1007,14 +1112,14 @@ def _commands(
         elif s.startswith("\\\n", i):
             i += 2
         elif ch == "\\":
-            word = (word or "") + s[i + 1 : i + 2].translate(_LITERAL)
+            word = (word or "") + s[i + 1 : i + 2].translate(_TEXT)
             i += 2
         elif ch == "'":
             end = _single(s, i)
-            word = (word or "") + s[i + 1 : end].translate(_LITERAL)
+            word = (word or "") + s[i + 1 : end].translate(_TEXT)
             i = end + 1
         elif m := _ANSI_QUOTED.match(s, i):
-            word = (word or "") + _ESCAPE.sub(_ansi, m[1]).translate(_LITERAL)
+            word = (word or "") + _ESCAPE.sub(_ansi, m[1]).translate(_TEXT)
             i = m.end()
         elif ch == '"' or s.startswith('$"', i):
             text, sub, i = _quoted(s, i + (2 if ch == "$" else 1), '"')
@@ -1185,12 +1290,41 @@ def _closed_lines(text: str, depth: int) -> list[list[str]]:
         except ValueError as exc:
             if isinstance(exc, _Unsplit) and kinds(line, loose=True):
                 raise
+    whole = _whole_commands(text, depth)
+    return segs + (_scoped(whole) if _unseen(whole, segs) else [])
+
+
+def _whole_commands(text: str, depth: int) -> list[list[str]]:
+    """Commands of text as bash reads a script: lines are joined until the command they start closes."""
+    segs: list[list[str]] = []
+    held, spent = "", 0
+    for line in text.split("\n"):
+        held += line + "\n"
+        # only these can close what the lines before left open
+        if held != line + "\n" and not re.search(r"[\"'`)}]", line):
+            continue
+        spent += len(held)
+        if spent > 2_000_000:
+            if kinds(text, loose=True):
+                raise _Unsplit("a quote left open in a long script")
+            break
+        try:
+            segs += _documents(_commands(held)[0], True, depth)
+        except _Unsplit:
+            if kinds(held, loose=True):
+                raise
+        except ValueError:
+            continue
+        held = ""
     return segs
 
 
 def _unseen(more: list[list[str]], segs: list[list[str]]) -> bool:
     """Whether more has a gated command that segs does not."""
-    gated = [Counter(tuple(s) for s in part if _one(s)) for part in (more, segs)]
+    gated = [
+        Counter(tuple(s) for s in part if s[0] in ("cd", "pushd", "popd") or _one(s))
+        for part in (more, segs)
+    ]
     return bool(gated[0] - gated[1])
 
 
@@ -1310,32 +1444,74 @@ def _writes(seg: list[str]) -> bool:
         or re.match(r"^-[fF]\S", t)
         or t.startswith(("--field=", "--raw-field=", "--input="))
         or (t in ("-X", "--method") and i + 1 < len(seg) and seg[i + 1].upper() != "GET")
-        or re.match(r"^(?:-X|--method=)(?!GET$)\w+$", t)
+        or re.match(r"^(?:-X=?|--method=)(?!GET$)\w+$", t)
         for i, t in enumerate(seg)
     )
 
 
+def _sub_first(seg: list[str], at: int) -> list[str]:
+    """Options before the subcommand moved right after it, in order: the last one given wins.
+
+    Like cobra, only `-X` and `--long` take the next word; `-XPUT` and `--long=v` do not.
+    """
+    i = at
+    while i < len(seg) and seg[i].startswith("-"):
+        glued = "=" in seg[i] or (not seg[i].startswith("--") and len(seg[i]) > 2)
+        i += 1 if glued else 2
+    return [*seg[:at], seg[i], *seg[at:i], *seg[i + 1 :]] if i < len(seg) else seg
+
+
+def _verb(seg: list[str]) -> list[str]:
+    seg = _sub_first(seg, 1)
+    if seg[1:2] != ["api"]:
+        seg = _sub_first(seg, 2)
+        if seg[2:3] == ["new"]:  # the alias gh and glab give to create
+            seg = [*seg[:2], "create", *seg[3:]]
+    return seg
+
+
+def _pr_verb(seg: list[str]) -> bool:
+    return seg[1:2] == ["pr"] and "".join(seg[2:3]) in _PR
+
+
 def _gh(seg: list[str]) -> tuple[list[str], str]:
-    """gh with the -R/--repo before its subcommand removed, and the repo it named."""
-    out, repo, skip = [], "", False
-    for i, t in enumerate(seg):
-        if skip:
-            skip = False
-        elif len(out) == 3:
-            out.append(t)
-        elif t in _REPO:
-            repo, skip = (seg[i + 1] if i + 1 < len(seg) else ""), True
-        elif t.startswith("--repo="):
-            repo = t.split("=", 1)[1]
-        elif t.startswith("-R"):
-            repo = t[2:].removeprefix("=")
+    """gh with its subcommand first; for `pr merge|create`, also the repo named and `--long=value`."""
+    given, seg = seg, _verb(seg)
+    if not _pr_verb(seg):
+        # `gh pr $F merge 5` merges when the variable is empty or holds flags
+        plain = _verb([t for t in given if not _LIVE.search(t)])
+        if _pr_verb(plain):
+            seg = [*plain[:3], *(t for t in given if _LIVE.search(t)), *plain[3:]]
+    valued = _PR_VALUED.get(seg[2]) if seg[1:2] == ["pr"] and len(seg) > 2 else None
+    if not valued:
+        return seg, ""
+    out, repo, args = seg[:3], "", iter(seg[3:])
+    for t in args:
+        long, value = "", ""
+        if t == "--":
+            out += [t, *args]
+        elif t.startswith("--"):
+            name, eq, value = t[2:].partition("=")
+            if name in valued.values():
+                long, value = name, value if eq else next(args, "")
+            else:
+                out.append(t)
+        elif t.startswith("-"):
+            for at, c in enumerate(t[1:], 2):
+                if c in valued:
+                    # like pflag, `-b=x` is x but `-b=` is a literal `=`
+                    glued = t[at + 1 :] if t[at : at + 1] == "=" and t[at + 1 :] else t[at:]
+                    long, value = valued[c], glued or next(args, "")
+                    break
+                if c == "=":
+                    break
+                out.append("-" + c)
         else:
             out.append(t)
-    # `gh pr $F merge 5` merges when the variable is empty or holds flags
-    words = [i for i, t in enumerate(out) if not _LIVE.search(t)][:3]
-    named = [out[i] for i in words]
-    if words != [0, 1, 2] and named[1:2] == ["pr"] and named[2:] and named[2] in _PR:
-        out = named + [t for i, t in enumerate(out) if i not in words]
+        if long == "repo":
+            repo = value
+        elif long:
+            out.append(f"--{long}={value}")
     return out, repo
 
 
@@ -1398,21 +1574,83 @@ def _resume(seg: list[str], i: int) -> int:
     return i
 
 
+def _words(seg: list[str]) -> list[str]:
+    """seg without its redirections: bash takes them, and their targets, out of the arguments."""
+    out, rest = [], iter(seg)
+    for t in rest:
+        if t[:1] in tuple("<>&|") and set(t) <= set("<>&|"):
+            next(rest, None)
+        else:
+            out.append(t)
+    return out
+
+
+def _typed(seg: list[str]) -> list[str]:
+    """seg with its literal characters back and a `$` for each expansion."""
+    return [_EMPTY.sub("$", t).translate(_BACK) for t in seg]
+
+
+def _api(seg: list[str]) -> tuple[str, bool, list[str], bool, str]:
+    """A `gh api` call: endpoint without its host, whether it writes, fields, --input, method."""
+    endpoint, method, body = "", "", False
+    fields: list[str] = []
+    args = iter(seg[2:])
+    for t in args:
+        if t.startswith("--"):
+            long, eq, value = t[2:].partition("=")
+            name = _API_VALUED.get(long)
+            if name and not eq:
+                value = next(args, "")
+        elif t.startswith("-"):
+            m = re.match(r"-[^XfFHqtpR]*([XfFHqtpR])(?:=(?=.))?(.*)", t, re.S)
+            name, value = (m.group(1), m.group(2) or next(args, "")) if m else (None, "")
+        else:
+            endpoint = endpoint or re.sub(r"(?i)^(?:https?://[^/]+/(?:api/v3/)?|/)", "", t)
+            continue
+        if name == "X":
+            method = value.upper()
+        elif name in ("f", "F"):
+            fields.append(value)
+        elif name == "input":
+            body = True
+    writes = method != "GET" if method else body or bool(fields)
+    return endpoint, writes, fields, body, method
+
+
+def _api_merge(seg: list[str]) -> str | None:
+    """The endpoint of a `gh api` call that merges a PR."""
+    if seg[1:2] != ["api"]:
+        return None
+    endpoint, writes, fields, _, _ = _api(_typed(seg))
+    if endpoint.rstrip("/").split("/")[-1] == "graphql":
+        query = next((f[len("query=") :] for f in reversed(fields) if f.startswith("query=")), "")
+        mutation = re.search(r"\bmutation\b.*", _GRAPHQL_TEXT.sub(" ", query), re.S)
+        return endpoint if mutation and _MERGE_QUERY.search(mutation.group()) else None
+    return endpoint if writes and _MERGE_PATH.search(endpoint) else None
+
+
 def _one(seg: list[str]) -> str | None:
     seg = _strip(seg)
     if len(seg) < 2:
         return None
     if posixpath.basename(seg[0]) == "gh":
-        seg = _gh(seg)[0]
+        seg = _gh(_words(seg))[0]
         if len(seg) < 2:
             return None
         if seg[1] == "pr" and len(seg) > 2 and seg[2] in _PR:
             return "pr"
-        if seg[1] == "api" and any("/statuses/" in t for t in seg) and _writes(seg):
+        if _api_merge(seg):
+            return "pr"
+        if (
+            seg[1] == "api"
+            and any("/statuses/" in t for t in seg)
+            and (_writes(seg) or _api(seg)[1])
+        ):
             return "status"
         return None
     if posixpath.basename(seg[0]) != "git":
         return None
+    seg = _words(seg)
     i = 1
     while i < len(seg) and seg[i].startswith("-"):
         i += 2 if seg[i] in _GIT_ARG else 1
@@ -1443,7 +1681,13 @@ def kinds(command: str, loose: bool = False) -> list[str]:
     bare = _ANSI_QUOTED.sub(lambda m: _ESCAPE.sub(_ansi, m[1]), command)
     bare = re.sub(r"\\\n|\$(?=['\"])|['\"\\]", "", bare)
     found = [k for k, words in _LOOSE if any(_mentions(c, words) for c in (command, bare))]
-    signs = any(_signed_rx(r"/statuses/.*").search(c) for c in (command, bare))
+    found = list(dict.fromkeys(found))
+    # one search per line: `/statuses/.*` would start again at each `/statuses/`
+    signs = any(
+        _signed_rx().search(line.partition("/statuses/")[2])
+        for c in (command, bare)
+        for line in c.split("\n")
+    )
     return found + ["status"] * signs
 
 
@@ -1473,28 +1717,98 @@ def typed_kinds(text: str) -> list[str]:
         return kinds(text, loose=True)
 
 
-def code_kinds(code: str) -> list[str]:
-    """Shell commands inside Python: each string literal, and each list of string literals joined, parsed as shell."""
-    # shortcut: a command built from variables or concatenation is not seen; upgrade by gating the subprocess layer
+def unread_query(command: str) -> bool:
+    """A `gh api graphql` call whose query is in a file or stdin, so a merge in it is not seen."""
+    for seg in _segments(command):
+        seg = _strip(seg)
+        if not seg or posixpath.basename(seg[0]) != "gh":
+            continue
+        if (seg := _gh(seg)[0])[1:2] != ["api"]:
+            continue
+        endpoint, _, fields, body, _ = _api(seg)
+        if endpoint.rstrip("/").split("/")[-1] == "graphql" and (
+            body or any(f.startswith("query=@") for f in fields)
+        ):
+            return True
+    return False
+
+
+_UNKNOWN = "\0"  # stands for a value only known when the code runs
+
+
+def code_commands(code: str) -> list[str]:
+    """Shell commands inside Python: each string and list, whole, with `_UNKNOWN` for what is not literal.
+
+    Unless a whole literal text is a gated command, its parts are read on their own too.
+    """
+    # shortcut: a command held in a variable is not seen; upgrade by gating the subprocess layer
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError):
-        return kinds(code, loose=True)
+        return []
+    covered: set[int] = set()
+
+    def leaves(node: ast.AST) -> list[ast.AST]:
+        out, todo = [], [node]
+        while todo:  # a loop, because a long `+` chain is as deep as it is long
+            n = todo.pop()
+            if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+                inner = [n.left, n.right]
+            elif isinstance(n, ast.JoinedStr):
+                inner = n.values
+            else:
+                out.append(n)
+                continue
+            covered.add(id(n))
+            todo += reversed(inner)
+        return out
+
+    def text(parts: list[ast.AST]) -> str:
+        return "".join(
+            p.value if isinstance(p, ast.Constant) and isinstance(p.value, str) else _UNKNOWN
+            for p in parts
+        )
+
     texts = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            texts.append(node.value)
-        elif isinstance(node, ast.JoinedStr):
-            texts.append(
-                "".join(str(v.value) if isinstance(v, ast.Constant) else "_" for v in node.values)
-            )
-        elif (
-            isinstance(node, (ast.List, ast.Tuple))
-            and node.elts
-            and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in node.elts)
+    for node in ast.walk(tree):  # parents come before their parts
+        if id(node) in covered or not isinstance(
+            node, (ast.Constant, ast.JoinedStr, ast.BinOp, ast.List, ast.Tuple)
         ):
-            texts.append(shlex.join(e.value for e in node.elts))
-    return list(dict.fromkeys(k for t in texts for k in typed_kinds(t)))
+            continue
+        parts = leaves(node)
+        if any(isinstance(p, (ast.List, ast.Tuple)) for p in parts):
+            words: list[str] = []
+            for p in parts:
+                if isinstance(p, (ast.List, ast.Tuple)):
+                    words += [text(leaves(e)) for e in p.elts]
+                    covered.difference_update(id(e) for e in p.elts)  # each may be a command
+                else:
+                    words.append(_UNKNOWN)
+            # [*prefix, "gh", ...]
+            start = next((i for i, w in enumerate(words) if w != _UNKNOWN), len(words))
+            got = shlex.join(words[start:])
+        else:
+            got = text(parts)
+        # parsing every text of a large data literal would outlast the hook limit
+        if not re.search("git|gh", re.sub(r"\\\n|[\\'\"]", "", got)):
+            continue
+        if _UNKNOWN not in got and typed_kinds(got):
+            covered.update(id(p) for p in parts)
+        texts.append(got)
+    return texts
+
+
+def code_kinds(code: str) -> list[str]:
+    try:
+        ast.parse(code)
+    except (SyntaxError, ValueError):
+        return kinds(code, loose=True)
+    out: list[str] = []
+    for t in code_commands(code):
+        for k in typed_kinds(t):
+            if k not in out:
+                out.append(k)
+    return out
 
 
 def kind(command: str) -> str | None:
@@ -1546,6 +1860,7 @@ def where(command: str, cwd: str, kind: str) -> list[str]:
                 cut = len(stack) - max(at, 1)
                 stack = stack[:cut] + stack[cut + 1 :]
         elif _one(seg) == kind:
+            seg = _words(seg)
             i, at = 1, here
             while posixpath.basename(seg[0]) == "git" and i < len(seg) and seg[i].startswith("-"):
                 if seg[i] == "-C" and i + 1 < len(seg):
@@ -1566,77 +1881,115 @@ def signed(text: Any) -> str | None:
     return sign_message() if isinstance(text, str) and _signed_rx().search(text) else None
 
 
-# flags of `gh pr create` and `gh pr merge` that take a value
-_CREATE = {
-    "a": "--assignee",
-    "B": "--base",
-    "b": "--body",
-    "F": "--body-file",
-    "H": "--head",
-    "l": "--label",
-    "m": "--milestone",
-    "p": "--project",
-    "r": "--reviewer",
-    "T": "--template",
-    "t": "--title",
-    "R": "--repo",
-}
-_MERGE = {
-    "A": "--author-email",
-    "b": "--body",
-    "F": "--body-file",
-    "t": "--subject",
-    "R": "--repo",
-}
-_LONG_VALUED = {"--attach", "--recover", "--match-head-commit"}
+def _hosts(seg: list[str]) -> list[str]:
+    """Hosts a `gh api` call names, in `--hostname` or in the URL of the endpoint."""
+    named = [v for t, v in zip(seg, seg[1:]) if t == "--hostname"]
+    named += [t.partition("=")[2] for t in seg if t.startswith("--hostname=")]
+    urls = (re.match(r"(?i)https?://([^/]+)/.*/pulls/", t) for t in seg)
+    return named + [m.group(1) for m in urls if m]
 
 
-def _flags(args: list[str], valued: dict[str, str]) -> tuple[list[str], dict[str, str]]:
-    """Positional words and flags, read as gh does: `-bTEXT`, `-db TEXT`, `--body=TEXT`."""
-    plain: list[str] = []
-    got: dict[str, str] = {}
-    rest = iter(args)
-    for t in rest:
-        if t == "--":
-            plain += rest
-        elif t.startswith("--"):
-            name, eq, value = t.partition("=")
-            takes = name in _LONG_VALUED or name in valued.values()
-            got[name] = value if eq or not takes else next(rest, "")
-        elif t.startswith("-") and t != "-":
-            for i, c in enumerate(t[1:], 2):
-                if c in valued:
-                    got[valued[c]] = t[i:].removeprefix("=") or next(rest, "")
-                    break
-                got["-" + c] = ""
-                if t[i : i + 1] == "=":
-                    break
-        else:
-            plain.append(t)
-    return plain, got
+def code_pr(command: str) -> None:
+    """Refuse a PR command that cannot be checked by reading the code that builds it."""
+    for seg in _parse(command):
+        if _one(seg) != "pr":
+            continue
+        seg, repo = _gh(_words(_strip(seg)))
+        if seg[1] == "api" or seg[2] == "merge":
+            raise ValueError(
+                "code can change a merge command before running it, so its PR cannot be checked; "
+                "run the merge in the terminal"
+            )
+        checked = ("--base=", "--head=", "--body-file=")
+        if _UNKNOWN in repo or any(
+            _UNKNOWN in (t if t.startswith(checked) else t.split("=", 1)[0]) for t in seg[3:]
+        ):
+            raise ValueError(
+                "this code sets the repo, branch, body file or an option of the PR with a variable; "
+                "write it as a literal, or run the command in the terminal"
+            )
 
 
 def _prs(command: str) -> list[list[str]]:
     try:
-        return [_strip(s) for s in _parse(command) if _one(s) == "pr"]
+        return [_words(_strip(s)) for s in _parse(command) if _one(s) == "pr"]
     except ValueError:
         return []
 
 
 def _pr_args(command: str) -> dict[str, Any]:
-    """What the first `gh pr create/merge` names, with the literal characters still swapped."""
-    seg, repo = _gh(next(iter(_prs(command)), []))
-    merge = seg[2] == "merge" if seg else "merge" in command
-    words: list[str] = []
-    split = False
-    rest = iter(seg[3:])
-    for t in rest:
-        if t and set(t) <= set("<>&|"):
-            next(rest, None)  # a redirect and its target are not arguments
+    """What the one `gh pr create/merge` names, with the literal characters still swapped."""
+    outside: list[str] = []  # words that can change which PR gh reads
+    calls = []
+    fed = False
+    for s in _parse(command):
+        if _one(s) == "pr":
+            bare = _strip(s)
+            before = s[: len(s) - len(bare)]
+            outside += before
+            fed |= any(posixpath.basename(t) == "xargs" for t in before)
+            calls.append(_words(bare))
         else:
-            words.append(t.replace(_SPLIT, ""))
-            split |= _SPLIT in t or bool(_MANY.search(t))
-    plain, got = _flags(words, _MERGE if merge else _CREATE)
+            outside += s
+    if len(calls) > 1:
+        raise ValueError("this command creates or merges more than one PR; run one per call")
+    words = calls[0] if calls else []
+    split = fed or any(_SPLIT in t or _MANY.search(t) or _BRACES.search(t) for t in words)
+    seg, repo = _gh([t.replace(_SPLIT, "") for t in words])
+    api = _api_merge(seg)
+    hosts = []
+    if api:
+        hosts = _hosts(_typed(seg))
+        target = _MERGE_TARGET.match(api)
+        if target:
+            # gh fills {owner}/{repo} from the current folder, as an empty repo does here
+            repo = "" if target["repo"][0] in "{:" else target["repo"]
+            seg = ["gh", "pr", "merge", target["number"]]
+    merge = bool(api) or seg[2:3] == ["merge"]
+    plain: list[str] = []
+    got: dict[str, str] = {}
+    rest = iter(seg[3:])
+    for t in rest:  # `_gh` wrote every value as `--long=value`
+        if t == "--":
+            plain += rest
+        elif t.startswith("-"):
+            name, _, value = t.partition("=")
+            got[name] = value
+            # a quoted expansion can still be the option itself: `-d"$X"`, `"--$X"`
+            split |= bool(_LIVE.search(name))
+        else:
+            plain.append(t)
+    if not _LIVE.search(repo):
+        repo = re.sub(r"(?i)^https?://", "", repo)
+        if repo.count("/") > 1:  # [HOST/]OWNER/REPO
+            host, repo = repo.split("/", 1)
+            hosts.append(host)
+    if merge and not api and plain and re.match(r"(?i)https?:", plain[0]):
+        # gh takes the repo from the URL, not from -R
+        named = _PR_URL.match(plain[0])
+        if not named:
+            raise ValueError(
+                "this PR URL cannot be read; use `gh pr merge <number> -R <owner/repo>`"
+            )
+        hosts.append(named["host"])
+        repo, plain[0] = named["repo"], named["number"]
+    # the verdicts are read from the default host, where the same repo and number is another PR
+    if any(
+        h.lower().removesuffix(":443") not in ("github.com", "api.github.com") for h in hosts
+    ) or (calls and any(re.search(r"\bGH_HOST\b(?!=(?:github\.com)?$)", t) for t in outside)):
+        raise ValueError(
+            "this command names a host other than github.com, or sets GH_HOST; "
+            "its verdicts are not read"
+        )
+    if calls and not repo and any(re.search(r"\bGH_REPO\b", t) for t in outside):
+        raise ValueError(
+            "this command sets GH_REPO, which may not reach gh; name the repo with `-R <owner/repo>`"
+        )
+    if api and not target:
+        raise ValueError(
+            "this API merge does not name a literal repo and PR; "
+            "use `gh pr merge <number> -R <owner/repo>`"
+        )
     # the merge commit body is not where a PR announces its pending items
     read = {} if merge else got
     return {
@@ -1646,7 +1999,7 @@ def _pr_args(command: str) -> dict[str, Any]:
         "number": plain[0] if merge and plain else "",
         "extra": " ".join(plain[1:] if merge else plain),
         "split": split,
-        "repo": got.get("--repo", repo),
+        "repo": repo,
         "body": read.get("--body"),
         "body_file": read.get("--body-file"),
         "template": read.get("--template"),
@@ -1669,7 +2022,7 @@ def _unexpanded(args: dict[str, Any]) -> str | None:
     if _ONLY_VARS.fullmatch(args["body"] or ""):
         return "--body"
     # `gh pr merge 5 $F`: the variable may hold flags
-    if args["split"] or re.search(r"[$`]", args["extra"]):
+    if args["split"] or re.search(r"[$`]", args["extra"]) or (args["merge"] and args["extra"]):
         return "an unquoted or extra argument"
     return None
 
@@ -1740,9 +2093,7 @@ def _remote(
         **extra,
     }
     program = base64.b64encode(
-        (
-            f"AGENTS = {list(project.agent_dirs())!r}\nOWN = {project.own_dir()!r}\n" + _REMOTE
-        ).encode()
+        (project.remote_prelude() + f"AGENTS = {list(project.agent_dirs())!r}\n" + _REMOTE).encode()
     ).decode()
     code, out = run(
         f"cd {shlex.quote(found.root)} && python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
@@ -1838,6 +2189,8 @@ def _ledger(mode: str, data: dict[str, Any], whole: bool = False) -> str | None:
         own = project.own_dir()
         kind = project.ownership(data["origin"])
         if kind == "third-party":
+            if data.get("shared"):
+                own = f"{data['shared']}/{own}"
             return (
                 f"regula: {mode} blocked: a shortcut needs a ledger line and this repo has none; create "
                 f"{own}/pending.md with the line and add {own}/ to .git/info/exclude (never .gitignore)"
@@ -1867,7 +2220,7 @@ def _ledger(mode: str, data: dict[str, Any], whole: bool = False) -> str | None:
     if loose:
         lack = "has fewer open lines than shortcuts" if whole else "has no line"
         return (
-            f"regula: {mode} blocked: shortcut in {', '.join(loose)} {lack} in {ledger}; add "
+            f"regula: {mode} blocked: shortcut in {', '.join(loose)} {lack} in {data.get('ledger_path') or ledger}; add "
             f"{LEDGER_LINE} in the same commit"
         )
     bare = sorted({f for f, text in marks if BARE.match(text.strip())})
@@ -1898,7 +2251,11 @@ def check(
             "regula: PR blocked: gh pr revert opens a PR from a new commit that has no verdicts; run "
             "git revert in a branch and open the PR with gh pr create"
         )
-    if kind == "pr" and (arg := _unexpanded(_pr_args(command))):
+    try:
+        arg = _unexpanded(_pr_args(command)) if kind == "pr" else None
+    except ValueError as exc:
+        return f"regula: PR blocked: {exc}"
+    if arg:
         return (
             f"regula: PR blocked: {arg} holds a shell variable or substitution, and this check reads the "
             "command before the shell expands it; write the literal value"

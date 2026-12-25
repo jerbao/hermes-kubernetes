@@ -28,11 +28,13 @@ to compile them.
 `containers/desktop-macos.Dockerfile` packs and ad-hoc signs the macOS app on
 Linux (patch 0036, osxcross, rcodesign). Build the toolchain once from a
 directory holding `MacOSX26.5.sdk.tar.xz` and push it to the private Harbor
-project; the SDK must never reach a public registry:
+project; the SDK must never reach a public registry. CI reads the registry host
+from the repository variable `HARBOR_REGISTRY` and skips the macOS job when it
+is not set:
 
 ```bash
 docker build -f containers/desktop-macos.Dockerfile --target toolchain \
-  -t harbor.jerb.net/apps/desktop-macos-toolchain:26.5 /path/to/sdk-dir
+  -t registry.example.com/desktop-macos-toolchain:26.5 /path/to/sdk-dir
 docker build -f containers/desktop-macos.Dockerfile --target artifact \
-  --build-arg TOOLCHAIN=harbor.jerb.net/apps/desktop-macos-toolchain:26.5 -o type=local,dest=out .
+  --build-arg TOOLCHAIN=registry.example.com/desktop-macos-toolchain:26.5 -o type=local,dest=out .
 ```

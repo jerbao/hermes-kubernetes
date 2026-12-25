@@ -6,7 +6,7 @@ import pytest
 
 import gate
 from test_gate import pre, setup
-from test_gate_pr import Run, commit, found, git, mkrepo, write
+from test_gate_pr import Run, bash_pushes, commit, found, git, mkrepo, write
 from test_hooks import hooks  # noqa: F401  (fixture)
 
 LEDGER = ".nyra/PENDENCIAS.md"
@@ -174,3 +174,16 @@ def test_pr_remote_without_head_gives_clear_error(tmp_path):
     assert (
         msg and msg.startswith(gate.INFRA) and "default branch of origin" in msg and "--base" in msg
     )
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["$(true)cd work; git push", "bash <<'E'\ncd 'work'\ngit push\n'\nE"],
+    ids=["glued-cd", "script-with-stray-quote"],
+)
+def test_where_finds_the_folder_of_a_cd_the_shell_runs(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == ["work"]
+    got = gate.where(command, "/w", "push")
+    assert "/w/work" in got
+    if command.startswith("$"):
+        assert got == ["/w/work"]

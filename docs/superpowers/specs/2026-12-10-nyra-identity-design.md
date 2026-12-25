@@ -1,7 +1,8 @@
 # Nyra identity: own command, app id and data folder
 
-**Status:** draft for review, not implemented. Decisions 1-5 below were taken by the owner on
-2026-12-10.
+**Status:** patch, plugin and distribution changes implemented (`patches/0043-nyra-identity.patch`).
+Unlike decision 1, the shipped default uses an existing `~/.hermes` when `~/.nyra` is absent. The
+terminal migration was not checked. Decisions 1-5 below were taken by the owner on 2026-12-10.
 
 ## Problem
 
@@ -91,8 +92,8 @@ The terminal's `~/.hermes` is the checkout of the private instance repo, not a H
 | `cliproxy-update.service` (04:30) and `cliproxy-update-notify.service` (09:00) | `scripts/operations/cliproxy_update.py:67` `HERMES = Path.home() / ".hermes"`, used at `:466,489` | the private instance repo |
 | `hermes-workspace-sync.timer` | `systemd/hermes-workspace-sync.service:7,9` (`%h/.hermes`) | the private instance repo, `hermes-kubernetes` (`systemd/`, `examples/instance/systemd/`) |
 | `hermes-runtime-backup.service` | `systemd/hermes-runtime-backup.service:7` | `hermes-kubernetes` |
-| `hermes-browser-playwright.service` | `ansible/vars/hermes-nativo.yml:70` (Chrome profile under `~/.hermes/bot-desktop`) | `infra-kubernetes` |
-| Pod's view of the terminal | `nyra/instance.json:8,38,49`, `nyra/policy.yaml:3`, `nyra/inventory_vm.py:33`, `scripts/validate_nyra.py:10,97`, `tests/test_nyra.py:82` | `manifestos-kubernetes` (merge restarts the pod) |
+| `hermes-browser-playwright.service` | `ansible/vars/hermes-nativo.yml:70` (Chrome profile under `~/.hermes/bot-desktop`) | the host provisioning repo |
+| Pod's view of the terminal | `nyra/instance.json:8,38,49`, `nyra/policy.yaml:3`, `nyra/inventory_vm.py:33`, `scripts/validate_nyra.py:10,97`, `tests/test_nyra.py:82` | the GitOps manifests repo (merge restarts the pod) |
 | Distribution defaults | `deploy/kubernetes/instance.json:8`, `deploy/kubernetes/policy.yaml:3`, `config/hermes.yaml:14`, `examples/instance/*`, `hermes_kubernetes/terminal/*`, `backup/*`, `checks/*` | `hermes-kubernetes` |
 | `hermes-agent` venv | executables hold `~/.hermes/hermes-agent/venv/bin/python` | recreated after the rename |
 | Instance scripts | `scripts/terminal/transition.py:219`, `scripts/source/align.py:15`, `scripts/checks/terminal_identity.py:43` | the private instance repo |
@@ -105,8 +106,8 @@ Order:
 
 1. `mv ~/.hermes ~/.nyra` and `ln -s ~/.nyra ~/.hermes`, with the sync timer and both cliproxy
    timers stopped. Same filesystem, so the rename is atomic and copies nothing.
-2. One PR per repository updates its references: `infra-kubernetes`, the private instance repo,
-   `hermes-kubernetes`, then `manifestos-kubernetes` last, because its merge restarts the pod.
+2. One PR per repository updates its references: the host provisioning repo, the private instance
+   repo, `hermes-kubernetes`, then the GitOps manifests repo last, because its merge restarts the pod.
 3. Recreate the `hermes-agent` venv at the new path.
 4. Remove the symlink once `git grep -n '\.hermes\b'` over the four repositories finds no
    terminal path, and every timer has run once without it.

@@ -129,9 +129,16 @@ jobs:
           VERSION: ${{ inputs.version || github.ref_name }}
         run: |
           for f in dist/*; do mv "$f" "${f/-${GITHUB_SHA::7}/-$VERSION}"; done
-          gh release upload "$VERSION" dist/* --repo "$GITHUB_REPOSITORY"
+          gh release upload "$VERSION" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+  # Without the variable desktop.yml skips the macOS job, and a skipped job counts as success.
+  registry-variable:
+    if: vars.HARBOR_REGISTRY == ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: HARBOR_REGISTRY is not set, so this release has no macOS app
+        run: exit 1
   notify:
-    needs: [hermes, mcp, publish]
+    needs: [hermes, mcp, publish, desktop, desktop-assets, registry-variable]
     if: always()
     permissions:
       contents: read

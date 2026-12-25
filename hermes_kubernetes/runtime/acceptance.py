@@ -15,13 +15,12 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-import urllib.request
 
 
 async def check_mcp(name, request):
-    from tools.mcp_tool_config import _load_mcp_config
-    from tools.mcp_tool_discovery import _connect_server
-    from tools.mcp_tool_common import mcp_field
+    from tools.mcp.manager import _connect_server
+    from tools.mcp.models import mcp_field
+    from tools.mcp.transport import _load_mcp_config
 
     definition = _load_mcp_config()[name]
     if definition.get("enabled") is False:
@@ -83,10 +82,30 @@ def worker(options):
             )
         if options.whatsapp_url:
 
+            async def bridge_health():
+                import aiohttp
+                from gateway.config import Platform, load_gateway_config
+                from plugins.platforms.whatsapp.adapter import (
+                    _authenticated_bridge_health,
+                    _read_bridge_token,
+                    _session_dir,
+                )
+
+                platform = load_gateway_config().platforms.get(Platform.WHATSAPP)
+                token = _read_bridge_token(_session_dir(getattr(platform, "extra", None) or {}))
+                if not token:
+                    raise ValueError("WhatsApp bridge token is missing")
+                base_url = options.whatsapp_url.rstrip("/").removesuffix("/health")
+                async with aiohttp.ClientSession() as session:
+                    return await _authenticated_bridge_health(
+                        session, base_url, token, aiohttp.ClientTimeout(total=15)
+                    )
+
             def whatsapp():
-                with urllib.request.urlopen(options.whatsapp_url, timeout=15) as response:
-                    value = json.load(response)
-                if value.get("status") != "connected":
+                authenticated, value = asyncio.run(bridge_health())
+                if not authenticated:
+                    raise ValueError("WhatsApp bridge failed authentication")
+                if (value or {}).get("status") != "connected":
                     raise ValueError("WhatsApp session is not connected")
                 return {"status": "connected"}
 
@@ -120,7 +139,7 @@ def worker(options):
         if options.terminal_config:
 
             def terminal():
-                from tools.environments.ssh import SSHEnvironment
+                from terminal_backends.ssh import SSHEnvironment
 
                 config = json.loads(options.terminal_config.read_text())
                 ssh_config = config.pop("ssh_config", None)
@@ -165,7 +184,7 @@ def main():
     )
     p.add_argument(
         "--whatsapp-url",
-        help="Health endpoint; checks connection without sending a message",
+        help="Loopback bridge URL; checks connection without sending a message",
     )
     p.add_argument(
         "--moa",

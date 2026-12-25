@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import List, NamedTuple, Tuple
 
+COUPLINGS = "docs/architecture/couplings.md"
 COLUMNS = ("resource", "kind", "component", "role", "what", "notes")
 KINDS = {"env", "path"}
 ROLES = {"reads", "writes", "generates-disposable", "cleans", "defines", "documents"}

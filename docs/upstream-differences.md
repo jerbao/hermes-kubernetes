@@ -57,7 +57,12 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 
 - **SSH transport and file sync** (`0002`). Commands and file syncs between the
   pod and the terminal host are batched and cached, and each profile's files
-  stay apart.
+  stay apart. The ssh client's own messages, such as the ones it prints when
+  the host refuses a shared session (`MaxSessions`), go to a separate log and
+  appear in command output only when ssh itself fails. Only errors are logged,
+  so a host that stops responding ends the command with exit 255 and without
+  the client's timeout message. Closing one SSH environment no longer ends the
+  commands that other environments run over the same connection.
 - **Workspace on the terminal host** (`0032`). The folder you pick for a
   session, the "Move to project" action and the Desktop review pane all run git
   on the terminal host, where the code actually is.
@@ -117,7 +122,8 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 ### Sessions, background work and Kanban
 
 - **Wake on completion** (`0025`). A background job can ask that its result
-  start a new turn even when nobody has the chat open.
+  start a new turn even when nobody has the chat open. The result of a job
+  that ran longer than 30 minutes is delivered too.
 - **Session limits on resume** (`0033`, `0037`). `chat -c <title>
   --create-if-missing` keeps its `--max-turns` and `--run-budget`; with
   `--update-limits`, a resumed session accepts new limits.

@@ -52,22 +52,57 @@ DOC_NAMES = ("index.md", "status.md")
 
 
 def doc_roots() -> tuple[str, str]:
-    """Where a project doc resolves, in order: ``docs/<name>``, then ``<own dir>/<name>``."""
+    """Where a project doc resolves, in order; a third-party repo reads them in reverse."""
     return "docs", own_dir()
 
 
+def _owners() -> list[str]:
+    return (setting("REGULA_OWNERS", "") or "").replace(",", " ").split()
+
+
 def ownership(origin: str | None) -> str:
+    return classify(origin or "", _owners())
+
+
+def main_checkout(root: str, own: str):
+    """The main checkout of a linked worktree whose own folder is excluded from Git, else None.
+
+    Git never carries an excluded folder into a new worktree, so all of them share the main one.
+    """
+    import os
+    import subprocess
+
+    def git(*a):
+        return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)
+
+    found = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    dirs = found.stdout.splitlines()
+    if found.returncode or len(dirs) != 2 or dirs[0] == dirs[1]:
+        return None
+    if os.path.basename(dirs[1]) != ".git" or git("check-ignore", "-q", own + "/x").returncode:
+        return None
+    return os.path.dirname(dirs[1])
+
+
+def remote_prelude() -> str:
+    return (
+        f"import re\nOWN = {own_dir()!r}\nOWNERS = {_owners()!r}\n"
+        + inspect.getsource(classify)
+        + inspect.getsource(main_checkout)
+    )
+
+
+# classify and main_checkout also run on the terminal host: only builtins, `re` and local imports
+def classify(origin: str, owners: list) -> str:
     """``work``, ``personal`` or ``third-party`` for an ``origin`` URL, by REGULA_OWNERS.
 
     REGULA_OWNERS lists ``host/owner`` prefixes (``github.com/jerbao gitlab.example.com``). A
     match on github.com is personal, on any other host work; no match is third-party. Unset, every
     repo counts as owned, so nothing is hidden from a team by default.
     """
-    m = re.search(
-        r"^(?:[\w+.-]+://)?(?:[^@/]+@)?([^/:]+)[:/]+(.*?)(?:\.git)?/?$", (origin or "").strip()
-    )
+    url = re.sub(r"^([\w+.-]+://[^/]+):\d+/", r"\1/", origin.strip())  # ssh://git@host:2222/o/r
+    m = re.search(r"^(?:[\w+.-]+://)?(?:[^@/]+@)?([^/:]+)[:/]+(.*?)(?:\.git)?/?$", url)
     host, path = (m.group(1).lower(), m.group(2)) if m else ("", "")
-    owners = (setting("REGULA_OWNERS", "") or "").replace(",", " ").split()
     here = f"{host}/{path}".lower()
     if owners and not any(
         here == o.lower().rstrip("/") or here.startswith(o.lower().rstrip("/") + "/")
@@ -104,7 +139,15 @@ root = top.stdout.strip()
 agent = next((d for d in AGENTS
               if os.path.isdir(os.path.join(root, d))), None)
 names = [".hermes.md", "HERMES.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore"]
-names += [next((d + "/" + n for d in DOC_ROOTS if os.path.isfile(os.path.join(root, d, n))), DOC_ROOTS[0] + "/" + n) for n in DOC_NAMES]
+origin = git("remote", "get-url", "origin")
+third = classify(origin.stdout if origin.returncode == 0 else "", OWNERS) == "third-party"
+shared = main_checkout(root, OWN)
+def home(n):
+    own = shared and n in [OWN + "/" + d for d in DOC_NAMES]
+    return shared if own and os.path.isfile(os.path.join(shared, n)) else root
+# in a third-party repo the project's own docs/ must not hide what the agent wrote
+order = DOC_ROOTS[::-1] if third else DOC_ROOTS
+names += [next((d + "/" + n for d in order if os.path.isfile(os.path.join(home(d + "/" + n), d, n))), DOC_ROOTS[0] + "/" + n) for n in DOC_NAMES]
 if agent:
     names += [agent + "/" + n for n in ["CLAUDE.md", OWN_DOCS[0], "CLAUDE.local.md", OWN_DOCS[1],
                                          "settings.json", "settings.local.json"]]
@@ -113,8 +156,8 @@ if agent:
         names += [os.path.relpath(os.path.join(base, f), root) for f in sorted(fs) if f.endswith(".md")]
 files, imports, total, truncated, real = {}, {}, 0, False, os.path.realpath(root) + os.sep
 def read(n):
-    p = os.path.join(root, n)
-    if not (os.path.isfile(p) and os.path.realpath(p).startswith(real)):
+    p = os.path.join(home(n), n)
+    if not (os.path.isfile(p) and os.path.realpath(p).startswith(os.path.realpath(home(n)) + os.sep)):
         return None
     try:
         with open(p, encoding="utf-8", errors="replace") as f:
@@ -198,7 +241,7 @@ for cmd in commands():
             # an unpinned helper could change without revoking the trust, so hooks.py refuses to run this hook
             hit["*"] = "too many helper files"
         scripts[cmd] = hit
-print("REGULA-PROJECT " + json.dumps({"root": root, "agent_dir": agent, "ignored": ignored, "files": files, "imports": imports, "truncated": truncated, "scripts": scripts}))
+print("REGULA-PROJECT " + json.dumps({"root": root, "agent_dir": agent, "ignored": ignored, "files": files, "imports": imports, "truncated": truncated, "scripts": scripts, "shared": shared and os.path.join(shared, OWN)}))
 """
 
 _GLOB = r"""
@@ -225,11 +268,14 @@ class Project:
     truncated: bool = False
     imports: dict[str, str] = field(default_factory=dict)
     scripts: dict[str, dict[str, str]] = field(default_factory=dict)
+    # the main checkout's own folder, when this is a linked worktree and Git excludes it
+    shared: str | None = None
 
 
 def _command(cwd: str) -> str:
     prelude = (
-        f"import re\nAGENTS = {agent_dirs()!r}\nOWN_DOCS = {own_docs()!r}\nDOC_ROOTS = {doc_roots()!r}\nDOC_NAMES = {DOC_NAMES!r}\nMAX_HOPS = {MAX_HOPS}\nMAX_PINS = {MAX_PINS}\nTEXT = {TEXT!r}\nIMPORT = {IMPORT!r}\n"
+        remote_prelude()
+        + f"AGENTS = {agent_dirs()!r}\nOWN_DOCS = {own_docs()!r}\nDOC_ROOTS = {doc_roots()!r}\nDOC_NAMES = {DOC_NAMES!r}\nMAX_HOPS = {MAX_HOPS}\nMAX_PINS = {MAX_PINS}\nTEXT = {TEXT!r}\nIMPORT = {IMPORT!r}\n"
         + inspect.getsource(refs)
     )
     program = base64.b64encode((prelude + _REMOTE).encode()).decode()
@@ -268,6 +314,7 @@ def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
             bool(data.get("truncated", False)),
             data.get("imports", {}),
             data.get("scripts", {}),
+            data.get("shared"),
         )
     except ProjectError:
         raise

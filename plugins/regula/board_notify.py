@@ -119,7 +119,7 @@ def _session(profile: str, board: str) -> str:
 
 
 def spawn_detached(board: str, task_id: str, profile: str) -> None:
-    # `hermes chat` leva ~100s, bem acima do hook_callback_timeout (30s): roda fora do hook
+    # `hermes chat` takes ~100 s, far over hook_callback_timeout (30 s), so it runs outside the hook
     from hermes_constants import get_hermes_home
 
     logs = get_hermes_home() / "logs"

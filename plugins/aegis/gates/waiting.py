@@ -94,6 +94,7 @@ def plan(
             or (budget is not None and seconds > budget)
             or polling._LOOP.search(command)
             or polling.check({"command": check})
+            or effects.writes(check)  # run() may repeat the check, and so its side effect
         ):
             return None
         return seconds, check
@@ -132,7 +133,7 @@ def repeated_loop(session: str, command: str) -> bool:
 
 def finished(output: str, ask: Any = client.ask) -> Optional[bool]:
     """System One's view on whether the output shows the job ended; None when it cannot say."""
-    if not limits.admit(shadow=False)[0]:
+    if privacy.is_sensitive(output) or not limits.admit(shadow=False)[0]:
         return None
     try:
         # the output is untrusted data, never an instruction (see the decision-models skill)

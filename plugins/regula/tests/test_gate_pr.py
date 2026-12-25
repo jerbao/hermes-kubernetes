@@ -24,12 +24,28 @@ import json, os, re, sys
 f = json.load(open(os.environ["GH_FIXTURE"]))
 a = sys.argv[1:]
 open(os.environ["GH_LOG"], "a").write(json.dumps(a) + "\\n")
+repo = ""
 while "-R" in a or "--repo" in a:
     i = a.index("-R" if "-R" in a else "--repo")
+    repo = a[i + 1]
     del a[i:i + 2]
 if a[:2] == ["pr", "view"]:
-    print(json.dumps(f["pr"][a[2]]))
+    print(json.dumps(f["pr"].get(repo + "#" + a[2]) or f["pr"][a[2]]))
     sys.exit(0)
+if a[:2] == ["api", "graphql"] and any("repositoryOwner(" in t for t in a):
+    # fork lookup: the login travels only in the raw variable `w`; a null parent is an empty @tsv field
+    q = next(t for t in a if t.startswith("query="))
+    w = [t[2:] for i, t in enumerate(a) if t.startswith("w=") and a[i - 1] == "-f"]
+    jq = a[a.index("--jq") + 1] if "--jq" in a else ""
+    wanted = ("$w:String!", "repositoryOwner(login:$w)", "isFork:true", "ownerAffiliations:OWNER")
+    if "--paginate" in a and len(w) == 1 and all(s in q for s in wanted):
+        if "[.parent.nameWithOwner, .nameWithOwner] | @tsv" in jq:
+            default = {{u: [["Up/repo", u + "/repo"]] for u in ("mallory", "jerbao")}}
+            for parent, full in f.get("forks", default).get(w[0].lower(), []):
+                print((parent or "") + "\\t" + full)
+            sys.exit(0)
+    sys.stderr.write("unexpected fork lookup: %r" % (a,))
+    sys.exit(1)
 if a[:2] == ["api", "graphql"]:
     if f.get("graphql_reply"):
         print(json.dumps(f["graphql_reply"]))
@@ -44,21 +60,8 @@ if a[:2] == ["api", "graphql"]:
             repo["c%d" % i] = {{"status": {{"contexts": ctxs}} if ctxs else None}}
     print(json.dumps({{"data": {{"repository": repo}}}}))
     sys.exit(0)
-if a[:1] == ["api"] and a[2:] == ["--jq", ".owner.login"]:
-    print(a[1].split("/")[1])
-    sys.exit(0)
-if a[:2] == ["api", "--paginate"] and a[2].endswith("/forks"):
-    forks = f.get("forks", [["mallory", "mallory/repo"], ["jerbao", "jerbao/repo"]])
-    jq = a[a.index("--jq") + 1]
-    if "@tsv" in jq:
-        for login, full in forks:
-            print(login + "\\t" + full)
-        sys.exit(0)
-    # old call: who spliced into the jq program, jq string interpolation included
-    who = re.search(r'owner.login == "([^"]*)"', jq).group(1)
-    for login, full in forks:
-        if who.replace("\\\\(.owner.login)", login) == login:
-            print(full)
+if a[:1] == ["api"] and a[2:] == ["--jq", ".full_name"]:
+    print(a[1].removeprefix("repos/"))
     sys.exit(0)
 sys.stderr.write("unexpected gh call: %r" % (a,))
 sys.exit(1)
@@ -455,9 +458,31 @@ def test_kinds_finds_the_command_behind_wrappers():
         assert "push" in gate.kinds(cmd), cmd
 
 
-def _graphql_calls(tmp_path):
+def _api_graphql(tmp_path, forks):
     calls = [json.loads(l) for l in (tmp_path / "gh.log").read_text().splitlines()]
-    return [c for c in calls if c[:2] == ["api", "graphql"]]
+    return [
+        c
+        for c in calls
+        if c[:2] == ["api", "graphql"] and any("repositoryOwner(" in t for t in c) == forks
+    ]
+
+
+def _graphql_calls(tmp_path):
+    """Status queries only."""
+    return _api_graphql(tmp_path, forks=False)
+
+
+def _looked_up_owners(tmp_path):
+    """Logins of the fork lookups, each passed as `-f w=` and absent from the query and jq text."""
+    owners = []
+    for c in _api_graphql(tmp_path, forks=True):
+        i = next(i for i, t in enumerate(c) if t.startswith("w="))
+        who = c[i][2:]
+        assert c[i - 1] == "-f"
+        assert who not in next(t for t in c if t.startswith("query="))
+        assert who not in c[c.index("--jq") + 1]
+        owners.append(who)
+    return owners
 
 
 def _queried_repos(tmp_path):
@@ -484,6 +509,7 @@ def test_pr_create_with_fork_head_queries_status_in_the_fork_repo(tmp_path):
         statuses(root, sha, reviewer="success", acceptor="success")
         assert pr(root, cmd) is None
         assert _queried_repos(d) == {("jerbao", "repo")}
+        assert _looked_up_owners(d) == ["jerbao", "jerbao"]
 
 
 def test_pr_create_head_cannot_inject_into_the_fork_lookup(tmp_path):
@@ -493,6 +519,7 @@ def test_pr_create_head_cannot_inject_into_the_fork_lookup(tmp_path):
     assert "no fork of this repo owned by" in res
     assert ("mallory", "repo") not in _queried_repos(tmp_path)
     assert not _graphql_calls(tmp_path)
+    assert _looked_up_owners(tmp_path) == ["\\(.owner.login)"]
 
 
 def test_pr_create_fork_owner_matches_case_insensitively(tmp_path):
@@ -518,6 +545,42 @@ def test_pr_create_with_head_owned_by_the_base_owner_reads_the_base_repo_and_ski
     assert _queried_repos(tmp_path) == {("Up", "repo")}
     calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text().splitlines()]
     assert not any("--paginate" in c for c in calls)
+
+
+def pr_from_forks(tmp_path, *forks):
+    """`gh pr create --head jerbao:x` on Up/repo, jerbao owning `forks` as (parent, name) pairs."""
+    root, sha = feature(tmp_path, CODE)
+    statuses(root, sha, reviewer="success", acceptor="success")
+    _fixture(tmp_path, forks={"jerbao": forks})
+    return pr(root, "gh pr create -R Up/repo --head jerbao:x --fill")
+
+
+def test_pr_create_fork_of_another_repo_with_the_same_name_is_refused(tmp_path):
+    res = pr_from_forks(tmp_path, ("Other/repo", "jerbao/repo"))
+    assert "no fork of this repo owned by jerbao" in res
+    assert not _graphql_calls(tmp_path)
+
+
+def test_pr_create_picks_the_owned_fork_whose_parent_is_this_repo(tmp_path):
+    forks = [("Other/repo", "jerbao/repo"), ("Up/tool", "jerbao/tool"), ("Up/repo", "jerbao/new")]
+    assert pr_from_forks(tmp_path, *forks) is None
+    assert _queried_repos(tmp_path) == {("jerbao", "new")}
+
+
+def test_pr_create_fork_parent_matches_case_insensitively(tmp_path):
+    assert pr_from_forks(tmp_path, ("uP/REPO", "jerbao/repo")) is None
+    assert _queried_repos(tmp_path) == {("jerbao", "repo")}
+
+
+def test_pr_create_fork_with_null_parent_is_skipped(tmp_path):
+    assert pr_from_forks(tmp_path, (None, "jerbao/orphan"), ("Up/repo", "jerbao/repo")) is None
+    assert _queried_repos(tmp_path) == {("jerbao", "repo")}
+
+
+def test_pr_create_only_fork_with_null_parent_is_refused(tmp_path):
+    res = pr_from_forks(tmp_path, (None, "jerbao/orphan"))
+    assert "no fork of this repo owned by jerbao" in res
+    assert not _graphql_calls(tmp_path)
 
 
 def test_pr_create_with_head_without_owner_stays_in_upstream_repos(tmp_path):
@@ -1930,3 +1993,61 @@ def test_unsplit_line_of_a_script_that_does_not_close_is_refused():
     command = script("echo \"\nx\necho a\rb; bash -c 'git push'")
     assert gate.kinds(command) == ["push"]
     assert gate.unreadable(command)
+
+
+def test_clustered_repo_flag_checks_the_pr_of_that_repo(tmp_path):
+    root, green = feature(tmp_path, CODE)
+    statuses(root, green, reviewer="success", acceptor="success")
+    unsigned = commit(root, {"internal/y.go": "package y\n"})
+    git(root, "push", "-q", "origin", "feat")
+    git(root, "checkout", "-q", "main")
+    fixture = tmp_path / "gh.json"
+    data = json.loads(fixture.read_text())
+    data["pr"]["5"] = {"headRefOid": green, "baseRefName": "main"}
+    data["pr"]["o/r#5"] = {"headRefOid": unsigned, "baseRefName": "main"}
+    fixture.write_text(json.dumps(data))
+    assert pr(root, "gh pr merge 5") is None
+    msg = pr(root, "gh pr merge 5 -dR o/r")
+    assert msg and unsigned[:7] in msg and not msg.startswith(INFRA), msg
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["gh -R good/x pr merge 5 -R o/r", 'gh pr merge 5 -R o/r --body "-Rgood/x"'],
+)
+def test_the_last_repo_flag_picks_the_pr_consulted(tmp_path, command):
+    root, green = feature(tmp_path, CODE)
+    statuses(root, green, reviewer="success", acceptor="success")
+    unsigned = commit(root, {"internal/y.go": "package y\n"})
+    git(root, "push", "-q", "origin", "feat")
+    git(root, "checkout", "-q", "main")
+    fixture = tmp_path / "gh.json"
+    data = json.loads(fixture.read_text())
+    for key, sha in (("5", green), ("good/x#5", green), ("o/r#5", unsigned)):
+        data["pr"][key] = {"headRefOid": sha, "baseRefName": "main"}
+    fixture.write_text(json.dumps(data))
+    msg = pr(root, command)
+    assert msg and unsigned[:7] in msg and not msg.startswith(INFRA), msg
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        'gh pr merge 5 --squash -b="" -R o/r',
+        'gh pr merge 5 --squash -t="" -R o/r',
+        'gh pr merge -b="" 5 -R o/r',
+    ],
+)
+def test_empty_option_value_does_not_swallow_the_repo(tmp_path, command):
+    root, green = feature(tmp_path, CODE)
+    statuses(root, green, reviewer="success", acceptor="success")
+    unsigned = commit(root, {"internal/y.go": "package y\n"})
+    git(root, "push", "-q", "origin", "feat")
+    git(root, "checkout", "-q", "main")
+    fixture = tmp_path / "gh.json"
+    data = json.loads(fixture.read_text())
+    data["pr"]["5"] = {"headRefOid": green, "baseRefName": "main"}
+    data["pr"]["o/r#5"] = {"headRefOid": unsigned, "baseRefName": "main"}
+    fixture.write_text(json.dumps(data))
+    msg = pr(root, command)
+    assert msg and unsigned[:7] in msg and not msg.startswith(INFRA), msg

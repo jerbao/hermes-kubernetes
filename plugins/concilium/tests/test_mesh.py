@@ -7,9 +7,12 @@ import os
 import subprocess
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from conftest import team_of, wait_status
 
+from agent_mesh.runner import Runner
 from agent_mesh.store import PARENT
 
 
@@ -415,6 +418,241 @@ def test_spawn_without_notification_tells_model_to_wait(mesh, host):
     host.notify = False
     result = json.loads(mesh.spawn({"bot": "lima", "task": "@work 1"}, session_id="s1"))
     assert "call agent_wait" in result["detail"]
+    assert "you are idle" not in result["detail"]
+
+
+def test_spawn_with_notification_tells_model_to_work_then_say_it_is_idle(mesh, host):
+    result = json.loads(mesh.spawn({"bot": "lima", "task": "@work 1"}, session_id="s1"))
+    assert (
+        "Before ending your turn, do any authorized work that does not depend" in result["detail"]
+    )
+    assert "tell the user you are idle until it finishes" in result["detail"]
+    assert "overlap its task or files" in result["detail"]
+
+
+def test_wait_timeout_without_notification_tells_model_to_wait_again(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 100")
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima"]
+    assert "call agent_wait again before ending your turn" in result["note"]
+    assert "stop waiting and tell the user" in result["note"]
+    assert "Hand the turn back" not in result["note"]
+
+
+def test_wait_timeout_note_moves_with_the_agent_elapsed_time(mesh, host, monkeypatch):
+    from agent_mesh import core
+
+    host.notify = False
+    _spawn(mesh, "lima", "@work 100")
+    offset = 0
+    clock = SimpleNamespace(
+        time=lambda: time.time() + offset, monotonic=time.monotonic, sleep=time.sleep
+    )
+    monkeypatch.setattr(core, "time", clock)
+    first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    offset = 600
+    second = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    # The core guardrail refuses identical repeated results, so the elapsed time must move.
+    assert first["note"] != second["note"]
+    assert second["note"].startswith("Still running after 10m")
+
+
+def _frozen_clock(monkeypatch):
+    """Controls the wall clock of the parent process only; the runner keeps the real one."""
+    from agent_mesh import core
+
+    now = [time.time()]
+    monkeypatch.setattr(
+        core,
+        "time",
+        SimpleNamespace(time=lambda: now[0], monotonic=time.monotonic, sleep=time.sleep),
+    )
+    return now
+
+
+def test_wait_note_times_the_current_run_of_a_woken_agent(mesh, host, monkeypatch):
+    host.notify = False
+    now = _frozen_clock(monkeypatch)
+    _spawn(mesh, "lima", "@work 1")
+    team = team_of(mesh)
+    started_at = wait_status(team, "lima", {"done"})["started_at"]
+    now[0] += 7200
+    # A woken turn runs no "@" directives, so a sleeper stands in for a long second run.
+    spawn = host.spawn
+    monkeypatch.setattr(host, "spawn", lambda _command, **kw: spawn("sleep 60", **kw))
+    mesh.send({"to": "lima", "message": "go on", "wake": True}, session_id="s1")
+    now[0] += 5
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima"]
+    assert result["note"].startswith("Still running after 0m05s.")
+    record = team.read()["agents"]["lima"]
+    assert record["started_at"] == started_at
+    assert record["launched_at"] == now[0] - 5
+
+
+def test_wake_from_desktop_drops_the_stale_no_notification_flag(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 1")
+    team = team_of(mesh)
+    assert wait_status(team, "lima", {"done"})["notify"] is False
+    host.process_role = "tui"
+    mesh.send({"to": "lima", "message": "@work 1", "wake": True}, session_id="s1")
+    record = team.read()["agents"]["lima"]
+    assert record["status"] == "queued" and record["notify"] is not False
+    result = json.loads(mesh.wait({"ids": ["lima"], "timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima"]
+    assert "cannot receive completion notifications" not in result["note"]
+
+
+def test_wait_note_names_the_agent_waiting_for_the_parent(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 100")
+    first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert "Answer with agent_send" not in first["note"]
+    _spawn(mesh, "pesquisa", "@park parent")
+    deadline = time.monotonic() + 20
+    while team_of(mesh).read()["agents"]["pesquisa"]["waiting_for"] != PARENT:
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    note = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert "Waiting for your reply: pesquisa. Answer with agent_send before waiting again." in note
+
+
+def test_wait_note_stays_when_one_silent_agent_finished_and_another_runs(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 1")
+    _spawn(mesh, "pesquisa", "@work 100")
+    wait_status(team_of(mesh), "lima", {"done"})
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert [r["agent_id"] for r in result["finished"]] == ["lima"]
+    assert result["running"] == ["pesquisa"]
+    assert "call agent_wait again before ending your turn" in result["note"]
+
+
+def test_wait_note_still_moves_by_seconds_after_an_hour(mesh, host, monkeypatch):
+    host.notify = False
+    now = _frozen_clock(monkeypatch)
+    _spawn(mesh, "lima", "@work 100")
+    now[0] += 3700
+    first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    now[0] += 5
+    second = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    # The core guardrail refuses identical repeated results.
+    assert first["note"] != second["note"]
+    assert first["note"].startswith("Still running after 61m40s.")
+    assert second["note"].startswith("Still running after 61m45s.")
+
+
+def test_wait_note_lists_only_the_ids_still_running(mesh, host):
+    host.notify = False
+    _spawn(mesh, "lima", "@work 1")
+    _spawn(mesh, "pesquisa", "@work 300")
+    team = team_of(mesh)
+    wait_status(team, "lima", {"done"})
+    args = {"ids": ["lima", "pesquisa"], "timeout_s": 1}
+    note = json.loads(mesh.wait(args, session_id="s1"))["note"]
+    assert "only with the ids still running (pesquisa)." in note
+    started = time.monotonic()
+    again = json.loads(mesh.wait({"ids": ["pesquisa"], "timeout_s": 1}, session_id="s1"))
+    assert time.monotonic() - started >= 1, "a wait on running ids only must not return at once"
+    assert again["finished"] == [] and again["running"] == ["pesquisa"]
+
+
+def test_wait_note_restarts_the_clock_only_when_a_parked_agent_resumes(mesh, host, monkeypatch):
+    host.notify = False
+    now = _frozen_clock(monkeypatch)
+    # No real runner: its steps run here, in a fixed order.
+    spawn = host.spawn
+    monkeypatch.setattr(host, "spawn", lambda _command, **kw: spawn("sleep 60", **kw))
+    _spawn(mesh, "lima", "@park parent")
+    team = team_of(mesh)
+    runner = Runner(team, "lima", hermes_cli="x", profile_home=None, env={}, park_minutes=1)
+    long_ago = now[0] - 7200
+    with team.update() as state:
+        state["agents"]["lima"].update(
+            status="running", runs=1, waiting_for=PARENT, started_at=long_ago, launched_at=long_ago
+        )
+    assert runner._after_turn() == "park"
+    with team.update() as state:
+        team.post(state, sender=PARENT, to="lima", body="here is your answer")
+    assert [m["body"] for m in runner._park()] == ["here is your answer"]
+    before_resume = time.time()
+    resumed = runner._claim_turn()
+    assert resumed["launched_at"] >= before_resume, "parked time is not work"
+    assert resumed["started_at"] == long_ago
+    now[0] = resumed["launched_at"] + 5
+    note = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert note.startswith("Still running after 0m05s.")
+
+    with team.update() as state:
+        state["agents"]["lima"]["launched_at"] = long_ago
+    assert runner._claim_turn()["launched_at"] == long_ago, "not parked: same stretch of work"
+
+
+def _spawn_without_runner(mesh, host, monkeypatch, bot):
+    """A live process that never writes the record, so the test owns the agent's state."""
+    spawn = host.spawn
+    with monkeypatch.context() as patch:
+        patch.setattr(host, "spawn", lambda _command, **kw: spawn("sleep 60", **kw))
+        _spawn(mesh, bot, "task")
+
+
+@pytest.mark.parametrize("notify", [True, None])
+def test_wait_note_lists_only_the_agents_that_cannot_notify(mesh, host, monkeypatch, notify):
+    host.notify = False
+    _spawn_without_runner(mesh, host, monkeypatch, "lima")
+    host.notify = notify
+    _spawn_without_runner(mesh, host, monkeypatch, "pesquisa")
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima", "pesquisa"]
+    assert "only with the ids still running (lima)." in result["note"]
+
+
+def test_wait_note_stops_asking_once_the_parent_has_replied(mesh, host, monkeypatch):
+    host.notify = False
+    _spawn_without_runner(mesh, host, monkeypatch, "lima")
+    team = team_of(mesh)
+    with team.update() as state:
+        state["agents"]["lima"].update(status="parked", waiting_for=PARENT)
+        team.post(state, sender="pesquisa", to="lima", body="not the answer")
+    ask = "Waiting for your reply: lima."
+    assert ask in json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    with team.update() as state:
+        team.post(state, sender=PARENT, to="lima", body="here is your answer")
+    note = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert "Waiting for your reply" not in note and "agent_send" not in note
+
+
+def test_wait_note_ignores_parked_time_while_another_agent_works(mesh, host, monkeypatch):
+    host.notify = False
+    now = _frozen_clock(monkeypatch)
+    _spawn_without_runner(mesh, host, monkeypatch, "lima")
+    _spawn_without_runner(mesh, host, monkeypatch, "pesquisa")
+    team = team_of(mesh)
+    with team.update() as state:
+        state["agents"]["lima"].update(status="parked", launched_at=now[0] - 7200)
+        state["agents"]["pesquisa"].update(status="running", launched_at=now[0] - 5)
+    note = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    assert note.startswith("Still running after 0m05s.")
+
+    with team.update() as state:
+        state["agents"]["pesquisa"]["status"] = "parked"
+    first = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    now[0] += 5
+    second = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))["note"]
+    parked = "now parked: waiting for a reply, not working."
+    assert first.startswith(f"Launched 120m00s ago, {parked}")
+    assert second.startswith(f"Launched 120m05s ago, {parked}")
+    assert "Still running" not in first + second
+
+
+def test_wait_timeout_with_notification_hands_the_turn_back(mesh, host):
+    _spawn(mesh, "lima", "@work 100")
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert result["running"] == ["lima"]
+    assert "Hand the turn back to the user" in result["note"]
+    assert "call agent_wait again" not in result["note"]
 
 
 def test_desktop_session_queues_runner_for_gateway_and_gets_result_by_injection(mesh, host):

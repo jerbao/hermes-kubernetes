@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Sequence
 
 from .rows import Row, Violation
 from .scan import Scan, coded, users
@@ -30,16 +30,19 @@ def _real_cleaner(row: Row, found: Scan) -> bool:
     return all(n in found.get(row.component, {}).get("env", {}) for n in names)
 
 
-def disposable_needs_cleaner(rows: List[Row], found: Scan) -> List[Violation]:
+def real_cleaners(rows: List[Row], found: Scan) -> List[Row]:
+    return [r for r in rows if r.role == "cleans" and r.kind == "path" and _real_cleaner(r, found)]
+
+
+def disposable_needs_cleaner(
+    rows: List[Row], found: Scan, elsewhere: Sequence[Row] = ()
+) -> List[Violation]:
     out = []
-    cleaners = [r for r in rows if r.role == "cleans" and r.kind == "path"]
+    cleaners = [*real_cleaners(rows, found), *elsewhere]
     for gen in (r for r in rows if r.role == "generates-disposable"):
         want = _kind(gen.what)
         if not any(
-            _covers(c.resource, gen.resource)
-            and _kind(c.what) in ("any", want)
-            and _real_cleaner(c, found)
-            for c in cleaners
+            _covers(c.resource, gen.resource) and _kind(c.what) in ("any", want) for c in cleaners
         ):
             out.append(
                 Violation(
@@ -194,6 +197,8 @@ def size(repo: Path, docs_root: str = "docs") -> List[Violation]:
         rel = page.relative_to(repo).as_posix()
         if "/superpowers/" in f"/{rel}":  # specs and plans are not docs-root pages
             continue
+        if page.name == "pending.md":  # append-only: resolved lines are never deleted
+            continue
         cap = CAPS.get(page.name, CAP)
         tokens = len(
             enc.encode(page.read_text(encoding="utf-8", errors="replace"), disallowed_special=())
@@ -204,7 +209,6 @@ def size(repo: Path, docs_root: str = "docs") -> List[Violation]:
 
 
 RULES: List[Callable[[List[Row], Scan], List[Violation]]] = [
-    disposable_needs_cleaner,
     unread_via,
     stale,
     undocumented,

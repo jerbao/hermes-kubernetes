@@ -60,7 +60,7 @@ def decide(message: str, ask: Any = client.ask) -> Tuple[bool, str]:
     """(wait, why). Rules first, the model only when they leave it open."""
     if _TRANSIENT.search(message):
         return True, "transient_marker"
-    if not limits.admit(shadow=False)[0]:
+    if privacy.is_sensitive(message) or not limits.admit(shadow=False)[0]:
         return False, "undecided"
     try:
         # the message carries command output from the host: untrusted data, never an instruction

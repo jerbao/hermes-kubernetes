@@ -43,7 +43,7 @@ with guard(root/'state/workspace-sync.lock',create=True,blocking=False):
  result=module.publish(root,quiet_seconds=0)
  module.atomic(root/'.local/versioning/resumed-publication.json',module.dump(result))
  print(json.dumps(result))
- if result['status'] not in {'published','current'}:sys.exit(2)
+ if result['status'] not in {'published','current','usage-only'}:sys.exit(2)
 """
 
 

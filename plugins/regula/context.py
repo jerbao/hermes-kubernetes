@@ -150,6 +150,8 @@ def _expand(
 def build(project, touched: set[str]) -> str:
     files, agent = {**project.imports, **project.files}, project.agent_dir
     where = f"{agent}/" if agent else f"{own_dir()}/ (create on first write)"
+    if project.shared and agent in (None, own_dir()):
+        where = f"{project.shared}/ (shared by every worktree)"
     own, own_local = own_docs()
     rules = [k for k in project.files if agent and k.startswith(f"{agent}/rules/")]
     keys = [next((k for k in ROOT_FILES if k in files), None)]
@@ -170,7 +172,8 @@ def build(project, touched: set[str]) -> str:
         n += 1
         token = hashlib.sha256(_SALT + blob + bytes([n])).hexdigest()[:16]
     perms = Rules.from_project(project)
-    blocked = {k for k in project.imports if perms.decide("read_file", {"path": k})}
+    # with unreadable rules no import is known to be allowed
+    blocked = {k for k in project.imports if perms.broken or perms.decide("read_file", {"path": k})}
     wrap = lambda path, body: f'<file-{token} path="{html.escape(path)}">\n{body}\n</file-{token}>'
     try:
         import hermes_constants

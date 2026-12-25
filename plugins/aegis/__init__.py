@@ -604,19 +604,23 @@ def pre_llm_call(
     if (mode := _mode("skills")) == "shadow":
         # shadow only audits: the turn must not wait up to the intent call and index load for nothing
         if _SKILLS_SHADOW.acquire(blocking=False):
-            history = _history(conversation_history)
+            try:
+                history = _history(conversation_history)
 
-            def shadow() -> None:
-                try:
-                    skills.suggest(text, history, session_id, turn_id, mode)
-                except Exception:
-                    audit.write("skills", {"s": session_id, "t": turn_id, "ev": "error"})
-                finally:
-                    _SKILLS_SHADOW.release()
+                def shadow() -> None:
+                    try:
+                        skills.suggest(text, history, session_id, turn_id, mode)
+                    except Exception:
+                        audit.write("skills", {"s": session_id, "t": turn_id, "ev": "error"})
+                    finally:
+                        _SKILLS_SHADOW.release()
 
-            threading.Thread(
-                target=contextvars.copy_context().run, args=(shadow,), daemon=True
-            ).start()
+                threading.Thread(
+                    target=contextvars.copy_context().run, args=(shadow,), daemon=True
+                ).start()
+            except Exception:  # the thread never started, so it cannot release the lock itself
+                _SKILLS_SHADOW.release()
+                audit.write("skills", {"s": session_id, "t": turn_id, "ev": "error"})
     elif mode != "off":
         try:
             parts.append(

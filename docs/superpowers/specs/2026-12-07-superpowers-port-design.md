@@ -1,28 +1,17 @@
 # Superpowers port into the plugin monorepo
 
-**Status:** draft for review, not implemented. Runs after the monorepo moves `aegis` (today
-`sysone`), `regula` (today `nyra-project`) and `concilium` (today `agent-mesh`) into `plugins/`.
+**Status:** partly implemented. The `regula` and `concilium` skills and the `aegis` verification hook
+are in `plugins/`; the `aegis` skills are not. Runs on the plugin monorepo (`plugins/`).
 Related: `2026-12-07-project-docs-design.md` (where specs, plans and decisions live).
 
 ## Problem
 
-The upstream `superpowers` plugin (6.3.0, MIT, Jesse Vincent) is installed next to private copies of
-the same skills. Measured in the private instance (`customizations/default/`):
+The upstream `superpowers` plugin (6.3.0, MIT, Jesse Vincent) can be installed next to copies of the
+same skills. The copies drift from the plugin, and nothing keeps them in step.
 
-| Skill | Copies besides the plugin | Lines differing from the plugin |
-|---|---|---|
-| verification-before-completion | `skills/` | 246 |
-| subagent-driven-development | `skills/`, `skills/software-development/` | 2, 892 |
-| systematic-debugging | `skills/`, `skills/software-development/` | 4, 499 |
-| writing-plans | `skills/` | 41 |
-| dispatching-parallel-agents | `skills/` | 48 |
-| brainstorming, using-git-worktrees, using-superpowers | `skills/` | 8, 2, 4 |
-| finishing-a-development-branch, receiving-code-review, requesting-code-review, test-driven-development, writing-skills | `skills/` | identical |
-
-Rules that code can check (verification before claiming done, tests for changed code, review
-before merge) live only as skill text. Every session also carries the `using-superpowers`
-bootstrap block and the full skill index. Hermes already reports two duplicate skills it cannot
-load because name and path collide.
+Rules that code can check (verification before claiming done, tests for changed code, review before
+merge) live only as skill text. Every session also carries the `using-superpowers` bootstrap block and
+the full skill index. Duplicate skills whose name and path collide cannot be loaded.
 
 ## Rule
 
@@ -36,7 +25,7 @@ read-only, and listed in the system prompt's skill index (`agent/prompt_builder.
 
 | Upstream skill | Becomes | Owner |
 |---|---|---|
-| verification-before-completion | Hook: an answer claiming done/passing with an edit after the last run is flagged (`verify.py`; card ) | aegis |
+| verification-before-completion | Hook: an answer claiming done/passing with an edit after the last run is flagged (`verify.py`) | aegis |
 | test-driven-development | Hook: changed code without a new or run test routes to `testador`; RED/GREEN steps stay a skill | aegis |
 | systematic-debugging | Skill | aegis |
 | writing-skills | Skill, merged with `hermes-agent-skill-authoring` into one | aegis |

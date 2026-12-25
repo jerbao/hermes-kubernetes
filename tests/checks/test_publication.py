@@ -45,6 +45,11 @@ class BinaryTrackedFileTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Personal identifier in public source: icon.png"):
             self.run_audit(markers=("fulano",))
 
+    def test_accented_marker_inside_binary_is_rejected(self):
+        self.track("icon.png", b"\xed\xff" + "Jos\u00e9".encode() + b"\xed\x00")
+        with self.assertRaisesRegex(ValueError, "Personal identifier in public source: icon.png"):
+            self.run_audit(markers=("jos\u00e9",))
+
 
 if __name__ == "__main__":
     unittest.main()

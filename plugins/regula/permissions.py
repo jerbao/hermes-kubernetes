@@ -308,6 +308,7 @@ class _Tilde(Exception):
 class Rules:
     def __init__(self, deny: list[str], ask: list[str], root: str):
         self.root = root
+        self.broken = ""  # why a settings file could not be read: its rules are unknown
         self.deny = self._compile(deny)
         self.ask = self._compile(ask)
         self.homed = any(getattr(s, "anchor", None) == "home" for _, _, s in self.deny + self.ask)
@@ -343,21 +344,31 @@ class Rules:
         if GitIgnoreSpec is None:
             log.warning("regula: pathspec is not installed; permission rules are disabled")
             return cls([], [], project.root)
-        deny, ask = [], []
+        deny, ask, broken = [], [], ""
         for name, text in project.files.items():
             if posixpath.basename(name) in SETTINGS:
                 try:
-                    perms = json.loads(text).get("permissions") or {}
-                    deny += [r for r in perms.get("deny") or [] if isinstance(r, str)]
-                    ask += [r for r in perms.get("ask") or [] if isinstance(r, str)]
-                except (ValueError, AttributeError):
+                    data = json.loads(text.lstrip("\ufeff").strip() or "{}")
+                except ValueError as exc:
+                    broken = broken or f"{name} is not valid JSON or is too long: {exc}"
                     continue
+                if not isinstance(data, dict):
+                    broken = broken or f"{name} is not a JSON object"
+                    continue
+                perms = data.get("permissions")
+                if not isinstance(perms, dict):
+                    continue
+                for key, rules in (("deny", deny), ("ask", ask)):
+                    found = perms.get(key)
+                    if isinstance(found, list):
+                        rules += [r for r in found if isinstance(r, str)]
         lines = [
             x.strip()
             for x in project.files.get(".claudeignore", "").splitlines()
             if x.strip() and not x.lstrip().startswith("#")
         ]
         rules = cls(deny, ask, project.root)
+        rules.broken = broken
         # one spec over the whole file so `!` lines re-include what earlier lines excluded, as in gitignore
         valid = [x for x in lines if _spec(x) is not None]
         if valid:

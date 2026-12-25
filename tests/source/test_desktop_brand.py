@@ -66,32 +66,62 @@ def committed_checkout(folder):
     git(folder, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "upstream")
 
 
+def snapshot(source):
+    return {source / rel: (source / rel).read_bytes() for rel in icons()}
+
+
 class UnbrandTests(unittest.TestCase):
     def test_brand_dirties_thirteen_files_and_unbrand_restores_them(self):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp)
             committed_checkout(source)
+            originals = snapshot(source)
             brand(source)
             self.assertEqual(len(git(source, "status", "--porcelain").splitlines()), 13)
-            unbrand(source)
+            unbrand(originals)
             self.assertEqual(git(source, "status", "--porcelain"), "")
-            for rel in icons():
-                self.assertEqual((source / rel).read_bytes(), b"upstream-art", rel)
 
-    def test_unbrand_with_missing_destination_restores_the_rest(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp)
-            committed_checkout(source)
-            brand(source)
-            gone = icons()[0]
-            (source / gone).unlink()
-            unbrand(source)
-            for rel in icons()[1:]:
-                self.assertEqual((source / rel).read_bytes(), b"upstream-art", rel)
-            self.assertFalse((source / gone).exists())
+
+def run_build(source):
+    """main --build with a build step that only brands the checkout."""
+    with (
+        patch.object(sys, "argv", ["desktop", "--build", "--source", str(source)]),
+        patch.object(desktop, "ensure"),
+        patch.object(desktop, "build", lambda root, source, target: brand(source)),
+    ):
+        desktop.main()
 
 
 class MainTests(unittest.TestCase):
+    def test_uncommitted_icon_edit_survives_brand_and_unbrand(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp).resolve()
+            committed_checkout(source)
+            (source / icons()[0]).write_bytes(b"my-own-art")
+            before = snapshot(source)
+            run_build(source)
+            self.assertEqual(snapshot(source), before)
+
+    def test_icon_missing_before_brand_does_not_break_the_restore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp).resolve()
+            committed_checkout(source)
+            gone = source / icons()[-1]
+            gone.unlink()
+            with self.assertRaises(FileNotFoundError):
+                run_build(source)
+            self.assertFalse(gone.exists())
+            for rel in icons()[:-1]:
+                self.assertEqual((source / rel).read_bytes(), b"upstream-art", rel)
+
+    def test_art_left_by_an_interrupted_build_is_restored_from_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp).resolve()
+            committed_checkout(source)
+            brand(source)  # the interrupted build never reached unbrand
+            run_build(source)
+            self.assertEqual(git(source, "status", "--porcelain"), "")
+
     def test_failing_build_still_unbrands(self):
         argv = ["desktop", "--build", "--source", "/nonexistent"]
         with (
@@ -102,7 +132,7 @@ class MainTests(unittest.TestCase):
         ):
             with self.assertRaises(RuntimeError):
                 desktop.main()
-        unbrand_mock.assert_called_once()
+        unbrand_mock.assert_called_once_with({})
 
 
 if __name__ == "__main__":

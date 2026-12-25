@@ -54,7 +54,7 @@ def checkout(root, lock):
 
 def main():
     if (
-        sys.argv[1:2] in (["setup"], ["sync"], ["check"], ["update"])
+        sys.argv[1:2] in (["setup"], ["sync"], ["check"], ["update"], ["sandbox"])
         and sys.argv[1:3] != ["setup", "init"]
         and importlib.util.find_spec("yaml") is None
     ):

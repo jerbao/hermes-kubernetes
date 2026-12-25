@@ -9,6 +9,7 @@ the next turn.
 from __future__ import annotations
 
 import base64
+import contextvars
 import json
 import logging
 import os
@@ -80,7 +81,11 @@ def _launch_command(force: bool) -> str:
     program = base64.b64encode(f"{_SWEEP}\nmain({payload!r})\n".encode()).decode()
     sweep = f"python3 -c \"import base64; exec(base64.b64decode('{program}').decode())\""
     state = STATE.replace("~", "$HOME", 1)
-    benches = " ".join(shlex.quote(d) for d in _scratch())
+    # a quoted `~` reaches find as a literal folder name, so the home part stays outside the quotes
+    benches = " ".join(
+        '"$HOME"' + shlex.quote(d[1:]) if d == "~" or d.startswith("~/") else shlex.quote(d)
+        for d in _scratch()
+    )
     # a workbench entry with nothing changed in its whole tree for the limit starts a sweep at any usage
     fresh = shlex.quote(
         f'[ -z "$(find "$1" -mmin -{_max_age_days() * 1440} -print -quit 2>/dev/null)" ]'
@@ -156,7 +161,7 @@ def _describe(result: dict) -> str:
     if result.get("error"):
         return f"aedilis: the sweep failed: {result['error']}"
     parts = [
-        f"aedilis: disco {result.get('usage_before')}% → {result.get('usage_after')}%, "
+        f"aedilis: disk {result.get('usage_before')}% → {result.get('usage_after')}%, "
         f"freed {_gib(result.get('freed'))} in {len(result.get('removed') or [])} item(s)"
     ]
     if result.get("usage_after", 0) >= result.get("threshold", _threshold()):
@@ -194,7 +199,13 @@ def on_session_end(session_id: str = "", task_id: str = "", **_: Any) -> None:
             return
         _last_check = now
     # off the turn's path: a slow terminal must not hold the end of the session for the ssh timeout
-    threading.Thread(target=_check, args=(task_id,), daemon=True, name="aedilis-check").start()
+    # the copied context carries the profile, so settings and the terminal resolve as in the turn
+    threading.Thread(
+        target=contextvars.copy_context().run,
+        args=(_check, task_id),
+        daemon=True,
+        name="aedilis-check",
+    ).start()
 
 
 def pre_llm_call(task_id: str = "", **_: Any) -> Optional[dict]:

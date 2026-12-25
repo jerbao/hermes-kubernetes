@@ -1,7 +1,7 @@
 # Sequela: coupling index and rules
 
-**Status:** draft for review, not implemented. Depends on the plugin monorepo skeleton
-(`plugins/` in this repository) existing first.
+**Status:** phase 1 implemented in `plugins/sequela/`; phase 2 (HTTP routes) is not. The private
+instance has not adopted the CI check.
 
 ## Problem
 
@@ -22,7 +22,7 @@ the agent's memory.
 | CodeGraph (`@colbymchenry/codegraph` 1.6.0, on the terminal PC) | symbols inside one repo: `calls`, `imports`, `references`, `contains`; `route` nodes for FastAPI and 16 other frameworks | one SQLite per repo; anything outside the repo is an `unresolved_ref` |
 | `scripts/checks/couplings.py` + `docs/architecture/couplings.md` (the private instance repo, PR #165) | env vars and paths used by 2+ plugins, SOULs, skills or `scripts/<domain>` | one repo; `reads/writes/deletes` are free text, so no rule can use them |
 | `regula` plugin (today `nyra-project`) | loads the agent folder of the current repo into the session; gates commit/push/PR | per project; no knowledge of other repos |
-| Second brain plan (`jerbao/planejamento-segundo-cerebro`) | memories about the person (`memory_relations`) | not about code; has decay and PII handling a derived index must not inherit |
+| Second brain plan (private repo) | memories about the person (`memory_relations`) | not about code; has decay and PII handling a derived index must not inherit |
 
 ## Goal
 
@@ -42,6 +42,7 @@ second brain.
   envs, SOULs, skills, `scripts/<domain>`). With the plugins in one repo, most couplings are
   in-repo; the cross-repo pair left is "code here, configuration there", which is exactly the
   originating case (`SYSONE_SCRATCH_DIRS` set in the instance, read by the gate and the cleaner).
+  The private instance has not adopted the CI check yet (see "CI check").
 - Resource kinds: env var, path.
 - Roles: `reads`, `writes`, `generates-disposable`, `cleans`, `defines`.
 - Rule: a `generates-disposable` path must have a `cleans` entry that covers both the path and the
@@ -77,8 +78,9 @@ columns, one row per component and resource:
 ```
 
 - `role` is one of the phase 1 roles; anything else is a parse error.
-- `what` for paths is `any` or `build-output` in phase 1. A cleaner covers a generator when its path
-  is equal to or a parent of the generator's path and its `what` is `any` or equals the generator's.
+- `what` for paths starts with `any` or `build-output` in phase 1 (empty means `any`); text after the
+  first comma is a free note. A cleaner covers a generator when its path is equal to or a parent of
+  the generator's path and its kind is `any` or equals the generator's.
 - `component` is a plugin name, `scripts/<domain>`, `soul:<profile>`, `skill:<name>`, a repo-level
   name for repos without plugins, or `profile .env` / a manifest path for definitions outside code.
 - The env names above assume the renamed plugins; the real names come from each plugin's migration.
@@ -100,8 +102,8 @@ path mentions, as today. Changes:
 ### Index (all repos)
 
 Reads every repo's `couplings.md` and scan result. The repo list comes from `SEQUELA_REPOS`
-(read through the profile scope, like every plugin setting), default: this repository's checkout
-and the private instance's. The index is derived data: rebuilt from scratch on each run, not
+(read through the profile scope, like every plugin setting), default: only the repository of the
+terminal's working directory. The index is derived data: rebuilt from scratch on each run, not
 committed, stored under `~/.cache/sequela/` on the terminal host (which `aedilis` already sweeps).
 
 ### Rules
@@ -112,10 +114,13 @@ already does (undocumented shared resource, stale row).
 
 ### CI check
 
-`python3 -m sequela check` in each repo, wired into its existing validate target
-(`make validate` in both repos). In CI only the current repo is available, so the check runs
-rules that need one repo and the declared rows of others are not read. Cross-repo rules run in the
-session and on the terminal host.
+`python3 -m sequela check`, wired into the repo's validate target. This repository runs it as
+`PYTHONPATH=plugins python3 -m sequela check` from `make validate`; the size rule needs `tiktoken`.
+The private instance repo has no copy of the package and has not adopted the check; to do so, its CI
+checks out this repository at a pinned commit and runs
+`PYTHONPATH=<checkout>/plugins python3 -m sequela check --repo .`. In CI only the current repo is
+available, so the check runs rules that need one repo and the declared rows of others are not read.
+Cross-repo rules run in the session and on the terminal host.
 
 ### Hermes plugin (session)
 
@@ -130,14 +135,15 @@ regula's `OFF`/`SHADOW` switches. Where the Hermes config already says how the t
   shell command mentions a resource with a violation, or creates a disposable candidate
   (`mkdir` in a shell command included), append one line to the result:
   `sequela: ~/mesh-worktrees/bancada generates disposable files; cleaned by: nobody`.
-- The index is rebuilt outside the hook (on demand or on session start in the background); the hook
-  only reads it, so it stays far under Hermes' 30 s hook limit.
+- The index is rebuilt outside the hook, in the background, on session start and after a tool call that
+  touches `couplings.md`; the hook only reads it, so it stays far under Hermes' 30 s hook limit. A
+  changed row is reported on the tool results that follow the rebuild.
 
 ## Error handling
 
 - A malformed row or unknown role fails the CI check and is shown in the session; it never silently
   drops the row.
-- A missing repo in the repo list is reported once per session and skipped.
+- A missing repo in the repo list is logged once per process and skipped.
 - If the index cannot be read, the plugin adds nothing to tool results and logs one warning; it never
   blocks a tool call.
 
@@ -160,7 +166,7 @@ regula's `OFF`/`SHADOW` switches. Where the Hermes config already says how the t
 
 | Decision | Choice |
 |---|---|
-| Where the warning appears first | session and CI, both in v1 |
+| Where the warning appears first | session and CI, both in v1 (CI in this repository only so far) |
 | Where the code lives | `plugins/sequela/` in this monorepo; no separate repo, no vendored copy |
 | Phase 1 repos | this monorepo and the private instance that configures it |
 | Phase 1 kinds | env and paths with fixed roles; HTTP routes in phase 2 |

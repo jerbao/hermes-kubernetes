@@ -1,7 +1,7 @@
 # Project documentation and project memory
 
-**Status:** draft for review, not implemented. Builds on the plugin monorepo (`plugins/`), the
-`regula` plugin (today `nyra-project`) and the `sequela` spec
+**Status:** implemented in the `regula` plugin (context, ownership, ledger) and the `sequela` plugin
+(`documents` role, size caps). Builds on the plugin monorepo (`plugins/`) and the `sequela` spec
 (`docs/superpowers/specs/2026-12-07-sequela-design.md`).
 
 ## Problem
@@ -75,18 +75,22 @@ The location depends on who owns the repository. File names are the same in both
 
 Resolution, per file:
 
-1. **Read:** `docs/<name>` first, then `.nyra/<name>`. Each file resolves on its own, so a personal
-   repository may keep `docs/adr/` and `.nyra/pending.md`.
+1. **Read:** `docs/<name>` first, then `.nyra/<name>`; in a third-party repository the order is
+   reversed, so the project's own `docs/` never hides what the agent wrote. Each file resolves on its
+   own, so a personal repository may keep `docs/adr/` and `.nyra/pending.md`.
 2. **First write:** work repository: `docs/`, asking first (as today). Third-party: `.nyra/` without
    asking, and add `.nyra/` to `.git/info/exclude`, never to `.gitignore` (that would change the
    project's tracked files and leak into pull requests). Personal: ask once; the folder of the first
    file is the choice.
-3. Repository ownership comes from the `origin` URL against a configured owner list
-   (`REGULA_OWNERS`, read through the profile scope); anything else is third-party.
+3. Repository ownership comes from the `origin` URL against `REGULA_OWNERS`, a list of `host/owner`
+   prefixes read through the profile scope. A match on github.com is personal, a match on any other
+   host is work, and no match is third-party. When the list is unset, no repository is third-party.
 
-Memory in an excluded `.nyra/` has no copy outside the clone. That is accepted: durable,
-cross-project knowledge is the second brain's responsibility. This design is one layer of a
-layered defense, not the backup of last resort.
+Git does not carry an excluded `.nyra/` into a new worktree, so every linked worktree uses the
+`index.md`, `status.md` and `pending.md` of the main checkout. Rules and settings in that folder are
+not shared: a deny rule kept only there does not apply in a linked worktree. That memory has no copy
+outside the clone. That is accepted: durable, cross-project knowledge is the second brain's
+responsibility. This design is one layer of a layered defense, not the backup of last resort.
 
 ## `pending.md` format
 
@@ -116,9 +120,12 @@ Resolved lines are marked `[x]` with date and commit, never deleted.
 
 - New role `documents`: a page declares the code it describes. Rule: a change to the code without
   a change to the page fails `sequela check` in CI and shows one line in the session.
-- `lessons.md` entries with `source:` produce `documents` rows automatically.
+- `lessons.md` entries with `source:` produce `documents` rows automatically. A lesson that is still
+  valid is confirmed with a `reviewed: <commit>` line in the page instead of a content edit. Only the
+  first `reviewed:` line in a page counts.
 - Size caps checked in CI: `index.md` about 2,000 tokens, `status.md` and `lessons.md` about 8,000,
-  any other page about 8,000. The counter and exact numbers are fixed in the plan.
+  any other page about 8,000. `pending.md` is exempt because its lines are never deleted. The counter
+  and exact numbers are fixed in the plan.
 
 ### Global agent memory
 

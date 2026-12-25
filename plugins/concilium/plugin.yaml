@@ -18,7 +18,7 @@ provides_tools:
   - agent_request
 provides_commands:
   - mesh
-  - review
+  - concilium-review
 provides_skills:
   - delegating
   - receiving-code-review

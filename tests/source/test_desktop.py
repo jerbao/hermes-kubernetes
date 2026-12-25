@@ -88,6 +88,32 @@ class BuildTarget(unittest.TestCase):
         self.assertNotIn("--arch", argv)
 
 
+class StampRevision(unittest.TestCase):
+    def stamped(self, revision, env):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src"
+            stamp = source / "apps/desktop/build/install-stamp.json"
+            stamp.parent.mkdir(parents=True)
+            stamp.write_text("{}")
+            with (
+                patch.object(desktop.subprocess, "run", Recorder()),
+                patch.object(desktop, "specification", lambda root: {"revision": "up"}),
+                patch.object(desktop, "project_revision", lambda root: revision),
+                patch.object(desktop, "brand", lambda source: None),
+                patch.dict("os.environ", env),
+            ):
+                desktop.build(Path(folder), source)
+            return json.loads(stamp.read_text())["platformRevision"]
+
+    def test_platform_revision_env_only_replaces_an_uncommitted_revision(self):
+        env = {"PLATFORM_REVISION": "abc"}
+        self.assertEqual(self.stamped("local-uncommitted", env), "abc")
+        self.assertEqual(self.stamped("rev", env), "rev")
+        self.assertEqual(
+            self.stamped("local-uncommitted", {"PLATFORM_REVISION": ""}), "local-uncommitted"
+        )
+
+
 class SignApp(unittest.TestCase):
     def sign(self, platform):
         run = Recorder()
@@ -118,6 +144,31 @@ class SignApp(unittest.TestCase):
             ],
         )
 
+    def test_linux_scopes_runtime_and_entitlements_to_each_electron_helper(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = Path(folder) / "Nyra.app"
+            helpers = ["Nyra Helper (GPU).app", "Nyra Helper.app"]
+            for name in helpers:
+                (app / "Contents/Frameworks" / name).mkdir(parents=True)
+            run = Recorder()
+            with (
+                patch.object(desktop.sys, "platform", "linux"),
+                patch.object(desktop.subprocess, "run", run),
+            ):
+                desktop.sign_app(Path("/s"), app)
+        argv = run.calls[0][0]
+        folder = "/s/apps/desktop/electron"
+        paths = [f"Contents/Frameworks/{name}" for name in helpers]
+        values = [argv[i + 1] for i, arg in enumerate(argv) if arg == "--entitlements-xml-file"]
+        self.assertEqual(
+            values,
+            [f"{folder}/entitlements.mac.plist"]
+            + [f"{path}:{folder}/entitlements.mac.inherit.plist" for path in paths],
+        )
+        for path in paths:
+            self.assertIn(f"{path}:runtime", argv)
+        self.assertEqual(argv[-1], str(app))
+
     def test_darwin_uses_codesign_not_rcodesign(self):
         calls = self.sign("darwin")
         self.assertEqual([c[0][0] for c in calls], ["codesign", "codesign"])
@@ -142,6 +193,7 @@ class InstallApp(unittest.TestCase):
                 calls.append(argv)
                 if argv[0] == "ditto":
                     Path(argv[2]).mkdir()
+                return subprocess.CompletedProcess(argv, 0, stdout="stopped\n")
 
             error = None
             with (
@@ -186,6 +238,8 @@ class InstallApp(unittest.TestCase):
                     Path(argv[2]).mkdir()
                 if argv[0] == "osascript" and kwargs.get("check"):
                     raise subprocess.CalledProcessError(1, argv)
+                # the state probe fails too: non-zero with nothing on stdout
+                return subprocess.CompletedProcess(argv, 1, stdout="")
 
             with (
                 patch.object(desktop.sys, "platform", "darwin"),
@@ -193,12 +247,87 @@ class InstallApp(unittest.TestCase):
                 patch.object(desktop, "sign_app", lambda *a: None),
             ):
                 desktop.install_app(source, destination)
-        quits = [c[2] for c in calls if c[0] == "osascript"]
+        quits = [c[2] for c in calls if c[0] == "osascript" and "to quit" in c[2]]
         self.assertEqual(
             [("Nyra" in q, "Hermes" in q) for q in quits], [(True, False), (False, True)]
         )
-        self.assertTrue(all("quit" in q for q in quits))
         self.assertEqual(calls[-1][0], "open")
+
+    def test_app_still_running_aborts_before_the_installed_bundle_moves(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "src"
+            (source / "apps/desktop/release/mac-arm64/Nyra.app").mkdir(parents=True)
+            destination = Path(folder) / "Applications/Nyra.app"
+            destination.mkdir(parents=True)
+            (destination / "installed").touch()
+            moves = []
+            rename = Path.rename
+
+            def run(argv, **kwargs):
+                if argv[0] == "ditto":
+                    Path(argv[2]).mkdir()
+                return subprocess.CompletedProcess(argv, 0, stdout="running\n")
+
+            def spy(path, target):
+                moves.append(path)
+                return rename(path, target)
+
+            with (
+                patch.object(desktop.sys, "platform", "darwin"),
+                patch.object(desktop.subprocess, "run", run),
+                patch.object(desktop, "sign_app", lambda *a: None),
+                patch.object(Path, "rename", spy),
+                self.assertRaisesRegex(RuntimeError, "Nyra is still running"),
+            ):
+                desktop.install_app(source, destination)
+            self.assertNotIn(destination, moves)
+            self.assertTrue((destination / "installed").is_file())
+
+
+class InstallAppUnknownQuitState(unittest.TestCase):
+    """The quit probe answers neither "running" nor "stopped" (rc 1, empty stdout)."""
+
+    def install(self, folder, destination, stopped=()):
+        source = Path(folder) / "src"
+        (source / "apps/desktop/release/mac-arm64/Nyra.app").mkdir(parents=True)
+
+        def run(argv, **kwargs):
+            if argv[0] == "ditto":
+                Path(argv[2]).mkdir()
+                (Path(argv[2]) / "new").touch()
+            if argv[0] == "osascript" and any(f'"{name}"' in argv[2] for name in stopped):
+                return subprocess.CompletedProcess(argv, 0, stdout="stopped\n")
+            return subprocess.CompletedProcess(argv, 1, stdout="")
+
+        with (
+            patch.object(desktop.sys, "platform", "darwin"),
+            patch.object(desktop.subprocess, "run", run),
+            patch.object(desktop, "sign_app", lambda *a: None),
+        ):
+            desktop.install_app(source, destination)
+
+    def test_refuses_to_replace_an_installed_bundle(self):
+        for name, stopped in (("Nyra", ()), ("Hermes", ("Nyra",))):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                destination = Path(folder) / f"Applications/{name}.app"
+                destination.mkdir(parents=True)
+                (destination / "installed").touch()
+                with self.assertRaisesRegex(RuntimeError, f"Could not confirm that {name} quit"):
+                    self.install(folder, destination, stopped)
+                self.assertEqual([p.name for p in destination.iterdir()], ["installed"])
+
+    def test_installs_when_the_unconfirmed_app_is_not_installed(self):
+        for label, installed, stopped in (
+            ("nothing installed", False, ()),
+            ("legacy Hermes absent", True, ("Nyra",)),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                destination = Path(folder) / "Applications/Nyra.app"
+                destination.parent.mkdir()
+                if installed:
+                    destination.mkdir()
+                self.install(folder, destination, stopped)
+                self.assertEqual([p.name for p in destination.iterdir()], ["new"])
 
 
 class PackFlags(unittest.TestCase):

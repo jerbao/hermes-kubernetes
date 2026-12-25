@@ -7,7 +7,7 @@ import pytest
 
 import gate
 from test_gate import pre, setup
-from test_gate_pr import commit, git, mkrepo
+from test_gate_pr import bash_pushes, bash_runs, commit, git, mkrepo
 from test_hooks import hooks  # noqa: F401  (fixture)
 from test_live import spy_file_ops
 
@@ -319,3 +319,141 @@ def test_push_is_checked_in_every_folder_where_lists(
         assert got and got["action"] == "block" and "shortcut" in got["message"], got
     else:
         assert got is None
+
+
+# (what bash needs set for the command to reach the program, command, what reaches git or gh, kind)
+@pytest.mark.parametrize(
+    "setup_line, command, ran, kind",
+    [
+        ("", "git ${x:-} push", "push", "push"),
+        ("", "${x:-}git push", "push", "push"),
+        ("", "$1git push", "push", "push"),
+        ("", "$!git push", "push", "push"),
+        ("", "git ${x[0]} push", "push", "push"),
+        ("", "git ${x%y} push", "push", "push"),
+        ("", "git ${@} push", "push", "push"),
+        ("", "git ${@:1} push", "push", "push"),
+        ("", "git ${x:-} commit -m a", "commit", "commit"),
+        ("", "gh ${x:-} pr merge 5", "gh-merge-5", "pr"),
+        ("", 'bash -c "$(true)git push"', "push", "push"),
+        ("", 'eval "$(true)git push"', "push", "push"),
+        ("", 'bash -c "$(true)gh pr merge 5"', "gh-merge-5", "pr"),
+        ("", "bash <<'E'\nbash -c 'true\ngit push'\n'\nE", "push", "push"),
+        ("", "git -C $(pwd) $(true)push", "push", "push"),
+        # the fake gh logs its second and third arguments, here the repo and `pr`
+        ("R=o/r; ", "gh -R $R $(true)pr merge 5", "gh-o/r-pr", "pr"),
+        ("U=HOME; ", "env -u $U git $x push", "push", "push"),
+        ("", "$(true)trap 'git push' EXIT", "push", "push"),
+    ],
+)
+def test_gated_command_behind_an_expansion_or_a_script_is_seen(
+    tmp_path, setup_line, command, ran, kind
+):
+    assert bash_runs(tmp_path, setup_line + command) == [(ran, ".")]
+    assert gate.kinds(command) == [kind]
+
+
+def test_push_with_a_variable_as_git_folder_is_seen(tmp_path):
+    command = "D=work; git -C $D $x push"
+    assert bash_pushes(tmp_path, command) == ["work"]
+    assert gate.kinds(command) == ["push"]
+
+
+def test_typed_kinds_sees_a_two_line_script_after_text_that_cannot_be_split(tmp_path):
+    text = "echo a\rb; bash -c 'true\ngit push'"
+    assert bash_pushes(tmp_path, text) == ["."]
+    assert gate.typed_kinds(text) == ["push"]
+
+
+def test_merge_of_a_script_with_a_stray_quote_is_counted_once(tmp_path):
+    command = "bash <<'E'\ngh pr merge 5\n'\nE"
+    assert bash_runs(tmp_path, command) == [("gh-merge-5", ".")]
+    assert len(gate._prs(command)) == 1
+
+
+@pytest.mark.parametrize("prefix", ["eval ", "$(true)eval "], ids=["plain", "glued"])
+def test_too_many_nested_evals_are_refused(tmp_path, prefix):
+    command = prefix * 40 + "git push"
+    assert bash_pushes(tmp_path, command) == ["."]
+    assert gate.kinds(command) == ["push"]
+    assert "too many nested evals" in gate.unreadable(command)
+
+
+# the limit is in CPU seconds of this process; reading every level took far longer
+def test_long_command_under_many_nested_evals_is_refused_fast():
+    command = "$(true)eval " * 200 + "a b " * 45000 + "; git push"
+    start = time.process_time()
+    kinds, refusal = gate.kinds(command), gate.unreadable(command)
+    assert time.process_time() - start < 5
+    assert kinds == ["push"]
+    assert "too many nested evals" in refusal
+
+
+def test_loose_reading_of_many_statuses_paths_stays_fast():
+    command = "git commit -m x; echo a\rb " + "/statuses/" * 19000
+    start = time.process_time()
+    kinds = gate.kinds(command)
+    assert time.process_time() - start < 5
+    assert kinds == ["commit"]
+
+
+# the carriage return inside a word sends these to the loose reading
+@pytest.mark.parametrize(
+    "text, signed",
+    [
+        ("echo a\rb /statuses/abc SIGNER", True),
+        ("echo a\rb SIGNER\n/statuses/abc", False),
+        ("echo a\rb /statuses/abc\nSIGNER", False),
+        ("echo a\rb /statuses/abc /statuses/def SIGNER", True),
+    ],
+    ids=["same-line", "line-before", "line-after", "after-second-path"],
+)
+def test_loose_reading_wants_the_signer_after_statuses_on_its_line(text, signed):
+    for signer in gate.signers():
+        assert ("status" in gate.kinds(text.replace("SIGNER", signer))) is signed
+
+
+# an unquoted expansion that prints nothing is no word, so the next one is the script or program
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash -c $x 'git push'",
+        "bash -c $x$@ 'git push'",
+        "bash -c $x $y ${z:-} 'git push'",
+        "bash -c $x -e 'git push'",
+        "bash -c -- $x 'git push'",
+        "bash -o posix -c $x 'git push'",
+        "sh -c $(true) 'git push'",
+        "env A=1 bash -c $x 'git push'",
+        "trap $x 'git push' EXIT",
+        "trap -- $x 'git push' EXIT",
+        "flock l -c $x 'git push'",
+        "env $@git$(cd work) push",
+        "$@git$(cd work) push",
+    ],
+)
+def test_push_after_a_word_that_expands_to_nothing_is_seen(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == ["."]
+    assert "push" in gate.kinds(command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash -c \"$x\" 'git push'",
+        "bash -c 'echo a' 'git push'",
+        "bash -c $(echo true) 'git push'",
+        "echo $x git push",
+    ],
+)
+def test_text_after_a_script_that_is_a_word_is_free(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == []
+    assert "push" not in gate.kinds(command)
+
+
+def test_many_blank_words_before_a_script_are_read_fast():
+    command = "bash -c " + "$x " * 60000 + "'git push'"
+    start = time.process_time()
+    kinds = gate.kinds(command)
+    assert time.process_time() - start < 5
+    assert kinds == ["push"]

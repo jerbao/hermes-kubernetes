@@ -28,9 +28,10 @@ NOT_USER = ("[agent-mesh]", "[IMPORTANT", "[ASYNC DELEGATION", "[System:", "[STI
 ASKED = client.noul(
     "Do the user's messages ask to enable (turn on, activate, install and turn on) the plugin named in plugin?",
     {
-        "true": "a message from the user asks, in any language, to enable that plugin or to install it and turn it on",
+        "true": "a message from the user asks, in any language, to enable that plugin or to install it and turn it on, "
+        "and no later message takes that back",
         "false": "no message asks for it; the plugin is only mentioned, asked about, installed without turning on, "
-        "or another plugin is the one asked for",
+        "another plugin is the one asked for, or a later message takes the request back",
     },
 )
 
@@ -86,7 +87,9 @@ def asked(
     timeout: float = WAIT_SECONDS,
 ) -> Tuple[bool, float]:
     """(the user asked to enable ``plugin``, p). No messages or no answer counts as not asked."""
-    said = messages(session)
+    said: list = []
+    for m in messages(session):  # one held back may be a refusal, so what came before it is void
+        said = [] if privacy.is_sensitive(m) else [*said, m]
     if not said or not plugin:
         return False, 0.0
     state = {
