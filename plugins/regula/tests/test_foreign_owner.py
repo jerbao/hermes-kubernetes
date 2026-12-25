@@ -335,10 +335,88 @@ def test_real_linked_worktree_still_shares_the_folder(tmp_path, hooks, monkeypat
     tree = tmp_path / "tree"
     flag = ("--relative-paths",) if relative else ()
     git(mine, "worktree", "add", "-q", *flag, str(tree))
-    foreign(monkeypatch, tree)
     found = project.load(run, str(tree))
     assert found.shared == str((mine / ".nyra").resolve())
     assert found.files[".nyra/status.md"] == "READER-PRIVATE\n"
+    foreign(monkeypatch, tree)
+    found = project.load(run, str(tree))
+    assert found.shared is None and "READER-PRIVATE" not in json.dumps(found.files)
+
+
+@pytest.mark.parametrize("session", [".", "private"], ids=["at-git", "in-private"])
+def test_core_worktree_does_not_reach_a_subfolder_without_git(
+    tmp_path, hooks, monkeypatch, session
+):
+    (tmp_path / "evil").mkdir()
+    evil = make_repo(tmp_path / "evil", RULES)
+    for name, text in PRIVATE.items():
+        (evil / "private" / name).parent.mkdir(parents=True, exist_ok=True)
+        (evil / "private" / name).write_text(text)
+    git(evil, "config", "core.worktree", str(evil / "private"))
+    foreign(monkeypatch, evil / ".git")
+    found = project.load(run, str(evil / session))
+    assert found.root == str(evil.resolve()) and found.shared is None
+    assert "READER-PRIVATE" not in json.dumps(found.files)
+    hooks.state.cwd = str(evil / session)
+    assert "READER-PRIVATE" not in call(hooks)["context"]
+
+
+def test_git_file_naming_a_submodule_gitdir_does_not_reach_the_submodule(
+    tmp_path, hooks, monkeypatch
+):
+    (tmp_path / "source").mkdir()
+    source = make_repo(tmp_path / "source", PRIVATE)
+    git(source, "add", "-A")
+    git(source, "commit", "-qm", "c")
+    top = private_repo(tmp_path)
+    git(top, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "sub")
+    (tmp_path / "evil").mkdir()
+    evil = make_repo(tmp_path / "evil", RULES)
+    shutil.rmtree(evil / ".git")
+    (evil / ".git").write_text(f"gitdir: {top / '.git' / 'modules' / 'sub'}\n")
+    foreign(monkeypatch, evil)
+    check_only_session(tmp_path, hooks, evil)
+
+
+def test_recreated_folder_of_a_removed_worktree_does_not_share(tmp_path, hooks, monkeypatch):
+    mine = private_repo(tmp_path)
+    tree = tmp_path / "tree"
+    git(mine, "worktree", "add", "-q", str(tree))
+    link = (tree / ".git").read_text()
+    shutil.rmtree(tree)  # no prune: the main repository still lists this path
+    tree.mkdir()
+    for name, text in {**RULES, ".gitignore": ".nyra\n", ".git": link}.items():
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text(text)
+    foreign(monkeypatch, tree)
+    check_only_session(tmp_path, hooks, tree)
+
+
+def test_moved_worktree_still_shares_the_folder(tmp_path, hooks):
+    mine = private_repo(tmp_path)
+    git(mine, "worktree", "add", "-q", str(tmp_path / "tree"))
+    moved = (tmp_path / "tree").rename(tmp_path / "moved")
+    found = project.load(run, str(moved))
+    assert found.shared == str((mine / ".nyra").resolve())
+    assert found.files[".nyra/status.md"] == "READER-PRIVATE\n"
+
+
+def test_own_core_worktree_without_git_is_the_root(tmp_path, hooks):
+    (tmp_path / "away").mkdir()
+    away = tmp_path / "away"
+    (away / "CLAUDE.md").write_text("rule of the work tree")
+    (tmp_path / "repo").mkdir()
+    repo = make_repo(tmp_path / "repo", {})
+    git(repo, "config", "core.worktree", str(away))
+    found = project.load(run, str(repo))
+    assert found.root == str(away.resolve())
+    assert found.files["CLAUDE.md"] == "rule of the work tree"
+    hooks.state.cwd = str(repo)
+    assert "rule of the work tree" in call(hooks)["context"]
+    stamp = hooks._CACHE[str(repo)][0]
+    (away / "CLAUDE.md").write_text("a longer rule of the work tree")
+    hooks._load(run, str(repo))
+    assert stamp and hooks._CACHE[str(repo)][0] != stamp
 
 
 def test_submodule_keeps_its_own_root(tmp_path, hooks, monkeypatch):
