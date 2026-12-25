@@ -451,10 +451,20 @@ def test_resumed_agent_keeps_the_previous_result_when_the_new_reply_is_much_shor
 
 
 def _aged_agent(
-    mesh, host, settings, tmp_path, *, task="@write $WT/a.txt one", status="done", age=4 * 24 * 3600
+    mesh,
+    host,
+    settings,
+    tmp_path,
+    *,
+    task="@write $WT/a.txt one",
+    status="done",
+    age=4 * 24 * 3600,
+    prepare=None,
 ):
     """Spawn `lima` in a repo worktree, bring it to `status`, push finished_at/updated_at `age` s back."""
     repo = _git_repo(tmp_path / "repo")
+    if prepare:
+        prepare(repo)
     settings["worktree_root"] = str(tmp_path / "wts")
     _spawn(mesh, "lima", task, workdir=str(repo))
     team = team_of(mesh)
@@ -617,6 +627,10 @@ def _folder_gone(path):
     return not Path(path).exists() or os.listdir(path) == [".codegraph"]
 
 
+def _leftover(wt):
+    return Path(f"{wt['path']}.removing")
+
+
 def _assert_failure_recorded(record):
     assert record["removed"] is False
     assert record["remove_failed_at"] and record["remove_error"]
@@ -654,11 +668,12 @@ def test_gc_retries_a_half_deleted_worktree_and_keeps_the_work(mesh, host, setti
     sub.chmod(0o555)
     try:
         _next_spawn_gcs(mesh)
-        assert (sub / "b.txt").exists()
+        assert (_leftover(wt) / "sub" / "b.txt").exists()
         _assert_failure_recorded(_wt(team))
     finally:
-        if sub.exists():
-            sub.chmod(0o755)
+        for left in (sub, _leftover(wt) / "sub"):
+            if left.exists():
+                left.chmod(0o755)
     _set_wt(team, remove_failed_at=time.time() - core.WORKTREE_IDLE_S - 1)
     _next_spawn_gcs(mesh)
     assert _folder_gone(wt["path"])
@@ -769,18 +784,10 @@ WORK = {"a.txt": "one", "sub/b.txt": "two\n"}
 
 
 @pytest.fixture
-def chmod():
-    """Change a mode, and give the owner access back at teardown."""
-    changed = []
-
-    def change(path, mode):
-        changed.append(Path(path))
-        Path(path).chmod(mode)
-
-    yield change
-    for path in changed:
-        if path.exists():
-            path.chmod(0o755)
+def chmod(tmp_path):
+    """Change a mode, and give the owner access back at teardown, wherever the folder is by then."""
+    yield lambda path, mode: Path(path).chmod(mode)
+    subprocess.run(["chmod", "-R", "u+rwX", str(tmp_path)], check=False)
 
 
 def _agent_with_work(mesh, host, settings, tmp_path, **kwargs):
@@ -819,8 +826,8 @@ def test_retry_after_the_folder_was_deleted_by_hand_keeps_the_branch(
     _next_spawn_gcs(mesh)
     _assert_failure_recorded(_wt(team))
     _assert_work_on_branch(repo, wt)
-    chmod(sub, 0o755)
-    shutil.rmtree(wt["path"])
+    chmod(_leftover(wt) / "sub", 0o755)
+    shutil.rmtree(_leftover(wt))
     _retry_gc(mesh, team)
     assert _wt(team)["removed"] is True and _wt(team)["branch_kept"] is True
     _assert_work_on_branch(repo, wt)
@@ -853,9 +860,9 @@ def test_retry_finishes_after_the_worktree_folder_was_read_only(
     chmod(wt["path"], 0o555)
     _next_spawn_gcs(mesh)
     _assert_failure_recorded(_wt(team))
-    chmod(wt["path"], 0o755)
+    chmod(_leftover(wt), 0o755)
     _retry_gc(mesh, team)
-    assert _folder_gone(wt["path"])
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
     assert _wt(team)["removed"] is True and _wt(team)["branch_kept"] is True
     _assert_work_on_branch(repo, wt)
 
@@ -866,18 +873,22 @@ def test_retry_keeps_a_file_created_between_the_two_tries(
     mesh, host, settings, tmp_path, chmod, read_only
 ):
     repo, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
-    folder = Path(wt["path"]) / read_only
-    chmod(folder, 0o555)
+    chmod(Path(wt["path"]) / read_only, 0o555)
     _next_spawn_gcs(mesh)
     _assert_failure_recorded(_wt(team))
-    chmod(folder, 0o755)
+    chmod(_leftover(wt) / read_only, 0o755)
     late = Path(wt["path"]) / "late.txt"
+    late.parent.mkdir()
     late.write_text("late\n")
     _retry_gc(mesh, team)
     assert late.read_text() == "late\n"
     _assert_failure_recorded(_wt(team))
-    assert "late.txt" in _wt(team)["remove_error"]
     _assert_work_on_branch(repo, wt)
+    late.unlink()
+    late.parent.rmdir()
+    _retry_gc(mesh, team)
+    assert _wt(team)["removed"] is True
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
 
 
 def test_no_dot_git_inside_another_repository_deletes_nothing(mesh, host, settings, tmp_path):
@@ -947,11 +958,11 @@ def test_retry_removes_an_ignored_folder_after_its_gitignore_is_gone(
     chmod(cache, 0o555)
     _next_spawn_gcs(mesh)
     _assert_failure_recorded(_wt(team))
-    assert (cache / "x").exists()
-    gitignore.unlink(missing_ok=True)
-    chmod(cache, 0o755)
+    assert (_leftover(wt) / "cache" / "x").exists()
+    (_leftover(wt) / ".gitignore").unlink(missing_ok=True)
+    chmod(_leftover(wt) / "cache", 0o755)
     _retry_gc(mesh, team)
-    assert _folder_gone(wt["path"])
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
     assert _wt(team)["removed"] is True
     _assert_work_on_branch(repo, wt)
 
@@ -980,6 +991,339 @@ def test_failed_close_waits_the_idle_time_and_success_clears_the_error(
     assert tried == ["lima"]
     assert _wt(team)["removed"] is True
     assert _wt(team)["remove_failed_at"] is None and _wt(team)["remove_error"] is None
+
+
+# --- removal by rename: what is saved, what stays, what apply marks ---------------------------------------
+
+
+def _ident(repo):
+    _git(repo, "config", "user.email", "t@t")
+    _git(repo, "config", "user.name", "t")
+
+
+def _branch_exists(repo, wt):
+    return bool(_git(repo, "branch", "--list", wt["branch"]))
+
+
+def _tree_of(repo, wt):
+    return _git(repo, "ls-tree", "-r", "--name-only", wt["branch"]).splitlines()
+
+
+@pytest.mark.parametrize("change", ["edit", "delete"])
+def test_work_after_a_commit_with_the_save_subject_reaches_the_branch(
+    mesh, host, settings, tmp_path, change
+):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _git(wt["path"], "add", "-A")
+    _git(wt["path"], "commit", "-qm", "mesh: unintegrated work of lima")
+    target = Path(wt["path"]) / "a.txt"
+    target.write_text("two\n") if change == "edit" else target.unlink()
+    _next_spawn_gcs(mesh)
+    assert _wt(team)["removed"] is True and _wt(team)["branch_kept"] is True
+    if change == "edit":
+        assert _show(repo, wt["branch"], "a.txt") == "two\n"
+    else:
+        assert "a.txt" not in _tree_of(repo, wt)
+
+
+@pytest.mark.parametrize("name", ['a"b', "a\\b", "a\tb", " lead", "trail ", "ação"])
+def test_nested_repository_with_an_odd_name_keeps_the_folder(mesh, host, settings, tmp_path, name):
+    _, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    nested = Path(wt["path"]) / name
+    nested.mkdir()
+    (nested / "w").write_text("nested\n")
+    _git(nested, "init", "-q")
+    _ident(nested)
+    _git(nested, "add", "-A")
+    _git(nested, "commit", "-qm", "nested")
+    _next_spawn_gcs(mesh)
+    assert (nested / "w").read_text() == "nested\n" and (nested / ".git").is_dir()
+    _assert_failure_recorded(_wt(team))
+
+
+def _add_submodule(repo, ignore):
+    library = _git_repo(repo.parent / "library")
+    _git(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(library), "lib")
+    if ignore:
+        _git(repo, "config", "-f", ".gitmodules", "submodule.lib.ignore", ignore)
+        _git(repo, "add", ".gitmodules")
+    _git(repo, "commit", "-qm", "submodule")
+
+
+def _agent_with_submodule(mesh, host, settings, tmp_path, ignore=None):
+    repo, team, wt = _aged_agent(
+        mesh, host, settings, tmp_path, prepare=lambda r: _add_submodule(r, ignore)
+    )
+    _git(wt["path"], "-c", "protocol.file.allow=always", "submodule", "update", "--init", "-q")
+    lib = Path(wt["path"]) / "lib"
+    assert (lib / "app.py").exists()
+    _ident(lib)
+    return repo, team, wt, lib
+
+
+def test_clean_initialized_submodule_does_not_block_the_removal(mesh, host, settings, tmp_path):
+    repo, team, wt, _ = _agent_with_submodule(mesh, host, settings, tmp_path)
+    _next_spawn_gcs(mesh)
+    assert _wt(team)["removed"] is True, _wt(team)["remove_error"]
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+    assert _show(repo, wt["branch"], "a.txt") == "one\n"
+
+
+def test_clean_clone_already_in_the_checkout_does_not_block_the_removal(
+    mesh, host, settings, tmp_path
+):
+    _, team, wt = _aged_agent(
+        mesh, host, settings, tmp_path, prepare=lambda r: _git_repo(r / "clone")
+    )
+    assert (Path(wt["path"]) / "clone" / ".git").is_dir()
+    _next_spawn_gcs(mesh)
+    assert _wt(team)["removed"] is True, _wt(team)["remove_error"]
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+
+
+@pytest.mark.parametrize("change", ["edit", "untracked", "commit"])
+def test_submodule_with_work_keeps_the_folder(mesh, host, settings, tmp_path, change):
+    _, team, _, lib = _agent_with_submodule(mesh, host, settings, tmp_path)
+    changed = lib / ("new.txt" if change == "untracked" else "app.py")
+    changed.write_text("changed\n")
+    if change == "commit":
+        _git(lib, "commit", "-qam", "work")
+    _next_spawn_gcs(mesh)
+    assert changed.exists() and changed.read_text() == "changed\n"
+    _assert_failure_recorded(_wt(team))
+
+
+def test_submodule_commit_under_ignore_all_keeps_the_folder(mesh, host, settings, tmp_path):
+    _, team, wt, lib = _agent_with_submodule(mesh, host, settings, tmp_path, ignore="all")
+    (lib / "app.py").write_text("changed\n")
+    _git(lib, "commit", "-qam", "work")
+    # -f: recent git does not stage an ignore=all submodule without it
+    _git(wt["path"], "add", "-f", "lib")
+    _git(wt["path"], "commit", "-qm", "bump")
+    _next_spawn_gcs(mesh)
+    assert (lib / "app.py").exists(), "the only copy of the submodule commit was deleted"
+    _assert_failure_recorded(_wt(team))
+
+
+@pytest.mark.parametrize("flag", ["--skip-worktree", "--assume-unchanged"])
+def test_edit_hidden_by_an_index_flag_reaches_the_branch(mesh, host, settings, tmp_path, flag):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _git(wt["path"], "update-index", flag, "app.py")
+    (Path(wt["path"]) / "app.py").write_text("hidden\n")
+    _next_spawn_gcs(mesh)
+    assert _wt(team)["removed"] is True, _wt(team)["remove_error"]
+    assert _show(repo, wt["branch"], "app.py") == "hidden\n"
+
+
+def _tree_entry(repo, branch, path):
+    """Mode of `path` in the branch's tree, None when the tree lacks it."""
+    out = subprocess.run(
+        ["git", "ls-tree", branch, "--", path], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout
+    return out.split()[0] if out else None
+
+
+def test_deletion_hidden_by_assume_unchanged_reaches_the_branch(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _git(wt["path"], "update-index", "--assume-unchanged", "app.py")
+    (Path(wt["path"]) / "app.py").unlink()
+    _next_spawn_gcs(mesh)
+    assert _wt(team)["removed"] is True, _wt(team)["remove_error"]
+    assert _tree_entry(repo, wt["branch"], "app.py") is None
+
+
+def test_skip_worktree_file_missing_from_disk_is_not_a_deletion(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _git(wt["path"], "update-index", "--skip-worktree", "app.py")
+    (Path(wt["path"]) / "app.py").unlink()
+    _next_spawn_gcs(mesh)
+    assert _wt(team)["removed"] is True, _wt(team)["remove_error"]
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+    assert _tree_entry(repo, wt["branch"], "app.py") == "100644"
+
+
+def test_broken_symlink_over_a_skip_worktree_file_reaches_the_branch(
+    mesh, host, settings, tmp_path
+):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _git(wt["path"], "update-index", "--skip-worktree", "app.py")
+    app = Path(wt["path"]) / "app.py"
+    app.unlink()
+    app.symlink_to("nowhere")
+    _next_spawn_gcs(mesh)
+    assert _wt(team)["removed"] is True, _wt(team)["remove_error"]
+    assert _tree_entry(repo, wt["branch"], "app.py") == "120000"
+    assert _show(repo, wt["branch"], "app.py") == "nowhere"
+
+
+def _apply(mesh):
+    return json.loads(mesh.integrate({"id": "lima", "action": "apply"}, session_id="s1"))
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("via", ["gc", "close"])
+def test_only_what_was_applied_counts_as_integrated(mesh, host, settings, tmp_path, via, late):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    assert _apply(mesh)["status"] == "applied"
+    if late:
+        (Path(wt["path"]) / "late.txt").write_text("late\n")
+    if via == "gc":
+        _next_spawn_gcs(mesh)
+    else:
+        mesh.close({"id": "lima"}, session_id="s1")
+    assert _wt(team)["removed"] is True, _wt(team)["remove_error"]
+    assert _folder_gone(wt["path"]) and _folder_gone(_leftover(wt))
+    assert _branch_exists(repo, wt) is late
+    if late:
+        assert _show(repo, wt["branch"], "late.txt") == "late\n"
+
+
+def test_apply_with_a_new_nested_repository_is_not_integrated(mesh, host, settings, tmp_path):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    nested = _git_repo(Path(wt["path"]) / "nested")
+    assert _apply(mesh)["status"] != "applied"
+    assert not _wt(team)["integrated"]
+    assert not (repo / "a.txt").exists() and not (repo / "nested").exists()
+    assert (nested / "app.py").exists()
+
+
+def test_old_integrated_record_without_a_tree_still_removes_folder_and_branch(
+    mesh, host, settings, tmp_path
+):
+    repo, team, wt = _aged_agent(mesh, host, settings, tmp_path)
+    _set_wt(team, integrated=True)
+    assert "integrated_tree" not in _wt(team)
+    _next_spawn_gcs(mesh)
+    assert _wt(team)["removed"] is True and _wt(team)["branch_kept"] is False
+    assert _folder_gone(wt["path"]) and not _branch_exists(repo, wt)
+
+
+def test_gc_leaves_an_agent_woken_during_an_earlier_removal(
+    mesh, host, settings, tmp_path, monkeypatch
+):
+    repo, team, _ = _aged_agent(mesh, host, settings, tmp_path, age=0)
+    other = _spawn(mesh, "lima", "@write $WT/a.txt two", workdir=str(repo))
+    host.finish(team.read()["agents"][other]["process_id"])
+    wait_status(team, other, {"done"})
+    # aged only now: a spawn runs _gc, which would take the first one before the spy is in place
+    with team.update() as state:
+        for agent_id in ("lima", other):
+            state["agents"][agent_id]["finished_at"] = time.time() - 4 * 24 * 3600
+    wt = _wt(team, other)
+    real_remove, tried = worktree.remove, []
+
+    def wake_the_other_first(*args, **kwargs):
+        tried.append(kwargs["agent_id"])
+        if kwargs["agent_id"] == "lima":
+            # no real runner: it could finish before _gc looks again
+            with monkeypatch.context() as patched:
+                patched.setattr(host, "spawn", lambda *a, **k: {"process_id": "p", "notify": True})
+                mesh.send({"to": other, "message": "more", "wake": True}, session_id="s1")
+        return real_remove(*args, **kwargs)
+
+    monkeypatch.setattr(worktree, "remove", wake_the_other_first)
+    _next_spawn_gcs(mesh)
+    assert tried == ["lima"]
+    assert (Path(wt["path"]) / "a.txt").read_text() == "two\n"
+    assert not _wt(team, other).get("removed")
+
+
+@pytest.mark.parametrize("name", ["post-commit", "post-index-change", "reference-transaction"])
+def test_next_removal_does_not_wait_for_a_process_left_by_a_hook(
+    mesh, host, settings, tmp_path, name
+):
+    repo, _, wt = _agent_with_work(mesh, host, settings, tmp_path, age=0)
+    pids = tmp_path / "pids"
+    hook = repo / ".git" / "hooks" / name
+    hook.write_text(f"#!/bin/sh\nsleep 20 >/dev/null 2>&1 </dev/null &\necho $! >> {pids}\n")
+    hook.chmod(0o755)
+    try:
+        assert _remove(host, wt)["ok"]
+        assert pids.exists(), "the hook did not run"
+        started = time.monotonic()
+        assert _remove(host, wt)["ok"]
+        assert time.monotonic() - started < 10
+    finally:
+        for pid in pids.read_text().split() if pids.exists() else []:
+            subprocess.run(["kill", pid], capture_output=True, check=False)
+
+
+def test_new_conversation_message_names_only_agents_whose_work_reached_a_branch(
+    mesh, host, settings, tmp_path
+):
+    repo, team, _ = _aged_agent(mesh, host, settings, tmp_path, age=0)
+    other = _spawn(mesh, "lima", "@write $WT/a.txt two", workdir=str(repo), name="stuck")
+    host.finish(team.read()["agents"][other]["process_id"])
+    wait_status(team, other, {"done"})
+    _git(_wt(team, other)["path"], "checkout", "-q", "--detach")
+    message = mesh.on_session_finalize(session_id="s1", reason="new_session")["message"]
+    assert "HEAD is detached" in _wt(team, other)["remove_error"]
+    assert "mesh/ branches (lima)" in message, message
+
+
+# --- a removal that stopped after the rename, then the agent is used again --------------------------------
+
+
+@pytest.fixture
+def stopped_after_rename(mesh, host, settings, tmp_path, chmod):
+    repo, team, wt = _agent_with_work(mesh, host, settings, tmp_path)
+    chmod(Path(wt["path"]) / "sub", 0o555)
+    _next_spawn_gcs(mesh)
+    _assert_failure_recorded(_wt(team))
+    assert _leftover(wt).exists() and not Path(wt["path"]).exists()
+    chmod(_leftover(wt) / "sub", 0o755)
+    return repo, team, wt
+
+
+@needs_permissions
+@pytest.mark.parametrize("writes", [False, True])
+def test_wake_after_a_stopped_removal_loses_nothing_at_close(
+    mesh, host, stopped_after_rename, writes
+):
+    repo, team, wt = stopped_after_rename
+    late = Path(wt["path"]) / "late.txt"
+    mesh.send({"to": "lima", "message": "more", "wake": True}, session_id="s1")
+    host.finish(team.read()["agents"]["lima"]["process_id"])
+    wait_status(team, "lima", {"done"})
+    if writes:  # what the woken bot would do: its prompt still names the old path
+        late.parent.mkdir()
+        late.write_text("late\n")
+    mesh.close({"id": "lima"}, session_id="s1")
+    _assert_work_on_branch(repo, wt)
+    if writes:
+        assert late.read_text() == "late\n"
+        _assert_failure_recorded(_wt(team))
+    else:
+        assert _wt(team)["removed"] is True
+        assert _folder_gone(_leftover(wt))
+
+
+@needs_permissions
+@pytest.mark.parametrize("action", ["diff", "apply"])
+def test_integrate_after_a_stopped_removal_leaves_the_checkout_alone(
+    mesh, stopped_after_rename, action
+):
+    repo, team, _ = stopped_after_rename
+    before = _git(repo, "status", "--porcelain"), _git(repo, "rev-parse", "HEAD")
+    out = json.loads(mesh.integrate({"id": "lima", "action": action}, session_id="s1"))
+    assert out.get("status") == "conflict" or out.get("exit_code"), out
+    assert (_git(repo, "status", "--porcelain"), _git(repo, "rev-parse", "HEAD")) == before
+    assert not _wt(team)["integrated"]
+
+
+@needs_permissions
+@pytest.mark.parametrize("action", ["diff", "apply"])
+def test_integrate_on_a_recreated_folder_leaves_an_enclosing_repository_alone(
+    mesh, tmp_path, request, action
+):
+    outer = _git_repo(tmp_path / "wts")  # worktree_root is itself a repository
+    (outer / "mine.txt").write_text("not the agent's\n")
+    _, _, wt = request.getfixturevalue("stopped_after_rename")
+    Path(wt["path"]).mkdir()
+    (Path(wt["path"]) / "late.txt").write_text("late\n")
+    staged = _git(outer, "diff", "--cached", "--name-only")
+    mesh.integrate({"id": "lima", "action": action}, session_id="s1")
+    assert _git(outer, "diff", "--cached", "--name-only") == staged
 
 
 # --- worktree.create prunes dead mesh/* branches on every spawn (_PRUNE_BRANCHES) ----------------------

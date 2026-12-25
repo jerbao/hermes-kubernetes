@@ -224,6 +224,11 @@ class Mesh:
                     # a removal that keeps failing must not use up the budget of every spawn
                     and now - (wt.get("remove_failed_at") or 0) > WORKTREE_IDLE_S
                 ):
+                    # the removals before this one take time, and the agent may have been woken meanwhile
+                    current = team.read()["agents"][agent_id]
+                    if current["status"] not in TERMINAL_STATUSES:
+                        continue
+                    wt = current["worktree"]
                     budget -= 1
                     with contextlib.suppress(Exception):
                         self._remove_worktree(team, agent_id, wt, task_id=None)
@@ -738,7 +743,11 @@ class Mesh:
         if action == "apply":
             applied = worktree.apply(self.host, task_id=task_id, worktree=wt)
             if applied["status"] == "applied":
-                self._mark(team, agent_id, worktree={**wt, "integrated": True})
+                # what was applied, so that a later edit in the folder is not taken for integrated work
+                tree = applied.pop("tree")
+                self._mark(
+                    team, agent_id, worktree={**wt, "integrated": True, "integrated_tree": tree}
+                )
             return _ok(agent_id=agent_id, **applied)
         return _err("action must be diff or apply.")
 
@@ -801,7 +810,9 @@ class Mesh:
         closed = self.close_team(team, reason="conversation reset (/new)")
         if not closed:
             return None
-        kept = [c["agent_id"] for c in closed if "branch" in str(c.get("worktree", ""))]
+        kept = [
+            c["agent_id"] for c in closed if "committed to branch" in str(c.get("worktree", ""))
+        ]
         message = f"agent-mesh: {len(closed)} agent(s) closed with the conversation."
         if kept:
             message += f" Unintegrated changes stayed on mesh/ branches ({', '.join(kept)})."
