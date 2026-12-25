@@ -826,16 +826,21 @@ def test_commit_in_a_folder_named_from_the_home_reads_the_ledger(
 
 @pytest.mark.parametrize("mode", ["on", "shadow"])
 @pytest.mark.parametrize("env", ["local", "ssh"])
+@pytest.mark.parametrize(
+    "command",
+    ["HOME= cd && git commit -m a", "f() { cd && git commit -m a; }; HOME=/o; f"],
+    ids=["prefix", "function"],
+)
 def test_bare_cd_after_setting_home_is_refused(
     hooks,  # noqa: F811
     monkeypatch,
     tmp_path,
     mode,
     env,
+    command,
 ):
     if mode == "shadow":
         shadow(tmp_path, monkeypatch)
-    command = "HOME= cd && git commit -m a"
     out = commit_through_the_hook(hooks, monkeypatch, tmp_path / "top", env, command, "x = 1\n")
     assert out and out["action"] == "block", out
     assert "is only known when the shell runs" in out["message"], out

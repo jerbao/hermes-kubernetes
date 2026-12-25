@@ -1869,7 +1869,12 @@ def where(command: str, cwd: str, kind: str) -> list[str]:
     found: dict[str, None] = {}
     stack: tuple[str, ...] = ()
     home = "~"
-    for seg in _segments(command):
+    segs = _segments(command)
+    # a loop, a function, a trap or a script file may run an earlier `cd` after a later HOME
+    late = re.search(r"\b(?:for|while|until|select|function|trap)\b|\(\s*\)|<<", command)
+    if late and any(re.match(r"HOME\b", t) for seg in segs for t in seg):
+        home = "$HOME"
+    for seg in segs:
         # once HOME may be set, only the shell knows where a bare `cd` goes
         if any(re.search(r"(?<!\$)(?<!\$\{)\bHOME\b", t) for t in seg):
             home = "$HOME"

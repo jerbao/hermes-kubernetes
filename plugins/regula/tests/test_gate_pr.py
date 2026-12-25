@@ -2154,6 +2154,8 @@ def test_graphql_that_does_not_merge_is_not_a_pr(command):
         ('cd && git commit -m "set HOME"', "~"),
         ("cd; HOME=/o; git commit -m a", "~"),
         ("cd && git push # HOME", "~"),
+        ('for i in 1 2; do cd && git commit -m "set HOME"; done', "~"),
+        ("f() { cd && git commit -m a; }; f", "~"),
     ],
 )
 def test_where_reads_a_bare_cd_as_the_home(command, expected):
@@ -2170,6 +2172,11 @@ def test_where_reads_a_bare_cd_as_the_home(command, expected):
         "unset HOME; cd && git commit",
         'export HO""ME=/o; cd && git commit -m a',
         "export {HOME,X}=/o; cd && git commit -m a",
+        # the `cd` is written before the HOME it runs after
+        "f() { cd && git commit -m a; }; HOME=/o; f",
+        "for i in 1 2; do cd && git commit -m a; HOME=/o; done",
+        "trap 'cd; git commit -m a' EXIT; HOME=/o",
+        "cat > r.sh <<'EOF'\ncd\ngit commit -m a\nEOF\nHOME=/o bash r.sh",
     ],
 )
 def test_where_does_not_guess_the_home_of_a_command_that_may_set_it(command):
