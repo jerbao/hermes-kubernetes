@@ -168,7 +168,9 @@ if top.returncode != 0:
 root = top.stdout.strip()
 # paths prove nothing about the owner, so git itself is asked, without safe.directory: in a folder it
 # refuses, core.worktree and commondir may name anybody's, and only the folder holding .git is read
-foreign = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-dir"], capture_output=True).returncode != 0
+def refused(folder):
+    return subprocess.run(["git", "-C", folder, "rev-parse", "--git-dir"], capture_output=True).returncode != 0
+foreign = refused(cwd)
 if foreign:
     gitdir = git("rev-parse", "--absolute-git-dir").stdout.strip()
     root = os.path.realpath(cwd)
@@ -182,7 +184,8 @@ agent = next((d for d in AGENTS
 names = [".hermes.md", "HERMES.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore"]
 origin = git("remote", "get-url", "origin")
 third = classify(origin.stdout if origin.returncode == 0 else "", OWNERS) == "third-party"
-shared = None if foreign else main_checkout(root, OWN)
+# core.worktree can put root in a folder with another owner than the session's
+shared = None if foreign or refused(root) else main_checkout(root, OWN)
 def home(n):
     own = shared and n in [OWN + "/" + d for d in DOC_NAMES]
     return shared if own and os.path.isfile(os.path.join(shared, n)) else root

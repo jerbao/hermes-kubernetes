@@ -63,12 +63,14 @@ _INFRA = (
     gate.INFRA,
 )
 _STAMP = (
-    # the same root as project.load
-    r'cd {cwd} && g=$(git -c "safe.directory=*" rev-parse --absolute-git-dir) && '
+    # the same root as project.load; `$c` and `$o` change when safe.directory admits cwd or root
+    r"cd {cwd} && c=$(git rev-parse --git-dir >/dev/null 2>&1; echo $?) && "
+    r'g=$(git -c "safe.directory=*" rev-parse --absolute-git-dir) && '
     r'r=$(git -c "safe.directory=*" rev-parse --show-toplevel) && '
-    r"{{ git rev-parse --git-dir >/dev/null 2>&1 || "
+    r'{{ [ "$c" = 0 ] || '
     r'{{ r=$(pwd -P); while [ ! -e "$r/.git" ] && [ ! -L "$r/.git" ] && [ "$r" != "$g" ] && [ "$r" != / ]; '
     r'do r=$(dirname "$r"); done; [ "$r" != / ] || r=$(pwd -P); }}; }} && cd "$r" && {{ '
+    r'o=$(git rev-parse --git-dir >/dev/null 2>&1; echo $?) ; echo "$c $o" ; '
     r'find . -maxdepth 1 \( -name "*.md" -o -name .mcp.json -o -name .claudeignore \) -printf "%p %T@ %s\n" ; '
     r'm=$(dirname "$(git -c "safe.directory=*" rev-parse --path-format=absolute --git-common-dir)") ; '
     r'find {dirs} -type f -printf "%p %T@ %s\n" 2>/dev/null ; }} | sort | cksum'
