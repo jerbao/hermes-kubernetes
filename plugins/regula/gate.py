@@ -2118,6 +2118,8 @@ _VALUED = {
 
 
 _FROM_DISK = ("--all", "--patch", "--interactive", "--pathspec-from-file")
+_STAGES = {"add", "stage", "update-index"}
+_LATE = {"for", "while", "until", "select", "function"}
 
 
 def _takes_files(args: list[str]) -> bool:
@@ -2129,12 +2131,15 @@ def _takes_files(args: list[str]) -> bool:
             t.startswith("--") and any(o.startswith(t.split("=")[0]) for o in _FROM_DISK)
         ):
             return True
+        # the shell may turn an expansion into any option
         if t.startswith("--"):
+            if re.search(r"[$`]", t.split("=")[0]):
+                return True
             if t in _VALUED:
                 next(rest, None)
             continue
         for i, c in enumerate(t[1:], 2):
-            if c in "ap":
+            if c in "ap$`":
                 return True
             if c in "mFCctSu":
                 # the rest of the group is the value; -S and -u never take the next word
@@ -2147,16 +2152,27 @@ def _takes_files(args: list[str]) -> bool:
 def _wide(command: str) -> str:
     """`git add` before the commit, or `commit -a`, stages after this hook runs: read the working tree too."""
     added = wide = ""
-    # redirections go first: once translated back, a quoted `>` looks like one
-    segs = [[t.translate(_BACK) for t in _words(_strip(s))] for s in _parsed(command)[0]]
-    adds = [bool(s) and posixpath.basename(s[0]) == "git" and "add" in s for s in segs]
-    # a substitution in a redirection is listed after its command, but bash runs it before
-    if any(adds) and re.search(r"<<|[<>]\(", command):
-        added = "add"
-    for seg, adding in zip(segs, adds):
-        if adding:
+    parsed = _parsed(command)[0]
+    # a loop, a function or a trap may run a commit after an `add` written below it
+    late = bool(re.search(r"(?:^|[;&|\n{(])[ \t]*trap\s", command)) or any(
+        (s[0] == "(" and len(s) > 1) or not _LATE.isdisjoint(s[: _skip(s) + 1]) for s in parsed
+    )
+    seen = False
+    groups: list[bool] = []
+    for raw in parsed:
+        if raw[0] == "(":
+            groups.append(seen)
+        elif raw[0] == ")" and groups:
+            groups.pop()
+        # redirections go first: once translated back, a quoted `>` looks like one
+        seg = [t.translate(_BACK) for t in _words(_strip(raw))]
+        if seg and posixpath.basename(seg[0]) == "git" and not _STAGES.isdisjoint(seg):
             added = "add"
+            # a substitution in a redirection is listed after its command, but bash runs it before
+            if seen and (late or any(groups)):
+                wide = "add"
         if _one(seg) == "commit":
+            seen = True
             rest = seg[next(i for i, t in enumerate(seg) if t in ("commit", "hermes-commit")) + 1 :]
             wide = added or wide or ("all" if _takes_files(rest) else "")
     return wide

@@ -1647,8 +1647,15 @@ def test_wide_reads_the_working_tree_only_when_commit_does(args, expected):
         "gate.where('pushd dddddddd;' * 13000 + 'git push', '/w', 'push') == ['/w' + '/dddddddd' * 454]",
         "'push' in gate.kinds(c := 'env ' + '-u a[1] ' * 4000 + 'git push') "
         "and 'too many options' in gate.unreadable(c)",
+        "gate._wide('git commit -m x' + chr(10) * 200000 + 'git add f.py') == ''",
     ],
-    ids=["redirections-and-subscripts", "long-option-group", "deep-pushd", "prefix-options"],
+    ids=[
+        "redirections-and-subscripts",
+        "long-option-group",
+        "deep-pushd",
+        "prefix-options",
+        "many-blank-lines",
+    ],
 )
 def test_oversized_command_is_read_within_ten_seconds(code):
     subprocess.run(
@@ -2317,3 +2324,71 @@ def test_kinds_flock_leaves_the_c_of_the_program_it_runs():
 )
 def test_wide_does_not_count_a_redirection_as_a_file(command, expected):
     assert gate._wide(command) == expected
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git stage f.py && git commit -m x >log",
+        "git update-index f.py && git commit -m x >log",
+        "git commit -F - <<E\n$(git stage f.py)\nE",
+    ],
+)
+def test_wide_sees_other_commands_that_fill_the_index_before_the_commit(command):
+    assert gate._wide(command) == "add"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "for i in 1 2; do git commit -m x; git add f.py; done",
+        "while read l; do git commit -m x; git add f.py; done",
+        "until false; do git commit -m x; git add f.py; done",
+        "select i in a b; do git commit -m x; git add f.py; done",
+        "if true; then for i in 1 2; do git commit -m x; git add f.py; done; fi",
+        "{ while read l; do git commit -m x; git add f.py; done; }",
+        "c() { git commit -m x; }; git add f.py; c",
+        "function c { git commit -m x; }; git add f.py; c",
+        "trap 'git commit -m x' EXIT; git add f.py",
+        "\n\n  trap 'git commit -m x' EXIT; git add f.py",
+    ],
+)
+def test_wide_sees_an_add_written_after_a_commit_that_may_run_later(command):
+    assert gate._wide(command) == "add"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "{ git commit -m x; } >$(git add f.py; echo log)",
+        "( git commit -m x ) >$(git add f.py; echo log)",
+        "git commit -F - <<E\n$(echo $(git add f.py))\nE",
+    ],
+)
+def test_wide_sees_an_add_in_a_substitution_that_runs_before_the_commit(command):
+    assert gate._wide(command) == "add"
+
+
+@pytest.mark.parametrize("command", ["git commit -m x -$V >log", "git commit -m x --$V >log"])
+def test_wide_reads_the_working_tree_for_an_option_the_shell_builds(command):
+    assert gate._wide(command) == "all"
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git commit -m \"$(cat <<'EOF'\nmsg\nEOF\n)\" && git add n.py",
+        'git commit -m "$(cat <<EOF\nmsg\nEOF\n)" && git add n.py',
+        "git commit -F - <<'EOF'\nmsg\nEOF\ngit add n.py",
+        "git commit -m 'a << b' && git add f.py",
+        "git commit -m 'wait for it' && git add n.py",
+        "git commit -m x >$(echo log) && git add n.py",
+    ],
+)
+def test_wide_ignores_an_add_that_runs_after_the_commit(command):
+    assert gate._wide(command) == ""
+
+
+@pytest.mark.parametrize("command", ["git commit -m x -S$K >log", "git commit --fixup=$C >log"])
+def test_wide_ignores_an_expansion_that_is_only_an_option_value(command):
+    assert gate._wide(command) == ""
