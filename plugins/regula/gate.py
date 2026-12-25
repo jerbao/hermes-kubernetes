@@ -192,7 +192,7 @@ _KEYWORDS = {"then", "do", "else", "elif", "if", "while", "until", "!", "{", "}"
 _PREFIX = {
     "sudo": "ugChprtTDRU",
     "doas": "uC",
-    "env": "uC",
+    "env": "uCa",
     "command": "",
     "builtin": "",
     "exec": "a",
@@ -1564,8 +1564,9 @@ def _step(seg: list[str], i: int) -> int:
         i += 1
         at = next((n for n, c in enumerate(flag) if n and c in _PREFIX[head]), 0)
         short = not flag.startswith("--") and at and at == len(flag) - 1
-        # getopt takes any unambiguous start of a long option
-        if short or any(o.startswith(flag) for o in _PREFIX_LONG.get(head, ())):
+        # getopt takes any unambiguous start of a long option; a lone `-` is `env -i`
+        long = flag != "-" and any(o.startswith(flag) for o in _PREFIX_LONG.get(head, ()))
+        if short or long:
             i += 1
     if seg[i : i + 1] == ["--"]:
         i += 1
@@ -2116,18 +2117,24 @@ _VALUED = {
 }
 
 
+_FROM_DISK = ("--all", "--patch", "--interactive", "--pathspec-from-file")
+
+
 def _takes_files(args: list[str]) -> bool:
     """Whether `git commit` with args takes files from the working tree, staged or not."""
     rest = iter(args)
     for t in rest:
-        if t in ("--", "--all") or t.startswith("--pathspec-f") or not t.startswith("-"):
+        # git takes the start of a long option too; `--` matches them all
+        if not t.startswith("-") or (
+            t.startswith("--") and any(o.startswith(t.split("=")[0]) for o in _FROM_DISK)
+        ):
             return True
         if t.startswith("--"):
             if t in _VALUED:
                 next(rest, None)
             continue
         for i, c in enumerate(t[1:], 2):
-            if c == "a":
+            if c in "ap":
                 return True
             if c in "mFCctSu":
                 # the rest of the group is the value; -S and -u never take the next word
@@ -2140,10 +2147,14 @@ def _takes_files(args: list[str]) -> bool:
 def _wide(command: str) -> str:
     """`git add` before the commit, or `commit -a`, stages after this hook runs: read the working tree too."""
     added = wide = ""
-    for seg in _parsed(command)[0]:
-        # redirections go first: once translated back, a quoted `>` looks like one
-        seg = [t.translate(_BACK) for t in _words(_strip(seg))]
-        if seg and posixpath.basename(seg[0]) == "git" and "add" in seg:
+    # redirections go first: once translated back, a quoted `>` looks like one
+    segs = [[t.translate(_BACK) for t in _words(_strip(s))] for s in _parsed(command)[0]]
+    adds = [bool(s) and posixpath.basename(s[0]) == "git" and "add" in s for s in segs]
+    # a substitution in a redirection is listed after its command, but bash runs it before
+    if any(adds) and re.search(r"<<|[<>]\(", command):
+        added = "add"
+    for seg, adding in zip(segs, adds):
+        if adding:
             added = "add"
         if _one(seg) == "commit":
             rest = seg[next(i for i, t in enumerate(seg) if t in ("commit", "hermes-commit")) + 1 :]

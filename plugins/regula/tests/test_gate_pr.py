@@ -2250,10 +2250,20 @@ def test_where_still_reads_a_bare_cd_as_the_home_when_home_is_only_read(home):
         "flock --conflict-exit-code 3 lock",
         "flock --start 0 lock",
         "flock --length 0 lock",
+        "env -",
+        "env -i -",
+        "env -a X",
     ],
 )
 def test_kinds_sees_past_a_long_prefix_option_with_a_separate_value(prefix):
     assert gate.kinds(f"{prefix} git push") == ["push"]
+
+
+@pytest.mark.parametrize(
+    "command, kind", [("env - git commit -m a", "commit"), ("env - gh pr merge 5", "pr")]
+)
+def test_kinds_sees_a_commit_and_a_merge_after_a_lone_dash_of_env(command, kind):
+    assert gate.kinds(command) == [kind]
 
 
 @pytest.mark.parametrize(
@@ -2288,6 +2298,21 @@ def test_kinds_flock_leaves_the_c_of_the_program_it_runs():
         ("git commit -m x '>'", "all"),
         ("git commit -m x f.py >/dev/null", "all"),
         ("git commit -am x >/dev/null", "all"),
+        ("git commit -pm x <<<y", "all"),
+        ("git commit -m x -p >log", "all"),
+        ("git commit -m x --patch >log", "all"),
+        ("git commit -m x --interactive >log", "all"),
+        ("git commit -m x --al >log", "all"),
+        ("git commit -m x --patc >log", "all"),
+        ("git commit -m x --inter >log", "all"),
+        ("git commit -m x --pathspec-from=list", "all"),
+        ("git commit -m x --amend >log", ""),
+        ("git commit --message x >log", ""),
+        ("git commit -m x --no-verify >log", ""),
+        ("git commit -F - <<E\nmsg $(git add f.py)\nE", "add"),
+        ("git commit -m x <<E\n$(git add f.py)\nE", "add"),
+        ("git commit -F - <<'E'\nmsg $(git add f.py)\nE", ""),
+        ("git commit -m x <<'E'\n$(git add f.py)\nE", ""),
     ],
 )
 def test_wide_does_not_count_a_redirection_as_a_file(command, expected):
