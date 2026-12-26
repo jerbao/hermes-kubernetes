@@ -63,7 +63,9 @@ def plugin(host, settings, monkeypatch):
         with pytest.raises(_Stop):
             module._dispatch_loop(mesh, watcher)
 
-    yield SimpleNamespace(core=core, injected=injected, watcher=watcher, dispatch_pass=dispatch_pass)
+    yield SimpleNamespace(
+        core=core, injected=injected, watcher=watcher, dispatch_pass=dispatch_pass
+    )
     # a live bot keeps the watcher looping: blind it so the thread returns before the patches go
     mesh.deliver_urgent = lambda: 0
     mesh.has_live_agents = lambda: False
