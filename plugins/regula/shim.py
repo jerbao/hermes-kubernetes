@@ -275,11 +275,14 @@ def check(real: str, name: str, args: list[str]) -> str | None:
             # git may refuse the folder for its owner; this wrapper has to say so itself, because
             # a shell alias with `safe.directory=*` would not come back here
             start = _start(opts) if name == "git" else os.getcwd()
-            trusted = (real, "-c", "safe.directory=*", "-C", start)
-            if own and _out(*trusted, "rev-parse", "--absolute-git-dir") != own:
-                # --git-dir or GIT_DIR names a repository other than the one of the start folder
-                start = own.removesuffix("/.git")
-            other = project.foreign(_run, start)
+            other = project.foreign(_run, own or start)
+            if other and own:
+                trusted = (real, "-c", "safe.directory=*", "-C", start)
+                if _out(*trusted, "rev-parse", "--absolute-git-dir") != own:
+                    # --git-dir or GIT_DIR names a repository other than the one of the start
+                    # folder, so the folder to allow comes from the repository
+                    start = own.removesuffix("/.git")
+                other = project.foreign(_run, start) or other
             if other:
                 found, where = other, other.root
         if not found and kind == "push" and own:

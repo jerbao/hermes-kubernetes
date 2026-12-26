@@ -165,7 +165,7 @@ if top.returncode != 0:
         sys.exit(3)
     print(top.stderr.strip()[:300])
     sys.exit(4)
-root = top.stdout.strip()
+root = top.stdout.removesuffix("\n")
 # paths prove nothing about the owner, so git itself is asked, without safe.directory: in a folder it
 # refuses, core.worktree and commondir may name anybody's, and only the folder holding .git is read
 def refused(folder):
