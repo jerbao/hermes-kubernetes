@@ -442,34 +442,15 @@ def unpushed(tip):
     # nothing on any remote yet (new repo): diff the whole history against the empty tree
     base = parent or sh("git", "hash-object", "-t", "tree", "/dev/null")
     return sh("git", "diff", "-U0", "--no-color", base, tip) if new else ""
-if a["mode"] == "pr":
+if a["mode"] == "pr" and a["merge"]:
     repo = ["--repo", a["repo"]] if a["repo"] else []
-    if a["merge"]:
-        v = json.loads(sh("gh", "pr", "view", *([a["number"]] if a["number"] else []), *repo, "--json", "headRefOid,baseRefName"))
-        sha, base, files = v["headRefOid"], v["baseRefName"], None
-        if run("git", "cat-file", "-e", sha + "^{commit}")[0]:
-            sh("git", "fetch", "-q", "origin", sha)
-    else:
-        sha, files = sh("git", "rev-parse", "HEAD"), None
-        base = a["base"] or default_branch()
-    if files is None:
-        files = sh("git", "diff", "--name-only", "origin/" + base + "..." + sha).splitlines()
+    v = json.loads(sh("gh", "pr", "view", *([a["number"]] if a["number"] else []), *repo, "--json", "headRefOid,baseRefName"))
+    sha, base = v["headRefOid"], v["baseRefName"]
+    if run("git", "cat-file", "-e", sha + "^{commit}")[0]:
+        sh("git", "fetch", "-q", "origin", sha)
+    files = sh("git", "diff", "--name-only", "origin/" + base + "..." + sha).splitlines()
     seen = {}
     status_repo = a["repo"] or "{owner}/{repo}"
-    if ":" in a.get("head", ""):  # cross-fork PR: the verdicts live on the fork, same sha
-        # the fork may be renamed and --head is the agent's word: take only a fork of this very repo
-        who = a["head"].split(":", 1)[0]
-        # gh also accepts --head <base owner>:<branch>, and the base repo is not a fork of itself
-        upstream = sh("gh", "api", "repos/" + status_repo, "--jq", ".full_name").strip().lower()
-        if who.lower() != upstream.split("/", 1)[0]:
-            # who's own forks, not the upstream's: a popular upstream has thousands. who goes in as a variable.
-            query = ("query($w:String!,$endCursor:String){repositoryOwner(login:$w){repositories(first:100,after:$endCursor,"
-                     "isFork:true,ownerAffiliations:OWNER){pageInfo{hasNextPage endCursor} nodes{nameWithOwner parent{nameWithOwner}}}}}")
-            forks = (r.partition("\t") for r in sh("gh", "api", "graphql", "--paginate", "-f", "query=" + query, "-f", "w=" + who, "--jq",
-                                                   ".data.repositoryOwner.repositories.nodes[]? | [.parent.nameWithOwner, .nameWithOwner] | @tsv").splitlines())
-            status_repo = next((name for parent, _, name in forks if name and parent.lower() == upstream), "")
-            if not status_repo:
-                raise SystemExit(out(error="no fork of this repo owned by " + who))
     revs = [sha] + sh("git", "rev-list", "--first-parent", "--max-count=20", sha, "--not", "origin/" + base).split()[1:]
     owner, name = status_repo.split("/", 1)
     # one GraphQL call for the head and its ancestors; -F only expands {owner}/{repo}, -f keeps a name like "123" a string
@@ -506,6 +487,10 @@ if a["mode"] == "pr":
             if code == 0:
                 text = got
                 break
+    verdicts = dict(sha=sha, files=files, statuses=seen, inherited=inherited, homolog=text)
+if a["mode"] == "pr":
+    if not a["merge"]:
+        sha, base, verdicts = sh("git", "rev-parse", "HEAD"), a["base"] or default_branch(), {"create": True}
     body = a.get("body")
     # stdin and the editor give a body this hook cannot see; it is checked as absent.
     # gh takes -T as a template name: the basename or `name:` of a file in .github/PULL_REQUEST_TEMPLATE
@@ -534,7 +519,7 @@ if a["mode"] == "pr":
     book = ledger()
     if book and ignored(book):
         booked += [l for l in disk(book).splitlines() if l.startswith("- [ ]")]
-    raise SystemExit(out(sha=sha, files=files, statuses=seen, inherited=inherited, homolog=text, body=body, booked=booked))
+    raise SystemExit(out(**verdicts, body=body, booked=booked))
 if a["mode"] == "push" and run("git", "rev-parse", "--is-inside-work-tree")[1] != "true":
     # root is a git folder without files: read the ledger from the commits, and every ref, since --mirror sends all
     tips = sh("git", "rev-list", "--no-walk", "--exclude=refs/remotes/*", "--all").split()
@@ -2222,7 +2207,6 @@ def _globs(text: str | None) -> list[str]:
 
 
 def _pr(data: dict[str, Any]) -> str | None:
-    files, sha, seen = data["files"], data["sha"], data["statuses"]
     said = PENDING_BODY.search(data.get("body") or "")
     if said and not data.get("booked"):
         return (
@@ -2230,6 +2214,10 @@ def _pr(data: dict[str, Any]) -> str | None:
             f"{LEDGER_LINE} line to the ledger (pending.md in docs/ or the agent folder). Record it with "
             "its card first, or drop the wording if nothing is pending."
         )
+    # opening a PR needs no verdict: CI and the bot review only run on an open PR
+    if data.get("create"):
+        return None
+    files, sha, seen = data["files"], data["sha"], data["statuses"]
     if all(_doc(f) for f in files):
         return None
     review, acceptance = signers()
@@ -2350,7 +2338,7 @@ def check(
         )
     if kind == "pr" and any(_gh(s)[0][2] == "revert" for s in _prs(command)):
         return (
-            "regula: PR blocked: gh pr revert opens a PR from a new commit that has no verdicts; run "
+            "regula: PR blocked: gh pr revert opens a PR whose commit and body this check cannot read; run "
             "git revert in a branch and open the PR with gh pr create"
         )
     try:

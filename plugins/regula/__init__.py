@@ -132,7 +132,7 @@ _LAUNCHERS = {
     ),
 }
 _FORGES = {"gh", "glab"}
-# subcommands that post or edit text; `gh pr create` stays with the review chain (gate._pr)
+# subcommands that post or edit text; `gh pr create` stays with the PR gate (gate._pr)
 _POSTS = {
     "gh": {"issue": {"create", "comment", "edit"}, "pr": {"comment", "review", "edit"}},
     "glab": {"issue": {"create", "note", "update"}, "mr": {"note", "update"}},

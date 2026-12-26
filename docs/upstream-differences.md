@@ -188,7 +188,7 @@ and settings: [plugins/README.md](../plugins/README.md).
 | Plugin | What it does |
 |---|---|
 | `aegis` | Guards the agent's behaviour: blocks edits to code it has not read, reminds it to check facts, flags "tests pass" claims made after code changed |
-| `regula` | Applies a repository's own agent rules and permissions, and gates commit, push and PR on review results |
+| `regula` | Applies a repository's own agent rules and permissions, and gates commit, push and PR creation on the pending ledger, and merge on review results |
 | `concilium` | Runs other profiles as background agents, each in its own git worktree |
 | `aedilis` | Keeps the terminal host's disk below a threshold by removing old build output and caches |
 | `vigiles` | Stops processes and containers a command left running |
