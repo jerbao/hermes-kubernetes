@@ -2374,10 +2374,20 @@ index 00000000..55d2eb90
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
 diff --git a/tests/terminal_backends/test_sync_back_backends.py b/tests/terminal_backends/test_sync_back_backends.py
-index 7dff9d59..3d245977 100644
+index 7dff9d59..6ce42b8b 100644
 --- a/tests/terminal_backends/test_sync_back_backends.py
 +++ b/tests/terminal_backends/test_sync_back_backends.py
-@@ -143,8 +143,8 @@ class TestSSHBulkDownload:
+@@ -1,7 +1,9 @@
+ """Tests for backend-specific bulk download implementations and cleanup() wiring."""
+ 
+ import asyncio
++import gc
+ import subprocess
++import weakref
+ from pathlib import Path
+ from unittest.mock import AsyncMock, MagicMock, patch
+ 
+@@ -143,8 +145,8 @@ class TestSSHBulkDownload:
  class TestSSHCleanup:
      """Verify SSH cleanup() calls sync_back() before closing ControlMaster."""
  
@@ -2388,7 +2398,7 @@ index 7dff9d59..3d245977 100644
          monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/u")
-@@ -167,21 +167,47 @@ class TestSSHCleanup:
+@@ -167,21 +169,99 @@ class TestSSHCleanup:
  
          env = SSHEnvironment(host="h", user="u")
  
@@ -2438,6 +2448,58 @@ index 7dff9d59..3d245977 100644
 +        assert cmd[cmd.index("-O") + 1] == "stop"
 +        assert f"ControlPath={last.control_socket}" in cmd
 +        assert not last.control_socket.exists()
++
++    @pytest.fixture
++    def sync_calls(self, ssh_mock_env, monkeypatch):
++        """Managers built from here on hold bound methods of their environment, like the real one."""
++        calls = []
++
++        class Manager:
++            def __init__(self, **kwargs):
++                self.callbacks = kwargs
++
++            def sync(self, **kwargs):
++                calls.append("sync")
++
++            def sync_back(self):
++                calls.append("sync_back")
++
++        monkeypatch.setattr(ssh_env, "FileSyncManager", Manager)
++        return calls
++
++    def test_closed_environment_is_freed_without_a_gc_pass(self, sync_calls):
++        was_enabled = gc.isenabled()
++        gc.disable()
++        try:
++            env = SSHEnvironment(host="example.com", user="testuser")
++            env.cleanup()
++            ref = weakref.ref(env)
++            del env
++            assert ref() is None
++            assert sync_calls.count("sync_back") == 1
++        finally:
++            if was_enabled:
++                gc.enable()
++
++    def test_failed_sync_back_still_drops_the_manager(self, sync_calls):
++        env = SSHEnvironment(host="example.com", user="testuser")
++
++        def fail():
++            raise RuntimeError("sync back failed")
++
++        env._sync_manager.sync_back = fail
++        with pytest.raises(RuntimeError, match="sync back failed"):
++            env.cleanup()
++        assert env._sync_manager is None
++
++    def test_before_execute_after_cleanup_does_not_sync(self, sync_calls):
++        env = SSHEnvironment(host="example.com", user="testuser")
++        env.cleanup()
++        sync_calls.clear()
++
++        env._before_execute()
++
++        assert sync_calls == []
  
  # =====================================================================
  # Modal bulk download
