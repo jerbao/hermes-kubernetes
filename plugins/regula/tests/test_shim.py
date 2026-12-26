@@ -1287,3 +1287,89 @@ def test_push_in_a_plain_folder_keeps_its_own_refusal(box: Box):
     error = box.refused("mkdir ../plain && cd ../plain && git push", **FOREIGN)
     assert "this gate reads a clone; run it inside one" in error
     assert "another user" not in error
+
+
+def mixed_folder(box: Box) -> Path:
+    """A clone beside `work` with `feat` still to send; `work` and the remote are the user's own."""
+    box.out(TO_SEND)
+    box.out("cp -a . ../mixed")
+    for own in (box.work, box.work.parent / "remote.git"):
+        box.out(f"git config --global --add safe.directory {shlex.quote(str(own.resolve()))}")
+    return box.work.parent / "mixed"
+
+
+# safe.directory for `mixed/.git` alone is how the simulation writes an own .git in a folder of
+# another owner
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git --git-dir=../mixed/.git push origin feat",
+        "mkdir ../plain && cd ../plain && git --git-dir=../mixed/.git push origin feat",
+        "cd ../mixed && git --git-dir=.git push origin feat",
+        "GIT_DIR=../mixed/.git git push origin feat",
+        "cd ../mixed && GIT_DIR=.git git push origin feat",
+        "mkdir ../plain && cd ../plain && "
+        "git --git-dir=../mixed/.git --work-tree=../mixed push origin feat",
+        "cd ../mixed && git -c safe.directory='*' push origin feat",
+        "git -c safe.directory='*' -C ../mixed push origin feat",
+    ],
+    ids=[
+        "from-own-clone",
+        "from-plain-folder",
+        "inside",
+        "GIT_DIR",
+        "GIT_DIR-inside",
+        "work-tree",
+        "star-inside",
+        "star-C",
+    ],
+)
+def test_push_of_an_own_git_dir_in_a_foreign_folder_passes(box: Box, command: str):
+    mixed = mixed_folder(box)
+    assert_foreign(box, "cd ../mixed && git push origin feat", mixed)
+    gitdir = shlex.quote(str(mixed.resolve() / ".git"))
+    box.out(f"git config --global --add safe.directory {gitdir}")
+    assert_sends_feat(box, command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git --git-dir=../mixed/.git push origin feat",
+        "mkdir -p ../plain && cd ../plain && git --git-dir=../mixed/.git push origin feat",
+        "GIT_DIR=../mixed/.git git push origin feat",
+    ],
+    ids=["from-own-clone", "from-plain-folder", "GIT_DIR"],
+)
+def test_push_of_a_foreign_git_dir_names_the_folder_git_refuses(box: Box, command: str):
+    theirs = mixed_folder(box)
+    box.out(assert_foreign(box, command, theirs))
+    assert_sends_feat(box, command)
+
+
+def spaced_clone(box: Box) -> Path:
+    """An own clone whose folder ends in a space, with a commit still to send."""
+    box.out(TO_SEND)
+    box.out("cp -a . '../sp '")
+    return box.work.parent / "sp "
+
+
+def test_push_and_commit_in_an_own_clone_ending_in_a_space_pass(box: Box):
+    spaced_clone(box)
+    box.passes("cd '../sp ' && git push origin feat")
+    sent = box.out("git ls-remote origin refs/heads/feat").split()
+    assert sent[:1] == box.out("git rev-parse feat").split()
+    head = box.out("git -C '../sp ' rev-parse HEAD")
+    box.passes("cd '../sp ' && echo d >> a.py && git commit -qam d")
+    assert box.out("git -C '../sp ' rev-parse HEAD") != head
+
+
+def test_commit_with_unbooked_marker_in_a_clone_ending_in_a_space_is_refused(box: Box):
+    clone = spaced_clone(box)
+    with (clone / "a.py").open("a") as file:
+        file.write(MARKER)
+    head = box.out("git -C '../sp ' rev-parse HEAD")
+    error = box.refused("cd '../sp ' && git commit -qam marked")
+    assert "could not evaluate" not in error
+    assert "a shortcut needs a ledger line" in error
+    assert box.out("git -C '../sp ' rev-parse HEAD") == head

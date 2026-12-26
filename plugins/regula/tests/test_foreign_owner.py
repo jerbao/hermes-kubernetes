@@ -725,3 +725,17 @@ def test_hook_refusal_runs_nothing_the_foreign_bare_names(tmp_path, hooks, monke
     git(bare, "push", "-q", ".", "feat:refs/heads/z")
     git(bare, "zz")
     assert all(m.exists() for m in markers.values())
+
+
+def test_rules_of_a_foreign_bare_ending_in_a_space_stay_inside_it(tmp_path, monkeypatch):
+    source = bare_clone(tmp_path)
+    outer = tmp_path / "outer"
+    git(tmp_path, "init", "-q", str(outer))
+    (outer / "AGENTS.md").write_text("OUTER")
+    bare = source.rename(outer / "g sp ")
+    (bare / "AGENTS.md").write_text("INSIDE")
+    (tmp_path / "tree").mkdir()
+    git(bare, "--git-dir=.", "config", "core.bare", "false")
+    git(bare, "--git-dir=.", "config", "core.worktree", str(tmp_path / "tree"))
+    foreign(monkeypatch, bare, "--git-dir")
+    assert project.load(run, str(bare)).files["AGENTS.md"] == "INSIDE"
