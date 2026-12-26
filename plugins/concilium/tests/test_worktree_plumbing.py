@@ -353,3 +353,121 @@ def test_remove_refuses_a_stopped_rebase_with_an_autostash(host, repo, tmp_path,
     assert (path / ".git").exists()
     assert autostash.read_text() == stashed
     assert _git(repo, "rev-parse", wt["branch"]) == tip
+
+
+@pytest.mark.parametrize("kind", ["tag", "branch"])
+def test_remove_ignores_a_ref_called_merge_autostash(host, repo, tmp_path, kind):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    (repo / "app.py").write_text("FOREIGN\n")
+    foreign = _git(repo, *WHO, "stash", "create")
+    _git(repo, kind, "MERGE_AUTOSTASH", foreign)
+    (path / "work.txt").write_text("agent work\n")
+
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "show", f"{result['branch']}:work.txt") == "agent work"
+    assert _git(repo, "show", f"{result['branch']}:app.py") == "print('wip')"
+
+
+def _merge_with_autostash(host, repo, tmp_path, flags=("--no-ff", "--no-commit")):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _side_branch(path, wt, "other.txt", "side\n")
+    # git keeps the autostash of a squash merge only when the merge stops on a conflict
+    if "--squash" in flags:
+        _commit_file(path, "other.txt", "mine\n")
+    (path / "app.py").write_text("local edit\n")
+    _stops(path, "merge", *flags, "--autostash", "side")
+    assert _git(path, "rev-parse", "MERGE_AUTOSTASH")
+    return wt, path
+
+
+@pytest.mark.parametrize(
+    "flags", [("--no-ff", "--no-commit"), ("--squash",)], ids=["merge", "squash"]
+)
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "empty",
+        pytest.param(
+            "unreadable",
+            marks=pytest.mark.skipif(os.geteuid() == 0, reason="root reads a chmod 0 file"),
+        ),
+    ],
+)
+def test_remove_refuses_a_damaged_merge_autostash(host, repo, tmp_path, flags, damage):
+    wt, path = _merge_with_autostash(host, repo, tmp_path, flags)
+    git_dir = Path(_git(path, "rev-parse", "--absolute-git-dir"))
+    autostash = git_dir / "MERGE_AUTOSTASH"
+    if damage == "empty":
+        autostash.write_text("")
+    else:
+        autostash.chmod(0)
+
+    for _ in range(2):
+        result = _remove(host, wt)
+        assert not result["ok"] and "unreadable MERGE_AUTOSTASH" in result["output"], result
+        assert (path / ".git").exists() and autostash.exists()
+
+
+@pytest.mark.parametrize(
+    "command,then",
+    [
+        ("stash apply", "exit 1"),
+        ("stash apply", "kill -9 $PPID"),
+        ("merge --quit", "kill -9 $PPID"),
+    ],
+    ids=["apply-fails", "killed-at-apply", "killed-at-quit"],
+)
+@pytest.mark.parametrize(
+    "flags", [("--no-ff", "--no-commit"), ("--squash",)], ids=["merge", "squash"]
+)
+def test_remove_keeps_the_autostash_when_a_try_dies(
+    host, repo, tmp_path, monkeypatch, flags, command, then
+):
+    wt, _ = _merge_with_autostash(host, repo, tmp_path, flags)
+    fired = tmp_path / "fired"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        f'case " $* " in *" {command} "*)\n'
+        f"  [ -e {shlex.quote(str(fired))} ] || {{ : > {shlex.quote(str(fired))}; {then}; exit 1; }} ;;\n"
+        "esac\n"
+        f'exec {shlex.quote(GIT)} "$@"\n'
+    )
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    result = _remove(host, wt)
+    assert fired.exists(), f"the removal never ran git {command}"
+    assert not result["ok"], result
+    for _ in range(2):
+        result = _remove(host, wt)
+        if result["ok"]:
+            break
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "show", f"{result['branch']}:app.py") == "local edit"
+
+
+def test_remove_keeps_refusing_an_autostash_that_conflicts_on_a_binary_file(host, repo, tmp_path):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _commit_file(path, "b.bin", "\0base\n")
+    _side_branch(path, wt, "b.bin", "\0side\n")
+    (path / "b.bin").write_text("\0local\n")
+    (path / "b.bin").chmod(0o755)
+    _stops(path, "merge", "--no-ff", "--no-commit", "--autostash", "side")
+    autostash = _git(path, "rev-parse", "MERGE_AUTOSTASH")
+
+    for _ in range(3):
+        result = _remove(host, wt)
+        assert not result["ok"], result
+        assert (path / ".git").exists()
+    # still reachable: either the open merge or the stash list holds it
+    held = _stops(path, "rev-parse", "-q", "--verify", "MERGE_AUTOSTASH").stdout.split()
+    assert autostash in held + _git(repo, "stash", "list", "--format=%H").split()
