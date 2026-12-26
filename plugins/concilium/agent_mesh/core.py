@@ -13,7 +13,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -547,6 +547,7 @@ class Mesh:
             with team.update() as state:
                 state.pop("parent_waiting_until", None)
                 if drained:
+                    self._mark_failures_seen(state, finished)
                     unread = team.messages(to=PARENT, after=state.get("parent_read_seq", 0))
                     if unread:
                         state["parent_read_seq"] = unread[-1]["seq"]
@@ -637,6 +638,14 @@ class Mesh:
             view["urgent"] = True
         return view
 
+    def _mark_failures_seen(self, state: dict, agent_ids: Iterable[str]) -> None:
+        """The main agent was shown the error: no turn needed. A delegate_task child is not it."""
+        if self.host.is_delegated_child():
+            return
+        for agent_id in agent_ids:
+            if state["agents"][agent_id]["status"] == "failed":
+                state["agents"][agent_id]["failure_seen"] = True
+
     def list_agents(
         self,
         args: Mapping[str, Any] | None = None,
@@ -649,9 +658,8 @@ class Mesh:
         self.reconcile(team)
         wanted = str((args or {}).get("status") or "").strip()
         with team.update() as state:
-            for r in state["agents"].values():
-                if r["status"] == "failed" and (not wanted or wanted == "failed"):
-                    r["failure_seen"] = True  # listed with its error: no turn needed for it
+            if not wanted or wanted == "failed":
+                self._mark_failures_seen(state, state["agents"])
         rows = [
             self._row(r) for r in state["agents"].values() if not wanted or r["status"] == wanted
         ]
@@ -805,6 +813,9 @@ class Mesh:
         if session_id and previous != session_id:
             with team.update() as state:
                 state["parent_session_id"] = session_id
+        if state.get("inject_failures"):
+            with team.update() as current:
+                current.pop("inject_failures", None)  # the chat runs turns again: stop backing off
         self.reconcile(team)
         messages = self._unseen(team, str(user_message)) + team.take_unread(PARENT)
         if not messages:
@@ -869,6 +880,8 @@ class Mesh:
         injection before it dispatches it, so only the turn itself proves the delivery."""
         # shortcut: a dispatch dropped after being accepted does not wake the chat, its next turn gets
         # the notice; retry it if the gateway logs "injection was not routed" for this plugin.
+        # shortcut: a turn that runs before the scheduled one gets the notice and the scheduled text
+        # repeats it; drop it there if the gateway ever lets a scheduled injection be cancelled.
         if not team.read().get("unconfirmed"):
             return []
         with team.update() as state:
@@ -876,7 +889,9 @@ class Mesh:
         return [
             m
             for m in team.messages(to=PARENT)
-            if m["seq"] in pending and format_messages([m]) not in user_message
+            if m["seq"] in pending
+            and not _outdated(state, m)
+            and format_messages([m]) not in user_message
         ]
 
     def deliver_urgent(self) -> int:
@@ -922,7 +937,9 @@ class Mesh:
                     state.pop("inject_failures", None)
                     continue
                 state["inject_failures"] = state.get("inject_failures", 0) + 1
-                if state.get("parent_read_seq") == last:
+                # A turn that ran meanwhile took the failure notices: no rewind if they were the whole batch.
+                taken = set(claimed) - set(state.get("unconfirmed", []))
+                if state.get("parent_read_seq") == last and len(taken) < len(batch):
                     state["parent_read_seq"] = previous  # not delivered: the next turn gets them
                     state["unconfirmed"] = [
                         s for s in state.get("unconfirmed", []) if s not in claimed
