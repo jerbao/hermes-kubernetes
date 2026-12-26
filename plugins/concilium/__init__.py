@@ -78,7 +78,7 @@ def _settings(ctx: Any) -> dict[str, Any]:
 
 
 class _UrgentWatcher:
-    """Pushes urgent agent messages into the main conversation while agents are alive."""
+    """Pushes urgent agent messages into the main conversation."""
 
     def __init__(self, ctx: Any, mesh: Mesh):
         self.ctx = ctx
@@ -124,14 +124,14 @@ class _UrgentWatcher:
 def _dispatch_loop(mesh: Mesh, watcher: _UrgentWatcher) -> None:
     """In the gateway process, start runners the Desktop's dashboard queued on the shared volume; in any
     hosting process, keep the urgent watcher alive while its conversations have agents or an unread
-    urgent notice (also after a restart of this process)."""
+    failure notice (also after a restart of this process)."""
     running: list = []
     while True:
         time.sleep(DISPATCH_POLL_S)
         try:
             if mesh.host.role() == "gateway":
                 running += dispatch.claim_and_start(mesh_root())
-            if mesh.has_live_agents() or mesh.has_unread_urgent_notice():
+            if mesh.has_live_agents(or_unread_failure=True):
                 watcher.ensure()
         except Exception:
             logger.debug("agent-mesh dispatch failed", exc_info=True)
