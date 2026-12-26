@@ -670,3 +670,71 @@ def test_remove_adds_nothing_to_the_stash_of_the_origin_checkout(host, tmp_path,
             break
     assert result["ok"] and result["branch_kept"], result
     assert _git(repo, "show", f"{result['branch']}:app.py") == "local edit"
+
+
+def test_remove_never_succeeds_with_the_edit_unreferenced_under_a_merge_driver(host, tmp_path):
+    repo = tmp_path / "driver"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "merge.ours.driver", "true")
+    _commit_file(repo, ".gitattributes", "f merge=ours\n")
+    _commit_file(repo, "f", "base\n")
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _side_branch(path, wt, "f", "side\n")
+    (path / "f").write_text("local\n")
+    _git(path, *WHO, "merge", "-q", "--no-ff", "--no-commit", "--autostash", "side")
+    assert _git(path, "rev-parse", "MERGE_AUTOSTASH")
+
+    for _ in range(4):
+        result = _remove(host, wt)
+        if result["ok"]:
+            break
+    assert result["ok"], result
+    refs = _git(repo, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/stash").split()
+    assert any(_git(repo, "show", f"{ref}:f") == "local" for ref in refs), (result, refs)
+
+
+def test_remove_keeps_the_branch_a_merge_autostash_symref_points_to(host, tmp_path):
+    repo = tmp_path / "reftable"
+    repo.mkdir()
+    _git(repo, "init", "-q", "--ref-format=reftable")
+    _commit_file(repo, "app.py", "base\n")
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    (path / "app.py").write_text("local edit\n")
+    _git(path, *WHO, "stash", "push", "-q")
+    stashed = _git(path, "rev-parse", "stash@{0}")
+    assert len(_git(repo, "log", "-1", "--format=%P", stashed).split()) == 2
+    _git(repo, "branch", "X", stashed)
+    _git(path, "symbolic-ref", "MERGE_AUTOSTASH", "refs/heads/X")
+
+    # the first try may refuse, to save the applied edit on the next one
+    for _ in range(3):
+        result = _remove(host, wt)
+        assert _git(repo, "for-each-ref", "--format=%(objectname)", "refs/heads/X") == stashed
+        if result["ok"]:
+            break
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "show", f"{result['branch']}:app.py") == "local edit"
+
+
+def test_remove_keeps_octopus_parents_that_only_merge_head_reaches(host, repo, tmp_path):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    sides = []
+    for name in ("s1", "s2"):
+        _git(path, "checkout", "-q", "-b", name, wt["base"])
+        _commit_file(path, name, name)
+        sides.append(_git(path, "rev-parse", "HEAD"))
+    _git(path, "checkout", "-q", wt["branch"])
+    _git(path, *WHO, "merge", "-q", "-s", "ours", "--no-ff", "--no-commit", "s1", "s2")
+    _git(path, "branch", "-q", "-D", "s1", "s2")
+
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    parents = _git(repo, "log", "-1", "--format=%P", result["branch"]).split()
+    assert parents == [wt["base"], *sides]
