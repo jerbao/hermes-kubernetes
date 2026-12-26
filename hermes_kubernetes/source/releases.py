@@ -61,6 +61,12 @@ def fetch_releases(url: str = API) -> list[dict]:
                 "User-Agent": "hermes-kubernetes-upstream-release",
             },
         )
+        # A line break would make http.client quote the whole token in its error.
+        names = ("GH_TOKEN", "GITHUB_TOKEN")
+        token = next(filter(None, ("".join(os.environ.get(n, "").split()) for n in names)), "")
+        if token and request.full_url.startswith("https://api.github.com/"):
+            # A plain header would follow a redirect to another host.
+            request.add_unredirected_header("Authorization", "Bearer " + token)
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 payload = json.load(response)
