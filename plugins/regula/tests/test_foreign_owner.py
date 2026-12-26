@@ -647,3 +647,75 @@ def test_allowing_the_work_tree_changes_the_stamp_and_reloads(tmp_path, hooks, m
     after, reloaded = hooks._CACHE[str(own)]
     assert after != stamp and reloaded is not found
     assert reloaded.shared == str((mine / ".nyra").resolve())
+
+
+# ---- the hook refuses a push from a bare repository of another owner ----
+
+HOOK_PUSHES = ["git push", "git -c safe.directory='*' push origin feat"]
+
+
+def bare_clone(tmp_path):
+    (tmp_path / "work").mkdir()
+    work = make_repo(tmp_path / "work", {"a.py": "x = 1\n"})
+    git(work, "add", "-A")
+    git(work, "commit", "-qm", "c")
+    git(work, "branch", "feat")
+    bare = tmp_path / "bare.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(bare)], check=True)
+    return bare
+
+
+def refusal(root):
+    return f"{BLOCKED}{ALLOW}{shlex.quote(str(root))}\n)"
+
+
+@pytest.mark.parametrize("command", HOOK_PUSHES, ids=["push", "safe-directory-option"])
+@pytest.mark.parametrize("folder", [".", "refs"], ids=["at-root", "in-refs"])
+def test_hook_refuses_a_push_from_a_foreign_bare(tmp_path, hooks, monkeypatch, folder, command):
+    bare = bare_clone(tmp_path)
+    foreign(monkeypatch, bare, "--git-dir")
+    hooks.state.cwd = str(bare / folder)
+    assert pre(hooks, "terminal", command=command) == {"action": "block", "message": refusal(bare)}
+
+
+@pytest.mark.parametrize("folder", [".", "refs"], ids=["at-root", "in-refs"])
+def test_hook_does_not_refuse_an_allowed_foreign_bare(tmp_path, hooks, monkeypatch, folder):
+    bare = bare_clone(tmp_path)
+    (tmp_path / ".gitconfig").write_text(f"[safe]\n\tdirectory = {bare}\n")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")  # HOME is tmp_path (hooks fixture)
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    hooks.state.cwd = str(bare / folder)
+    assert pre(hooks, "terminal", command="git push") is None
+
+
+@pytest.mark.parametrize("folder", [".", "refs"], ids=["at-root", "in-refs"])
+def test_hook_passes_a_push_from_an_own_bare(tmp_path, hooks, monkeypatch, folder):
+    bare = bare_clone(tmp_path)
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    hooks.state.cwd = str(bare / folder)
+    assert pre(hooks, "terminal", command="git push") is None
+
+
+def test_hook_refusal_runs_nothing_the_foreign_bare_names(tmp_path, hooks, monkeypatch):
+    bare = bare_clone(tmp_path)
+    markers = {name: tmp_path / name for name in ("fsmonitor", "hook", "alias")}
+    (tmp_path / "hk").mkdir()
+    (tmp_path / "hk" / "pre-push").write_text(f"#!/bin/sh\ntouch {markers['hook']}\n")
+    (tmp_path / "hk" / "pre-push").chmod(0o755)
+    git(bare, "config", "core.fsmonitor", f"touch {markers['fsmonitor']}; false")
+    git(bare, "config", "core.hooksPath", str(tmp_path / "hk"))
+    git(bare, "config", "alias.zz", f"!touch {markers['alias']}")
+    foreign(monkeypatch, bare, "--git-dir")
+    hooks.state.cwd = str(bare)
+    for command in HOOK_PUSHES:
+        assert pre(hooks, "terminal", command=command)["message"] == refusal(bare)
+    assert not [m for m in markers.values() if m.exists()]
+    # control: once the owner is accepted, git runs all three
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER")
+    (tmp_path / "tree").mkdir()
+    git(bare, "--git-dir=.", f"--work-tree={tmp_path / 'tree'}", "status", "--porcelain")
+    git(bare, "push", "-q", ".", "feat:refs/heads/z")
+    git(bare, "zz")
+    assert all(m.exists() for m in markers.values())

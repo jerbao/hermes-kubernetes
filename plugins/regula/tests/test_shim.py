@@ -1150,3 +1150,79 @@ def test_option_value_named_like_a_builtin_does_not_hide_the_push(box: Box):
     (box.work / "n.py").write_text(MARKER)
     box.out("git add n.py && git commit -qm marked && git branch status")
     assert "push blocked" in box.refused("git --attr-source status push -q")
+
+
+# ---- a repository of another owner, simulated by git itself ----
+
+FOREIGN = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}  # Box.env already sets GIT_CONFIG_NOSYSTEM
+# a commit and a branch still to send, so an accepted push moves the remote
+TO_SEND = f"{ABSOLUTE_REMOTE} && echo c >> a.py && git commit -qam c && git branch feat && mkdir d"
+# the same in a bare clone, whose own origin would be the working clone
+BARE_TO_SEND = (
+    f'{TO_SEND} && {BARE} && git -C ../b.git remote set-url origin "$PWD/../remote.git"'
+    " && git -C ../b.git config push.default current"
+)
+
+
+def assert_foreign(box: Box, command: str, root: Path):
+    error = box.refused(command, **FOREIGN)
+    assert "belongs to another user" in error
+    assert f"git config --global --add safe.directory {root.resolve()}\n" in error
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push",
+        "git push origin feat",
+        'R="$PWD" && cd / && git -C "$R" push',
+        "cd d && git push",
+    ],
+    ids=["push", "push-branch", "C-from-outside", "subfolder"],
+)
+def test_push_in_a_foreign_repo_names_the_owner(box: Box, command: str):
+    box.out(TO_SEND)
+    assert_foreign(box, command, box.work)
+    before = box.refs()
+    box.passes(command)  # control: only the owner stood in the way
+    assert box.refs() != before
+
+
+@pytest.mark.parametrize("folder", ["../b.git", "../b.git/refs"], ids=["at-root", "in-refs"])
+@pytest.mark.parametrize("push", ["git push", "git push origin feat"], ids=["push", "push-branch"])
+def test_push_in_a_foreign_bare_names_its_root(box: Box, folder: str, push: str):
+    box.out(BARE_TO_SEND)
+    command = f"cd {folder} && {push}"
+    assert_foreign(box, command, box.work.parent / "b.git")
+    before = box.refs()
+    box.passes(command)
+    assert box.refs() != before
+
+
+def test_refusal_runs_nothing_the_foreign_bare_names(box: Box):
+    box.out(BARE_TO_SEND)
+    root = box.work.parent
+    markers = {name: root / name for name in ("fsmonitor", "hook", "alias")}
+    (root / "hk").mkdir()
+    (root / "hk/pre-push").write_text(f"#!/bin/sh\ntouch {markers['hook']}\n")
+    (root / "hk/pre-push").chmod(0o755)
+    for key, value in (
+        ("core.fsmonitor", f"touch {markers['fsmonitor']}; false"),
+        ("core.hooksPath", str(root / "hk")),
+        ("alias.zz", f"!touch {markers['alias']}"),
+    ):
+        box.out(f"git -C ../b.git config {key} {shlex.quote(value)}")
+    for command in ("git push", "git -c safe.directory='*' push origin feat"):
+        assert_foreign(box, f"cd ../b.git && {command}", root / "b.git")
+    assert not [m for m in markers.values() if m.exists()]
+    # control: once the owner is accepted, git runs all three
+    box.out("cd ../b.git && git --git-dir=. --work-tree=../work status --porcelain")
+    box.passes("cd ../b.git && git push")
+    box.out("git -C ../b.git zz")
+    assert all(m.exists() for m in markers.values())
+
+
+def test_push_in_a_plain_folder_keeps_its_own_refusal(box: Box):
+    error = box.refused("mkdir ../plain && cd ../plain && git push", **FOREIGN)
+    assert "this gate reads a clone; run it inside one" in error
+    assert "another user" not in error
