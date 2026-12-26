@@ -161,14 +161,20 @@ def without_origin_head(tmp_path, head="main"):
 
 def test_pr_clone_of_empty_repo_finds_the_base_on_the_remote(tmp_path):
     root = without_origin_head(tmp_path)
+    assert gate.check("pr", "gh pr create --fill", Run(root), found(root)) is None
+    # --fill reads origin/<base>..HEAD, so a refusal shows the base was found
+    commit(root, {"c.py": "z = 3\n"}, "TODO: x")
     msg = gate.check("pr", "gh pr create --fill", Run(root), found(root))
-    assert msg and "lacks regula/review" in msg and not msg.startswith(gate.INFRA)
+    assert msg and "the body names a pending item" in msg, msg
 
 
 def test_pr_explicit_base_does_not_query_the_remote(tmp_path):
     root = without_origin_head(tmp_path, head="nada")
+    assert gate.check("pr", "gh pr create --base main --fill", Run(root), found(root)) is None
+    # --fill reads origin/<base>..HEAD, so a refusal shows the base was found
+    commit(root, {"c.py": "z = 3\n"}, "TODO: x")
     msg = gate.check("pr", "gh pr create --base main --fill", Run(root), found(root))
-    assert msg and "lacks regula/review" in msg
+    assert msg and "the body names a pending item" in msg, msg
 
 
 def test_push_without_upstream_considers_only_origin_and_blocks_commit_only_another_remote_has(
