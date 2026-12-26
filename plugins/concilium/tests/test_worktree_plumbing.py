@@ -609,3 +609,64 @@ def test_remove_keeps_the_autostash_of_a_reftable_repository(host, tmp_path, nam
             break
     assert result["ok"] and result["branch_kept"], result
     assert _git(repo, "show", f"{result['branch']}:app.py") == "local edit"
+
+
+def test_remove_saves_a_merge_that_left_the_files_of_head_only_once(
+    host, repo, tmp_path, monkeypatch
+):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _side_branch(path, wt, "side.txt", "side\n")
+    side = _git(path, "rev-parse", "side")
+    _git(path, *WHO, "merge", "-q", "-s", "ours", "--no-ff", "--no-commit", "side")
+    assert not _git(path, "status", "--porcelain")
+    # the first try dies after its commit, with the merge still open
+    fired = tmp_path / "fired"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" merge --quit "*)\n'
+        f"  [ -e {shlex.quote(str(fired))} ] || {{ : > {shlex.quote(str(fired))}; kill -9 $PPID; exit 1; }} ;;\n"
+        "esac\n"
+        f'exec {shlex.quote(GIT)} "$@"\n'
+    )
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    result = _remove(host, wt)
+    assert fired.exists() and not result["ok"], result
+    saved = _git(repo, "rev-parse", wt["branch"])
+    assert _git(repo, "log", "-1", "--format=%P", saved).split() == [wt["base"], side]
+    assert _git(path, "rev-parse", "MERGE_HEAD") == side
+
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "rev-parse", result["branch"]) == saved
+
+
+@pytest.mark.parametrize("ref_format", ["files", "reftable"])
+def test_remove_adds_nothing_to_the_stash_of_the_origin_checkout(host, tmp_path, ref_format):
+    repo = tmp_path / "origin"
+    repo.mkdir()
+    _git(repo, "init", "-q", f"--ref-format={ref_format}")
+    _commit_file(repo, "app.py", "base\n")
+    (repo / "app.py").write_text("the user's stash\n")
+    _git(repo, *WHO, "stash", "push", "-q")
+    stashes = _git(repo, "stash", "list", "--format=%H")
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _side_branch(path, wt, "side.txt", "side\n")
+    (path / "app.py").write_text("local edit\n")
+    _git(path, *WHO, "merge", "-q", "--no-ff", "--no-commit", "--autostash", "side")
+    assert _git(path, "rev-parse", "MERGE_AUTOSTASH")
+
+    for _ in range(3):
+        result = _remove(host, wt)
+        assert _git(repo, "stash", "list", "--format=%H") == stashes
+        if result["ok"]:
+            break
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "show", f"{result['branch']}:app.py") == "local edit"
