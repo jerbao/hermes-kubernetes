@@ -298,6 +298,24 @@ print("REGULA-GLOB " + json.dumps(sorted(os.path.normpath(os.path.join(wd, p)) f
 """
 MAX_GLOB = 1000
 
+# prints the git folder only when git refuses the folder for its owner; inside a bare repository
+# that is the path safe.directory wants, not the current folder
+_FOREIGN = r"""
+import json, os, subprocess, sys
+cwd = sys.argv[1]
+if not os.path.isdir(cwd):
+    sys.exit(3)
+plain = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-dir"], capture_output=True, text=True,
+                       env={**os.environ, "LC_ALL": "C"})
+if "detected dubious ownership" not in plain.stderr:
+    sys.exit(3)
+found = safe_git(cwd, "rev-parse", "--absolute-git-dir")
+if found.returncode:
+    print(found.stderr.strip()[:300])
+    sys.exit(4)
+print("REGULA-FOREIGN " + json.dumps(found.stdout.strip()))
+"""
+
 
 class ProjectError(Exception):
     pass
@@ -335,6 +353,26 @@ def glob_command(wd: str, pattern: str) -> str:
         f"python3 -E -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(wd)} {shlex.quote(pattern)}"
     )
+
+
+def foreign(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
+    """The repository of a folder that git refuses for its owner, else None.
+
+    ``load`` returns None inside a bare repository; a gate still has to refuse there.
+    """
+    program = base64.b64encode((remote_prelude() + _FOREIGN).encode()).decode()
+    code, out = run(
+        f"python3 -E -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
+        f"{shlex.quote(cwd)}",
+        timeout,
+    )
+    if code == 3:
+        return None
+    marker = "REGULA-FOREIGN "
+    line = next((l for l in (out or "").splitlines() if l.startswith(marker)), None)
+    if code != 0 or line is None:
+        raise ProjectError(f"exit code {code}: {(out or '').strip()[-300:]}")
+    return load(run, cwd, timeout) or Project(json.loads(line[len(marker) :]), None, {}, False)
 
 
 def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:

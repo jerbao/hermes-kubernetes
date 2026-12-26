@@ -801,6 +801,8 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                         }
                     if code:
                         raise ValueError(f"test -d {where}: exit code {code}")
+                    found = project.foreign(run, where, _COLD_TIMEOUT)
+                if found is None:
                     continue
                 # each PR command in the code names its own PR, repository and host
                 named = [c for c in commands if k == "pr" and "pr" in gate.typed_kinds(c)]

@@ -214,6 +214,16 @@ def _clone(real: str, opts: list[str]) -> tuple[str, str, str]:
     return own, "", top
 
 
+def _start(opts: list[str]) -> str:
+    """The folder git starts in: the current one with each `-C` applied in order."""
+    here, i = os.getcwd(), 0
+    while i < len(opts):
+        if opts[i] == "-C":
+            here = os.path.join(here, opts[i + 1])
+        i += 2 if opts[i] in VALUED else 1
+    return here
+
+
 def check(real: str, name: str, args: list[str]) -> str | None:
     if name == "git":
         opts, text = _git(real, args)
@@ -261,6 +271,12 @@ def check(real: str, name: str, args: list[str]) -> str | None:
             # top may have no .git, or belong to another clone
             os.environ.update(GIT_DIR=own, GIT_WORK_TREE=top)  # process env
         found = project.load(_run, where) if where else None
+        if not found:
+            # git may refuse the folder for its owner; this wrapper has to say so itself, because
+            # a shell alias with `safe.directory=*` would not come back here
+            other = project.foreign(_run, _start(opts) if name == "git" else os.getcwd())
+            if other and (not own or Path(own).is_relative_to(other.root)):
+                found, where = other, other.root
         if not found and kind == "push" and own:
             found, where = project.Project(own, None, {}, False), own
         if found:
