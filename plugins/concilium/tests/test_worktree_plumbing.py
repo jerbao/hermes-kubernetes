@@ -154,3 +154,103 @@ def test_create_reports_an_error_when_the_internal_commit_fails(host, repo, tmp_
     result = _create(host, repo, tmp_path)
     assert fired.exists(), "the hook did not refuse the snapshot commit"
     assert set(result) == {"error"}, result
+
+
+def _remove(host, wt):
+    return worktree.remove(host, task_id=None, worktree=wt, agent_id="lima")
+
+
+def test_remove_saves_the_files_of_an_orphan_branch_without_commits(host, repo, tmp_path):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _git(path, "checkout", "-q", "--orphan", "fresh")
+    (path / "work.txt").write_text("agent work\n")
+
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "show", f"{result['branch']}:work.txt") == "agent work"
+
+
+def test_remove_does_not_drop_a_commit_made_while_it_commits(host, repo, tmp_path, monkeypatch):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    (path / "work.txt").write_text("agent work\n")
+    # moves HEAD once, after remove has built its commit and before it updates the ref
+    fired = tmp_path / "fired"
+    real = f"{shlex.quote(GIT)} -C {shlex.quote(str(path))} -c user.name=t -c user.email=t@t"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" commit-tree "*)\n'
+        f"  if [ ! -e {shlex.quote(str(fired))} ]; then\n"
+        f'    out=$({shlex.quote(GIT)} "$@") || exit 1\n'
+        f"    c=$({real} commit-tree 'HEAD^{{tree}}' -p HEAD -m raced) || exit 1\n"
+        f'    {real} update-ref HEAD "$c" || exit 1\n'
+        f'    echo "$c" > {shlex.quote(str(fired))}\n'
+        '    echo "$out"; exit 0\n'
+        "  fi ;;\n"
+        "esac\n"
+        f'exec {shlex.quote(GIT)} "$@"\n'
+    )
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    result = _remove(host, wt)
+    assert fired.exists(), "the fake git did not move HEAD"
+    raced = fired.read_text().strip()
+    assert not result["ok"], result
+    assert _git(path, "rev-parse", "HEAD") == raced
+
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "log", "-1", "--format=%P", result["branch"]) == raced
+    assert _git(repo, "show", f"{result['branch']}:work.txt") == "agent work"
+
+
+def test_remove_keeps_the_autostash_of_an_open_merge(host, repo, tmp_path):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    who = ("-c", "user.name=t", "-c", "user.email=t@t")
+    _git(path, "checkout", "-q", "-b", "side")
+    (path / "side.txt").write_text("side\n")
+    _git(path, "add", "side.txt")
+    _git(path, *who, "commit", "-qm", "side")
+    _git(path, "checkout", "-q", wt["branch"])
+    (path / "app.py").write_text("local edit\n")
+    _git(path, *who, "merge", "-q", "--autostash", "--no-ff", "--no-commit", "side")
+    assert _git(path, "rev-parse", "MERGE_AUTOSTASH")
+
+    result = _remove(host, wt)
+    assert not result["ok"], result
+    assert (path / "app.py").read_text() == "local edit\n"
+
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "show", f"{result['branch']}:app.py") == "local edit"
+
+
+def test_remove_refuses_a_merge_head_line_that_is_not_an_object_id(host, repo, tmp_path):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    (path / "work.txt").write_text("agent work\n")
+    canary = tmp_path / "canary"
+    canary.write_text("canary-do-not-commit\n")
+    merge_head = _git(path, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD")
+    Path(merge_head).write_text(f"{wt['base']} -F {canary}\n")
+
+    result = _remove(host, wt)
+    assert not result["ok"] and "corrupt MERGE_HEAD" in result["output"], result
+    # every object, so a commit left dangling counts too; bytes, because trees are binary
+    objects = subprocess.run(
+        [GIT, "cat-file", "--batch-all-objects", "--batch"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert b"canary-do-not-commit" not in objects
+    assert (path / "work.txt").read_text() == "agent work\n"
