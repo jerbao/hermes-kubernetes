@@ -6,7 +6,7 @@ import pytest
 
 import gate
 from test_gate import pre, setup
-from test_gate_pr import Run, commit, found, git, mkrepo, write
+from test_gate_pr import Run, bash_pushes, commit, found, git, mkrepo, write
 from test_hooks import hooks  # noqa: F401  (fixture)
 
 LEDGER = ".nyra/PENDENCIAS.md"
@@ -21,6 +21,10 @@ SHORTCUT = {"a.py": "x = 1  # shortcut: x, y\n"}
         ("pushd ~/r && git commit -m x", "~/r"),
         ("git -C ~/r commit -m x", "~/r"),
         ("git -C ~ commit -m x", "~"),
+        ("cd ~/.. && git commit -m x", "~/.."),
+        ("cd ~/../x && git commit -m x", "~/../x"),
+        ("cd ~ && cd .. && git commit -m x", "~/.."),
+        ("cd ~/a/../b && git commit -m x", "~/b"),
         ("cd sub && git commit -m x", "/cwd/sub"),
         ("git -C sub commit -m x", "/cwd/sub"),
         ("cd /abs && git commit -m x", "/abs"),
@@ -28,7 +32,20 @@ SHORTCUT = {"a.py": "x = 1  # shortcut: x, y\n"}
     ],
 )
 def test_where_tilde_is_not_joined_to_cwd(command, want):
-    assert gate.where(command, "/cwd", "commit") == want
+    assert gate.where(command, "/cwd", "commit") == [want]
+
+
+@pytest.mark.parametrize(
+    "command, want",
+    [
+        ("cd $D/.. && git commit -m a", "/cwd/$D/.."),
+        ("git -C $D/.. commit -m a", "/cwd/$D/.."),
+        ("cd wor*/.. && git commit -m a", "/cwd/wor*/.."),
+        ("git -C wor*/.. commit -m a", "/cwd/wor*/.."),
+    ],
+)
+def test_where_does_not_collapse_what_the_shell_expands(command, want):
+    assert gate.where(command, "/cwd", "commit") == [want]
 
 
 def test_gate_resolves_tilde_of_cd_in_terminal(
@@ -174,3 +191,16 @@ def test_pr_remote_without_head_gives_clear_error(tmp_path):
     assert (
         msg and msg.startswith(gate.INFRA) and "default branch of origin" in msg and "--base" in msg
     )
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["$(true)cd work; git push", "bash <<'E'\ncd 'work'\ngit push\n'\nE"],
+    ids=["glued-cd", "script-with-stray-quote"],
+)
+def test_where_finds_the_folder_of_a_cd_the_shell_runs(tmp_path, command):
+    assert bash_pushes(tmp_path, command) == ["work"]
+    got = gate.where(command, "/w", "push")
+    assert "/w/work" in got
+    if command.startswith("$"):
+        assert got == ["/w/work"]

@@ -120,7 +120,7 @@ MCP_NO_ASK = [
 def test_posting_text_asks_the_user(hooks, cmd):
     setup(hooks)
     out = pre(hooks, "terminal", command=cmd)
-    assert out["action"] == "approve" and "rule_key" not in out
+    assert out["action"] == "approve" and out["rule_key"].startswith("regula:publish:")
     assert out["message"].startswith(MSG)
 
 

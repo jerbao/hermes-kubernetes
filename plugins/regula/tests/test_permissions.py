@@ -36,6 +36,17 @@ def v4a(*headers):
     return {"mode": "patch", "patch": "*** Begin Patch\n" + "\n".join(headers) + "\n*** End Patch"}
 
 
+def test_rule_files_are_compiled_once_per_decision(monkeypatch):
+    real, calls = permissions._rule_files, []
+    monkeypatch.setattr(permissions, "_rule_files", lambda: calls.append(1) or real())
+    r, long = rules({}), "cat " + " ".join(f"f{i}.txt" for i in range(2000))
+    assert r.decide("terminal", {"command": long}) is None and len(calls) == 1
+    calls.clear()
+    assert r.decide("terminal", {"command": long + " > .mcp.json"})[0] == "approve"
+    assert len(calls) == 1
+    assert r.decide("terminal", {"command": "echo x > notes.txt"}) is None
+
+
 def test_deny_beats_ask():
     r = rules({"deny": ["Read(.env)"], "ask": ["Read(.env)"]})
     assert decide(r, "read_file", ".env")[0] == "block"
