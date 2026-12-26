@@ -313,7 +313,7 @@ found = safe_git(cwd, "rev-parse", "--absolute-git-dir")
 if found.returncode:
     print(found.stderr.strip()[:300])
     sys.exit(4)
-print("REGULA-FOREIGN " + json.dumps(found.stdout.strip()))
+print("REGULA-FOREIGN " + json.dumps(found.stdout.removesuffix("\n")))
 """
 
 
