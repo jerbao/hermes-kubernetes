@@ -38,10 +38,10 @@ def git(root, *args):
     return done.stdout.strip()
 
 
-def foreign(monkeypatch, root):
+def foreign(monkeypatch, root, ask="--show-toplevel"):
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     plain = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", "--show-toplevel"], capture_output=True, text=True
+        ["git", "-C", str(root), "rev-parse", ask], capture_output=True, text=True
     )
     assert plain.returncode == 128 and "dubious ownership" in plain.stderr
 
@@ -571,6 +571,17 @@ def test_gate_gives_no_command_for_a_root_that_safe_directory_reads_as_a_prefix(
     assert run.check(kind) == f"{BLOCKED})"
 
 
+def test_gate_names_the_owner_on_a_push_from_a_clone_without_files(tmp_path, monkeypatch):
+    work = shortcut_repo(tmp_path / "p", "push")
+    root = work.parent / "bare.git"
+    subprocess.run(["git", "clone", "-q", "--bare", str(work), str(root)], check=True)
+    run = HomeRun(root, tmp_path / "home")
+    foreign(monkeypatch, root, "--git-dir")
+    assert run.check("push") == f"{BLOCKED}{ALLOW}{shlex.quote(str(root))}\n)"
+    assert run.shell(f"git config --global --add safe.directory {root}").returncode == 0
+    assert run.check("push").startswith("regula: push blocked: shortcut in a.py ")
+
+
 @pytest.mark.parametrize("kind", ["commit", "push"])
 @pytest.mark.parametrize("broken", ["config", "no-repository"])
 def test_gate_reports_other_git_failures_as_git_words_them(tmp_path, monkeypatch, kind, broken):
@@ -582,12 +593,13 @@ def test_gate_reports_other_git_failures_as_git_words_them(tmp_path, monkeypatch
         shutil.rmtree(root / ".git")
     message = run.check(kind)
     assert message.startswith("regula: could not evaluate the gate (")
-    # outside a repository `git diff --cached` only knows its --no-index form; push stops at origin
+    # outside a repository `git diff --cached` only knows its --no-index form; a push from a folder
+    # that is not a work tree reads the commits, so there rev-list is the command that reports
     words = {
         ("commit", "config"): "bad config",
         ("commit", "no-repository"): "unknown option `cached",
-        ("push", "config"): "(no remote named origin to compare the push against)",
-        ("push", "no-repository"): "(no remote named origin to compare the push against)",
+        ("push", "config"): "bad config",
+        ("push", "no-repository"): "not a git repository",
     }
     assert words[kind, broken] in message
     assert "safe.directory" not in message and "another user" not in message
