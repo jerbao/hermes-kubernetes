@@ -738,3 +738,122 @@ def test_remove_keeps_octopus_parents_that_only_merge_head_reaches(host, repo, t
     assert result["ok"] and result["branch_kept"], result
     parents = _git(repo, "log", "-1", "--format=%P", result["branch"]).split()
     assert parents == [wt["base"], *sides]
+
+
+def _driver_repo(tmp_path, names):
+    """A repository whose merge driver for `f` keeps one side and reports success."""
+    repo = tmp_path / "driver"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "merge.ours.driver", "true")
+    _commit_file(repo, ".gitattributes", "f merge=ours\n")
+    for name in names:
+        _commit_file(repo, name, "base\n")
+    return repo
+
+
+def _merge_editing(host, repo, tmp_path, side, local):
+    """An open merge of a branch that rewrote `side`, with `local` edited and autostashed."""
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _git(path, "checkout", "-q", "-b", "side")
+    for name in side:
+        _commit_file(path, name, "side\n")
+    _git(path, "checkout", "-q", wt["branch"])
+    for name in local:
+        (path / name).write_text("local\n")
+    _git(path, *WHO, "merge", "-q", "--no-ff", "--no-commit", "--autostash", "side")
+    assert _git(path, "rev-parse", "MERGE_AUTOSTASH")
+    return wt, path
+
+
+def _refs(repo):
+    return _git(repo, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/stash").split()
+
+
+def _in_one_ref(repo, names):
+    return any(
+        all(_git(repo, "show", f"{ref}:{name}") == "local" for name in names) for ref in _refs(repo)
+    )
+
+
+@pytest.mark.parametrize("names", [("f",), ("f", "c")], ids=["clean", "text-conflict"])
+def test_remove_refuses_while_the_stash_of_the_origin_is_locked(host, tmp_path, names):
+    repo = _driver_repo(tmp_path, names)
+    wt, path = _merge_editing(host, repo, tmp_path, side=names, local=names)
+    lock = repo / ".git" / "refs" / "stash.lock"
+    lock.touch()
+
+    for _ in range(4):
+        result = _remove(host, wt)
+        assert not result["ok"], result
+        assert (path / ".git").exists()
+
+    lock.unlink()
+    for _ in range(3):
+        result = _remove(host, wt)
+        if result["ok"]:
+            break
+    assert result["ok"], result
+    # the conflicted file may reach another ref than the one the driver dropped
+    for name in names:
+        assert _in_one_ref(repo, [name]), (name, result, _refs(repo))
+
+
+def test_remove_keeps_the_edit_when_the_list_of_changed_names_is_cut_short(
+    host, tmp_path, monkeypatch
+):
+    repo = _driver_repo(tmp_path, ("a", "f"))
+    wt, _ = _merge_editing(host, repo, tmp_path, side=("f",), local=("a", "f"))
+    fired = tmp_path / "fired"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" diff --name-only "*)\n'
+        f"  : > {shlex.quote(str(fired))}; printf 'a\\0'; exit 128 ;;\n"
+        "esac\n"
+        f'exec {shlex.quote(GIT)} "$@"\n'
+    )
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    for _ in range(4):
+        result = _remove(host, wt)
+        if result["ok"]:
+            break
+    assert fired.exists(), "the removal never listed the changed names"
+    assert result["ok"], result
+    assert _in_one_ref(repo, ["a", "f"]), (result, _refs(repo))
+
+
+def test_remove_keeps_a_staged_submodule_pointer_that_diff_is_told_to_ignore(host, repo, tmp_path):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    _git(sub, "init", "-q")
+    _commit_file(sub, "z", "1\n")
+    old = _git(sub, "rev-parse", "HEAD")
+    _commit_file(sub, "z", "2\n")
+    new = _git(sub, "rev-parse", "HEAD")
+    # in the base already: a pointer the agent adds is refused as a nested repository
+    _git(repo, "update-index", "--add", "--cacheinfo", f"160000,{old},sub")
+    (repo / "sub").mkdir()
+    _git(repo, *WHO, "commit", "-qm", "sub")
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _side_branch(path, wt, "side.txt", "side\n")
+    _git(path, "update-index", "--cacheinfo", f"160000,{new},sub")
+    (path / "app.py").write_text("local edit\n")
+    _git(path, *WHO, "merge", "-q", "--no-ff", "--no-commit", "--autostash", "side")
+    assert _git(path, "rev-parse", "MERGE_AUTOSTASH")
+    _git(repo, "config", "diff.ignoreSubmodules", "all")
+
+    for _ in range(3):
+        result = _remove(host, wt)
+        if result["ok"]:
+            break
+    assert result["ok"], result
+    refs = _refs(repo)
+    assert any(new in _git(repo, "ls-tree", ref, "sub") for ref in refs), (result, refs)
