@@ -228,8 +228,12 @@ def remove(
         "  done || g merge --quit\n"
         '  fail "autostash not restored; if it refuses again (conflict on a binary file, a deletion or a symlink), '
         'resolve it in the worktree, git add, git commit, then remove again"; }\n'
-        # --quit would store the restored autostash in refs/stash, which the origin checkout shares
-        '[ -z "$a" ] || g update-ref -d MERGE_AUTOSTASH || fail "could not drop the restored autostash"\n'
+        # --quit would store the restored autostash in refs/stash, which the origin checkout shares. It is
+        # dropped only when the files hold it: a merge driver can make the apply succeed without the edit
+        # shortcut: a clean merge into an edited file also differs and leaves a stash entry, until users complain
+        '[ -z "$a" ] || ! g diff --name-only --no-renames -z "$a^1" "$a" | '
+        'xargs -0 git -C "$wt" --literal-pathspecs diff --quiet --no-ext-diff --no-textconv "$a" -- '
+        '|| g update-ref --no-deref -d MERGE_AUTOSTASH || fail "could not drop the restored autostash"\n'
         '[ -z "$mp$a" ] || g merge --quit\n'
         # git stores a nested repository as a bare pointer, without its files or its other branches
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
