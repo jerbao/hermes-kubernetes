@@ -162,7 +162,7 @@ index a2e1d0b0..f2f47bf2 100644
      return entries
  
 diff --git a/terminal_backends/file_sync.py b/terminal_backends/file_sync.py
-index d44f650b..af89f26a 100644
+index d44f650b..68405567 100644
 --- a/terminal_backends/file_sync.py
 +++ b/terminal_backends/file_sync.py
 @@ -5,7 +5,10 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
@@ -514,6 +514,29 @@ index d44f650b..af89f26a 100644
  
      def _plan_sync(
          self, current_files: list[SyncEntry]
+@@ -412,19 +595,19 @@ class FileSyncManager:
+         lock_path = (hermes_home or get_hermes_home()) / ".sync.lock"
+         lock_path.parent.mkdir(parents=True, exist_ok=True)
+ 
+-        last_exc: Exception | None = None
++        last_error: str | None = None
+         for attempt in range(_SYNC_BACK_MAX_RETRIES):
+             try:
+                 self._sync_back_once(lock_path)
+                 return
+             except Exception as exc:
+-                last_exc = exc
++                last_error = str(exc)
+                 if attempt < _SYNC_BACK_MAX_RETRIES - 1:
+                     delay = _SYNC_BACK_BACKOFF[attempt]
+                     logger.warning("sync_back: attempt %d failed (%s), retrying in %ds", attempt + 1, exc, delay)
+                     _sleep(delay)
+ 
+-        logger.warning("sync_back: all %d attempts failed: %s", _SYNC_BACK_MAX_RETRIES, last_exc)
++        logger.warning("sync_back: all %d attempts failed: %s", _SYNC_BACK_MAX_RETRIES, last_error)
+ 
+     def _sync_back_once(self, lock_path: Path) -> None:
+         """Single sync-back attempt with SIGINT protection and file lock."""
 @@ -470,11 +653,36 @@ class FileSyncManager:
                  pass
              lock_fd.close()
@@ -592,7 +615,7 @@ index d44f650b..af89f26a 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index 27c8a06d..e497d9dc 100644
+index 27c8a06d..57411a38 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,6 +2,7 @@
@@ -925,7 +948,7 @@ index 27c8a06d..e497d9dc 100644
          if result.returncode != 0:
              stderr = result.stderr.decode(errors="replace").strip()
              # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
-@@ -370,14 +596,43 @@ class SSHEnvironment(BaseEnvironment):
+@@ -370,13 +596,43 @@ class SSHEnvironment(BaseEnvironment):
                  raise _sync_error(f"SSH bulk download failed: {stderr}",
                                    f"File sync from {self.host}")
  
@@ -947,9 +970,12 @@ index 27c8a06d..e497d9dc 100644
 +                               f"Remote file cleanup on {self.host}")
  
      def _before_execute(self) -> None:
-         if self._sync_manager is not None:
-             self._sync_manager.sync()  # rate-limited internally
- 
+-        if self._sync_manager is not None:
+-            self._sync_manager.sync()  # rate-limited internally
++        sync_manager = self._sync_manager  # cleanup() on another thread clears it
++        if sync_manager is not None:
++            sync_manager.sync()  # rate-limited internally
++
 +    def _wait_for_process(self, proc, *args, **kwargs) -> dict:
 +        """Base wait, then the ssh client's own log when ssh failed: exit 255 and no cwd marker, which
 +        the wrapper prints once the remote command has run."""
@@ -967,11 +993,10 @@ index 27c8a06d..e497d9dc 100644
 +            if client_log is not None:
 +                with contextlib.suppress(OSError):
 +                    client_log.unlink()
-+
+ 
      def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                    stdin_data: str | None = None) -> subprocess.Popen:
-         """Forward the passthrough allowlist (skill ``required_environment_variables`` +
-@@ -391,10 +646,21 @@ class SSHEnvironment(BaseEnvironment):
+@@ -391,10 +647,21 @@ class SSHEnvironment(BaseEnvironment):
          )
          pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
          script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
@@ -994,21 +1019,36 @@ index 27c8a06d..e497d9dc 100644
          return proc
  
      def _kill_process(self, proc):
-@@ -423,8 +689,9 @@ class SSHEnvironment(BaseEnvironment):
+@@ -421,24 +688,32 @@ class SSHEnvironment(BaseEnvironment):
+ 
+     def cleanup(self):
          self.stop_all_processes()
-         if self._sync_manager:
+-        if self._sync_manager:
++        sync_manager = self._sync_manager
++        if sync_manager:
              logger.info("SSH: syncing files from sandbox...")
 -            self._sync_manager.sync_back()
 -        # Kills still in flight may ride the ControlMaster ``-O exit`` closes below: let them land
-+            with self._own_sync_home():
-+                self._sync_manager.sync_back()
++            try:
++                with self._own_sync_home():
++                    sync_manager.sync_back()
++            finally:
++                # Its callbacks are bound methods of this environment: the cycle would keep the file maps
++                # in memory until a full garbage collection.
++                self._sync_manager = None
 +        # Kills still in flight may need the ControlMaster ``-O stop`` closes to new sessions below: let them land
          # first (bounded once for all of them; they were launched concurrently).
          wait_remote_kills(self._pending_remote_kills)
          self._pending_remote_kills = []
-@@ -434,11 +701,13 @@ class SSHEnvironment(BaseEnvironment):
-             close_shared = _release_control_socket_ref(self.control_socket)
-         if not close_shared:
+-        close_shared = True
+-        if getattr(self, "_socket_ref_held", False):
+-            self._socket_ref_held = False
+-            close_shared = _release_control_socket_ref(self.control_socket)
+-        if not close_shared:
++        if not getattr(self, "_socket_ref_held", False):
++            return
++        self._socket_ref_held = False
++        if not _release_control_socket_ref(self.control_socket):
              return
 +        # ``stop``, not ``exit``: the refs above count this process only; another process may share
 +        # this master, and ``exit`` ends its commands (255).
@@ -2363,10 +2403,26 @@ index 00000000..55d2eb90
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
 diff --git a/tests/terminal_backends/test_sync_back_backends.py b/tests/terminal_backends/test_sync_back_backends.py
-index 7dff9d59..3d245977 100644
+index 7dff9d59..c0ec9eaf 100644
 --- a/tests/terminal_backends/test_sync_back_backends.py
 +++ b/tests/terminal_backends/test_sync_back_backends.py
-@@ -143,8 +143,8 @@ class TestSSHBulkDownload:
+@@ -1,12 +1,15 @@
+ """Tests for backend-specific bulk download implementations and cleanup() wiring."""
+ 
+ import asyncio
++import gc
+ import subprocess
++import weakref
+ from pathlib import Path
+ from unittest.mock import AsyncMock, MagicMock, patch
+ 
+ import pytest
+ 
++from terminal_backends import file_sync
+ from terminal_backends import ssh as ssh_env
+ from terminal_backends import modal as modal_env
+ from terminal_backends import daytona as daytona_env
+@@ -143,8 +146,8 @@ class TestSSHBulkDownload:
  class TestSSHCleanup:
      """Verify SSH cleanup() calls sync_back() before closing ControlMaster."""
  
@@ -2377,7 +2433,7 @@ index 7dff9d59..3d245977 100644
          monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/u")
-@@ -167,21 +167,47 @@ class TestSSHCleanup:
+@@ -167,21 +170,166 @@ class TestSSHCleanup:
  
          env = SSHEnvironment(host="h", user="u")
  
@@ -2427,6 +2483,125 @@ index 7dff9d59..3d245977 100644
 +        assert cmd[cmd.index("-O") + 1] == "stop"
 +        assert f"ControlPath={last.control_socket}" in cmd
 +        assert not last.control_socket.exists()
++
++    @pytest.fixture
++    def sync_calls(self, ssh_mock_env, monkeypatch):
++        """Managers built from here on hold bound methods of their environment, like the real one."""
++        calls = []
++
++        class Manager:
++            def __init__(self, **kwargs):
++                self.callbacks = kwargs
++
++            def sync(self, **kwargs):
++                calls.append("sync")
++
++            def sync_back(self):
++                calls.append("sync_back")
++
++        monkeypatch.setattr(ssh_env, "FileSyncManager", Manager)
++        return calls
++
++    def test_closed_environment_is_freed_without_a_gc_pass(self, sync_calls):
++        was_enabled = gc.isenabled()
++        gc.disable()
++        try:
++            env = SSHEnvironment(host="example.com", user="testuser")
++            env.cleanup()
++            ref = weakref.ref(env)
++            del env
++            assert ref() is None
++            assert sync_calls.count("sync_back") == 1
++        finally:
++            if was_enabled:
++                gc.enable()
++
++    def test_failed_sync_back_still_drops_the_manager(self, sync_calls):
++        env = SSHEnvironment(host="example.com", user="testuser")
++
++        def fail():
++            raise RuntimeError("sync back failed")
++
++        env._sync_manager.sync_back = fail
++        with pytest.raises(RuntimeError, match="sync back failed"):
++            env.cleanup()
++        assert env._sync_manager is None
++
++    def test_before_execute_after_cleanup_does_not_sync(self, sync_calls):
++        env = SSHEnvironment(host="example.com", user="testuser")
++        env.cleanup()
++        sync_calls.clear()
++
++        env._before_execute()
++
++        assert sync_calls == []
++
++    @pytest.fixture
++    def shared_pair(self, sync_calls, monkeypatch, tmp_path):
++        """Two environments on one live control socket, and the ssh commands run from then on."""
++        monkeypatch.setattr(ssh_env, "_open_control_dir", lambda: (tmp_path, False))
++        first = SSHEnvironment(host="example.com", user="testuser")
++        last = SSHEnvironment(host="example.com", user="testuser")
++        assert first.control_socket == last.control_socket
++        last.control_socket.touch()
++        commands = []
++        monkeypatch.setattr(
++            subprocess, "run", lambda cmd, **kw: commands.append(cmd) or subprocess.CompletedProcess(cmd, 0))
++        # A list, so a test can drop the only reference to an environment.
++        return [first, last], commands
++
++    def test_second_cleanup_keeps_the_neighbours_socket(self, shared_pair):
++        (first, last), commands = shared_pair
++
++        first.cleanup()
++        first.cleanup()
++        assert commands == []
++        assert last.control_socket.exists()
++
++        last.cleanup()
++        assert [cmd[cmd.index("-O") + 1] for cmd in commands] == ["stop"]
++        assert not last.control_socket.exists()
++
++    def test_deleting_a_closed_environment_keeps_the_neighbours_socket(self, shared_pair):
++        envs, commands = shared_pair
++        was_enabled = gc.isenabled()
++        gc.disable()
++        try:
++            envs[0].cleanup()
++            ref = weakref.ref(envs[0])
++            del envs[0]  # __del__ runs cleanup() a second time
++            assert ref() is None
++            assert commands == []
++            assert envs[0].control_socket.exists()
++        finally:
++            if was_enabled:
++                gc.enable()
++
++    def test_exhausted_sync_back_frees_the_environment(self, sync_calls, monkeypatch, tmp_path):
++        monkeypatch.setattr(ssh_env, "_open_control_dir", lambda: (tmp_path, False))
++        monkeypatch.setattr(file_sync, "_sleep", lambda _seconds: None)
++        # Formatted on the spot: pytest's log capture keeps record args, and with them the traceback.
++        warnings = []
++        monkeypatch.setattr(file_sync.logger, "warning", lambda msg, *args: warnings.append(msg % args))
++        monkeypatch.setattr(
++            subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 1, stderr=b"remote disk gone"))
++        was_enabled = gc.isenabled()
++        gc.disable()
++        try:
++            env = SSHEnvironment(host="example.com", user="testuser")
++            env._sync_manager = file_sync.FileSyncManager(
++                get_files_fn=lambda: [], upload_fn=env._scp_upload, delete_fn=env._ssh_delete,
++                bulk_download_fn=env._ssh_bulk_download)
++            env._sync_manager._pushed_hashes["/home/testuser/.hermes/a"] = "digest"  # else sync_back skips
++            env.cleanup()
++            ref = weakref.ref(env)
++            del env
++            assert ref() is None
++            (final,) = [line for line in warnings if "all 3 attempts failed" in line]
++            assert "remote disk gone" in final
++        finally:
++            if was_enabled:
++                gc.enable()
  
  # =====================================================================
  # Modal bulk download
