@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import signal
 import sys
 import threading
 import time
@@ -350,6 +351,114 @@ def test_injection_refused_while_a_turn_runs_delivers_the_notice_once(mesh, host
     turns.append(_turn(mesh))
 
     assert "".join(turns).count("lima failed") == 1, turns
+
+
+def _catches_sigterm(pid):
+    with open(f"/proc/{pid}/status") as status:
+        caught = next(line for line in status if line.startswith("SigCgt:"))
+    return int(caught.split()[1], 16) & 1 << (signal.SIGTERM - 1)
+
+
+def _spawn_at(mesh, host, point, extra):
+    """A bot whose real runner has reached ``point``; returns its team and runner process."""
+    real, queued = host.spawn, []
+    if point == "before_first_turn":
+        host.spawn = lambda command, **kw: (
+            queued.append((command, kw)) or {"process_id": "proc_1", "notify": True}
+        )
+    _spawn(mesh, "@park parent" if point == "parked" else "@work 300")
+    host.spawn = real
+    team = _only_team(mesh)
+    with team.update() as state:
+        state["agents"]["lima"].update(extra)
+
+    if point == "before_first_turn":
+        # the held team lock parks the runner in _begin, so the signal lands before _claim_turn
+        with team.update():
+            ((command, kw),) = queued
+            process = host.processes[real(command, **kw)["process_id"]]
+            deadline = time.monotonic() + 20
+            while not _catches_sigterm(process.pid):
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            process.send_signal(signal.SIGTERM)
+            time.sleep(0.2)
+        return team, process
+
+    record = wait_status(team, "lima", {"parked" if point == "parked" else "running"})
+    deadline = time.monotonic() + 20
+    # child_pid is recorded before the bot has saved its session, which a resume needs
+    while point == "in_turn" and not list(team.path.glob("fake-sessions/*.json")):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    return team, host.processes[record["process_id"]]
+
+
+def _sigterm(mesh, host, point, extra=None):
+    team, process = _spawn_at(mesh, host, point, extra or {})
+    if point != "before_first_turn":  # that one was signalled while still starting
+        process.send_signal(signal.SIGTERM)
+    output = host.finish(team.read()["agents"]["lima"]["process_id"])
+    return team, process.returncode, output
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{}, {"reply_to": "pesquisa"}, {"delivery": "inject"}],
+    ids=["plain", "reply_to", "delivery_inject"],
+)
+@pytest.mark.parametrize("point", ["in_turn", "parked", "before_first_turn"])
+def test_sigtermed_runner_fails_the_bot_and_wakes_once(mesh, host, plugin, point, extra):
+    team, code, output = _sigterm(mesh, host, point, extra)
+
+    plugin.dispatch_pass()
+    _settle(plugin)
+
+    record = team.read()["agents"]["lima"]
+    assert record["status"] == "failed", record
+    assert record["runs"] == (0 if point == "before_first_turn" else 1)
+    _assert_one_wake(plugin, host.key, "runner stopped")
+
+    plugin.dispatch_pass()
+    _settle(plugin)
+    assert len(plugin.injected) == 1, plugin.injected
+    assert [m["kind"] for m in team.messages() if m["kind"] != "message"] == ["notice"]
+    assert (code, output) == (1, "")
+
+
+@pytest.mark.parametrize("point", ["in_turn", "parked"])
+def test_closed_bot_wakes_nothing(mesh, host, plugin, point):
+    team, _ = _spawn_at(mesh, host, point, {})
+    process_id = team.read()["agents"]["lima"]["process_id"]
+    result = json.loads(mesh.close({"id": "lima"}, session_id="s1"))
+    assert "error" not in result, result
+    host.finish(process_id)
+
+    plugin.dispatch_pass()
+    _settle(plugin)
+
+    assert team.read()["agents"]["lima"]["status"] == "closed"
+    assert plugin.injected == [] and _notices(team) == []
+
+
+def test_sigtermed_bot_resumes_on_agent_send_wake(mesh, host, plugin):
+    team, _, _ = _sigterm(mesh, host, "in_turn")
+    plugin.dispatch_pass()
+    _settle(plugin)
+    dead = team.read()["agents"]["lima"]
+    assert dead["status"] == "failed", dead
+
+    result = json.loads(
+        mesh.send({"to": "lima", "message": "continue", "wake": True}, session_id="s1")
+    )
+    assert "error" not in result, result
+    resumed = team.read()["agents"]["lima"]
+    assert resumed["process_id"] != dead["process_id"], result
+    host.finish(resumed["process_id"])
+
+    record = team.read()["agents"]["lima"]
+    assert (record["status"], record["runs"]) == ("done", 2), record
+    assert "lima run 2 done" in team.read_result("lima")
 
 
 def test_turn_resets_the_backoff_for_the_next_dead_bot(mesh, host, monkeypatch):
