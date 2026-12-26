@@ -1,0 +1,145 @@
+"""The internal worktree commits work on a terminal whose `git` refuses `git commit`."""
+
+from __future__ import annotations
+
+import os
+import shlex
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_mesh import _git_repo
+
+from agent_mesh import worktree
+
+# the system git, past any wrapper already on PATH
+GIT = shutil.which("git", path=os.defpath)
+
+
+def _git(cwd, *args):
+    return subprocess.run(
+        [GIT, *args], cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path):
+    path = _git_repo(tmp_path / "repo")
+    (path / "app.py").write_text("print('wip')\n")
+    (path / "notes.txt").write_text("untracked\n")
+    return path
+
+
+@pytest.fixture
+def refuse_commit(host, tmp_path, monkeypatch):
+    """Call it to put first on PATH a `git` that refuses `commit` and passes the rest to the real one."""
+
+    def install():
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "git").write_text(
+            "#!/bin/sh\n"
+            "skip=\n"
+            'for a in "$@"; do\n'
+            '  if [ -n "$skip" ]; then skip=; continue; fi\n'
+            "  case $a in\n"
+            "    -C|-c) skip=1 ;;\n"
+            "    -*) ;;\n"
+            "    commit) echo 'commit refused' >&2; exit 1 ;;\n"
+            "    *) break ;;\n"
+            "  esac\n"
+            "done\n"
+            f'exec {shlex.quote(GIT)} "$@"\n'
+        )
+        (bin_dir / "git").chmod(0o755)
+        monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+        for command in ("git commit -m x", "git -C . -c a.b=c commit --no-verify -m x"):
+            refused = host.terminal(command, task_id=None)
+            assert refused["exit_code"] == 1 and "commit refused" in refused["output"], refused
+
+    return install
+
+
+def _create(host, repo, tmp_path):
+    return worktree.create(
+        host, task_id=None, repo=str(repo), root=str(tmp_path / "wts"), team="t", agent_id="lima"
+    )
+
+
+def _last_commit(repo, ref):
+    return _git(repo, "log", "-1", "--format=%an <%ae>|%s", ref)
+
+
+def test_create_and_remove_work_when_git_commit_is_refused(host, repo, tmp_path, refuse_commit):
+    refuse_commit()
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    assert (path / "app.py").read_text() == "print('wip')\n"
+    assert (path / "notes.txt").read_text() == "untracked\n"
+    author = "agent-mesh <agent-mesh@localhost>"
+    assert _last_commit(repo, wt["base"]) == f"{author}|{worktree.SNAPSHOT_SUBJECT}"
+
+    (path / "work.txt").write_text("agent work\n")
+    result = worktree.remove(host, task_id=None, worktree=wt, agent_id="lima")
+    assert result["ok"] and result["branch_kept"], result
+    assert not (path / ".git").exists()
+    assert _git(repo, "show", f"{result['branch']}:work.txt") == "agent work"
+    assert _last_commit(repo, result["branch"]) == f"{author}|mesh: unintegrated work of lima"
+
+
+def test_remove_keeps_both_parents_of_an_open_merge(host, repo, tmp_path, refuse_commit):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _git(path, "checkout", "-q", "-b", "side")
+    (path / "side.txt").write_text("side\n")
+    _git(path, "add", "side.txt")
+    _git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "side")
+    side = _git(path, "rev-parse", "HEAD")
+    _git(path, "checkout", "-q", wt["branch"])
+    _git(path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-commit", "side")
+    assert _git(path, "rev-parse", "MERGE_HEAD") == side
+
+    refuse_commit()
+    result = worktree.remove(host, task_id=None, worktree=wt, agent_id="lima")
+    assert result["ok"] and result["branch_kept"], result
+    parents = _git(repo, "log", "-1", "--format=%P", result["branch"]).split()
+    assert parents == [wt["base"], side]
+    assert _git(repo, "show", f"{result['branch']}:side.txt") == "side"
+
+
+def test_create_reports_an_error_when_commit_tree_fails(host, repo, tmp_path, monkeypatch):
+    # not the last command of the && list, so `set -e` alone would carry on and report a worktree
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "git").write_text(
+        "#!/bin/sh\n"
+        'case " $* " in *" commit-tree "*) echo \'commit-tree refused\' >&2; exit 1 ;; esac\n'
+        f'exec {shlex.quote(GIT)} "$@"\n'
+    )
+    (bin_dir / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    result = _create(host, repo, tmp_path)
+    assert set(result) == {"error"} and "commit-tree refused" in result["error"], result
+
+
+def test_create_reports_an_error_when_the_internal_commit_fails(host, repo, tmp_path):
+    # refuses only the ref update to the snapshot commit, so `worktree add` itself still works
+    fired = tmp_path / "fired"
+    hook = repo / ".git" / "hooks" / "reference-transaction"
+    hook.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = prepared ] || exit 0\n'
+        "while read -r old new ref; do\n"
+        f'  if [ "$({shlex.quote(GIT)} log -1 --format=%s "$new" 2>/dev/null)" = '
+        f"{shlex.quote(worktree.SNAPSHOT_SUBJECT)} ]; then\n"
+        f"    echo x >> {shlex.quote(str(fired))}; exit 1\n"
+        "  fi\n"
+        "done\n"
+    )
+    hook.chmod(0o755)
+    result = _create(host, repo, tmp_path)
+    assert fired.exists(), "the hook did not refuse the snapshot commit"
+    assert set(result) == {"error"}, result
