@@ -62,7 +62,8 @@ def fetch_releases(url: str = API) -> list[dict]:
             },
         )
         # A line break would make http.client quote the whole token in its error.
-        token = "".join((os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").split())
+        names = ("GH_TOKEN", "GITHUB_TOKEN")
+        token = next(filter(None, ("".join(os.environ.get(n, "").split()) for n in names)), "")
         if token and request.full_url.startswith("https://api.github.com/"):
             # A plain header would follow a redirect to another host.
             request.add_unredirected_header("Authorization", "Bearer " + token)
