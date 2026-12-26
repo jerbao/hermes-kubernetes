@@ -204,6 +204,8 @@ def remove(
         '[ ! -f "$m" ] || { mp=$(cat "$m") || fail "unreadable MERGE_HEAD"\n'
         '! printf "%s\\n" "$mp" | grep -qvxE \'[0-9a-f]{40}|[0-9a-f]{64}\' || fail "corrupt MERGE_HEAD"\n'
         'mp=$(printf "%s\\n" "$mp" | sed "s/^/-p /"); }\n'
+        # a merge can leave the files of HEAD: its parents are saved anyway, once
+        '{ [ -z "$mp" ] || { n=$(g rev-list -n 1 ${mp//-p /} --not HEAD --) && [ -z "$n" ]; }; } && '
         "g diff --cached --quiet HEAD || "
         f"{_commit('g', 'mesh: unintegrated work of ' + agent_id, '$mp')} "
         '|| fail "commit failed"\n'
@@ -226,6 +228,8 @@ def remove(
         "  done || g merge --quit\n"
         '  fail "autostash not restored; if it refuses again (conflict on a binary file, a deletion or a symlink), '
         'resolve it in the worktree, git add, git commit, then remove again"; }\n'
+        # --quit would store the restored autostash in refs/stash, which the origin checkout shares
+        '[ -z "$a" ] || g update-ref -d MERGE_AUTOSTASH || fail "could not drop the restored autostash"\n'
         '[ -z "$mp$a" ] || g merge --quit\n'
         # git stores a nested repository as a bare pointer, without its files or its other branches
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
