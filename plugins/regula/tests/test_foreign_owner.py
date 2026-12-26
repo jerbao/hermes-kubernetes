@@ -40,6 +40,7 @@ def git(root, *args):
 
 def foreign(monkeypatch, root, ask="--show-toplevel"):
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")  # a host safe.directory lifts the refusal
     plain = subprocess.run(
         ["git", "-C", str(root), "rev-parse", ask], capture_output=True, text=True
     )
