@@ -282,3 +282,92 @@ def test_refused_injection_backs_off_to_16x_and_success_resets_it(mesh, host, mo
     assert attempted_after(interval + 1)
     assert not attempted_after(interval - 10)
     assert attempted_after(interval + 1)
+
+
+def _as_delegated_child(host, call):
+    host.delegated = True
+    result = json.loads(call())
+    host.delegated = False
+    assert "error" not in result, result
+
+
+def test_delegated_child_list_keeps_the_notice_in_the_next_urgent_batch(mesh, host):
+    team = _dead_bot(mesh, host)
+    _as_delegated_child(host, lambda: mesh.list_agents(session_id="s1"))
+    with team.update() as state:
+        team.post(state, sender="pesquisa", to=PARENT, urgent=True, body="achei a causa")
+
+    assert mesh.deliver_urgent() == 1
+
+    ((_, text),) = mesh.injected
+    assert text.count("lima failed") == 1 and "achei a causa" in text
+
+
+@pytest.mark.parametrize("child", [True, False], ids=["delegated_child", "main_agent"])
+def test_only_the_main_agents_wait_marks_the_failure_seen(mesh, host, child):
+    team = _dead_bot(mesh, host)
+    host.delegated = child
+    result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert "error" not in result, result
+
+    assert bool(team.read()["agents"]["lima"].get("failure_seen")) is not child
+
+
+def test_delegated_child_wait_leaves_the_notice_for_the_main_agent(mesh, host):
+    _dead_bot(mesh, host)
+    _as_delegated_child(host, lambda: mesh.wait({"timeout_s": 1}, session_id="s1"))
+
+    assert "lima failed" in _turn(mesh)
+
+
+@pytest.mark.parametrize(
+    "handle",
+    [
+        lambda mesh: mesh.close({"id": "lima"}, session_id="s1"),
+        lambda mesh: mesh.wait({"timeout_s": 1}, session_id="s1"),
+    ],
+    ids=["agent_close", "agent_wait"],
+)
+def test_failure_handled_after_the_injection_is_not_repeated(mesh, host, handle):
+    _dead_bot(mesh, host)
+    assert mesh.deliver_urgent() == 1
+    result = json.loads(handle(mesh))
+    assert "error" not in result, result
+
+    assert "lima failed" not in _turn(mesh)
+
+
+def test_injection_refused_while_a_turn_runs_delivers_the_notice_once(mesh, host):
+    _dead_bot(mesh, host)
+    turns = []
+
+    def inject(text, session_key):
+        turns.append(_turn(mesh))
+        return False
+
+    mesh.inject = inject
+    assert mesh.deliver_urgent() == 0
+    turns.append(_turn(mesh))
+
+    assert "".join(turns).count("lima failed") == 1, turns
+
+
+def test_turn_resets_the_backoff_for_the_next_dead_bot(mesh, host, monkeypatch):
+    monkeypatch.setattr("agent_mesh.core.INJECT_INTERVAL_S", 0)
+    team = _dead_bot(mesh, host)
+    accept = mesh.inject
+    mesh.inject = lambda text, session_key: False
+    for _ in range(6):
+        assert mesh.deliver_urgent() == 0
+    assert "lima failed" in _turn(mesh)
+
+    mesh.send({"to": "lima", "message": "@work 300", "wake": True}, session_id="s1")
+    _kill_runner(host, team)
+    mesh.reconcile(team)
+    interval = 1000
+    monkeypatch.setattr("agent_mesh.core.INJECT_INTERVAL_S", interval)
+    mesh.inject = accept
+    with team.update() as state:
+        state["last_injection"] = time.time() - interval - 1
+
+    assert mesh.deliver_urgent() == 1
