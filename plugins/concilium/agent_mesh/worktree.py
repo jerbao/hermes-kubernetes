@@ -157,7 +157,9 @@ def remove(
     """Remove the worktree. Work not integrated yet (edits, or commits the bot made anyway) is committed to
     the agent's branch, which is kept; otherwise the branch goes too. Files ignored by git are not work:
     they are deleted with the folder. The saved commit is pinned by a ref until the folder is gone, and a
-    folder left by an earlier try is compared with it before it is deleted; in doubt, the folder stays."""
+    folder left by an earlier try is compared with it before it is deleted; in doubt, the folder stays. An
+    autostash edit that a merge driver drops while reporting success is not on the branch: it is kept only in
+    refs/stash of the origin repository."""
     wt, branch = _q(worktree["path"]), worktree["branch"]
     tree = worktree.get("integrated_tree") if worktree.get("integrated") else None
     # whether the commit in $1 holds only integrated work: its files are the ones that were applied
@@ -225,15 +227,17 @@ def remove(
         "  [ -z \"$(g ls-files -u)\" ] || ! g ls-files -u -z | cut -z -f2- | while IFS= read -r -d '' f; do\n"
         '    h=$(g rev-parse -q --verify "HEAD:$f"); [ ! -L "$wt/$f" ] && n=$(g hash-object -- "$f") '
         '&& [ "$n" != "$h" ] || exit 1\n'
-        "  done || g merge --quit\n"
+        '  done || { g stash store -m autostash "$a" && g update-ref --no-deref -d MERGE_AUTOSTASH && '
+        "g merge --quit; }\n"
         '  fail "autostash not restored; if it refuses again (conflict on a binary file, a deletion or a symlink), '
         'resolve it in the worktree, git add, git commit, then remove again"; }\n'
-        # --quit would store the restored autostash in refs/stash, which the origin checkout shares. It is
-        # dropped only when the files hold it: a merge driver can make the apply succeed without the edit
+        # the restored autostash is dropped only when the files hold it (a merge driver can make the apply succeed
+        # without the edit) and is stored here otherwise: --quit exits 0 even when it cannot store it
         # shortcut: a clean merge into an edited file also differs and leaves a stash entry, until users complain
-        '[ -z "$a" ] || ! g diff --name-only --no-renames -z "$a^1" "$a" | '
-        'xargs -0 git -C "$wt" --literal-pathspecs diff --quiet --no-ext-diff --no-textconv "$a" -- '
-        '|| g update-ref --no-deref -d MERGE_AUTOSTASH || fail "could not drop the restored autostash"\n'
+        '[ -z "$a" ] || { { (set -o pipefail; g diff --name-only --no-renames --ignore-submodules=none -z "$a^1" "$a" | '
+        'xargs -0 git -C "$wt" --literal-pathspecs diff --quiet --ignore-submodules=none --no-ext-diff '
+        '--no-textconv "$a" --) || g stash store -m autostash "$a"; } && g update-ref --no-deref -d MERGE_AUTOSTASH; } '
+        '|| fail "could not keep or drop the restored autostash"\n'
         '[ -z "$mp$a" ] || g merge --quit\n'
         # git stores a nested repository as a bare pointer, without its files or its other branches
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
