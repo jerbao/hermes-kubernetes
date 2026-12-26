@@ -14,10 +14,10 @@ index 6f2f902f..c3b11320 100644
      from hermes_constants import get_hermes_home
      from terminal_backends.local import gateway_child_env
 diff --git a/hermes_cli/gateway_owner_restart.py b/hermes_cli/gateway_owner_restart.py
-index 41d9304e..dc5bd449 100644
+index 091c248c..4d973dfb 100644
 --- a/hermes_cli/gateway_owner_restart.py
 +++ b/hermes_cli/gateway_owner_restart.py
-@@ -25,10 +25,15 @@ _RESTART_CONTROL_REASONS = frozenset({'invalid_control_peer', 'incomplete_contro
+@@ -26,10 +26,15 @@ _RESTART_CONTROL_REASONS = frozenset({'invalid_control_peer', 'incomplete_contro
  
  def owner_restarting(exc) -> bool:
      """*exc* is a draining or retired owner's own answer: an RPC refusal with a restart reason, or
@@ -36,18 +36,18 @@ index 41d9304e..dc5bd449 100644
  
  def restartable(exc) -> bool:
 diff --git a/hermes_cli/gateway_runtime.py b/hermes_cli/gateway_runtime.py
-index 5610712b..93ce63fa 100644
+index 9db31973..26d70ce5 100644
 --- a/hermes_cli/gateway_runtime.py
 +++ b/hermes_cli/gateway_runtime.py
-@@ -507,6 +507,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -562,6 +562,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
      deadline = runway.deadline
-     home = _overlay_owner_home(Path(_canonical_home(profile_home)))
+     home = _overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)
      requested = False
 +    awaiting_supervisor = False
      child = None
      child_home, child_offset = home, 0
      waiting: dict[Path, None] = {}  # the homes whose pending start this call awaits: their owners are sampled
-@@ -539,7 +540,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -594,7 +595,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
              if observed.reason_code == "control_timeout":
                  continue  # the probe used its whole budget; the next one raises unless extended
              if observed.state == "draining" and observed.reason_code in _RETIRING:
@@ -56,7 +56,7 @@ index 5610712b..93ce63fa 100644
                  waiting.clear()
                  time.sleep(min(0.1, remaining(deadline)))
                  continue
-@@ -556,6 +557,7 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -611,6 +612,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
                                          detail=startup_failure_report(child_home, child_offset, status, child.pid))
              if observed.state == "starting" and not retiring:
                  requested = True
@@ -64,7 +64,7 @@ index 5610712b..93ce63fa 100644
                  waiting[home] = None
              if observed.state == "absent":
                  retiring = False
-@@ -589,10 +591,18 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -644,10 +646,18 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
                  if service is not None:
                      start_existing_gateway_service(service, deadline=deadline)
                  else:
@@ -87,7 +87,7 @@ index 5610712b..93ce63fa 100644
                  requested = True
                  waiting[target] = None
              # Never raises: an exhausted budget gets one more sample (top of loop) before its verdict.
-@@ -601,6 +611,10 @@ def ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None =
+@@ -656,6 +666,10 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
              # within ~50 ms instead of up to 250 ms later on every cold start.
              delay = min(delay * 1.5, 0.05)
      except TimeoutError:

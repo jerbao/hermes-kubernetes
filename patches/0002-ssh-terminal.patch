@@ -1,16 +1,16 @@
 diff --git a/terminal_backends/credential_files.py b/terminal_backends/credential_files.py
-index d4c284b9..15f1eac5 100644
+index a2e1d0b0..f2f47bf2 100644
 --- a/terminal_backends/credential_files.py
 +++ b/terminal_backends/credential_files.py
-@@ -18,6 +18,7 @@ from typing import Callable, Dict, Iterator, List, Optional, Tuple
- 
+@@ -20,6 +20,7 @@ from terminal_backends.terminal_scope import bound_terminal_task
  from hermes_cli.config import cfg_get
- from hermes_constants import get_hermes_dir, get_hermes_home
+ from hermes_cli.home_data_layout import SKILL_UNMOUNTABLE_SUBPATHS
+ from hermes_constants import get_default_hermes_root, get_hermes_dir, get_hermes_home
 +from utils import RACY_MTIME_WINDOW_NS
  
  from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
  from agent.skill_utils import EXCLUDED_SKILL_DIRS
-@@ -41,6 +42,9 @@ _registered_files_var: ContextVar[dict[str, str]] = ContextVar("_registered_file
+@@ -43,6 +44,9 @@ _registered_files_var: ContextVar[dict[str, str]] = ContextVar("_registered_file
  _config_files: dict[str, list[dict[str, str]]] = {}
  # Reused across calls so sanitized skill copies don't accumulate.
  _safe_skills_tempdir: Path | None = None
@@ -20,7 +20,7 @@ index d4c284b9..15f1eac5 100644
  
  
  def _get_registered() -> dict[str, str]:
-@@ -224,7 +228,7 @@ def _skill_dir_roots(container_base: str) -> Iterator[tuple[Path, str]]:
+@@ -248,7 +252,7 @@ def _skill_dir_roots(container_base: str) -> Iterator[tuple[Path, str]]:
          yield from ((d, f"{base}/{label}/{idx}") for idx, d in enumerate(dirs) if d.is_dir())
  
  
@@ -29,7 +29,7 @@ index d4c284b9..15f1eac5 100644
      """Yield ``(dir, regular_non_symlink_files)`` for every directory a sandbox should receive.
  
      Prunes ``EXCLUDED_SKILL_DIRS`` *before* descending so bookkeeping/dependency trees (``.hub``,
-@@ -233,7 +237,7 @@ def _walk_skill_tree(root: Path) -> Iterator[tuple[Path, list[Path]]]:
+@@ -257,7 +261,7 @@ def _walk_skill_tree(root: Path) -> Iterator[tuple[Path, list[Path]]]:
      not ``is_excluded_skill_path()``: that also prunes ``references/``, ``templates/``, ``assets/``,
      ``scripts/`` — progressive-disclosure files and bundled scripts the sandbox does execute.
      """
@@ -38,7 +38,7 @@ index d4c284b9..15f1eac5 100644
          dirnames[:] = sorted(d for d in dirnames if d not in EXCLUDED_SKILL_DIRS)
          base = Path(dirpath)
          yield base, [f for f in (base / n for n in filenames) if not f.is_symlink() and f.is_file()]
-@@ -276,11 +280,52 @@ def _safe_skills_path(skills_dir: Path) -> str:
+@@ -300,13 +304,54 @@ def _safe_skills_path(skills_dir: Path) -> str:
      return str(safe_dir)
  
  
@@ -85,16 +85,41 @@ index d4c284b9..15f1eac5 100644
 +
 +
  def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
-     """Per-file entries for all skills files (for backends that upload individually)."""
--    return [_mount(item, f"{container_root}/{item.relative_to(host_dir).as_posix()}")
--            for host_dir, container_root in _skill_dir_roots(container_base)
--            for _base, files in _walk_skill_tree(host_dir) for item in files]
-+    return [entry for host_dir, container_root in _skill_dir_roots(container_base)
+     """Per-file entries for all skills files (for backends that upload individually); ``skill_path``
+     is the file's POSIX path inside its skill root."""
+-    return [{**_mount(item, f"{container_root}/{rel}"), "skill_path": rel}
++    return [{**entry, "skill_path": entry["container_path"][len(container_root) + 1:]}
+             for host_dir, container_root in _skill_dir_roots(container_base)
+-            for _base, files in _walk_skill_tree(host_dir) for item in files
+-            for rel in (item.relative_to(host_dir).as_posix(),)]
 +            for entry in _cached_tree(host_dir, container_root, _skill_listing)]
  
  
  # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---
-@@ -429,20 +474,39 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+@@ -429,6 +474,13 @@ def from_agent_visible_cache_path(container_path: str, container_base: str = "/r
+ _HOME_RELATIVE_BACKENDS = frozenset({"ssh", "daytona", "vercel_sandbox"})
+ 
+ 
++def home_relative_cache_base(backend: str) -> str:
++    """Where file sync puts this profile's caches under the remote home; mirrors ``SSHEnvironment._sync_base``."""
++    from hermes_cli.profiles import get_active_profile_name  # health: allow PLC0415 -- profiles loads the CLI config
++    profile = get_active_profile_name() if backend == "ssh" else "default"
++    return "~/.hermes" if profile in ("default", "custom") else f"~/.hermes/profiles/{profile}"
++
++
+ def _terminal_backend() -> str:
+     """Active ``TERMINAL_ENV`` through the per-turn terminal scope (a routed multiplex profile's
+     backend, never the launch profile's process env)."""
+@@ -480,7 +532,7 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+     _ensure_terminal_env_bridged()
+     backend = _terminal_backend()
+     if backend in _HOME_RELATIVE_BACKENDS:
+-        container_base = "~/.hermes"
++        container_base = home_relative_cache_base(backend)
+     elif backend not in ("docker", "modal"):
+         try:
+             from agent.terminal_env_registry import provider_flag
+@@ -499,20 +551,39 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
      return mapped if mapped is not None else host_path
  
  
@@ -137,7 +162,7 @@ index d4c284b9..15f1eac5 100644
      return entries
  
 diff --git a/terminal_backends/file_sync.py b/terminal_backends/file_sync.py
-index 3daaf212..0fd052d6 100644
+index d44f650b..af89f26a 100644
 --- a/terminal_backends/file_sync.py
 +++ b/terminal_backends/file_sync.py
 @@ -5,7 +5,10 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
@@ -151,24 +176,25 @@ index 3daaf212..0fd052d6 100644
  import logging
  import os
  import posixpath
-@@ -22,11 +25,11 @@ try:
- except ImportError:
+@@ -24,12 +27,12 @@ except ImportError:
      fcntl = None  # Windows — file locking skipped
+ from dataclasses import dataclass
  from pathlib import Path
 -from typing import Callable
 +from typing import Callable, Iterator
  
  import psutil
  
+ from agent.skill_utils import EXCLUDED_SKILL_DIRS
 -from hermes_constants import get_hermes_home
 +from hermes_constants import get_hermes_dir, get_hermes_home
  from terminal_backends.environment import _file_mtime_key
  from terminal_backends.teardown_scope import profile_home_scope, teardown_in_progress
  from utils import mtime_is_racy
-@@ -42,6 +45,20 @@ _monotonic = time.monotonic
- 
- _SYNC_INTERVAL_SECONDS = 5.0
+@@ -47,6 +50,20 @@ _SYNC_INTERVAL_SECONDS = 5.0
  _FORCE_SYNC_ENV = "HERMES_FORCE_FILE_SYNC"
+ # Matched case-insensitively: on a case-insensitive host filesystem ``.GIT/config`` lands in ``.git/``.
+ _EXCLUDED_SKILL_NAMES = frozenset(name.casefold() for name in EXCLUDED_SKILL_DIRS)
 +_SKIP_SYNC: contextvars.ContextVar[bool] = contextvars.ContextVar("hermes_skip_file_sync", default=False)
 +
 +
@@ -186,10 +212,10 @@ index 3daaf212..0fd052d6 100644
  # Synced-state key no stat result equals (see _plan_sync): forces a content check next sync.
  _RACY_SYNC_KEY = (-1, -1, -1, -1)
  
-@@ -51,6 +68,14 @@ BulkUploadFn = Callable[[list[tuple[str, str]]], None]  # [(host_path, remote_pa
- BulkDownloadFn = Callable[[Path], None]  # (dest_tar_path) -> writes tar archive, raises on failure
- DeleteFn = Callable[[list[str]], None]  # (remote_paths) -> raises on failure
- GetFilesFn = Callable[[], list[tuple[str, str]]]  # () -> [(host_path, remote_path), ...]
+@@ -70,6 +87,14 @@ class SyncEntry:
+ 
+ 
+ GetFilesFn = Callable[[], list[SyncEntry]]
 +# (remote_paths) -> {remote_path: (size, mtime, ctime)} for those that exist as regular files
 +RemoteStateFn = Callable[[list[str]], dict[str, tuple[int, int, float]]]
 +
@@ -201,7 +227,7 @@ index 3daaf212..0fd052d6 100644
  
  _SYNC_BACK_MAX_RETRIES = 3
  _SYNC_BACK_BACKOFF = (2, 4, 8)  # seconds between retries
-@@ -189,10 +214,69 @@ def _sha256_file(path: str) -> str:
+@@ -239,10 +264,69 @@ def _sha256_file(path: str) -> str:
      return h.hexdigest()
  
  
@@ -272,7 +298,7 @@ index 3daaf212..0fd052d6 100644
  
      def __init__(
          self,
-@@ -201,11 +285,16 @@ class FileSyncManager:
+@@ -251,11 +335,16 @@ class FileSyncManager:
          delete_fn: DeleteFn,
          sync_interval: float = _SYNC_INTERVAL_SECONDS,
          bulk_upload_fn: BulkUploadFn | None = None,
@@ -290,7 +316,7 @@ index 3daaf212..0fd052d6 100644
          self._delete_fn = delete_fn
          # The owning profile's home, recorded now because sync_back usually runs from the
          # inactive-env reaper thread, which has no profile scope: unbound, get_hermes_home()
-@@ -215,24 +304,39 @@ class FileSyncManager:
+@@ -265,24 +354,39 @@ class FileSyncManager:
          self._skip_warned = False  # one WARNING per outage, not one per rate-limited call
          self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
          self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
@@ -339,14 +365,14 @@ index 3daaf212..0fd052d6 100644
 +                return
 +            self._sync_transaction(force=force)
  
-     def _owner_scope(self, *, teardown: bool = False):
-         """Resolve get_files_fn, config and lock paths against the owning profile."""
-@@ -246,45 +350,124 @@ class FileSyncManager:
+     def _current_files(self) -> list[SyncEntry]:
+         """Snapshot of *get_files_fn*. A bare ``(host, remote)`` pair is refused: it cannot say whether
+@@ -306,45 +410,124 @@ class FileSyncManager:
              and _monotonic() - self._last_sync_time < self._sync_interval):
              return
  
 +        started = _monotonic()
-         current_files = self._get_files_fn()
+         current_files = self._current_files()
          self._upload_only_host_paths.update(_credential_host_paths())
 -        prev_files = dict(self._synced_files)
 -        prev_hashes = dict(self._pushed_hashes)
@@ -487,8 +513,8 @@ index 3daaf212..0fd052d6 100644
 +        return {path: list(state) for path, state in self._remote_stats.items()}
  
      def _plan_sync(
-         self, current_files: list[tuple[str, str]]
-@@ -409,11 +592,36 @@ class FileSyncManager:
+         self, current_files: list[SyncEntry]
+@@ -470,11 +653,36 @@ class FileSyncManager:
                  pass
              lock_fd.close()
  
@@ -496,10 +522,10 @@ index 3daaf212..0fd052d6 100644
 +        """Native mapped files eligible for return, excluding upload-only credentials."""
 +        mapping = self._return_file_mapping
 +        if mapping is None:
-+            mapping = list(self._get_files_fn())
++            mapping = self._current_files()
 +        upload_only = self._upload_only_host_paths | _credential_host_paths()
-+        return [remote for host, remote in mapping
-+                if not self._is_upload_only_host_path(host, upload_only)]
++        return [entry.remote_path for entry in mapping
++                if not self._is_upload_only_host_path(entry.host_path, upload_only)]
 +
 +    def return_directory_prefixes(self) -> list[str]:
 +        """Directories eligible for return under the same mapping used when applying it.
@@ -524,8 +550,8 @@ index 3daaf212..0fd052d6 100644
 +
          # Cache file mapping once to avoid O(n*m) from repeated iteration
          try:
-             file_mapping = list(self._get_files_fn())
-@@ -429,7 +637,11 @@ class FileSyncManager:
+             file_mapping = self._current_files()
+@@ -490,7 +698,11 @@ class FileSyncManager:
          fd, tar_path = tempfile.mkstemp(prefix=_sync_back_temp_prefix(), suffix=".tar")
          os.close(fd)
          try:
@@ -538,25 +564,25 @@ index 3daaf212..0fd052d6 100644
  
              # A misbehaving sandbox could produce an arbitrarily large tar.
              try:
-@@ -454,7 +666,7 @@ class FileSyncManager:
-                         staged_file = os.path.join(dirpath, fname)
+@@ -523,7 +735,7 @@ class FileSyncManager:
                          # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
                          remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
--                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only)
-+                        applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only, gateway_owned)
+                         applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only,
+-                                                           mapped_dirs)
++                                                           mapped_dirs, gateway_owned)
  
                  if applied:
                      logger.info("sync_back: applied %d changed file(s)", applied)
-@@ -468,6 +680,7 @@ class FileSyncManager:
- 
+@@ -538,6 +750,7 @@ class FileSyncManager:
      def _apply_staged_file(
-         self, staged_file: str, remote_path: str, file_mapping: list[tuple[str, str]], upload_only_host_paths: set[str],
+         self, staged_file: str, remote_path: str, file_mapping: list[SyncEntry], upload_only_host_paths: set[str],
+         mapped_dirs: frozenset[Path],
 +        gateway_owned: Path | None = None,
      ) -> int:
          """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
          applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
-@@ -487,6 +700,9 @@ class FileSyncManager:
-             logger.debug("sync_back: skipping upload-only credential file %s", remote_path)
+@@ -569,6 +782,9 @@ class FileSyncManager:
+             logger.warning("sync_back: skipping %s (host path %s is a directory)", remote_path, host_path)
              return 0
  
 +        if gateway_owned is not None and Path(host_path).resolve().is_relative_to(gateway_owned):
@@ -566,7 +592,7 @@ index 3daaf212..0fd052d6 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index 090f9d1d..cb25c8cb 100644
+index 27c8a06d..e497d9dc 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,6 +2,7 @@
@@ -577,8 +603,8 @@ index 090f9d1d..cb25c8cb 100644
  import logging
  import os
  import shlex
-@@ -11,7 +12,7 @@ import subprocess
- import tempfile
+@@ -12,7 +13,7 @@ import tempfile
+ import threading
  import uuid
  from pathlib import Path
 -from typing import Iterable
@@ -586,7 +612,7 @@ index 090f9d1d..cb25c8cb 100644
  
  from hermes_constants import socket_safe_tmpdir
  from terminal_backends.environment import BaseEnvironment, EnvironmentConnectionError
-@@ -21,6 +22,7 @@ from terminal_backends.file_sync import (
+@@ -22,6 +23,7 @@ from terminal_backends.file_sync import (
  from terminal_backends.remote_common import (
      bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
      record_exec_group, resolve_passthrough_env, run_capture, wait_remote_kills)
@@ -594,7 +620,7 @@ index 090f9d1d..cb25c8cb 100644
  from utils.spill_safety import ensure_owned_private_dir
  
  logger = logging.getLogger(__name__)
-@@ -29,6 +31,164 @@ logger = logging.getLogger(__name__)
+@@ -30,6 +32,164 @@ logger = logging.getLogger(__name__)
  # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
  # Skip multiplexing there; each command pays a fresh connection but the backend works. See #73927.
  _SSH_MULTIPLEX = os.name != "nt"
@@ -759,8 +785,8 @@ index 090f9d1d..cb25c8cb 100644
  
  
  def _ensure_ssh_available() -> None:
-@@ -117,6 +277,8 @@ class SSHEnvironment(BaseEnvironment):
-         super().__init__(cwd=coerce_ssh_remote_cwd(cwd, "ssh"), timeout=timeout, persist_env=persistent)
+@@ -144,6 +304,8 @@ class SSHEnvironment(BaseEnvironment):
+             self._profile_scoped_passthrough = False
          self.host, self.user, self.port, self.key_path = host, user, port, key_path
          self.control_dir, self._owns_control_dir = _open_control_dir()
 +        # Logs left by a killed gateway; the age spares commands still running in another process.
@@ -768,7 +794,7 @@ index 090f9d1d..cb25c8cb 100644
          # Short, deterministic socket name: the path must stay under macOS's 104-byte sun_path
          # limit (raw user@host:port + SSH's 16-byte suffix under a deep $TMPDIR exceeds it), and
          # stability across reconnects keeps ControlMaster reuse working. A probe gets its own
-@@ -139,12 +301,22 @@ class SSHEnvironment(BaseEnvironment):
+@@ -171,12 +333,22 @@ class SSHEnvironment(BaseEnvironment):
              return
          self._remote_home_detected = False
          self._remote_home = self._detect_remote_home()
@@ -793,7 +819,7 @@ index 090f9d1d..cb25c8cb 100644
              self._sync_manager.sync(force=True)
          self.init_session()
  
-@@ -198,6 +370,20 @@ class SSHEnvironment(BaseEnvironment):
+@@ -235,6 +407,20 @@ class SSHEnvironment(BaseEnvironment):
          if result.returncode != 0:
              raise _sync_error(f"{reason}: {result.stderr.strip()}", subject)
  
@@ -814,9 +840,9 @@ index 090f9d1d..cb25c8cb 100644
      def _establish_connection(self):
          try:
              result = self._run_ssh("echo 'SSH connection established'", timeout=15)
-@@ -224,9 +410,28 @@ class SSHEnvironment(BaseEnvironment):
-                 return result.stdout.strip()
-         return "/root" if self.user == "root" else f"/home/{self.user}"
+@@ -263,9 +449,28 @@ class SSHEnvironment(BaseEnvironment):
+             return "/root"
+         return f"/home/{self.user}" if self.user else "~"
  
 +    def _sync_base(self) -> str:
 +        base = f"{self._remote_home}/.hermes"
@@ -844,7 +870,7 @@ index 090f9d1d..cb25c8cb 100644
          self._run_ssh(quoted_mkdir_command([base, f"{base}/skills", f"{base}/credentials", f"{base}/cache"]),
                        timeout=10)
  
-@@ -244,11 +449,11 @@ class SSHEnvironment(BaseEnvironment):
+@@ -283,11 +488,11 @@ class SSHEnvironment(BaseEnvironment):
          connection to remote ``tar x``, after a single batched ``mkdir -p``."""
          if not files:
              return
@@ -859,7 +885,7 @@ index 090f9d1d..cb25c8cb 100644
  
          # Symlink staging avoids fragile GNU tar --transform rules. On Windows
          # without Developer Mode symlink creation raises OSError winerror 1314;
-@@ -311,14 +516,35 @@ class SSHEnvironment(BaseEnvironment):
+@@ -350,14 +555,35 @@ class SSHEnvironment(BaseEnvironment):
          """Download remote .hermes/ as a tar archive."""
          # Tar from / with the full path so archive entries keep absolute paths
          # (home/user/.hermes/skills/f.py), matching _pushed_hashes keys.
@@ -899,7 +925,7 @@ index 090f9d1d..cb25c8cb 100644
          if result.returncode != 0:
              stderr = result.stderr.decode(errors="replace").strip()
              # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
-@@ -331,14 +557,43 @@ class SSHEnvironment(BaseEnvironment):
+@@ -370,14 +596,43 @@ class SSHEnvironment(BaseEnvironment):
                  raise _sync_error(f"SSH bulk download failed: {stderr}",
                                    f"File sync from {self.host}")
  
@@ -945,8 +971,8 @@ index 090f9d1d..cb25c8cb 100644
      def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                    stdin_data: str | None = None) -> subprocess.Popen:
          """Forward the passthrough allowlist (skill ``required_environment_variables`` +
-@@ -349,10 +604,21 @@ class SSHEnvironment(BaseEnvironment):
-         values, unset_names = resolve_passthrough_env(hermes_env_loader=load_hermes_env_vars)
+@@ -391,10 +646,21 @@ class SSHEnvironment(BaseEnvironment):
+         )
          pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
          script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
 -        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(script), login)
@@ -968,7 +994,7 @@ index 090f9d1d..cb25c8cb 100644
          return proc
  
      def _kill_process(self, proc):
-@@ -381,16 +647,18 @@ class SSHEnvironment(BaseEnvironment):
+@@ -423,8 +689,9 @@ class SSHEnvironment(BaseEnvironment):
          self.stop_all_processes()
          if self._sync_manager:
              logger.info("SSH: syncing files from sandbox...")
@@ -980,13 +1006,18 @@ index 090f9d1d..cb25c8cb 100644
          # first (bounded once for all of them; they were launched concurrently).
          wait_remote_kills(self._pending_remote_kills)
          self._pending_remote_kills = []
-+        # ``stop``, not ``exit``: other environments share this master, and ``exit`` ends their commands (255).
+@@ -434,11 +701,13 @@ class SSHEnvironment(BaseEnvironment):
+             close_shared = _release_control_socket_ref(self.control_socket)
+         if not close_shared:
+             return
++        # ``stop``, not ``exit``: the refs above count this process only; another process may share
++        # this master, and ``exit`` ends its commands (255).
          for socket in self._control_sockets():
              if not socket.exists():
                  continue
              with contextlib.suppress(OSError, subprocess.SubprocessError):
--                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "exit", f"{self.user}@{self.host}"]
-+                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "stop", f"{self.user}@{self.host}"]
+-                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "exit", "--", self._target]
++                cmd = ["ssh", "-o", f"ControlPath={socket}", "-O", "stop", "--", self._target]
                  subprocess.run(cmd, capture_output=True, timeout=5, stdin=subprocess.DEVNULL, check=False)
              with contextlib.suppress(OSError):
                  socket.unlink()
@@ -1297,10 +1328,10 @@ index 00000000..91019298
 +        finally:
 +            locked.chmod(0o755)
 diff --git a/tests/terminal_backends/test_file_sync.py b/tests/terminal_backends/test_file_sync.py
-index 2bae997e..7f80e883 100644
+index 2f9338e0..873366c1 100644
 --- a/tests/terminal_backends/test_file_sync.py
 +++ b/tests/terminal_backends/test_file_sync.py
-@@ -5,12 +5,14 @@ import io
+@@ -5,12 +5,15 @@ import io
  import os
  import tarfile
  import threading
@@ -1310,13 +1341,14 @@ index 2bae997e..7f80e883 100644
  
  import pytest
  
--from terminal_backends.file_sync import FileSyncManager, _FORCE_SYNC_ENV, iter_sync_files
+-from terminal_backends.file_sync import FileSyncManager, SyncEntry, _FORCE_SYNC_ENV, iter_sync_files
 +from terminal_backends import file_sync
-+from terminal_backends.file_sync import FileSyncManager, _FORCE_SYNC_ENV, iter_sync_files, without_file_sync
++from terminal_backends.file_sync import (
++    FileSyncManager, SyncEntry, _FORCE_SYNC_ENV, iter_sync_files, without_file_sync)
  
  
  @pytest.fixture
-@@ -465,3 +467,236 @@ class TestBulkUpload:
+@@ -443,3 +446,236 @@ class TestBulkUpload:
          mgr.sync(force=True)
          bulk_upload.assert_called_once()
          assert len(bulk_upload.call_args[0][0]) == 3
@@ -1466,10 +1498,10 @@ index 2bae997e..7f80e883 100644
 +        path.write_text(f"content {index}")
 +        old = time.time() - 3600
 +        os.utime(path, (old, old))
-+        files.append((str(path), f"/remote/f{index}.txt"))
++        files.append(SyncEntry(str(path), f"/remote/f{index}.txt"))
 +
 +    def remote_state(paths):
-+        return {r: (os.stat(h).st_size, int(os.stat(h).st_mtime), os.stat(h).st_ctime + 60) for h, r in files if r in paths}
++        return {r: (os.stat(h).st_size, int(os.stat(h).st_mtime), os.stat(h).st_ctime + 60) for h, r in ((e.host_path, e.remote_path) for e in files) if r in paths}
 +
 +    def new_manager():
 +        return FileSyncManager(get_files_fn=lambda: files, upload_fn=MagicMock(), delete_fn=MagicMock(),
@@ -1502,7 +1534,7 @@ index 2bae997e..7f80e883 100644
 +    manifest = tmp_path / "digests.json"
 +    files, new_manager = _adopt_setup(tmp_path, manifest)
 +    new_manager().sync(force=True)
-+    target = Path(files[0][0])
++    target = Path(files[0].host_path)
 +    stat = target.stat()
 +    if change == "size":
 +        target.write_text("content 0 longer")
@@ -1526,7 +1558,7 @@ index 2bae997e..7f80e883 100644
 +        manifest.write_text(content)
 +    calls = _spy_hash(monkeypatch)
 +    new_manager().sync(force=True)
-+    assert sorted(calls) == sorted(h for h, _ in files)
++    assert sorted(calls) == sorted(e.host_path for e in files)
 +
 +
 +def test_manifest_of_another_remote_is_not_reused(tmp_path, monkeypatch):
@@ -1536,12 +1568,12 @@ index 2bae997e..7f80e883 100644
 +    files, new_manager = _adopt_setup(tmp_path, manifest, scope="u@h:22")
 +    calls = _spy_hash(monkeypatch)
 +    new_manager().sync(force=True)
-+    assert sorted(calls) == sorted(h for h, _ in files)
++    assert sorted(calls) == sorted(e.host_path for e in files)
 +
 +
 +def test_remote_copy_of_a_file_removed_on_host_is_deleted(tmp_path):
-+    files = [(str(tmp_path / "a.txt"), "/remote/a.txt"), (str(tmp_path / "b.txt"), "/remote/b.txt")]
-+    for host, _ in files:
++    files = [SyncEntry(str(tmp_path / "a.txt"), "/remote/a.txt"), SyncEntry(str(tmp_path / "b.txt"), "/remote/b.txt")]
++    for host in (e.host_path for e in files):
 +        Path(host).write_text("x")
 +        os.utime(host, (time.time() - 3600,) * 2)
 +    current = list(files)
@@ -1549,18 +1581,18 @@ index 2bae997e..7f80e883 100644
 +    mgr = FileSyncManager(get_files_fn=lambda: current, upload_fn=MagicMock(), delete_fn=delete,
 +                          bulk_upload_fn=MagicMock(), sync_interval=0)
 +    mgr.sync(force=True)
-+    os.unlink(files[1][0])
++    os.unlink(files[1].host_path)
 +    current[:] = files[:1]
 +    mgr.sync(force=True)
 +    delete.assert_called_once_with(["/remote/b.txt"])
 diff --git a/tests/terminal_backends/test_file_sync_back.py b/tests/terminal_backends/test_file_sync_back.py
-index 93df3ebb..b4033333 100644
+index a3b9dcad..1a283187 100644
 --- a/tests/terminal_backends/test_file_sync_back.py
 +++ b/tests/terminal_backends/test_file_sync_back.py
-@@ -444,3 +444,56 @@ class TestSyncBackWindowsHost:
+@@ -722,3 +722,56 @@ class TestSyncBackLinkMembers:
+         mgr = _make_manager(tmp_path, mapping, bulk_download_fn=self._tar_of(*members))
          mgr.sync_back(hermes_home=tmp_path / ".hermes")
-         assert host_file.read_bytes() == b"v2"  # relpath key was 'root\\.hermes\\...' → skipped
-         assert (tmp_path / "host" / "new.md").read_bytes() == b"new"  # _infer_host_path parent match
+         self._assert_only_regular_bytes_applied(tmp_path, marker, a, b)
 +
 +
 +class TestSyncBackSkipsWebCache:
@@ -1571,7 +1603,7 @@ index 93df3ebb..b4033333 100644
 +        """*mapped*: {path relative to HERMES_HOME: (remote_path, pushed_bytes)}. Returns the home."""
 +        home = tmp_path / "home"
 +        monkeypatch.setenv("HERMES_HOME", str(home))
-+        mapping = [(_write_file(home / rel, pushed), remote) for rel, (remote, pushed) in mapped.items()]
++        mapping = [SyncEntry(_write_file(home / rel, pushed), remote) for rel, (remote, pushed) in mapped.items()]
 +        mgr = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=_make_download_fn(remote_files))
 +        mgr.sync_back(hermes_home=tmp_path / ".hermes")
 +        return home
@@ -1607,7 +1639,7 @@ index 93df3ebb..b4033333 100644
 +    def test_guard_uses_home_of_manager_creator_not_sync_time_home(self, tmp_path, monkeypatch):
 +        home_a, home_b = tmp_path / "home_a", tmp_path / "home_b"
 +        monkeypatch.setenv("HERMES_HOME", str(home_a))
-+        mapping = [(_write_file(home_a / "cache/web/old.txt", b"old"), "/root/.hermes/cache/web/old.txt")]
++        mapping = [SyncEntry(_write_file(home_a / "cache/web/old.txt", b"old"), "/root/.hermes/cache/web/old.txt")]
 +        mgr = _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=_make_download_fn(
 +            {"root/.hermes/cache/web/new.txt": b"revived", "root/.hermes/cache/web/old.txt": b"remote edit"}))
 +        monkeypatch.setenv("HERMES_HOME", str(home_b))
@@ -1679,7 +1711,7 @@ index 00000000..ccec69c6
 +    assert retained.read_bytes() == b'keep'
 diff --git a/tests/terminal_backends/test_ssh_incremental_sync.py b/tests/terminal_backends/test_ssh_incremental_sync.py
 new file mode 100644
-index 00000000..f891bba4
+index 00000000..17b910ba
 --- /dev/null
 +++ b/tests/terminal_backends/test_ssh_incremental_sync.py
 @@ -0,0 +1,201 @@
@@ -1693,7 +1725,7 @@ index 00000000..f891bba4
 +import pytest
 +
 +from terminal_backends import file_sync
-+from terminal_backends.file_sync import FileSyncManager
++from terminal_backends.file_sync import FileSyncManager, SyncEntry
 +from terminal_backends.ssh import SSHEnvironment
 +
 +
@@ -1714,7 +1746,7 @@ index 00000000..f891bba4
 +
 +
 +def manager_for(files, uploaded, remote_state=None):
-+    return FileSyncManager(get_files_fn=lambda: files, upload_fn=lambda *args: None, delete_fn=lambda paths: None,
++    return FileSyncManager(get_files_fn=lambda: [SyncEntry(*pair) for pair in files], upload_fn=lambda *args: None, delete_fn=lambda paths: None,
 +                           bulk_upload_fn=lambda batch: uploaded.extend(remote for _, remote in batch),
 +                           remote_state_fn=remote_state)
 +
@@ -1774,7 +1806,7 @@ index 00000000..f891bba4
 +            raise failures.pop()
 +        sent.extend(remote for _, remote in batch)
 +
-+    manager = FileSyncManager(get_files_fn=lambda: files, upload_fn=lambda *args: None,
++    manager = FileSyncManager(get_files_fn=lambda: [SyncEntry(*pair) for pair in files], upload_fn=lambda *args: None,
 +                              delete_fn=lambda paths: None, bulk_upload_fn=flaky)
 +    manager.sync(force=True)
 +    assert len(sent) == 4
@@ -1815,7 +1847,7 @@ index 00000000..f891bba4
 +        assert not Path(remote).exists()
 +
 +    def environment_manager(upload):
-+        return FileSyncManager(get_files_fn=lambda: files, upload_fn=lambda *args: None,
++        return FileSyncManager(get_files_fn=lambda: [SyncEntry(*pair) for pair in files], upload_fn=lambda *args: None,
 +                               delete_fn=lambda paths: None, bulk_upload_fn=upload,
 +                               remote_state_fn=shell_environment._ssh_remote_state)
 +
@@ -1844,7 +1876,7 @@ index 00000000..f891bba4
 +        remote.write_text("host " + name)
 +        info = (home / "skills" / name).stat()
 +        os.utime(remote, ns=(info.st_atime_ns, info.st_mtime_ns))
-+        mapping.append((str(home / "skills" / name), str(remote)))
++        mapping.append(SyncEntry(str(home / "skills" / name), str(remote)))
 +    manager = FileSyncManager(lambda: mapping, lambda *args: None, lambda *args: None,
 +                              remote_state_fn=shell_environment._ssh_remote_state)
 +    manager.sync(force=True)
@@ -1874,7 +1906,7 @@ index 00000000..f891bba4
 +    for relative in ("skills/tool/SKILL.md", "cache/web/page.md"):
 +        (home / relative).parent.mkdir(parents=True, exist_ok=True)
 +        (home / relative).write_text("host")
-+    mapping = [(str(home / r), str(base / r)) for r in ("skills/tool/SKILL.md", "cache/web/page.md")]
++    mapping = [SyncEntry(str(home / r), str(base / r)) for r in ("skills/tool/SKILL.md", "cache/web/page.md")]
 +    shell_environment._sync_manager = FileSyncManager(lambda: mapping, lambda *args: None, lambda *args: None)
 +    monkeypatch.setattr(config, "load_config_readonly", lambda: {"terminal": {"sync_back_scope": "mapped"}})
 +
@@ -1886,7 +1918,7 @@ index 00000000..f891bba4
 +    assert names == {"skills/tool/scripts/new.py", "cache/web/.git/page"}
 diff --git a/tests/terminal_backends/test_ssh_mux_fallback_noise.py b/tests/terminal_backends/test_ssh_mux_fallback_noise.py
 new file mode 100644
-index 00000000..4189ff8e
+index 00000000..9c327954
 --- /dev/null
 +++ b/tests/terminal_backends/test_ssh_mux_fallback_noise.py
 @@ -0,0 +1,174 @@
@@ -1906,7 +1938,7 @@ index 00000000..4189ff8e
 +from terminal_backends import ssh as ssh_env
 +from terminal_backends.ssh import SSHEnvironment
 +from tools import results
-+from tools.file_operations import ShellFileOperations
++from tools.builtin.files.operations import ShellFileOperations
 +
 +pytestmark = pytest.mark.platforms("posix")
 +
@@ -2162,17 +2194,18 @@ index 00000000..04789434
 +    assert (root / 'skills/owned/SKILL.md').read_text() == 'returned-root'
 diff --git a/tests/terminal_backends/test_ssh_return_scope.py b/tests/terminal_backends/test_ssh_return_scope.py
 new file mode 100644
-index 00000000..cc455a3b
+index 00000000..55d2eb90
 --- /dev/null
 +++ b/tests/terminal_backends/test_ssh_return_scope.py
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,164 @@
 +"""SSH return archives preserve the native mapping without copying installations."""
++import os
 +import tarfile
 +
 +import pytest
 +
 +from terminal_backends import file_sync, ssh
-+from terminal_backends.file_sync import FileSyncManager
++from terminal_backends.file_sync import FileSyncManager, SyncEntry
 +
 +
 +def environment(root, manager):
@@ -2191,9 +2224,9 @@ index 00000000..cc455a3b
 +    credential.write_text("local-private-fixture")
 +    (home / "skills/index.md").write_text("local index")
 +    (home / "cache/index.md").write_text("local cache")
-+    mapping = [(str(home / "skills/index.md"), str(remote / "skills/index.md")),
-+               (str(home / "cache/index.md"), str(remote / "cache/index.md")),
-+               (str(credential), str(remote / "credential"))]
++    mapping = [SyncEntry(str(home / "skills/index.md"), str(remote / "skills/index.md")),
++               SyncEntry(str(home / "cache/index.md"), str(remote / "cache/index.md")),
++               SyncEntry(str(credential), str(remote / "credential"))]
 +    monkeypatch.setattr(file_sync, "_credential_host_paths", lambda: {str(credential.resolve())})
 +    manager = FileSyncManager(lambda: mapping, lambda *args: None, lambda *args: None)
 +    backend = environment(remote, manager)
@@ -2232,7 +2265,7 @@ index 00000000..cc455a3b
 +        states[scope] = {str(p.relative_to(home)): p.read_bytes() for p in home.rglob("*") if p.is_file()}
 +        assert states[scope]["credential"] == b"local-private-fixture"
 +        assert states[scope]["skills/new/SKILL.md"] == b"new skill"
-+        assert states[scope]["skills/reference.txt"] == b"relative dependency"
++        assert "skills/reference.txt" not in states[scope]  # link members are never applied to the host
 +        assert states[scope]["cache/new.data"] == b"new cache data"
 +    assert states["mapped"] == states["full"]
 +    assert sizes["mapped"] < sizes["full"]
@@ -2241,7 +2274,7 @@ index 00000000..cc455a3b
 +
 +
 +@pytest.mark.platforms("linux")
-+def test_mapped_return_keeps_unmapped_venv_on_remote_and_rejects_mapped_escaping_link(tmp_path, monkeypatch):
++def test_mapped_return_keeps_unmapped_venv_on_remote_and_drops_mapped_escaping_link(tmp_path, monkeypatch):
 +    from hermes_cli import config
 +
 +    remote = tmp_path / "remote/.hermes"
@@ -2259,12 +2292,11 @@ index 00000000..cc455a3b
 +    assert (home / "skills/index.md").read_text() == "remote skill"
 +    assert (remote / "hermes-agent/.venv/bin/python").is_symlink()
 +    assert not (home / "hermes-agent").exists()
-+    before = (home / "skills/index.md").read_bytes()
-+    (remote / "skills/index.md").write_text("must not be partially applied")
++    (remote / "skills/index.md").write_text("second remote skill")
 +    (remote / "skills/escape").symlink_to("/etc/passwd")
-+    with pytest.raises(tarfile.FilterError):
-+        manager._sync_back_impl()
-+    assert (home / "skills/index.md").read_bytes() == before
++    manager._sync_back_impl()
++    assert (home / "skills/index.md").read_text() == "second remote skill"
++    assert not os.path.lexists(home / "skills/escape")
 +
 +
 +@pytest.mark.platforms("linux")
@@ -2290,9 +2322,11 @@ index 00000000..cc455a3b
 +
 +    manager._get_files_fn = enumerate_once
 +    monkeypatch.setattr(config, "load_config_readonly", lambda: {"terminal": {"sync_back_scope": "mapped"}})
-+    with pytest.raises(tarfile.FilterError):
-+        manager._sync_back_impl()
++    manager._sync_back_impl()
 +    assert len(calls) == 1
++    assert (home / "cache/index.md").read_text() == "cache"
++    assert not (home / "skills").is_symlink()
++    assert b"must not be transported" not in [p.read_bytes() for p in home.rglob("*") if p.is_file()]
 +    assert manager._return_file_mapping is None
 +    assert (home / "skills/index.md").read_text() == "local index"
 +
@@ -2322,14 +2356,14 @@ index 00000000..cc455a3b
 +    (home / "skills/directory").mkdir()
 +    (home / "skills/directory/index.md").write_text("host copy")
 +    mapping = manager._get_files_fn()
-+    mapping.append((str(home / "skills/directory/index.md"), str(remote / "skills/directory/index.md")))
++    mapping.append(SyncEntry(str(home / "skills/directory/index.md"), str(remote / "skills/directory/index.md")))
 +    manager._get_files_fn = lambda: mapping
 +    manager._sync_back_impl()
 +    assert (home / "skills/directory/index.md").read_text() == "mapped external skill"
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
 diff --git a/tests/terminal_backends/test_sync_back_backends.py b/tests/terminal_backends/test_sync_back_backends.py
-index 7dff9d59..efb19197 100644
+index 7dff9d59..3d245977 100644
 --- a/tests/terminal_backends/test_sync_back_backends.py
 +++ b/tests/terminal_backends/test_sync_back_backends.py
 @@ -143,8 +143,8 @@ class TestSSHBulkDownload:
@@ -2343,7 +2377,7 @@ index 7dff9d59..efb19197 100644
          monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/u")
-@@ -167,21 +167,26 @@ class TestSSHCleanup:
+@@ -167,21 +167,47 @@ class TestSSHCleanup:
  
          env = SSHEnvironment(host="h", user="u")
  
@@ -2372,6 +2406,27 @@ index 7dff9d59..efb19197 100644
 +        assert "control_exit" not in call_order
 +        assert call_order.index("sync_back") < call_order.index("control_stop")
 +        assert f"ControlPath={env.control_socket}" in control_cmds[0]
++
++    def test_shared_socket_is_stopped_only_by_the_last_cleanup(self, monkeypatch, tmp_path, request):
++        # A private control dir keeps the process-wide refcount free of other tests' environments.
++        monkeypatch.setattr(ssh_env, "_open_control_dir", lambda: (tmp_path, False))
++        first = request.getfixturevalue("ssh_mock_env")
++        last = SSHEnvironment(host="example.com", user="testuser")
++        assert first.control_socket == last.control_socket
++        last.control_socket.touch()
++
++        with patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
++            first.cleanup()
++            run.assert_not_called()
++            assert last.control_socket.exists()
++
++            last.cleanup()
++
++        run.assert_called_once()
++        cmd = run.call_args[0][0]
++        assert cmd[cmd.index("-O") + 1] == "stop"
++        assert f"ControlPath={last.control_socket}" in cmd
++        assert not last.control_socket.exists()
  
  # =====================================================================
  # Modal bulk download

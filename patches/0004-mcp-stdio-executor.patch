@@ -1,18 +1,8 @@
 diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
-index a3731a97..01e03c91 100644
+index 92203a82..72e95f35 100644
 --- a/hermes_cli/config_defaults.py
 +++ b/hermes_cli/config_defaults.py
-@@ -60,6 +60,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
-     # a remote (ssh) workspace keeps the profile home dir either way.
-     "attachments": {
-         "storage": "hermes-home",
-+        # Gateway housekeeping deletes an attachment unused (file mtime, newest message that
-+        # references it) for this many days. 0 disables.
-+        "retention_days": 30,
-     },
-     "agent": {
-         # Turn cap. null = unlimited (default; caps caused silent mid-task truncation). Positive int
-@@ -525,6 +528,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
+@@ -519,6 +519,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
      # still only wait their real handshake time.
      "mcp_single_query_discovery_timeout": 15.0,
      "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
@@ -22,7 +12,7 @@ index a3731a97..01e03c91 100644
          # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
          # reload rebuilds the tool surface and INVALIDATES the provider prompt cache (next message
          # re-sends the full prefix) — costly on long-context models. When false the watcher still
-@@ -1965,6 +1971,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
+@@ -1955,6 +1958,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
                  "show_tip", "desktop_project", "close_terminal",
                  "set_theme", "read_terminal", "read_window_below", "focus_pane",
              ],
@@ -32,6 +22,29 @@ index a3731a97..01e03c91 100644
          },
          # Remote connector discovery/lifecycle through the Nous tool gateway.
          # The flag is the user's off switch; availability additionally requires
+diff --git a/hermes_cli/config_schema.py b/hermes_cli/config_schema.py
+index 42c706af..bed92b2f 100644
+--- a/hermes_cli/config_schema.py
++++ b/hermes_cli/config_schema.py
+@@ -457,8 +457,18 @@ class AttachmentsSection(SectionSchema):
+             choices=frozenset({"hermes-home", "workspace"}),
+             hint="Set attachments.storage to 'hermes-home' or 'workspace'.",
+         ),
++        # Gateway housekeeping deletes an attachment unused (file mtime, newest message that
++        # references it) for this many days. 0 disables.
++        FieldSpec(
++            "retention_days",
++            30,
++            FieldKind.FLOAT,
++            min_value=0,
++            hint="Set attachments.retention_days to a number of days, or 0 to keep attachments.",
++        ),
+     )
+     storage: str
++    retention_days: float
+ 
+ 
+ def validate_registered_sections(config: Mapping[str, Any]) -> list[ConfigIssue]:
 diff --git a/tests/tools/test_mcp_stdio_executor.py b/tests/tools/test_mcp_stdio_executor.py
 new file mode 100644
 index 00000000..011b08c1
@@ -126,10 +139,10 @@ index 00000000..011b08c1
 +    assert sent['env']['K'] == 'v' and sent['env']['KEEP'] == '1'
 +    assert 'HERMES_HOME' not in sent['env']
 diff --git a/tools/mcp/connection.py b/tools/mcp/connection.py
-index 6f21f121..c357ca26 100644
+index fd78e6ce..d3dc5ecf 100644
 --- a/tools/mcp/connection.py
 +++ b/tools/mcp/connection.py
-@@ -1227,7 +1227,14 @@ class MCPServerTask:
+@@ -1247,7 +1247,14 @@ class MCPServerTask:
          inputs, _ = _connect_inputs(self.name, config)
          self._resolved_identity = _registration._identity_digest(inputs)
          command, safe_env, stdio_cwd = inputs
@@ -145,7 +158,7 @@ index 6f21f121..c357ca26 100644
          server_params = StdioServerParameters(
              command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
          )
-@@ -1348,7 +1355,7 @@ class MCPServerTask:
+@@ -1368,7 +1375,7 @@ class MCPServerTask:
  _OSV_MALWARE_CHECK_TIMEOUT_S = 5.0
  
  
@@ -154,7 +167,7 @@ index 6f21f121..c357ca26 100644
      """OSV malware preflight (off-loop, wall-clock bound, fail-open on timeout), THEN the
      cached-npx swap. The preflight must see the REAL command/args: anything that rewrites argv to a
      wrapper or resolved binary has to happen after it, or the check silently inspects the wrapper
-@@ -1365,6 +1372,8 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
+@@ -1385,6 +1392,8 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
      if malware_error:
          raise ValueError(f"MCP server '{server_name}': {malware_error}")
  
@@ -164,10 +177,10 @@ index 6f21f121..c357ca26 100644
      # nothing (~48 MB per server, measured). Hermes already supervises the child (shared death
      # supervisor), so a cached package is spawned directly; a cache miss leaves npx untouched.
 diff --git a/tools/mcp/transport.py b/tools/mcp/transport.py
-index 48227986..aa15598f 100644
+index 51e1fbcb..9e3f4f98 100644
 --- a/tools/mcp/transport.py
 +++ b/tools/mcp/transport.py
-@@ -203,7 +203,11 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
+@@ -207,7 +207,11 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
  
  def _stdio_launch(config: dict) -> tuple:
      """(command, env, cwd) a stdio child is spawned with, resolved in the current profile's scope."""

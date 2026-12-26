@@ -63,10 +63,10 @@ index 00000000..20848f01
 +    assert skills._skill_catalog()[0]["name"] == "one"
 +    assert len(reads) == 1
 diff --git a/tools/skills_tool.py b/tools/skills_tool.py
-index 0caf408b..88afaac4 100644
+index 3713eca2..e30998d1 100644
 --- a/tools/skills_tool.py
 +++ b/tools/skills_tool.py
-@@ -336,6 +336,9 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
+@@ -413,6 +413,9 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
      disabled = set() if skip_disabled else _get_disabled_skill_names()
      roots, _ = skill_search_dirs()
      signature = _skills_scan_signature([d for _t, d in roots], disabled)
@@ -75,13 +75,13 @@ index 0caf408b..88afaac4 100644
 +    cache_key = (*cache_key, tuple(str(d) for _t, d in roots), signature[1])
      now = time.monotonic()
      cached = _SKILLS_CACHE.get(cache_key)
-     if cached is not None and cached[0] == signature and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS:
-@@ -369,7 +372,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
-               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
+     # ``environments:`` verdicts (e.g. kanban) change without any file changing: the cached view
+@@ -481,7 +484,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
+                       for s, notice in revoked if s.pop("visible") or include_hidden]
      # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
      # signature, so the next call re-scans instead of serving a torn result.
--    _SKILLS_CACHE[cache_key] = (signature, now, skills)
-+    _SKILLS_CACHE[cache_key] = (signature, time.monotonic(), skills)
+-    _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))
++    _SKILLS_CACHE[cache_key] = (signature, time.monotonic(), skills, tuple(environment.items()))
      return [dict(s) for s in skills]
  
  

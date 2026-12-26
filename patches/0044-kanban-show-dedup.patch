@@ -1,8 +1,8 @@
 diff --git a/agent/prompt_builder.py b/agent/prompt_builder.py
-index fed7a8c6..ab91c207 100644
+index a2d885f1..4905d8e2 100644
 --- a/agent/prompt_builder.py
 +++ b/agent/prompt_builder.py
-@@ -273,7 +273,7 @@ KANBAN_GUIDANCE = (
+@@ -317,7 +317,7 @@ KANBAN_GUIDANCE = (
      "## Lifecycle\n\n"
      "1. **Orient.** Call `kanban_show()` first (no args — it defaults to your task). The response includes title, "
      "body, parent-task handoffs (summary + metadata), any prior attempts on this task if you're a retry, the full "
@@ -12,68 +12,86 @@ index fed7a8c6..ab91c207 100644
      "yours for this run. Don't modify files outside it unless the task explicitly asks.\n"
      "3. **Heartbeat on long operations.** Call `kanban_heartbeat(note=...)` every few minutes during long subprocesses "
 diff --git a/hermes_cli/kanban_db.py b/hermes_cli/kanban_db.py
-index a2d33777..2ae28fa6 100644
+index 5959d7b6..a24a8b39 100644
 --- a/hermes_cli/kanban_db.py
 +++ b/hermes_cli/kanban_db.py
-@@ -3831,11 +3831,14 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
+@@ -3813,17 +3813,21 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
  
  # --- Worker context builder (what a spawned worker sees) ---
  
--def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
-+def build_worker_context(conn: sqlite3.Connection, task_id: str, *, include_duplicated: bool = True) -> str:
+-def build_worker_context(conn: sqlite3.Connection, task_id: str, *, compact: bool = False) -> str:
++def build_worker_context(conn: sqlite3.Connection, task_id: str, *, compact: bool = False,
++                         include_duplicated: bool = True) -> str:
      """Everything a worker should read about its task: header, body,
      attachments, prior attempts, done-parent handoffs, the assignee's recent
-     work, comments. Lists are tail-capped and fields char-capped
--    (``_CTX_MAX_*``) so the prompt stays bounded on pathological boards."""
-+    (``_CTX_MAX_*``) so the prompt stays bounded on pathological boards.
+     work, comments. Lists are tail-capped. Fields are whole unless the result is
+     over the tool-result limit, or *compact* is asked for; then each is char-capped (``_CTX_MAX_*``) and
+-    says how to read the rest."""
++    says how to read the rest.
 +
 +    ``include_duplicated=False`` drops the body, prior attempts and comment thread, for a caller
 +    that already holds them as raw fields (``kanban_show``)."""
      task = get_task(conn, task_id)
      if not task:
          raise ValueError(f"unknown task {task_id}")
-@@ -3846,12 +3849,14 @@ def build_worker_context(conn: sqlite3.Connection, task_id: str) -> str:
-     # One clock reading so every relative age in this rendering agrees.
-     now = int(time.time())
-     lines: list[str] = []
--    _ctx_header(lines, task)
-+    _ctx_header(lines, task, include_body=include_duplicated)
-     _ctx_attachments(lines, list_attachments(conn, task_id))
--    _ctx_prior_attempts(lines, conn, task_id, now)
-+    if include_duplicated:
-+        _ctx_prior_attempts(lines, conn, task_id, now)
-     _ctx_parent_results(lines, conn, task_id, now)
-     _ctx_role_history(lines, conn, task, now)
--    _ctx_comments(lines, list_comments(conn, task_id), now)
-+    if include_duplicated:
-+        _ctx_comments(lines, list_comments(conn, task_id), now)
-     return "\n".join(lines).rstrip() + "\n"
+     from hermes_cli.kanban_db_context import render_worker_context
+-    return render_worker_context(conn, task, compact=compact)
++    return render_worker_context(conn, task, compact=compact, include_duplicated=include_duplicated)
  
  
+ # --- Stats + SLA helpers ---
 diff --git a/hermes_cli/kanban_db_context.py b/hermes_cli/kanban_db_context.py
-index 4f204c7c..65e3309c 100644
+index 5b9acf5f..52bacbda 100644
 --- a/hermes_cli/kanban_db_context.py
 +++ b/hermes_cli/kanban_db_context.py
-@@ -84,7 +84,7 @@ def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
+@@ -87,7 +87,7 @@ def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
      )
  
  
--def _ctx_header(lines: list[str], task: Task) -> None:
-+def _ctx_header(lines: list[str], task: Task, include_body: bool = True) -> None:
+-def _ctx_header(lines: list[str], task: Task, capped: bool) -> None:
++def _ctx_header(lines: list[str], task: Task, capped: bool, include_body: bool = True) -> None:
      lines.append(f"# Kanban task {task.id}: {task.title}")
      lines.append("")
      lines.append(f"Assignee: {task.assignee or '(unassigned)'}")
-@@ -103,7 +103,7 @@ def _ctx_header(lines: list[str], task: Task) -> None:
+@@ -106,7 +106,7 @@ def _ctx_header(lines: list[str], task: Task, capped: bool) -> None:
      if task.branch_name:
          lines.append(f"Branch:   {task.branch_name}")
      lines.append("")
 -    if task.body and task.body.strip():
 +    if include_body and task.body and task.body.strip():
          lines.append("## Body")
-         lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
+         lines.append(_ctx_cap(task.body, task.id, capped, _CTX_MAX_BODY_BYTES))
          lines.append("")
+@@ -242,7 +242,8 @@ def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now:
+         lines.append("")
+ 
+ 
+-def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool = False) -> str:
++def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool = False,
++                          include_duplicated: bool = True) -> str:
+     """The whole context, or over the tool-result limit (or *compact*) the same sections with their fields capped."""
+     from tools.results import DEFAULT_RESULT_SIZE_CHARS
+     # One clock reading so every relative age in this rendering agrees.
+@@ -250,12 +251,14 @@ def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool
+ 
+     def render(capped: bool) -> str:
+         lines: list[str] = []
+-        _ctx_header(lines, task, capped)
++        _ctx_header(lines, task, capped, include_body=include_duplicated)
+         _ctx_attachments(lines, _kb.list_attachments(conn, task.id))
+-        _ctx_prior_attempts(lines, conn, task.id, now, capped)
++        if include_duplicated:
++            _ctx_prior_attempts(lines, conn, task.id, now, capped)
+         _ctx_parent_results(lines, conn, task.id, now, capped)
+         _ctx_role_history(lines, conn, task, now)
+-        _ctx_comments(lines, _kb.list_comments(conn, task.id), task.id, now, capped)
++        if include_duplicated:
++            _ctx_comments(lines, _kb.list_comments(conn, task.id), task.id, now, capped)
+         return "\n".join(lines).rstrip() + "\n"
+ 
+     whole = "" if compact else render(capped=False)
 diff --git a/tests/tools/test_kanban_tools.py b/tests/tools/test_kanban_tools.py
-index 7b01f4ef..85f30de8 100644
+index 7b01f4ef..958c5db6 100644
 --- a/tests/tools/test_kanban_tools.py
 +++ b/tests/tools/test_kanban_tools.py
 @@ -1571,3 +1571,94 @@ class TestDefaultTaskId:
@@ -153,8 +171,8 @@ index 7b01f4ef..85f30de8 100644
 +    ctx = d["worker_context"]
 +    assert ctx == _context(rich_card, include_duplicated=False)
 +    assert all(s not in ctx for s in _DUP_SECTIONS)
-+    # the context cap truncates the body; the raw field must not
-+    assert "END-OF-BODY" not in full
++    # the capped rendering truncates the body; the raw field must not
++    assert "END-OF-BODY" not in _context(rich_card, compact=True)
 +    assert d["task"]["body"] == _LONG_BODY
 +    closed = [r for r in d["runs"] if r["ended_at"] is not None]
 +    assert len(closed) >= 2
@@ -172,23 +190,29 @@ index 7b01f4ef..85f30de8 100644
 +    assert "\\u" not in out
 +    assert "naïve comment" in out and "coöperative" in out and "done parent" in out
 diff --git a/tools/kanban_tools.py b/tools/kanban_tools.py
-index f82b0daf..a53a59fb 100644
+index 4eb5b283..f14eba96 100644
 --- a/tools/kanban_tools.py
 +++ b/tools/kanban_tools.py
-@@ -717,8 +717,9 @@ def _handle_show(args: dict, **kw) -> str:
+@@ -718,12 +718,12 @@ def _handle_show(args: dict, **kw) -> str:
              # Capped; full log via CLI.
              "events": [_fields(e, _EVENT_FIELDS) for e in kb.list_events(conn, tid)[-50:]],
              "runs": [_fields(r, _RUN_FIELDS) for r in kb.list_runs(conn, tid)],
 -            # Same string build_worker_context hands the dispatcher at spawn time.
--            "worker_context": kb.build_worker_context(conn, tid)})
+-            "worker_context": kb.build_worker_context(conn, tid)}
+-        result = json.dumps(shown)
 +            # build_worker_context minus the body, attempts and comments listed above.
-+            "worker_context": kb.build_worker_context(conn, tid, include_duplicated=False)},
-+            ensure_ascii=False)
++            "worker_context": kb.build_worker_context(conn, tid, include_duplicated=False)}
++        result = json.dumps(shown, ensure_ascii=False)
+         if len(result) > DEFAULT_RESULT_SIZE_CHARS:
+-            # Every long field is in here twice; the context's copy is the one to shorten.
+-            result = json.dumps({**shown, "worker_context": kb.build_worker_context(conn, tid, compact=True)})
++            result = json.dumps({**shown, "worker_context": kb.build_worker_context(
++                conn, tid, compact=True, include_duplicated=False)}, ensure_ascii=False)
+         return result
  
  
- @_kanban_handler("kanban_list")
 diff --git a/tools/kanban_tools_schemas.py b/tools/kanban_tools_schemas.py
-index 588510f4..fee4fa56 100644
+index 74b613bd..2f782e1c 100644
 --- a/tools/kanban_tools_schemas.py
 +++ b/tools/kanban_tools_schemas.py
 @@ -52,9 +52,9 @@ KANBAN_SHOW_SCHEMA = _schema(

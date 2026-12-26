@@ -1,8 +1,8 @@
 diff --git a/cli.py b/cli.py
-index a17f8267..0956c5d2 100644
+index 4743cb50..bdedf781 100644
 --- a/cli.py
 +++ b/cli.py
-@@ -1728,6 +1728,7 @@ def main(
+@@ -1761,6 +1761,7 @@ def main(
      w: bool = False,
      checkpoints: bool = False,
      pass_session_id: bool = False,
@@ -10,7 +10,7 @@ index a17f8267..0956c5d2 100644
      output_format: str = "text",
      ignore_user_config: bool = False,
      ignore_rules: bool = False,
-@@ -1799,6 +1800,7 @@ def main(
+@@ -1828,6 +1829,7 @@ def main(
          quiet = True
      cli = _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget,
                                 verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills)
@@ -41,10 +41,10 @@ index 00000000..3a8799b6
 +    policy = replace(old, config_json=json.dumps(config), request_json=json.dumps(request, sort_keys=True))
 +    return _rebind(authority, prepared, old, policy)
 diff --git a/gateway/session_mutations.py b/gateway/session_mutations.py
-index af251464..df092419 100644
+index 23c73c2d..5900d2ff 100644
 --- a/gateway/session_mutations.py
 +++ b/gateway/session_mutations.py
-@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
+@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
  
  _METADATA = frozenset({'rename', 'archive', 'sidebar'})
  # Prepared off the commit like model, then published as a new frozen policy.
@@ -53,7 +53,42 @@ index af251464..df092419 100644
  # Commits whose next request re-sends the whole prompt (a route switch, a compaction, a new session).
  _CACHE_REWRITES = frozenset({'model', 'reset', 'compress'})
  # Controls that leave the transcript alone authorize on the lineage owner (see ``_owner_ref``).
-@@ -262,7 +262,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
+@@ -174,7 +174,7 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
+     revision fence still refuses the move if any write landed after that snapshot. Returns *result*,
+     or *result* with the post-repair revision when the move committed.
+     """
+-    from gateway.session_policy import restore_policy, workspace_ready
++    from gateway.session_policy import restore_policy, workspace_gone
+     from hermes_cli.projects_db import active_project_primary_path
+     store = authority_persistence(authority)
+     row = await asyncio.to_thread(store.sessions.get, owner.session_id)
+@@ -185,7 +185,13 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
+         receipt = await asyncio.to_thread(store.bindings.receipt, owner.session_id)
+     except AuthorityRefusal:
+         return result  # no frozen policy (a messaging chat): nothing to re-home
+-    if workspace_ready(restore_policy(receipt.policy)):
++    try:
++        gone = await asyncio.to_thread(workspace_gone, restore_policy(receipt.policy), authority)
++    except AuthorityRefusal as exc:
++        # The assignment is already committed: an unreadable workspace must not fail it.
++        logger.warning('Workspace check for session %s refused: %s', owner.session_id, exc.reason)
++        return result
++    if not gone:
+         return result
+     folder = await asyncio.to_thread(active_project_primary_path, store.scope.profile_dir, project_id)
+     if folder is None:
+@@ -198,8 +204,8 @@ async def _rehome_gone_workspace(authority, actor, ref, owner, params, result):
+         await _mutate_session(authority, actor, owner, move, owner=owner)
+     except (AuthorityRefusal, *MUTATION_GUARD_REFUSALS) as exc:
+         # The assignment stands; the chat keeps its refusal, which still names the way out.
+-        logger.warning('Moving session %s into project folder %s refused: %s', owner.session_id, folder,
+-                       getattr(exc, 'reason', exc))
++        logger.warning('Moving session %s into project folder %s refused: %s (%s)', owner.session_id, folder,
++                       getattr(exc, 'reason', exc), getattr(exc, 'detail', None))
+         return result
+     # The client fences its next write on the revision it is answered with: the post-repair one.
+     current = await asyncio.to_thread(store.sessions.get, ref.session_id)
+@@ -365,7 +371,8 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
              from gateway.session_mutation_compress import prepare_compress
              from gateway.session_mutation_policy import PREPARE
              from gateway.session_local_mcp import prepare_editor_mcp
@@ -78,7 +113,7 @@ index fa14fc09..e55c4a48 100644
          "Optional wall-clock budget in seconds for each conversation run. "
          "At 80%% elapsed the agent gets a one-time wrap-up notice, and "
 diff --git a/hermes_cli/gateway_chat.py b/hermes_cli/gateway_chat.py
-index d4395d72..1531ac69 100644
+index 8429447b..b0f2099d 100644
 --- a/hermes_cli/gateway_chat.py
 +++ b/hermes_cli/gateway_chat.py
 @@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
@@ -99,10 +134,10 @@ index d4395d72..1531ac69 100644
  }
  _SAFE_MODE_EXAMPLE = 'hermes chat --safe-mode --provider openrouter --model anthropic/claude-sonnet-4 -q "hello"'
 diff --git a/hermes_cli/main_tui_launch.py b/hermes_cli/main_tui_launch.py
-index 5a3d3b39..481b5da8 100644
+index 81b9ebd5..60c7f972 100644
 --- a/hermes_cli/main_tui_launch.py
 +++ b/hermes_cli/main_tui_launch.py
-@@ -336,7 +336,8 @@ def _require_bypass_model(env: dict, model: Optional[str], resume_session_id: Op
+@@ -344,7 +344,8 @@ def _require_bypass_model(env: dict, model: Optional[str], resume_session_id: Op
  # Launch flags the Ink client cannot carry into session.create yet. Refused (exit 2, as classic
  # chat refuses unsupported flags), never dropped: a dropped --api-key/--base-url would silently
  # run the session on the profile's own endpoint and credentials.
@@ -112,8 +147,30 @@ index 5a3d3b39..481b5da8 100644
  
  
  def _refuse_unforwarded_tui_flags(args) -> None:
+diff --git a/hermes_cli/projects_db.py b/hermes_cli/projects_db.py
+index 7e6cf057..eaa22e16 100644
+--- a/hermes_cli/projects_db.py
++++ b/hermes_cli/projects_db.py
+@@ -615,13 +615,14 @@ def is_active_project_id(home: Path | str, project_id: str) -> bool:
+ 
+ 
+ def active_project_primary_path(home: Path | str, project_id: str) -> Optional[str]:
+-    """The primary folder of the unarchived project *project_id* when *home*'s profile can see it
+-    and that folder exists, else None. Read-only, like :func:`is_active_project_id`."""
++    """The primary folder of the unarchived project *project_id* when *home*'s profile can see it,
++    else None. The folder may exist only on the SSH host, so the caller checks it there.
++    Read-only, like :func:`is_active_project_id`."""
+     if not isinstance(project_id, str) or not project_id.strip():
+         return None
+     row = _open_project_row(home, project_id, "primary_path, archived")
+     path = row[0] if row is not None and not bool(row[1]) else None
+-    return path if isinstance(path, str) and path and os.path.isdir(path) else None
++    return path if isinstance(path, str) and path else None
+ 
+ 
+ def get_project(
 diff --git a/persistence/authority/runtime.py b/persistence/authority/runtime.py
-index 0f581d1f..768751d8 100644
+index 9aef832b..749e92c4 100644
 --- a/persistence/authority/runtime.py
 +++ b/persistence/authority/runtime.py
 @@ -8,6 +8,7 @@ Owner checks arrive as data: ``live_guard`` is the gateway's runtime-coordinatio
@@ -141,7 +198,7 @@ index 0f581d1f..768751d8 100644
  @dataclass(frozen=True, slots=True)
  class Compress(_Command):
      """``compress``: commit a prepared summary; a rotation moves the conversation's name to the new segment."""
-@@ -342,7 +353,7 @@ class Sidebar(_Command):
+@@ -347,7 +358,7 @@ class Sidebar(_Command):
  
  
  #: The closed command union of ``mutate`` and ``prepare_mutation``.
@@ -150,7 +207,7 @@ index 0f581d1f..768751d8 100644
  
  
  def _editor_fingerprint(value: Any) -> str | None:
-@@ -381,6 +392,10 @@ def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand |
+@@ -386,6 +397,10 @@ def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand |
          return EditorMcp(fingerprint)
      if operation == "edit_policy" and set(payload) == {"policy"} and isinstance(payload["policy"], str) and payload["policy"] in {"ask", "workspace_session", "session"}:
          return EditPolicy(payload["policy"])
@@ -161,7 +218,7 @@ index 0f581d1f..768751d8 100644
      return None
  
  
-@@ -429,6 +444,7 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
+@@ -442,6 +457,7 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
  _PARSERS = {
      "model": _parse_model, "branch": _parse_branch, "compress": _parse_compress,
      "reasoning": _parse_policy, "workspace": _parse_policy, "editor_mcp": _parse_policy, "edit_policy": _parse_policy,
@@ -170,7 +227,7 @@ index 0f581d1f..768751d8 100644
  }
  
 diff --git a/persistence/sqlite/authority/_mutation.py b/persistence/sqlite/authority/_mutation.py
-index d79dbae0..6887ac21 100644
+index b8874837..98093f24 100644
 --- a/persistence/sqlite/authority/_mutation.py
 +++ b/persistence/sqlite/authority/_mutation.py
 @@ -120,7 +120,7 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
@@ -183,10 +240,10 @@ index d79dbae0..6887ac21 100644
          return POLICY_HANDLERS[operation](holder, conn, session_id, payload, prepared)
      if operation == 'branch':
 diff --git a/persistence/sqlite/authority/_runtime_picks.py b/persistence/sqlite/authority/_runtime_picks.py
-index 82a5ea0d..83e560ee 100644
+index 28fdc985..a44b204a 100644
 --- a/persistence/sqlite/authority/_runtime_picks.py
 +++ b/persistence/sqlite/authority/_runtime_picks.py
-@@ -114,9 +114,14 @@ def edit_policy_in_transaction(holder, conn, session_id, payload, prepared):
+@@ -117,9 +117,14 @@ def edit_policy_in_transaction(holder, conn, session_id, payload, prepared):
                                                'execution_generation': generation}
  
  
@@ -203,7 +260,7 @@ index 82a5ea0d..83e560ee 100644
  
  _RECEIPTS = "FROM state_meta WHERE key GLOB 'gateway.mutation.v1.*' AND json_valid(value) "
 diff --git a/tests/contracts/authority/test_mutation_commands_contract.py b/tests/contracts/authority/test_mutation_commands_contract.py
-index 094a4c30..a687a06d 100644
+index d8931e82..7366864d 100644
 --- a/tests/contracts/authority/test_mutation_commands_contract.py
 +++ b/tests/contracts/authority/test_mutation_commands_contract.py
 @@ -18,6 +18,9 @@ VALID = [
@@ -226,14 +283,431 @@ index 094a4c30..a687a06d 100644
      ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
      ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
  ]
-@@ -50,8 +56,8 @@ def test_parse_mutation_refuses_what_validate_action_refuses(operation, payload)
-         rt.parse_mutation(operation, payload)
+diff --git a/tests/gateway/test_session_project_membership.py b/tests/gateway/test_session_project_membership.py
+index 3715e8ab..bdfca8db 100644
+--- a/tests/gateway/test_session_project_membership.py
++++ b/tests/gateway/test_session_project_membership.py
+@@ -1,4 +1,6 @@
+ """Tri-state session project membership persistence, canonical wire, and HTTP API contracts."""
++import subprocess
++from functools import partial
+ from pathlib import Path
+ from types import SimpleNamespace
+ 
+@@ -7,6 +9,7 @@ import pytest
+ from hermes_cli import projects_db
+ from hermes_constants import get_hermes_home
+ from persistence.core.errors import AuthorityRefusal
++from terminal_backends.environment import EnvironmentConnectionError
+ from tests.fixtures.storage_seed import seed_messages, seed_session
  
  
--def test_the_union_is_closed_over_fourteen_operations():
--    assert len({command.operation for _op, _payload, command in VALID}) == 14
-+def test_the_union_is_closed_over_fifteen_operations():
-+    assert len({command.operation for _op, _payload, command in VALID}) == 15
-     assert {cls.operation for cls in rt.MutationCommand.__args__} == {command.operation for _op, _payload, command in VALID}
+@@ -322,6 +325,121 @@ async def test_move_to_project_rehomes_a_chat_whose_folder_is_gone(tmp_path, mon
+         store.close_all_db_handles()
  
  
++@pytest.mark.asyncio
++async def test_move_to_project_keeps_a_picked_ssh_folder_that_only_the_host_has(tmp_path, monkeypatch):
++    """The readiness check behind the folder repair asks the SSH host, with the session's own key and off
++    the event loop: a folder missing on the gateway is not gone, so the chat keeps it."""
++    import asyncio
++    import json
++
++    from gateway.session_authority import initialize_session_authority
++    from gateway.session_controls import AuthorityConnection
++    from gateway.session_local import create_local_session
++    from gateway.session_mutations import mutate_session
++    from gateway.session_policy import restore_policy
++    from hermes_cli import ssh_workspace_fs
++    from tests.hermes_cli._ssh_host_fake import install
++
++    (tmp_path / "host" / "proj").mkdir(parents=True)
++    host = install(monkeypatch, tmp_path / "host")
++
++    def dial(**kwargs):
++        if kwargs["key_path"] != "/keys/custom":
++            raise OSError("permission denied")
++        return host
++
++    monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", dial)
++    asked_on_loop, execute = [], host.execute
++
++    def recording(*args, **kwargs):
++        asked_on_loop.append(asyncio._get_running_loop() is not None)
++        return execute(*args, **kwargs)
++
++    store, runner = _authority_fixture(tmp_path, monkeypatch)
++    runner._evict_cached_agent = lambda route: None
++    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
++    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
++    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
++    (get_hermes_home() / "config.yaml").write_text(json.dumps({"terminal": {  # JSON is YAML
++        "backend": "ssh", "ssh_host": "h", "ssh_user": "u", "ssh_key": "/keys/custom", "cwd": "/srv/app"}}),
++        encoding="utf-8")
++    target = tmp_path / "target"  # the fake host shares this disk: the project folder is on both sides
++    target.mkdir()
++    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
++        project = projects_db.create_project(conn, name="Target", primary_path=str(target))
++
++    try:
++        ref = create_local_session(authority, actor, {
++            "request_id": "c1", "source": "gui", "cwd": "/hostfs/proj", "cwd_explicit": True,
++            "model": "m", "toolsets": []})
++        monkeypatch.setattr(host, "execute", recording)
++
++        await mutate_session(authority, actor, ref, {
++            "session_id": ref.session_id, "request_id": "m1",
++            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
++            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
++
++        assert sessions.get(ref.session_id).project_id == project
++        assert restore_policy(bindings.receipt(ref.session_id).policy).cwd == "/hostfs/proj"
++        assert asked_on_loop and not any(asked_on_loop)
++    finally:
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_succeeds_when_the_workspace_check_is_refused(tmp_path, monkeypatch, caplog):
++    """The folder check runs after the assignment commits. A chat whose provider key was rotated, with no
++    cached secret (a gateway restart), refuses that check: the move still answers success and keeps the cwd."""
++    import json
++
++    from gateway import run
++    from gateway.session_authority import initialize_session_authority
++    from gateway.session_controls import AuthorityConnection
++    from gateway.session_local import create_local_session
++    from gateway.session_mutations import mutate_session
++    from gateway.session_policy import restore_policy
++
++    real_loader = run._load_gateway_config
++    store, runner = _authority_fixture(tmp_path, monkeypatch)
++    monkeypatch.setattr(run, "_load_gateway_config", real_loader)  # the fixture stubs the config reader
++    monkeypatch.setattr(run, "_hermes_home", get_hermes_home())  # fixed at first import otherwise
++    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
++    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
++    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
++
++    def configure(key):
++        config = json.dumps({"model": {"provider": "custom:relay", "default": "m"}, "custom_providers": [
++            {"name": "relay", "base_url": "http://x.invalid/v1", "api_key": key}]})  # JSON is YAML
++        for home in (get_hermes_home(), authority.persistence.scope.profile_dir):
++            (Path(home) / "config.yaml").write_text(config, encoding="utf-8")
++
++    configure("k-one")
++    work, target = tmp_path / "work", tmp_path / "target"
++    work.mkdir()
++    target.mkdir()
++    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
++        project = projects_db.create_project(conn, name="Target", primary_path=str(target))
++
++    try:
++        ref = create_local_session(authority, actor, {
++            "request_id": "c1", "source": "gui", "cwd": str(work), "cwd_explicit": True, "toolsets": []})
++        configure("k-two")
++        authority._local_config_secrets.clear()
++        work.rmdir()  # a readiness answer of "gone" would move the chat into the project folder
++
++        result = await mutate_session(authority, actor, ref, {
++            "session_id": ref.session_id, "request_id": "m1",
++            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
++            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
++
++        assert result["project_id"] == project
++        assert sessions.get(ref.session_id).project_id == project
++        assert restore_policy(bindings.receipt(ref.session_id).policy).cwd == str(work)
++        assert "refused: launch_credentials_unavailable" in caplog.text
++    finally:
++        store.close_all_db_handles()
++
++
+ @pytest.mark.asyncio
+ async def test_replayed_older_assignment_rehomes_into_the_current_project(tmp_path, monkeypatch):
+     """HADESK-859: the folder repair follows the chat's CURRENT project. A chat filed in A, then in B,
+@@ -599,3 +717,286 @@ class TestHttpSessionProjectMembership:
+         )
+         assert r_bad.status_code == 422
+         assert "invalid_project" in r_bad.text
++
++
++async def _assign_project_to_ssh_chat(tmp_path, monkeypatch, *, before_move, project_folder=None):
++    """A chat on a picked host-only folder, then assigned to a project. ``project_folder`` defaults
++    to a folder both gateway and host see. ``before_move(host, host_folder)`` changes the host;
++    returns (assigned, cwd, project folder)."""
++    import json
++
++    from gateway.session_authority import initialize_session_authority
++    from gateway.session_controls import AuthorityConnection
++    from gateway.session_local import create_local_session
++    from gateway.session_mutations import mutate_session
++    from gateway.session_policy import restore_policy
++    from tests.hermes_cli._ssh_host_fake import install
++
++    host_folder = tmp_path / "host" / "proj"
++    host_folder.mkdir(parents=True)
++    host = install(monkeypatch, tmp_path / "host")
++    store, runner = _authority_fixture(tmp_path, monkeypatch)
++    runner._evict_cached_agent = lambda route: None
++    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
++    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
++    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
++    (get_hermes_home() / "config.yaml").write_text(json.dumps({"terminal": {  # JSON is YAML
++        "backend": "ssh", "ssh_host": "h", "ssh_user": "u", "cwd": "/srv/app"}}), encoding="utf-8")
++    target = tmp_path / "target"
++    target.mkdir()
++    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
++        project = projects_db.create_project(conn, name="Target", primary_path=project_folder or str(target))
++
++    try:
++        ref = create_local_session(authority, actor, {
++            "request_id": "c1", "source": "gui", "cwd": "/hostfs/proj", "cwd_explicit": True,
++            "model": "m", "toolsets": []})
++        before_move(host, host_folder)
++        await mutate_session(authority, actor, ref, {
++            "session_id": ref.session_id, "request_id": "m1",
++            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
++            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
++        return (sessions.get(ref.session_id).project_id == project,
++                restore_policy(bindings.receipt(ref.session_id).policy).cwd,
++                project_folder or str(target))
++    finally:
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("failure", ["returncode_255", "exception"])
++async def test_move_to_project_keeps_the_ssh_folder_when_one_check_fails(tmp_path, monkeypatch, failure):
++    """A single failed SSH call says nothing about the folder, even though the host answers right after."""
++    failed = []
++
++    def drop_one_check(host, _folder):
++        from hermes_cli.ssh_workspace_fs import SshWorkspaceFs
++
++        execute, lacks_dir, checking = host.execute, SshWorkspaceFs.lacks_dir, []
++
++        def flaky(command, *args, **kwargs):
++            if checking and not failed:
++                failed.append(command)
++                if failure == "exception":
++                    raise subprocess.TimeoutExpired("ssh", 30)
++                return {"output": "ssh: connect to host h port 22: Connection timed out", "returncode": 255}
++            return execute(command, *args, **kwargs)
++
++        def check(fs, path):  # marks the calls made by the folder check, whatever their command text
++            checking.append(path)
++            try:
++                return lacks_dir(fs, path)
++            finally:
++                checking.pop()
++
++        monkeypatch.setattr(host, "execute", flaky)
++        monkeypatch.setattr(SshWorkspaceFs, "lacks_dir", check)
++
++    assigned, cwd, _ = await _assign_project_to_ssh_chat(tmp_path, monkeypatch, before_move=drop_one_check)
++
++    assert len(failed) == 1
++    assert (assigned, cwd) == (True, "/hostfs/proj")
++
++
++def _host_only_folder(tmp_path):
++    (tmp_path / "host" / "target").mkdir(parents=True)
++    return "/hostfs/target"
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("host_only", [False, True], ids=["shared_project", "host_only_project"])
++async def test_move_to_project_rehomes_when_the_ssh_host_says_the_folder_is_gone(tmp_path, monkeypatch, host_only):
++    assigned, cwd, target = await _assign_project_to_ssh_chat(
++        tmp_path, monkeypatch, before_move=lambda _host, folder: folder.rmdir(),
++        project_folder=_host_only_folder(tmp_path) if host_only else None)
++
++    assert (assigned, cwd) == (True, target)
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("host_only", [False, True], ids=["shared_project", "host_only_project"])
++async def test_move_to_project_rehomes_when_the_ssh_folder_became_a_link_to_a_file(tmp_path, monkeypatch, host_only):
++    def link_to_file(_host, folder):
++        folder.rmdir()
++        file = folder.with_name("file")
++        file.write_text("x")
++        folder.symlink_to(file)
++
++    assigned, cwd, target = await _assign_project_to_ssh_chat(
++        tmp_path, monkeypatch, before_move=link_to_file,
++        project_folder=_host_only_folder(tmp_path) if host_only else None)
++
++    assert (assigned, cwd) == (True, target)
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_keeps_the_ssh_folder_when_the_connection_is_refused(tmp_path, monkeypatch):
++    from hermes_cli import ssh_workspace_fs
++
++    refused = []
++
++    def go_offline(host, _folder):
++        def refuse_once(**_kwargs):
++            if refused:
++                return host  # later dials succeed, so a wrong "gone" answer would move the chat
++            refused.append(True)
++            raise OSError("Connection refused")
++
++        monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", refuse_once)
++        ssh_workspace_fs._BACKENDS.clear()  # the next check has to dial again
++
++    assigned, cwd, _ = await _assign_project_to_ssh_chat(tmp_path, monkeypatch, before_move=go_offline)
++
++    assert refused
++    assert (assigned, cwd) == (True, "/hostfs/proj")
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_keeps_the_ssh_folder_when_only_the_gateway_has_the_project_folder(
++        tmp_path, monkeypatch, caplog):
++    def gone_and_hide_target(host, folder):
++        folder.rmdir()
++        execute = host.execute
++        # The fake host shares this disk, so hide the gateway's project folder from it.
++        monkeypatch.setattr(host, "execute", lambda command, *args, **kwargs: execute(
++            command.replace(str(tmp_path / "target"), str(tmp_path / "host" / "absent")), *args, **kwargs))
++
++    assigned, cwd, target = await _assign_project_to_ssh_chat(
++        tmp_path, monkeypatch, before_move=gone_and_hide_target)
++
++    assert Path(target).is_dir()
++    assert (assigned, cwd) == (True, "/hostfs/proj")
++    assert f"into project folder {target} refused: invalid_params" in caplog.text
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("linked", [False, True], ids=["folder", "link_to_folder"])
++async def test_move_to_project_keeps_a_live_ssh_folder_over_a_host_only_project(tmp_path, monkeypatch, linked):
++    def link_to_folder(_host, folder):
++        real = folder.with_name("real")
++        folder.rename(real)
++        folder.symlink_to(real)
++
++    assigned, cwd, _ = await _assign_project_to_ssh_chat(
++        tmp_path, monkeypatch, before_move=link_to_folder if linked else lambda _host, _folder: None,
++        project_folder=_host_only_folder(tmp_path))
++
++    assert (assigned, cwd) == (True, "/hostfs/proj")
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_accepts_a_missing_project_folder_for_a_local_chat(tmp_path, monkeypatch, caplog):
++    from gateway.session_authority import initialize_session_authority
++    from gateway.session_controls import AuthorityConnection
++    from gateway.session_local import create_local_session
++    from gateway.session_mutations import mutate_session
++    from gateway.session_policy import restore_policy
++
++    store, runner = _authority_fixture(tmp_path, monkeypatch)
++    runner._evict_cached_agent = lambda route: None
++    authority = await initialize_session_authority(runner, profile_id="fixture", instance_id="owner")
++    actor = AuthorityConnection(authority, object(), {"user_id": "human", "profile_id": "fixture"}).actor
++    bindings, sessions = authority.persistence.bindings, authority.persistence.sessions
++    work, target = tmp_path / "work", tmp_path / "missing"
++    work.mkdir()
++    with projects_db.connect_closing(Path(authority.persistence.scope.profile_dir) / "projects.db") as conn:
++        project = projects_db.create_project(conn, name="Target", primary_path=str(target))
++
++    try:
++        ref = create_local_session(authority, actor, {
++            "request_id": "c1", "source": "gui", "cwd": str(work), "model": "m", "toolsets": []})
++        work.rmdir()
++
++        result = await mutate_session(authority, actor, ref, {
++            "session_id": ref.session_id, "request_id": "m1",
++            "expected_revision": sessions.get(ref.session_id).runtime_revision, "operation": "sidebar",
++            "payload": {"project_membership": {"state": "assigned", "project_id": project}}})
++
++        assert result["project_id"] == project
++        assert sessions.get(ref.session_id).project_id == project
++        assert restore_policy(bindings.receipt(ref.session_id).policy).cwd == str(work)
++        assert f"into project folder {target} refused: invalid_params" in caplog.text
++    finally:
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("failure, cause", [
++    ("exit_255", "the folder could not be checked on the SSH host (exit 255)"),
++    ("refused_uncached", "the SSH host is unreachable"),
++])
++async def test_move_to_project_logs_when_the_folder_check_gets_no_answer(
++        tmp_path, monkeypatch, caplog, failure, cause):
++    from hermes_cli import ssh_workspace_fs
++
++    output = "ssh: connect to host h port 22: Connection refused"
++
++    def lose_host(host, folder):
++        folder.rmdir()  # a "gone" answer would move the chat
++        if failure == "exit_255":
++            monkeypatch.setattr(host, "execute", lambda *_a, **_kw: {"returncode": 255, "output": output})
++            return
++
++        def refuse(**_kwargs):
++            raise OSError(output)
++
++        monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", refuse)
++        ssh_workspace_fs._BACKENDS.clear()
++
++    assigned, cwd, _ = await _assign_project_to_ssh_chat(tmp_path, monkeypatch, before_move=lose_host)
++
++    assert (assigned, cwd) == (True, "/hostfs/proj")
++    message = f"Workspace folder check got no answer: {cause}"
++    assert message in caplog.messages
++    assert all(output not in line for line in caplog.messages if "got no answer" in line)
++
++
++def _ssh_does_not_start_for_git(host, folder, error=FileNotFoundError(2, "No such file or directory", "ssh")):
++    folder.rmdir()
++    execute = host.execute
++
++    def no_ssh_process(command, *args, **kwargs):
++        if command.startswith("git "):
++            raise error
++        return execute(command, *args, **kwargs)
++
++    host.execute = no_ssh_process
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("before_move, suffix, logged", [
++    pytest.param(_ssh_does_not_start_for_git, "", "No such file or directory", id="os_error"),
++    pytest.param(lambda _host, folder: folder.rmdir(), "\0x", "Invalid path", id="ssh_workspace_fs_error"),
++    pytest.param(partial(_ssh_does_not_start_for_git, error=EnvironmentConnectionError("SSH connection lost")),
++                 "", "SSH connection lost", id="connection_error"),
++])
++async def test_move_to_project_accepts_the_assignment_when_the_folder_move_raises(
++        tmp_path, monkeypatch, caplog, before_move, suffix, logged):
++    assigned, cwd, _ = await _assign_project_to_ssh_chat(
++        tmp_path, monkeypatch, before_move=before_move, project_folder=str(tmp_path / "target") + suffix)
++
++    assert (assigned, cwd) == (True, "/hostfs/proj")
++    assert "into project folder" in caplog.text and logged in caplog.text
++
++
++@pytest.mark.asyncio
++async def test_move_to_project_raises_an_os_error_that_follows_the_folder_move_commit(tmp_path, monkeypatch, caplog):
++    from gateway import session_local
++    from gateway.session_policy import restore_policy
++
++    committed = []
++
++    def fail_publication(authority, session_id, **_kwargs):
++        receipt = authority.persistence.bindings.receipt(session_id)  # what the database holds by now
++        committed.append(restore_policy(receipt.policy).cwd)
++        raise OSError("publication failed after commit")
++
++    def gone_then_fail_publication(_host, folder):
++        folder.rmdir()
++        monkeypatch.setattr(session_local, "publish_local_policy", fail_publication)
++
++    with pytest.raises(OSError, match="publication failed after commit"):
++        await _assign_project_to_ssh_chat(tmp_path, monkeypatch, before_move=gone_then_fail_publication)
++
++    assert committed == [str(tmp_path / "target")]
++    assert "refused" not in caplog.text

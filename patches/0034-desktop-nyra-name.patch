@@ -1,5 +1,5 @@
 diff --git a/apps/desktop/electron/hud-hyprland.test.ts b/apps/desktop/electron/hud-hyprland.test.ts
-index 07feb0f6..af49d495 100644
+index e6bc31ef..463fc167 100644
 --- a/apps/desktop/electron/hud-hyprland.test.ts
 +++ b/apps/desktop/electron/hud-hyprland.test.ts
 @@ -5,6 +5,8 @@
@@ -11,7 +11,7 @@ index 07feb0f6..af49d495 100644
  
  import { afterEach, test } from 'vitest'
  
-@@ -16,7 +18,7 @@ import {
+@@ -15,7 +17,7 @@ import {
    resetHyprlandDispatchSyntax
  } from './hud-hyprland'
  
@@ -20,7 +20,7 @@ index 07feb0f6..af49d495 100644
  const ADDRESS = '0x55d1'
  const SOCKET_ENV = { HYPRLAND_INSTANCE_SIGNATURE: 'abc123', XDG_RUNTIME_DIR: '/run/user/1000' }
  
-@@ -253,3 +255,15 @@ test('retries until Hyprland lists the HUD', async () => {
+@@ -238,3 +240,15 @@ test('retries until Hyprland lists the HUD', async () => {
    assert.equal(promoted, true)
    assert.equal(lookups, 3)
  })
@@ -37,10 +37,10 @@ index 07feb0f6..af49d495 100644
 +  assert.equal(renderer, template?.replace('${APP_NAME}', appName ?? ''))
 +})
 diff --git a/apps/desktop/electron/main.ts b/apps/desktop/electron/main.ts
-index 7dff5103..8a27585f 100644
+index dda9d6d7..9973cb0e 100644
 --- a/apps/desktop/electron/main.ts
 +++ b/apps/desktop/electron/main.ts
-@@ -1402,7 +1402,7 @@ const BOOT_FAKE_STEP_MS = (() => {
+@@ -1433,7 +1433,7 @@ const BOOT_FAKE_STEP_MS = (() => {
    return Math.max(120, raw)
  })()
  
@@ -49,7 +49,7 @@ index 7dff5103..8a27585f 100644
  const HUD_WINDOW_TITLE = `${APP_NAME} HUD`
  
  // Native chrome follows the band the renderer draws, from the shell choice in the shared UI
-@@ -1768,12 +1768,11 @@ Menu.setApplicationMenu(null)
+@@ -1778,12 +1778,11 @@ Menu.setApplicationMenu(null)
  // Windows toast notifications silently no-op unless an AppUserModelID is set:
  // `new Notification().show()` returns without error and nothing appears. The
  // AUMID must match the installed Start Menu shortcut's AUMID, which
@@ -66,7 +66,7 @@ index 7dff5103..8a27585f 100644
  }
  
  // Seed the native About panel with the best-known Hermes version. This is
-@@ -11577,7 +11576,7 @@ function spawnSecondaryWindow({
+@@ -11255,7 +11254,7 @@ function spawnSecondaryWindow({
      height: SESSION_WINDOW_MIN_HEIGHT,
      minWidth: SESSION_WINDOW_MIN_WIDTH,
      minHeight: SESSION_WINDOW_MIN_HEIGHT,
@@ -75,7 +75,7 @@ index 7dff5103..8a27585f 100644
      ...nativeWindowFrameOptions('chat'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -11679,7 +11678,7 @@ function spawnBrowserWindow(tabId) {
+@@ -11353,7 +11352,7 @@ function spawnBrowserWindow(tabId) {
      height: BROWSER_WINDOW_HEIGHT,
      minWidth: BROWSER_WINDOW_MIN_WIDTH,
      minHeight: BROWSER_WINDOW_MIN_HEIGHT,
@@ -84,7 +84,7 @@ index 7dff5103..8a27585f 100644
      ...nativeWindowFrameOptions('browser'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('browser') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -11787,7 +11786,7 @@ function createInstanceWindow(
+@@ -11461,7 +11460,7 @@ function createInstanceWindow(
      ...nextInstanceBounds(source),
      minWidth: WINDOW_MIN_WIDTH,
      minHeight: WINDOW_MIN_HEIGHT,
@@ -93,7 +93,7 @@ index 7dff5103..8a27585f 100644
      ...nativeWindowFrameOptions('chat'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -12869,7 +12868,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
+@@ -12538,7 +12537,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
      ),
      minWidth: WINDOW_MIN_WIDTH,
      minHeight: WINDOW_MIN_HEIGHT,
@@ -103,7 +103,7 @@ index 7dff5103..8a27585f 100644
      // DWM frame (shadow, rounded corners, Aero Snap, resize borders) without a native overlay;
      // Linux/WSLg are frameless. Windows/Linux/WSLg paint min/max/close in the renderer.
 diff --git a/apps/desktop/index.html b/apps/desktop/index.html
-index 1c78f459..6de69de8 100644
+index 7eb0a797..5602d349 100644
 --- a/apps/desktop/index.html
 +++ b/apps/desktop/index.html
 @@ -14,7 +14,7 @@
@@ -160,10 +160,10 @@ index 0267ab74..cec0a219 100644
    const { exe, root } = makeDesktopRoot()
    const delays = []
 diff --git a/apps/desktop/src/main.tsx b/apps/desktop/src/main.tsx
-index 467a244a..49905098 100644
+index 1c4aa8d5..d438930f 100644
 --- a/apps/desktop/src/main.tsx
 +++ b/apps/desktop/src/main.tsx
-@@ -101,7 +101,7 @@ if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE ===
+@@ -106,7 +106,7 @@ if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE ===
  const winParam = new URLSearchParams(window.location.search).get('win')
  
  if (winParam === 'hud') {
@@ -172,46 +172,3 @@ index 467a244a..49905098 100644
  }
  
  // Each transparent root used to force its host layers see-through when it
-diff --git a/apps/desktop/src/store/browser-tab-title.test.ts b/apps/desktop/src/store/browser-tab-title.test.ts
-index f139a0a1..408bd8fc 100644
---- a/apps/desktop/src/store/browser-tab-title.test.ts
-+++ b/apps/desktop/src/store/browser-tab-title.test.ts
-@@ -34,7 +34,7 @@ function reset() {
-   $unreadFinishedMarkers.set({})
-   $unreadFinishedSessionIds.set([])
-   delete document.documentElement.dataset.hermesDesktopHost
--  document.title = 'Hermes'
-+  document.title = 'Nyra'
- }
- 
- describe('browserTabTitle', () => {
-@@ -102,7 +102,7 @@ describe('installBrowserTabTitle', () => {
-     $selectedStoredSessionId.set('s1')
-     uninstall = installBrowserTabTitle()
- 
--    expect(document.title).toBe('Hermes')
-+    expect(document.title).toBe('Nyra')
-   })
- 
-   it('leaves the native window title alone', () => {
-@@ -111,6 +111,6 @@ describe('installBrowserTabTitle', () => {
-     uninstall = installBrowserTabTitle()
-     publishSessionState('r1', state('s1', { busy: true }))
- 
--    expect(document.title).toBe('Hermes')
-+    expect(document.title).toBe('Nyra')
-   })
- })
-diff --git a/apps/desktop/src/store/browser-tab-title.ts b/apps/desktop/src/store/browser-tab-title.ts
-index 03f44ced..c4a1279d 100644
---- a/apps/desktop/src/store/browser-tab-title.ts
-+++ b/apps/desktop/src/store/browser-tab-title.ts
-@@ -28,7 +28,7 @@ import { $unreadSessionCount } from './session-dot-state'
- import { $focusedStoredSessionId } from './session-focus'
- import { $attentionSessionIds, $sessionTiles, $workingSessionIds } from './session-states'
- 
--const APP_NAME = 'Hermes'
-+const APP_NAME = 'Nyra'
- 
- export interface BrowserTabStatus {
-   /** The focused session's name, or empty when it has none yet. */

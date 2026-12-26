@@ -1,5 +1,5 @@
 diff --git a/gateway/local_desktop_ui.py b/gateway/local_desktop_ui.py
-index 7b5aca0e..d9b62d1f 100644
+index 7b5aca0e..f378d930 100644
 --- a/gateway/local_desktop_ui.py
 +++ b/gateway/local_desktop_ui.py
 @@ -182,15 +182,26 @@ def _move_workspace(task_id, path):
@@ -20,7 +20,7 @@ index 7b5aca0e..d9b62d1f 100644
 +            # A gateway folder of the same name proves nothing about the host's.
 +            raise FileNotFoundError(f"the SSH host is unreachable, cannot check the folder: {path}")
 +    resolved = host.normalize(str(path)) if host is not None else os.path.abspath(os.path.expanduser(str(path)))
-+    if not (host.is_dir(resolved) if host is not None else os.path.isdir(resolved)):
++    if not (host.check_dir(resolved) if host is not None else os.path.isdir(resolved)):
 +        raise FileNotFoundError(f"folder does not exist: {resolved}")
      if policy is not None and policy.source not in ("gui", "tui"):
          return None  # a CLI chat on the gateway keeps its folder: only the active project changes
@@ -34,19 +34,27 @@ index 7b5aca0e..d9b62d1f 100644
          return True
      live.pending_workspace = resolved
 diff --git a/gateway/session_controls.py b/gateway/session_controls.py
-index 7a53ee26..9f931844 100644
+index a0e2edf5..07e0a56f 100644
 --- a/gateway/session_controls.py
 +++ b/gateway/session_controls.py
-@@ -571,7 +571,7 @@ class AuthorityConnection:
+@@ -2,6 +2,7 @@
+ import asyncio
+ import contextlib
+ from contextvars import copy_context
++import json
+ import logging
+ import re
+ from dataclasses import asdict
+@@ -703,7 +704,7 @@ class AuthorityConnection:
          from gateway.session_local_recovery import restore_local_session
-         from gateway.session_local_title import resolve_titled_session, title_new_session
+         from gateway.session_local_title import resolve_settled_title, title_new_session
          from gateway.session_policy import BYPASS_FIELDS
 -        from gateway.session_runtime_workers import tracked_write
 +        from gateway.session_runtime_workers import track_mutation, tracked_write
          store = authority_persistence(self.authority)
          # Bot Mode's forever-chat mint: born hidden from the sidebar. `follow_profile_config` stays in
          # the frozen request: the policy re-reads the profile's current route every turn.
-@@ -597,17 +597,35 @@ class AuthorityConnection:
+@@ -736,9 +737,23 @@ class AuthorityConnection:
                  sid = local_session_id(self.authority.profile_id, self.actor.subject, params['request_id'])
                  if store.sessions.get(sid) is None:
                      skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
@@ -69,7 +77,9 @@ index 7a53ee26..9f931844 100644
 -                                      client_local=self.native_owner,
 +                                      client_local=self.native_owner, host_cwd=host_cwd,
                                        desktop_local=getattr(self.transport, 'desktop_local', False))
-             if isinstance(ref, dict):
+             if held is not None:
+                 from gateway.session_bot import _displace_bot_chat
+@@ -750,9 +765,13 @@ class AuthorityConnection:
                  # The creation commit runs off the owner loop: a held writer must not freeze
                  # every session behind one new chat (N50).
                  receipt = ref
@@ -85,11 +95,54 @@ index 7a53ee26..9f931844 100644
              # `--accept-hooks`: record this launch's consent; ``resume`` below registers the hooks.
              if params.get('accept_hooks') is True:
                  from gateway.session_policy import accept_launch_hooks, restore_policy
+@@ -799,13 +818,40 @@ class AuthorityConnection:
+ 
+     @answers_client
+     async def info(self, ref, params):
+-        from gateway.session_local_inventory import snapshot_info
++        from gateway.session_local_inventory import snapshot_info, volatile_inventory
+         if set(params) != {'session_id'}:
+             raise AuthorityRefusal('invalid_params')
+         from gateway.session_local_migration import local_segment_owner
+         ref = local_segment_owner(self.authority, self.actor, ref)
+         await self.authority.resolve(self.actor, ref)
+-        return await snapshot_info(self.authority, ref)
++        info = await snapshot_info(self.authority, ref)
++        from gateway.session_policy import policy_for_source, restore_policy, terminal_uses_host_cwd
++        live = self.authority.sessions.get(ref.session_id)
++        policy = policy_for_source(self.authority.runner, live.source) if live is not None else None
++        if policy is not None and not terminal_uses_host_cwd(json.loads(policy.terminal_json)):
++            store = self.authority.persistence
++
++            def stored_policy():
++                return restore_policy(store.bindings.receipt(ref.session_id).policy)
++
++            def folder_and_picks():
++                # A Move to project commits its folder and its pick together, but publishes the live policy only
++                # after a remote teardown: an unchanged stored policy around the picks read pairs them.
++                before = stored_policy()
++                while True:
++                    picks = store.runtime.policy_picks(ref.session_id)
++                    if (after := stored_policy()) == before:
++                        return after, picks
++                    before = after
++
++            policy, picks = await asyncio.to_thread(self.authority.unless_deleted, ref, folder_and_picks)
++            terminal, request = json.loads(policy.terminal_json), json.loads(policy.request_json)
++            picked = 'workspace' in picks or (request.get('cwd_explicit') is True and 'cwd' in request)
++            if policy.cwd != info.get('cwd'):
++                info.update(await asyncio.to_thread(volatile_inventory, policy.cwd))
++            info['cwd'] = policy.cwd
++            info['cwd_explicit'] = picked and terminal.get('TERMINAL_CWD') == policy.cwd
++        return info
+ 
+     @answers_client
+     async def list_sessions(self, ref, params):
 diff --git a/gateway/session_managed_worker.py b/gateway/session_managed_worker.py
-index 7e1152d0..f6a34262 100644
+index 219ee3bf..b903444a 100644
 --- a/gateway/session_managed_worker.py
 +++ b/gateway/session_managed_worker.py
-@@ -642,7 +642,7 @@ async def admit_managed(authority, ref, row, policy):
+@@ -900,7 +900,7 @@ async def admit_managed(authority, ref, row, policy):
      like the in-process runner: a worker failing in its policy scope reads as a LOST execution
      (``unknown``) and parks every follower behind it."""
      from gateway.session_policy import recover_workspace, workspace_ready, workspace_unavailable_result
@@ -99,10 +152,10 @@ index 7e1152d0..f6a34262 100644
          result = workspace_unavailable_result(policy)
          authority.pending_results[row['admission_id']] = {'result': result, 'usage': {}}
 diff --git a/gateway/session_mutation_policy.py b/gateway/session_mutation_policy.py
-index bb6a7ded..b7e20c79 100644
+index ac60a245..f4150cff 100644
 --- a/gateway/session_mutation_policy.py
 +++ b/gateway/session_mutation_policy.py
-@@ -34,6 +34,15 @@ async def prepare_reasoning(authority, live, payload, prepared):
+@@ -41,6 +41,15 @@ async def prepare_reasoning(authority, live, payload, prepared):
      return _rebind(authority, prepared, old, replace(old, config_json=json.dumps(frozen)))
  
  
@@ -118,7 +171,7 @@ index bb6a7ded..b7e20c79 100644
  async def prepare_workspace(authority, live, payload, prepared):
      """Move to project: execution cwd and TERMINAL_CWD move together (restore_policy's invariant)."""
      import os
-@@ -42,8 +51,19 @@ async def prepare_workspace(authority, live, payload, prepared):
+@@ -49,13 +58,29 @@ async def prepare_workspace(authority, live, payload, prepared):
      from tui_gateway import git_probe
      old = restore_policy(prepared['snapshot']['receipt']['policy'])
  
@@ -130,7 +183,7 @@ index bb6a7ded..b7e20c79 100644
 +        host = session_host_fs(old, authority)
 +        if host is not None:
 +            cwd = host.normalize(payload['cwd'])
-+            if not host.is_dir(cwd):
++            if not host.check_dir(cwd):
 +                raise AuthorityRefusal('invalid_params')
 +            return cwd, _host_branch(host, cwd), host.common_repo_root(cwd)
 +        if names_ssh_host(json.loads(old.terminal_json)):
@@ -139,11 +192,32 @@ index bb6a7ded..b7e20c79 100644
          cwd = os.path.abspath(os.path.expanduser(translate_cwd_for_wsl_backend(payload['cwd'])))
          if not os.path.isdir(cwd):
              raise AuthorityRefusal('invalid_params')
+         return cwd, git_probe.branch(cwd), git_probe.common_repo_root(cwd)
+-    cwd, branch, root = await asyncio.to_thread(probe)
++    from hermes_cli.ssh_workspace_fs import SshWorkspaceFsError
++    from terminal_backends.environment import EnvironmentConnectionError
++    try:
++        cwd, branch, root = await asyncio.to_thread(probe)
++    except (OSError, SshWorkspaceFsError, EnvironmentConnectionError) as exc:
++        raise AuthorityRefusal('invalid_params', field='cwd', detail=str(exc)) from exc
+     terminal = json.loads(old.terminal_json)
+     terminal['TERMINAL_CWD'] = cwd
+     policy = replace(old, cwd=cwd, terminal_json=json.dumps(terminal))
+@@ -86,7 +111,8 @@ async def apply_pending_workspace(authority, ref, live):
+         if getattr(exc, 'reason', 'session_busy') in ('session_busy', 'unknown_execution'):
+             live.pending_workspace = live.pending_workspace or cwd  # a worker still runs: the next boundary
+         else:
+-            logging.getLogger(__name__).warning('Project move of %s not committed: %s', ref.session_id, exc.reason)
++            logging.getLogger(__name__).warning('Project move of %s not committed: %s (%s)', ref.session_id,
++                                                exc.reason, getattr(exc, 'detail', None))
+     except Exception:  # health: allow BLE001 -- before the claim: escaping would kill or wedge the drain
+         logging.getLogger(__name__).exception('Project move of %s failed to commit', ref.session_id)
+ 
 diff --git a/gateway/session_policy.py b/gateway/session_policy.py
-index c27b439d..4cc1a84a 100644
+index ebb92e9d..7ebf6691 100644
 --- a/gateway/session_policy.py
 +++ b/gateway/session_policy.py
-@@ -431,8 +431,32 @@ def present_sections(config):
+@@ -472,8 +472,32 @@ def present_sections(config):
      return config
  
  
@@ -172,15 +246,15 @@ index c27b439d..4cc1a84a 100644
 +
 +
  def build_policy(params, config, *, private_secrets=None, profile_terminal=True, workspace_posture=False,
--                 client_local=False):
-+                 client_local=False, host_cwd=None):
+-                 client_local=False, inferred_provider=None):
++                 client_local=False, inferred_provider=None, host_cwd=None):
      from agent.runtime_cwd import resolve_agent_cwd
      from terminal_backends.terminal_scope import build_profile_terminal_scope, default_terminal_scope
      from hermes_constants import get_hermes_home
-@@ -456,7 +480,15 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
-     if 'model' in params and (not isinstance(model, str) or not model.strip()):
-         _refuse('model', 'must be a non-empty string')
-     cwd = params.get('cwd', str(resolve_agent_cwd()))
+@@ -505,7 +529,15 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+             cwd = profile_cwd
+         elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
+             cwd, cwd_named = str(resolve_agent_cwd()), False
 -    if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
 +    if not isinstance(cwd, str) or not Path(cwd).is_absolute():
 +        _refuse('cwd', 'must be an absolute path to an existing directory')
@@ -194,8 +268,8 @@ index c27b439d..4cc1a84a 100644
          _refuse('cwd', 'must be an absolute path to an existing directory')
      row_cwd = params.get('row_cwd')
      if 'row_cwd' in params and (not isinstance(row_cwd, str) or (row_cwd and not Path(row_cwd).is_absolute())):
-@@ -488,10 +520,9 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
-     named = workspace_posture and source != 'tool' and 'cwd' in params and 'toolsets' not in params
+@@ -537,10 +569,9 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+     named = workspace_posture and source != 'tool' and cwd_named and 'toolsets' not in params
      coding_posture = named and _in_coding_workspace(config, source, cwd)
      enabled = _resolve_toolsets(params, config, source, safe_mode, coding_posture, bypass=ignore_user_config)
 -    terminal = build_profile_terminal_scope(get_hermes_home()) if profile_terminal else default_terminal_scope()
@@ -206,7 +280,7 @@ index c27b439d..4cc1a84a 100644
          terminal['TERMINAL_CWD'] = cwd
      client_env = rules = None
      if 'client_env' in params:
-@@ -517,6 +548,43 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
+@@ -566,6 +597,43 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
                                client_env_rules_json=rules)
  
  
@@ -250,7 +324,7 @@ index c27b439d..4cc1a84a 100644
  def terminal_uses_host_cwd(terminal):
      """Whether the terminal works in the session's host cwd: the local backend, or docker mounting it at
      ``/workspace``. ssh, modal and the other sandboxes resolve their own cwd."""
-@@ -1244,11 +1312,13 @@ def policy_for_source(runner, source):
+@@ -1358,15 +1426,30 @@ def policy_for_source(runner, source):
      return None
  
  
@@ -265,7 +339,24 @@ index c27b439d..4cc1a84a 100644
      cwd = Path(policy.cwd)
      return cwd.is_absolute() and cwd.is_dir()
  
-@@ -1261,7 +1331,10 @@ def recover_workspace(authority, session_id, policy) -> str | None:
+ 
++def workspace_gone(policy, authority=None) -> bool:
++    """Whether the session's folder is confirmed missing. Not ``not workspace_ready``: an SSH host that
++    did not answer leaves a picked folder unknown, and a gateway folder of the same name says nothing about it."""
++    if (fs := remote_workspace(policy, authority)) is not None:
++        return fs.lacks_dir(policy.cwd)
++    terminal = json.loads(policy.terminal_json)
++    if names_ssh_host(terminal) and terminal.get('TERMINAL_CWD') == policy.cwd:
++        logger.warning('Workspace folder check got no answer: the SSH host is unreachable')
++        return False
++    cwd = Path(policy.cwd)
++    return not (cwd.is_absolute() and cwd.is_dir())
++
++
+ def recover_workspace(authority, session_id, policy) -> str | None:
+     """Before a turn: a session whose Hermes worktree (``<repo>/.worktrees/<name>``) was removed
+     gets a new tree at the same path, on its old branch when that survived, and its viewers a
+@@ -1375,7 +1458,10 @@ def recover_workspace(authority, session_id, policy) -> str | None:
      -> the recreated path, or None (folder present, or not a worktree Hermes can recreate: the
      turn is then refused ``workspace_unavailable`` as before).
      """
@@ -277,7 +368,7 @@ index c27b439d..4cc1a84a 100644
          return None
      from hermes_cli.tui_worktree_resume import recorded_tree_for, tree_rebuild_lock
      if (entry := recorded_tree_for(policy.cwd)) is None:
-@@ -1343,7 +1416,7 @@ def policy_scope(policy, *, authority=None, home=None):
+@@ -1457,7 +1543,7 @@ def policy_scope(policy, *, authority=None, home=None):
      if policy is None:
          yield
          return
@@ -287,10 +378,10 @@ index c27b439d..4cc1a84a 100644
      from agent.runtime_cwd import set_session_cwd
      from agent.runtime_scope import bind_terminal_policy
 diff --git a/gateway/session_policy_refresh.py b/gateway/session_policy_refresh.py
-index 8b5a88bf..07ec3e06 100644
+index 5a4dd5dd..5c9615c7 100644
 --- a/gateway/session_policy_refresh.py
 +++ b/gateway/session_policy_refresh.py
-@@ -83,7 +83,8 @@ def _terminal(policy, terminal, picked):
+@@ -86,7 +86,8 @@ def _terminal(policy, terminal, picked):
      terminal, request = dict(terminal), json.loads(policy.request_json)
      # The session's own folder, where it now is, under build_policy's rule; a committed Move to project is
      # the user's pick on every backend (it rewrote the policy, never the launch request).
@@ -300,13 +391,31 @@ index 8b5a88bf..07ec3e06 100644
          terminal['TERMINAL_CWD'] = policy.cwd
      return terminal
  
+diff --git a/hermes_cli/gateway_chat_commands.py b/hermes_cli/gateway_chat_commands.py
+index d321a563..12f29ac7 100644
+--- a/hermes_cli/gateway_chat_commands.py
++++ b/hermes_cli/gateway_chat_commands.py
+@@ -137,6 +137,11 @@ async def _new(view, rest):
+                if key in accepted and key not in {"request_id", "title", "client"}}
+     if info.get("cwd") and "cwd" in accepted:
+         request["cwd"] = info["cwd"]
++        # The launch flag described the launch folder; this folder may have been picked since.
++        if info.get("cwd_explicit") is True and "cwd_explicit" in accepted:
++            request["cwd_explicit"] = True
++        elif info.get("cwd_explicit") is False and request.get("cwd_explicit") is True:
++            del request["cwd_explicit"]
+     # The frozen request never holds the launch key; the one this terminal supplied rides along.
+     if getattr(view, "launch_api_key", None) and "api_key" in accepted:
+         request["api_key"] = view.launch_api_key
 diff --git a/hermes_cli/ssh_workspace_fs.py b/hermes_cli/ssh_workspace_fs.py
-index 008307ae..069b3d73 100644
+index 31575168..0e0f6356 100644
 --- a/hermes_cli/ssh_workspace_fs.py
 +++ b/hermes_cli/ssh_workspace_fs.py
-@@ -6,10 +6,12 @@ import base64
+@@ -5,17 +5,22 @@ from __future__ import annotations
+ import base64
  import binascii
  import json
++import logging
  import posixpath
 +import re
  import shlex
@@ -317,14 +426,56 @@ index 008307ae..069b3d73 100644
  from dataclasses import dataclass
  from typing import Any, Iterator
  
-@@ -381,6 +383,38 @@ exit 1
+ from hermes_cli._subprocess_compat import windows_hide_flags
+ from terminal_backends.ssh import SSHEnvironment
+ 
++logger = logging.getLogger(__name__)
++
+ 
+ class SshWorkspaceFsError(RuntimeError):
+     """A filesystem error reported by the SSH execution target."""
+@@ -408,6 +413,72 @@ exit 1
          self._rename_supported = True
          return destination
  
++    def _test(self, command: str) -> bool:
++        """The host's answer to a shell test. Only exits 0 and 1 are answers: ssh itself exits 255 and a
++        timeout 124, and those raise. The message leaves out ssh's own output, which names the host."""
++        try:
++            code = self._execute(command).get("returncode")
++        except OSError:
++            raise
++        except Exception as exc:
++            raise SshWorkspaceFsError(
++                "ECONN", f"the folder could not be checked on the SSH host ({type(exc).__name__})") from exc
++        if code not in (0, 1):
++            raise SshWorkspaceFsError("ECONN", f"the folder could not be checked on the SSH host (exit {code})")
++        return code == 0
++
++    def check_dir(self, path: str) -> bool:
++        """``is_dir`` for a caller that must tell a missing folder from a host that did not answer (raises)."""
++        return self._test(f"test -d {shlex.quote(self.normalize(path))}")
++
 +    def is_dir(self, path: str) -> bool:
 +        try:
-+            return self._execute(f"test -d {shlex.quote(self.normalize(path))}").get("returncode") == 0
++            return self.check_dir(path)
 +        except Exception:  # health: allow BLE001 -- a down host or bad path is "not a directory" to a readiness probe
++            return False
++
++    def lacks_dir(self, path: str) -> bool:
++        """True only when the host answered that *path* is no directory; a failed call proves nothing,
++        and neither does a closest existing ancestor this user may not search, a link that does not
++        resolve (its target may be behind such a folder) or a path the host's home did not make absolute."""
++        try:
++            target = self.normalize(path)
++            if not target.startswith("/"):
++                return False
++            command = (f'p={shlex.quote(target)}; [ ! -d "$p" ] && {{ '
++                       'while [ ! -d "$p" ] && [ ! -L "$p" ]; do p=${p%/*}; [ -n "$p" ] || p=/; done; '
++                       '[ -e "$p" ] && { [ ! -d "$p" ] || [ -x "$p" ]; }; }')
++            return self._test(command)
++        except Exception as exc:  # health: allow BLE001 -- a down host or bad path is "unknown", never "gone"
++            logger.warning("Workspace folder check got no answer: %s", exc)
 +            return False
 +
 +    def common_repo_root(self, path: str) -> str:
@@ -356,7 +507,7 @@ index 008307ae..069b3d73 100644
  
  _SSH_RENAME_SCRIPT = r"""
  import ctypes, errno, json, os, platform, sys
-@@ -389,7 +423,8 @@ cfg = json.loads(sys.stdin.read())
+@@ -416,7 +487,8 @@ cfg = json.loads(sys.stdin.read())
  src = cfg["source"]
  dst = cfg["destination"]
  home = os.path.realpath(cfg["remote_home"] or os.path.expanduser("~"))
@@ -366,7 +517,7 @@ index 008307ae..069b3d73 100644
  casefold_fs = sys.platform == "darwin"
  sfiles = set(cfg["sensitive_files"])
  sseqs = [tuple(s) for s in cfg["sensitive_dir_seqs"]]
-@@ -417,6 +452,9 @@ def under(p, base):
+@@ -444,6 +516,9 @@ def under(p, base):
      return kp == kb or kp.startswith(kb + "/")
  
  def under_hermes_protected(p):
@@ -376,7 +527,7 @@ index 008307ae..069b3d73 100644
      kp, kh = k(p), k(hermes_root).rstrip("/")
      if not (kp == kh or kp.startswith(kh + "/")):
          return False
-@@ -449,7 +487,7 @@ def is_sensitive(p):
+@@ -476,7 +551,7 @@ def is_sensitive(p):
      return under_hermes_protected(p)
  
  def is_protected_root(p):
@@ -385,7 +536,7 @@ index 008307ae..069b3d73 100644
  
  def check_pair(raw_p, resolved_p):
      if is_protected_root(raw_p) or is_protected_root(resolved_p):
-@@ -683,6 +721,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
+@@ -712,6 +787,22 @@ def probe_ssh_rename_support_nonblocking(profile_key: str, terminal_config: dict
      return None
  
  
@@ -409,7 +560,7 @@ index 008307ae..069b3d73 100644
      """Return a cached adapter when this profile selects the SSH backend."""
      if str(terminal_config.get("backend") or "local").strip().lower() != "ssh":
 diff --git a/hermes_cli/web_git.py b/hermes_cli/web_git.py
-index bd1b99fc..866412c5 100644
+index 8caba90a..5af09128 100644
 --- a/hermes_cli/web_git.py
 +++ b/hermes_cli/web_git.py
 @@ -10,9 +10,12 @@ from __future__ import annotations
@@ -425,8 +576,8 @@ index bd1b99fc..866412c5 100644
  import subprocess
  from collections.abc import Callable
  from pathlib import Path
-@@ -25,6 +28,8 @@ from hermes_cli._subprocess_compat import (
-     noninteractive_repo_git_env,
+@@ -26,6 +29,8 @@ from hermes_cli._subprocess_compat import (
+     workspace_git,
  )
  
 +logger = logging.getLogger(__name__)
@@ -434,7 +585,7 @@ index bd1b99fc..866412c5 100644
  _GIT_TIMEOUT = 30
  _GH_TIMEOUT = 30
  # How much of a failed gh command's stderr rides into the surfaced error. A
-@@ -37,11 +42,30 @@ _COMMIT_CONTEXT_UNTRACKED_MAX = 80
+@@ -38,11 +43,30 @@ _COMMIT_CONTEXT_UNTRACKED_MAX = 80
  _TRUNK_BRANCHES = ("main", "master")
  
  
@@ -465,16 +616,16 @@ index bd1b99fc..866412c5 100644
      if _git_argv0_unusable(argv, env, cwd=cwd):
          return None
      try:
-@@ -69,7 +93,7 @@ def _git(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int
+@@ -70,7 +94,7 @@ def _git(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int
      in ``.gitattributes`` on a stat-dirty file, and those commands are emptied. When the filters
      cannot be discovered git is not spawned and the result is ``(1, "", FILTER_DISCOVERY_FAILED)``.
      """
--    env = noninteractive_repo_git_env(cwd)
-+    env = {} if _REMOTE.get() is not None else noninteractive_repo_git_env(cwd)
-     if env is None:
+-    guarded = workspace_git(cwd)
++    guarded = ("git", {}) if _REMOTE.get() is not None else workspace_git(cwd)
+     if guarded is None:
          return 1, "", FILTER_DISCOVERY_FAILED
-     return _git_in(cwd, args, timeout, env)
-@@ -106,6 +130,8 @@ def _git_ok(cwd: str, args: list[str]) -> None:
+     return _git_in(cwd, args, timeout, guarded[1], guarded[0])
+@@ -107,6 +131,8 @@ def _git_ok(cwd: str, args: list[str]) -> None:
  
  
  def _is_dir(cwd: str) -> bool:
@@ -483,7 +634,7 @@ index bd1b99fc..866412c5 100644
      try:
          return Path(cwd).is_dir()
      except OSError:
-@@ -158,8 +184,28 @@ def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
+@@ -159,8 +185,28 @@ def _numstat(cwd: str, args: list[str]) -> dict[str, tuple[int, int]]:
      return counts
  
  
@@ -513,7 +664,7 @@ index bd1b99fc..866412c5 100644
      try:
          target = Path(cwd) / rel
          if not os.path.isfile(target) or target.stat().st_size > _UNTRACKED_LINE_MAX_BYTES:
-@@ -262,7 +308,7 @@ def repo_status(cwd: str) -> dict | None:
+@@ -270,7 +316,7 @@ def repo_status(cwd: str) -> dict | None:
      # new-file-only turn would read +0); bounded scan.
      counts = _numstat(cwd, ["HEAD"]).values()
      added = sum(a for a, _ in counts)
@@ -522,7 +673,7 @@ index bd1b99fc..866412c5 100644
      return {
          "branch": branch, "defaultBranch": _default_branch_name(cwd), "detached": detached,
          "ahead": ahead, "behind": behind,
-@@ -277,9 +323,9 @@ def repo_status(cwd: str) -> dict | None:
+@@ -285,9 +331,9 @@ def repo_status(cwd: str) -> dict | None:
  def _review_result(cwd: str, files: list[dict], base: str | None) -> dict:
      """Sorted rows; untracked rows with no counts get their insertion count filled in."""
      files.sort(key=lambda f: f["path"])
@@ -535,7 +686,7 @@ index bd1b99fc..866412c5 100644
      return {"files": files, "base": base}
  
  
-@@ -321,9 +367,12 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
+@@ -329,9 +375,12 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
  
  def _all_add_diff(cwd: str, file_path: str) -> str:
      """Synthesized all-add diff for an untracked file (``--no-index`` exits non-zero by design)."""
@@ -550,7 +701,7 @@ index bd1b99fc..866412c5 100644
  
  
  def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
-@@ -333,8 +382,13 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
+@@ -341,8 +390,13 @@ def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
      if not names:
          return ""
      root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
@@ -564,9 +715,9 @@ index bd1b99fc..866412c5 100644
 +            raise RuntimeError("Expected a single file, not a directory")
 +    elif any((root / name).resolve() != (Path(cwd) / file_path).resolve() for name in names.split("\0") if name):
          raise RuntimeError("Expected a single file, not a directory")
-     return _git_out(cwd, ["diff", *args, "--no-renames", "--", literal])
+     return _git_out(cwd, ["diff", "--no-renames", *args, "--", literal])
  
-@@ -378,7 +432,7 @@ def review_unstage(cwd: str, file_path: str | None) -> dict:
+@@ -386,7 +440,7 @@ def review_unstage(cwd: str, file_path: str | None) -> dict:
  
  def review_revert(cwd: str, file_path: str | None) -> dict:
      """Discard changes back to the committed state (restore tracked, remove untracked)."""
@@ -575,21 +726,7 @@ index bd1b99fc..866412c5 100644
          raise RuntimeError("git is not available")
      target = ["--", file_path or "."]
      _git_write(cwd, ["checkout", "HEAD", *target])
-@@ -386,6 +440,13 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
-     return {"ok": True}
- 
- 
-+def repo_root(cwd: str) -> str | None:
-+    """Top of the work tree holding ``cwd`` (a linked worktree's own root), or None off a repo."""
-+    if not _is_dir(cwd):
-+        return None
-+    return _git_line(cwd, ["rev-parse", "--show-toplevel"]) or None
-+
-+
- def review_rev_parse(cwd: str, ref: str | None) -> str | None:
-     return _git_line(cwd, ["rev-parse", ref or "HEAD"]) or None
- 
-@@ -401,6 +462,8 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
+@@ -416,6 +470,8 @@ def _review_commit_env(cwd: str) -> dict[str, str]:
      local/conditional config and author/committer environment precedence in *cwd*;
      status, staging and the commit itself retain all noninteractive isolation.
      """
@@ -598,7 +735,7 @@ index bd1b99fc..866412c5 100644
      base = dict(os.environ)
      env = noninteractive_git_env(base)
      probe_env = dict(env)
-@@ -449,7 +512,7 @@ def _review_push(cwd: str) -> None:
+@@ -464,7 +520,7 @@ def _review_push(cwd: str) -> None:
  
  
  def review_push(cwd: str) -> dict:
@@ -607,7 +744,7 @@ index bd1b99fc..866412c5 100644
          raise RuntimeError("git is not available")
      _review_push(cwd)
      return {"ok": True}
-@@ -492,7 +555,7 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None
+@@ -507,7 +563,7 @@ def review_commit_context(cwd: str, path_allowed: Callable[[Path], bool] | None
  def _gh(cwd: str, args: list[str]) -> tuple[bool, str, str]:
      """``(ok, stdout, stderr)`` of ``gh`` in ``cwd``. Never raises on non-zero exit —
      the caller decides what a failure means, and the real reason rides in stderr."""
@@ -616,7 +753,7 @@ index bd1b99fc..866412c5 100644
          return False, "", ""
      # GH_PROMPT_DISABLED: gh's documented kill-switch for interactive prompts.
      env = noninteractive_git_env()
-@@ -518,7 +581,7 @@ def review_ship_info(cwd: str) -> dict:
+@@ -533,7 +589,7 @@ def review_ship_info(cwd: str) -> dict:
      """gh availability/auth + this branch's PR. ghReady false when gh missing/unauthed, or when git
      is macOS's CLT stub: gh reads the branch and repo with git, so neither the PR lookup nor
      Create PR (gated on ghReady) can run without launching it."""
@@ -625,7 +762,7 @@ index bd1b99fc..866412c5 100644
          return {"ghReady": False, "pr": None}
      pr = _gh_json(cwd, ["pr", "view", "--json", "url,state,number"])
      if pr and pr.get("url"):
-@@ -571,7 +634,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
+@@ -586,7 +642,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
          return not_ready
      wanted = list(dict.fromkeys(str(b) for b in (branches or []) if b))[:_PR_QUERY_BRANCH_CAP]
      by_number = list(dict.fromkeys(int(n) for n in (numbers or []) if n))[:_PR_QUERY_BRANCH_CAP]
@@ -634,7 +771,7 @@ index bd1b99fc..866412c5 100644
          return not_ready
      repo_ok, repo_out, _repo_err = _gh(cwd, ["repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"])
      owner, _, name = repo_out.strip().partition("/")
-@@ -596,7 +659,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
+@@ -611,7 +667,7 @@ def review_pr_list(cwd: str, branches: list[str], numbers: list[int] | None = No
  
  def review_create_pr(cwd: str) -> dict:
      """Create a PR for the current branch (push first), letting gh fill title/body."""
@@ -643,7 +780,16 @@ index bd1b99fc..866412c5 100644
          raise RuntimeError("git is not available")
      try:
          _review_push(cwd)
-@@ -697,7 +760,8 @@ def _ensure_repo(cwd: str) -> None:
+@@ -679,7 +735,7 @@ def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
+ 
+     # Not the plain _git_write env: the ref update runs the repository's configured hooks, so this
+     # follow-on fetch takes the discovered pins and is skipped (best effort) when discovery fails.
+-    guarded = workspace_git(root)
++    guarded = ("git", {}) if _REMOTE.get() is not None else workspace_git(root)
+     if guarded is None:
+         return False
+     args = ["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote, tracking_refspec(remote, branch)]
+@@ -718,7 +774,8 @@ def _ensure_repo(cwd: str) -> None:
  
  def _unique_dir(base: str) -> str:
      candidates = itertools.chain([base], (f"{base}-{n}" for n in itertools.count(2)))
@@ -653,16 +799,25 @@ index bd1b99fc..866412c5 100644
  
  
  def _remote_of_ref(cwd: str, name: str) -> str:
-@@ -768,7 +832,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
-     options = options or {}
+@@ -795,6 +852,8 @@ class WorktreeLowDisk(RuntimeError):
+ 
+ 
+ def _check_disk_space(root: str, options: dict, ref: str) -> None:
++    if _REMOTE.get() is not None:
++        return  # the probe measures the gateway's disk, not the SSH host's
+     from hermes_cli.worktree_space import worktree_space_shortfall
+     shortfall = None if options.get("ignoreDiskSpace") else worktree_space_shortfall(root, ref)
+     if shortfall is not None:
+@@ -809,7 +868,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
+     root = _main_root(cwd)
      if options.get("existingBranch"):
-         result = _worktree_for_existing(root, options["existingBranch"])
+         result = _worktree_for_existing(root, options["existingBranch"], options)
 -        if result.get("path") != root:  # a new checkout, not a switch of the main tree
 +        if result.get("path") != root and _REMOTE.get() is None:  # a new checkout (the registry is the gateway's)
              from hermes_cli.worktree_registry import record_worktree_repo
              record_worktree_repo(root)
          return result
-@@ -797,8 +861,9 @@ def worktree_add(cwd: str, options: dict) -> dict:
+@@ -839,8 +898,9 @@ def worktree_add(cwd: str, options: dict) -> dict:
          if "already exists" not in (err or "").lower():
              raise RuntimeError(err.strip() or "git worktree add failed")
          _git_ok(root, ["worktree", "add", target, branch])
@@ -675,15 +830,15 @@ index bd1b99fc..866412c5 100644
  
  
 diff --git a/hermes_cli/web_routers/git.py b/hermes_cli/web_routers/git.py
-index 60fbcad8..b614262d 100644
+index d1f4cc73..19c18cb8 100644
 --- a/hermes_cli/web_routers/git.py
 +++ b/hermes_cli/web_routers/git.py
-@@ -7,20 +7,26 @@ wrappers (git/gh can block).
+@@ -7,16 +7,20 @@ wrappers (git/gh can block).
  """
  
  import asyncio
 +import contextvars
-+import os
+ import os
 +import posixpath
  import shutil
  import time
@@ -700,29 +855,28 @@ index 60fbcad8..b614262d 100644
  from hermes_cli import github_pr_preview as _github_pr_preview
  from hermes_cli import web_git as _web_git
  from hermes_cli._subprocess_compat import bounded_probe_run
- from hermes_cli.web_routers._common import config_scoped_to_thread
- from hermes_cli.web_deps import late
-+from hermes_cli.web_routers.files import _is_local_sensitive_path
- from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
- from hermes_cli.web_models import (
-     GitBranchSwitchBody,
-@@ -37,22 +43,47 @@ router = APIRouter()
+@@ -40,12 +44,17 @@ router = APIRouter()
  # Late-bound so a test's monkeypatch on the owning module wins at call time.
  
  
 -async def _git_op(fn, *args):
--    """Run a (blocking) git op off the event loop; map a failed mutation to 400."""
 +async def _git_op(fn, *args, remote=None):
-+    """Run a (blocking) git op off the event loop; map a failed mutation to 400. ``remote`` is the
+     """Run a (blocking) git op off the event loop; map a failed mutation to 400, a worktree the
+-    disk has no room for to 507 (the client may retry with ``ignoreDiskSpace``)."""
++    disk has no room for to 507 (the client may retry with ``ignoreDiskSpace``). ``remote`` is the
 +    profile's SSH adapter: web_git then runs everything on that host (its ContextVar, set in the
 +    executor's copied context)."""
-     loop = asyncio.get_running_loop()
++    loop = asyncio.get_running_loop()
 +    ctx = contextvars.copy_context()
 +    ctx.run(_web_git._REMOTE.set, remote)
      try:
--        return await loop.run_in_executor(None, fn, *args)
+         # The request's profile scope rides the hop: worktree_add reads that profile's config.
+-        return await asyncio.to_thread(fn, *args)
 +        return await loop.run_in_executor(None, ctx.run, fn, *args)
-     except RuntimeError as exc:
+     except ConfigBackendUnavailable as exc:  # a SystemExit: no `except Exception` stops it
+         raise HTTPException(status_code=503, detail=f"Hermes could not read its settings: {exc}") from None
+     except _web_git.WorktreeLowDisk as exc:
+@@ -58,13 +67,34 @@ async def _git_op(fn, *args):
          raise HTTPException(status_code=400, detail=str(exc) or "git operation failed")
  
  
@@ -761,7 +915,7 @@ index 60fbcad8..b614262d 100644
  
  
  # Cached `gh auth status` for the desktop composer's GitHub suggestion pill. The gh-CLI
-@@ -151,114 +182,181 @@ async def github_pr_preview_route(
+@@ -163,133 +193,182 @@ async def github_pr_preview_route(
  
  
  @router.get("/api/git/worktrees")
@@ -796,12 +950,13 @@ index 60fbcad8..b614262d 100644
 +):
 +    remote = await _remote(profile)
 +    return await _git_op(_web_git.review_list, _git_path(path, remote), scope, base, remote=remote)
-+
-+
-+def _within(target: Path, root: Path) -> bool:
-+    return Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root))
-+
-+
+ 
+ 
+ def _within(target: Path, root: Path) -> bool:
+     return Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root))
+ 
+ 
+-def _diff_target(file: str, cwd: str, request: Request) -> str:
 +# One host round trip: the repo root (cwd off a repo), the file and the home credential stores,
 +# all resolved on the host, so a link in or out of the repo is judged by where it lands.
 +_RESOLVE_ON_HOST = ('root=$(git rev-parse --show-toplevel 2>/dev/null) || root=$PWD; target=$1; shift; '
@@ -809,7 +964,14 @@ index 60fbcad8..b614262d 100644
 +
 +
 +def _diff_target(file: str, cwd: str, remote, request: Request) -> str:
-+    """A diff reads the file, so it follows the /api/fs read policy for credential paths and
+     """A diff reads the file, so it follows the /api/fs read policy for credential paths and
+-    stays inside the repository holding ``cwd`` (``cwd`` itself off a repo). ``_fs_path``
+-    resolves symlinks, so an in-repo link to a file outside the repository is refused too, and a
+-    credential store relocated into the repository (``~/.ssh -> <repo>/keys``) is refused by where
+-    it resolves, not only by name."""
+-    target = _fs_path(file, cwd=cwd)
+-    _hosted_fs_read_guard(target, request)
+-    if _is_local_sensitive_path(target):
 +    stays inside the repository holding ``cwd`` (``cwd`` itself off a repo), judged by where the
 +    path resolves: an in-repo link leaving the repository is refused, and so is a credential store
 +    relocated into it (``~/.ssh -> <repo>/keys``)."""
@@ -833,9 +995,12 @@ index 60fbcad8..b614262d 100644
 +        _remote_read_guard(path)
 +    # Host paths are POSIX whatever the gateway OS; realpath already normalized them.
 +    if any(PurePosixPath(real).is_relative_to(store) for store in store_paths):
-+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+-    root = Path(_web_git.repo_root(cwd) or cwd).resolve()
+-    if not _within(target, root):
 +    if not PurePosixPath(real).is_relative_to(root):
-+        raise HTTPException(status_code=403, detail="Path is outside the repository")
+         raise HTTPException(status_code=403, detail="Path is outside the repository")
+-    return str(target)
 +    # The resolved path, like _fs_path locally: git's own root is physical, so the pathspec matches.
 +    return real
  
@@ -848,9 +1013,8 @@ index 60fbcad8..b614262d 100644
 +    profile: Optional[str] = None,
  ):
 -    cwd = _git_path(path)
--    target = _fs_path(file, cwd=cwd)
--    _hosted_fs_read_guard(target, request)
--    return {"diff": await _git_op(_web_git.review_diff, cwd, str(target), scope, base, staged)}
+-    target = await asyncio.to_thread(_diff_target, file, cwd, request)
+-    return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
 +    remote = await _remote(profile)
 +    cwd = _git_path(path, remote)
 +    target = await asyncio.to_thread(_diff_target, file, cwd, remote, request)
@@ -860,9 +1024,8 @@ index 60fbcad8..b614262d 100644
  @router.get("/api/git/file-diff")
 -async def git_file_diff_route(path: str, file: str, request: Request):
 -    cwd = _git_path(path)
--    target = _fs_path(file, cwd=cwd)
--    _hosted_fs_read_guard(target, request)
--    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, str(target))}
+-    target = await asyncio.to_thread(_diff_target, file, cwd, request)
+-    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, target)}
 +async def git_file_diff_route(path: str, file: str, request: Request, profile: Optional[str] = None):
 +    remote = await _remote(profile)
 +    cwd = _git_path(path, remote)
@@ -962,7 +1125,8 @@ index 60fbcad8..b614262d 100644
 +async def git_worktree_add_route(body: GitWorktreeAddBody, profile: Optional[str] = None):
      options = {
          key: value
-         for key, value in body.model_dump(include={"name", "branch", "base", "existingBranch"}).items()
+         for key, value in body.model_dump(
+             include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace"}).items()
          if value
      }
 -    return await _git_op(_web_git.worktree_add, _git_path(body.path), options)
@@ -1624,7 +1788,7 @@ index 00000000..4ee83cd7
 +        assert json.loads(held.bindings.receipt(sid).policy["request_json"])["cwd"] == "/hostfs/proj"
 +        assert held.sessions.count_sessions() == 1
 diff --git a/tests/gateway/test_session_resume_config_refresh.py b/tests/gateway/test_session_resume_config_refresh.py
-index 463c2966..09b3f0c1 100644
+index d065892a..3c3a171a 100644
 --- a/tests/gateway/test_session_resume_config_refresh.py
 +++ b/tests/gateway/test_session_resume_config_refresh.py
 @@ -16,6 +16,7 @@ from persistence_assembly import store_location
@@ -1661,19 +1825,22 @@ index 463c2966..09b3f0c1 100644
      try:
 diff --git a/tests/gateway/test_session_ssh_workspace_move.py b/tests/gateway/test_session_ssh_workspace_move.py
 new file mode 100644
-index 00000000..84517bc6
+index 00000000..ad998f8c
 --- /dev/null
 +++ b/tests/gateway/test_session_ssh_workspace_move.py
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,656 @@
 +"""Move to project and ``desktop_project`` switch on an ssh session pick the folder on the host."""
 +import asyncio
 +import json
 +import subprocess
 +import sys
++import threading
 +
 +import pytest
 +
 +from gateway import local_desktop_ui
++from hermes_cli.gateway_mutations import PreparedMutations
++from terminal_backends.environment import EnvironmentConnectionError
 +from tests.gateway.test_session_policy_verbs import _mutation
 +from tests.gateway.test_session_resume_config_refresh import _call, _connect, _home, _owner_authority
 +from tests.hermes_cli._ssh_host_fake import install
@@ -1828,6 +1995,126 @@ index 00000000..84517bc6
 +        store.close_all_db_handles()
 +
 +
++@pytest.mark.asyncio
++@pytest.mark.parametrize('error', [OSError('ssh process did not start'),
++                                   EnvironmentConnectionError('SSH connection lost')],
++                         ids=['os_error', 'connection_error'])
++async def test_pending_move_logs_why_the_folder_probe_failed(tmp_path, monkeypatch, caplog, error):
++    from gateway.session_authority import SessionRef
++    from gateway.session_mutation_policy import apply_pending_workspace
++    from gateway.session_policy import policy_for_source
++    from tests.hermes_cli._ssh_host_fake import HostEnv
++
++    store, authority, owner, sid = await _routed(tmp_path, monkeypatch, ssh=True)
++    try:
++        live = authority.sessions[sid]
++        before = policy_for_source(authority.runner, live.source)
++        assert local_desktop_ui._move_workspace(sid, '/hostfs/proj') == 'pending'
++        execute, failed = HostEnv.execute, []
++
++        def fail_git(self, command, *args, **kwargs):
++            if command.startswith('git '):
++                failed.append(command)
++                raise error
++            return execute(self, command, *args, **kwargs)
++
++        monkeypatch.setattr(HostEnv, 'execute', fail_git)
++
++        await apply_pending_workspace(authority, SessionRef(authority.profile_id, sid), live)
++
++        assert failed
++        after = policy_for_source(authority.runner, live.source)
++        assert (after.cwd, after.terminal_json) == (before.cwd, before.terminal_json)
++        assert live.pending_workspace is None
++        assert f'Project move of {sid} not committed: invalid_params ({error})' in caplog.messages
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++SSH_OUTPUT = 'ssh: connect to host h port 22: Connection refused'
++NO_ANSWER = 'the folder could not be checked on the SSH host (exit 255)'
++
++
++def _ssh_exits_255(monkeypatch):
++    from tests.hermes_cli._ssh_host_fake import HostEnv
++
++    monkeypatch.setattr(HostEnv, 'execute', lambda *_a, **_kw: {'returncode': 255, 'output': SSH_OUTPUT})
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('answer', ['no_answer', 'missing_folder'])
++async def test_move_to_project_tells_no_answer_from_a_missing_folder(tmp_path, monkeypatch, caplog, answer):
++    from gateway.session_policy import policy_for_source, session_host_fs
++
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        source = authority.sessions[sid].source
++        before = policy_for_source(authority.runner, source)
++        revision = authority.persistence.sessions.get(sid).runtime_revision
++        assert session_host_fs(before, authority) is not None  # the connection is cached from here on
++        if answer == 'no_answer':
++            _ssh_exits_255(monkeypatch)
++
++        refused = await _move(owner, authority, sid, '/hostfs/proj' if answer == 'no_answer' else '/hostfs/absent')
++
++        data = refused['error']['data']
++        expected = ('cwd', NO_ANSWER) if answer == 'no_answer' else (None, None)
++        assert (data['reason'], data.get('field'), data.get('detail')) == ('invalid_params', *expected), refused
++        assert SSH_OUTPUT not in json.dumps(refused) + caplog.text
++        after = policy_for_source(authority.runner, source)
++        assert (after.cwd, after.terminal_json) == (before.cwd, before.terminal_json)
++        assert authority.persistence.sessions.get(sid).runtime_revision == revision
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_pending_move_logs_the_cause_when_ssh_gives_no_answer(tmp_path, monkeypatch, caplog):
++    from gateway.session_authority import SessionRef
++    from gateway.session_mutation_policy import apply_pending_workspace
++
++    store, authority, owner, sid = await _routed(tmp_path, monkeypatch, ssh=True)
++    try:
++        live = authority.sessions[sid]
++        assert local_desktop_ui._move_workspace(sid, '/hostfs/proj') == 'pending'
++        _ssh_exits_255(monkeypatch)
++
++        await apply_pending_workspace(authority, SessionRef(authority.profile_id, sid), live)
++
++        assert f'Project move of {sid} not committed: invalid_params ({NO_ANSWER})' in caplog.messages
++        assert SSH_OUTPUT not in caplog.text
++        assert live.pending_workspace is None
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_desktop_project_switch_tells_the_model_ssh_gave_no_answer(tmp_path, monkeypatch, caplog):
++    from tools import project_tools
++
++    store, authority, owner, sid = await _routed(tmp_path, monkeypatch, ssh=True)
++    try:
++        assert local_desktop_ui._move_workspace(sid, '/hostfs/proj') == 'pending'  # caches the connection
++        live = authority.sessions[sid]
++        live.pending_workspace = None
++        monkeypatch.setattr(project_tools, '_workspace_callback', None)
++        local_desktop_ui._install_workspace_hook()
++        _ssh_exits_255(monkeypatch)
++
++        moved, why = project_tools._apply_workspace(sid, '/hostfs/proj', 'Proj')
++
++        assert (moved, why) == (False, f'workspace move failed: {NO_ANSWER}')
++        assert SSH_OUTPUT not in caplog.text
++        assert live.pending_workspace is None
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
 +def _gateway_twin(tmp_path):
 +    folder = tmp_path / 'same-name'
 +    folder.mkdir()
@@ -1883,6 +2170,321 @@ index 00000000..84517bc6
 +    finally:
 +        await owner.close()
 +        store.close_all_db_handles()
++
++
++class _NewView:
++    """What ``/new`` needs from a chat view, with ``client.rpc`` served by a real connection."""
++
++    def __init__(self, connection, sid):
++        self.client, self.connection, self.session_id = self, connection, sid
++        self.mutations = PreparedMutations()
++
++    async def rpc(self, method, **params):
++        return await _call(self.connection, method, **params)
++
++    async def adopt(self, snapshot):
++        self.session_id = snapshot['session_id']
++
++
++async def _slash_new(owner, authority, sid, title='', view=None):
++    """Run ``/new [title]`` on *sid*; return the new session's policy folder and its ``TERMINAL_CWD``."""
++    from gateway.session_policy import policy_for_source
++    from hermes_cli.gateway_chat_commands import _new
++
++    view = view or _NewView(owner, sid)
++    await _new(view, title)
++    assert view.session_id != sid
++    if title:
++        assert (await view.rpc('session.info', session_id=view.session_id))['title'] == title
++    policy = policy_for_source(authority.runner, authority.sessions[view.session_id].source)
++    return policy.cwd, json.loads(policy.terminal_json)['TERMINAL_CWD']
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('title', ['', 'Next one'], ids=['untitled', 'titled'])
++async def test_new_after_a_move_keeps_the_picked_host_folder(tmp_path, monkeypatch, title):
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        moved = await _move(owner, authority, sid, '/hostfs/proj')
++        assert moved['result']['cwd'] == '/hostfs/proj', moved
++
++        assert await _slash_new(owner, authority, sid, title) == ('/hostfs/proj', '/hostfs/proj')
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_new_after_an_explicit_launch_without_a_cwd_keeps_the_configured_host_folder(tmp_path, monkeypatch):
++    from hermes_cli.ssh_workspace_fs import SshWorkspaceFs
++
++    _host(tmp_path, monkeypatch)
++    # The fake host runs on this machine: hide every gateway folder from it.
++    real = SshWorkspaceFs.is_dir
++    monkeypatch.setattr(SshWorkspaceFs, 'is_dir',
++                        lambda self, path: path.startswith('/hostfs/') and real(self, path))
++    home = _home(monkeypatch)
++    (home / 'config.yaml').write_text(SSH)
++    store, authority = await _owner_authority(home)
++    owner = _connect(authority)
++    try:
++        sid = (await _call(owner, 'session.create', request_id='t', source='gui', cwd_explicit=True))['session_id']
++
++        _, terminal_cwd = await _slash_new(owner, authority, sid)
++
++        assert terminal_cwd == '/srv/app'
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_new_on_a_never_moved_ssh_session_keeps_the_configured_host_folder(tmp_path, monkeypatch):
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        assert await _slash_new(owner, authority, sid) == (str(tmp_path / 'start'), '/srv/app')
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('host', ['unreachable', 'lacks-folder'])
++async def test_new_on_a_never_moved_session_whose_folder_equals_terminal_cwd_asks_no_host(tmp_path, monkeypatch, host):
++    from gateway.session_policy import policy_for_source
++    from hermes_cli import ssh_workspace_fs
++
++    _host(tmp_path, monkeypatch)
++    monkeypatch.setattr(sys.modules[__name__], 'SSH', SSH.replace('/srv/app', str(tmp_path / 'start')))
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        if host == 'unreachable':
++            def unreachable(**_kw):
++                raise OSError('no route to host')
++
++            monkeypatch.setattr(ssh_workspace_fs, 'SSHEnvironment', unreachable)
++            monkeypatch.setattr(ssh_workspace_fs, '_BACKENDS', {})
++        else:
++            monkeypatch.setattr(ssh_workspace_fs.SshWorkspaceFs, 'is_dir', lambda self, path: False)
++        view = _NewView(owner, sid)
++
++        await _slash_new(owner, authority, sid, view=view)
++
++        policy = policy_for_source(authority.runner, authority.sessions[view.session_id].source)
++        assert 'cwd_explicit' not in json.loads(policy.request_json)
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++def _hold_picks(authority, monkeypatch, before_read=False):
++    """Pause the first picks read, before or after it reads; return its ``(paused, resume)`` events."""
++    paused, resume = threading.Event(), threading.Event()
++    real = authority.persistence.runtime.policy_picks
++
++    def hold():
++        if not paused.is_set():
++            paused.set()
++            assert resume.wait(120)
++
++    def held(session_id):
++        if before_read:
++            hold()
++        picks = real(session_id)
++        hold()
++        return picks
++
++    monkeypatch.setattr(authority.persistence.runtime, 'policy_picks', held)
++    return paused, resume
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('pause', ['snapshot', 'between', 'picks'])
++@pytest.mark.parametrize('explicit', [True, False], ids=['explicit', 'unflagged'])
++async def test_info_during_a_move_pairs_the_folder_with_its_own_flag(tmp_path, monkeypatch, pause, explicit):
++    from gateway import session_local_inventory
++
++    root = _host(tmp_path, monkeypatch)
++    (root / 'other').mkdir()
++    home = _home(monkeypatch)
++    # Unflagged, the folder equals terminal.cwd and was never picked: a new pick read with the old folder shows.
++    (tmp_path / 'start').mkdir()
++    (home / 'config.yaml').write_text(SSH.replace('/srv/app', str(tmp_path / 'start')))
++    store, authority = await _owner_authority(home)
++    owner = _connect(authority)
++    launch = {'cwd': '/hostfs/proj', 'cwd_explicit': True} if explicit else {'cwd': str(tmp_path / 'start')}
++    resume = threading.Event()
++    try:
++        sid = (await _call(owner, 'session.create', request_id='t', source='gui', **launch))['session_id']
++        if pause == 'snapshot':
++            paused = threading.Event()
++            real_snapshot = session_local_inventory.snapshot_info
++
++            async def held_snapshot(*args, **kwargs):
++                info = await real_snapshot(*args, **kwargs)
++                if not paused.is_set():
++                    paused.set()
++                    assert await asyncio.to_thread(resume.wait, 120)
++                return info
++
++            monkeypatch.setattr(session_local_inventory, 'snapshot_info', held_snapshot)
++        else:
++            paused, resume = _hold_picks(authority, monkeypatch, before_read=pause == 'between')
++
++        asked = asyncio.create_task(_call(owner, 'session.info', session_id=sid))
++        assert await asyncio.to_thread(paused.wait, 30), 'session.info never reached the pause'
++        moved = await asyncio.wait_for(_move(owner, authority, sid, '/hostfs/other'), 60)
++        assert moved['result']['cwd'] == '/hostfs/other', moved
++        resume.set()
++        info = await asyncio.wait_for(asked, 60)
++
++        assert (info['cwd'], info['cwd_explicit']) in {(launch['cwd'], explicit), ('/hostfs/other', True)}
++    finally:
++        resume.set()
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_info_between_a_moves_commit_and_publication_answers_the_new_folder(tmp_path, monkeypatch):
++    from gateway import session_policy_refresh
++    from hermes_cli import projects_db
++
++    _host(tmp_path, monkeypatch)
++    monkeypatch.setattr(sys.modules[__name__], 'SSH', SSH.replace('/srv/app', str(tmp_path / 'start')))
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    paused, resume = threading.Event(), threading.Event()
++    real_drop = session_policy_refresh.drop_session_terminal
++
++    def held_drop(*args):
++        paused.set()
++        assert resume.wait(120)  # longer than the bound on session.info: the hold never expires first
++        return real_drop(*args)
++
++    monkeypatch.setattr(session_policy_refresh, 'drop_session_terminal', held_drop)
++    for args in (['init', '-q', '-b', 'old'], ['-c', 'user.name=t', '-c', 'user.email=t@e', 'commit', '-q',
++                                                '--allow-empty', '-m', 'x']):
++        subprocess.run(['git', *args], cwd=tmp_path / 'start', check=True, capture_output=True)
++    with projects_db.connect_closing() as db:
++        projects_db.create_project(db, name='Before', folders=[str(tmp_path / 'start')])
++        projects_db.create_project(db, name='After', folders=['/hostfs/proj'])
++    try:
++        before = await _call(owner, 'session.info', session_id=sid)
++        assert (before['branch'], before['project']['name']) == ('old', 'Before'), before
++        moving = asyncio.create_task(_move(owner, authority, sid, '/hostfs/proj'))
++        assert await asyncio.to_thread(paused.wait, 30), 'the Move never reached the teardown'
++        info = await asyncio.wait_for(_call(owner, 'session.info', session_id=sid), 60)
++
++        assert not moving.done()
++        assert (info['cwd'], info['cwd_explicit']) == ('/hostfs/proj', True)
++        assert info['branch'] != 'old', info['branch']
++        resume.set()
++        moved = await asyncio.wait_for(moving, 60)
++        assert moved['result']['cwd'] == '/hostfs/proj', moved
++        after = await _call(owner, 'session.info', session_id=sid)
++        assert (info['branch'], info['project']) == (after['branch'], after['project'])
++        assert info['project']['name'] == 'After', info['project']
++    finally:
++        resume.set()
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_info_of_a_session_deleted_while_it_reads_is_not_found(tmp_path, monkeypatch):
++    _host(tmp_path, monkeypatch)
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    paused, resume = _hold_picks(authority, monkeypatch)
++    ref = type('R', (), {'session_id': sid})()
++    try:
++        asked = asyncio.create_task(owner.dispatch(
++            {'id': 'i', 'method': 'session.info', 'params': {'session_id': sid}}))
++        assert await asyncio.to_thread(paused.wait, 30), 'session.info never reached the pause'
++        deleted = await asyncio.wait_for(
++            owner.dispatch(_mutation(authority.persistence, ref, 'rm', 'delete', {})), 60)
++        assert 'result' in deleted, deleted
++        resume.set()
++        info = await asyncio.wait_for(asked, 60)
++
++        assert info['error']['data']['reason'] == 'not_found', info
++    finally:
++        resume.set()
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++async def test_new_after_a_move_on_docker_without_the_mount_opens_the_picked_folder(tmp_path, monkeypatch):
++    monkeypatch.setattr(sys.modules[__name__], 'SSH', 'terminal:\n  backend: docker\n  cwd: /srv/app\n')
++    target = tmp_path / 'picked'
++    target.mkdir()
++    store, authority, owner, sid = await _session(tmp_path, monkeypatch, ssh=True)
++    try:
++        moved = await _move(owner, authority, sid, str(target))
++        assert moved['result']['cwd'] == str(target), moved
++
++        assert await _slash_new(owner, authority, sid) == (str(target), str(target))
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('flag', [{}, {'cwd_explicit': False}], ids=['unset', 'inherited'])
++@pytest.mark.parametrize('backend, configured', [
++    ('local', None),
++    ('docker\n  docker_mount_cwd_to_workspace: true', None),
++    ('docker\n  cwd: /srv/app', '/srv/app'),
++], ids=['local', 'docker-mount', 'docker-no-mount'])
++async def test_new_keeps_the_folder_and_the_launch_flag_off_ssh(tmp_path, monkeypatch, backend, configured, flag):
++    from gateway.session_policy import policy_for_source
++    from hermes_cli.gateway_chat_commands import _new
++
++    home = _home(monkeypatch)
++    (home / 'config.yaml').write_text(f'terminal:\n  backend: {backend}\n')
++    folder = tmp_path / 'start'
++    folder.mkdir()
++    store, authority = await _owner_authority(home)
++    owner = _connect(authority)
++    try:
++        sid = (await _call(owner, 'session.create', request_id='t', source='gui', cwd=str(folder), **flag))['session_id']
++        view = _NewView(owner, sid)
++
++        await _new(view, '')
++
++        assert view.session_id != sid
++        policy = policy_for_source(authority.runner, authority.sessions[view.session_id].source)
++        assert policy.cwd == str(folder)
++        assert json.loads(policy.terminal_json)['TERMINAL_CWD'] == (configured or str(folder))
++        request = json.loads(policy.request_json)
++        assert {key: value for key, value in request.items() if key == 'cwd_explicit'} == flag
++    finally:
++        await owner.close()
++        store.close_all_db_handles()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('flag', [{'cwd_explicit': True}, {'cwd_explicit': False}, {}],
++                         ids=['explicit', 'inherited', 'unset'])
++async def test_new_against_a_gateway_without_cwd_explicit_info_sends_the_launch_flag_unchanged(flag):
++    from hermes_cli.gateway_chat_commands import _new
++
++    sent = {}
++
++    class OlderGateway(_NewView):
++        async def rpc(self, method, **params):
++            if method == 'session.info':
++                return {'cwd': '/w', 'launch_request': {'cwd': '/launch', **flag}}
++            if method == 'runtime.describe':
++                return {'session_create': {'parameters': ['cwd', 'cwd_explicit']}}
++            sent.update(params)
++            return {'session_id': 'next'}
++
++    await _new(OlderGateway(None, 'old'), '')
++
++    assert {key: value for key, value in sent.items() if key in ('cwd', 'cwd_explicit')} == {'cwd': '/w', **flag}
 diff --git a/tests/hermes_cli/_ssh_host_fake.py b/tests/hermes_cli/_ssh_host_fake.py
 new file mode 100644
 index 00000000..e4914765
@@ -1930,6 +2532,188 @@ index 00000000..e4914765
 +    monkeypatch.setattr(ssh_workspace_fs, "SSHEnvironment", lambda **_kw: env)
 +    monkeypatch.setattr(ssh_workspace_fs, "_BACKENDS", {})
 +    return env
+diff --git a/tests/hermes_cli/test_ssh_workspace_fs.py b/tests/hermes_cli/test_ssh_workspace_fs.py
+index b9a433ad..09c2df66 100644
+--- a/tests/hermes_cli/test_ssh_workspace_fs.py
++++ b/tests/hermes_cli/test_ssh_workspace_fs.py
+@@ -1,11 +1,177 @@
+ import base64
+ import io
++import os
++import subprocess
+ import threading
+ 
+ import pytest
+ 
+ from hermes_cli import ssh_workspace_fs
+ from hermes_cli.ssh_workspace_fs import SshWorkspaceFs, SshWorkspaceFsError
++from tests.hermes_cli._ssh_host_fake import HOST, HostEnv
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_answers_true_only_for_a_missing_folder(tmp_path):
++    (tmp_path / "parent" / "child").mkdir(parents=True)
++    backend = SshWorkspaceFs(HostEnv(tmp_path))
++
++    assert backend.lacks_dir(f"{HOST}/parent/child") is False
++    assert backend.lacks_dir(f"{HOST}/parent/gone") is True
++    assert backend.lacks_dir(f"{HOST}/gone/child") is True
++
++
++@pytest.mark.platforms("posix")
++@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
++def test_lacks_dir_is_false_when_the_parent_may_not_be_searched(tmp_path):
++    parent = tmp_path / "parent"
++    (parent / "child").mkdir(parents=True)
++    backend = SshWorkspaceFs(HostEnv(tmp_path))
++    mode = parent.stat().st_mode
++    parent.chmod(0o600)
++    try:
++        assert backend.lacks_dir(f"{HOST}/parent/child") is False
++    finally:
++        parent.chmod(mode)
++
++
++@pytest.mark.parametrize("failure", [OSError("host down"), {"returncode": 255, "output": "connection closed"}])
++def test_lacks_dir_is_false_when_the_call_fails(tmp_path, monkeypatch, failure):
++    env = HostEnv(tmp_path)
++
++    def execute(command, **kwargs):
++        if isinstance(failure, Exception):
++            raise failure
++        return failure
++
++    monkeypatch.setattr(env, "execute", execute)
++
++    assert SshWorkspaceFs(env).lacks_dir(f"{HOST}/gone") is False
++
++
++SSH_OUTPUT = "ssh: connect to host h port 22: Connection refused"
++
++
++def _answering(tmp_path, monkeypatch, outcome):
++    env = HostEnv(tmp_path)
++
++    def execute(command, **kwargs):
++        if isinstance(outcome, Exception):
++            raise outcome
++        return {"returncode": outcome, "output": SSH_OUTPUT}
++
++    monkeypatch.setattr(env, "execute", execute)
++    return SshWorkspaceFs(env)
++
++
++@pytest.mark.parametrize("code, answer", [(0, True), (1, False)])
++def test_check_dir_takes_exit_0_and_1_as_the_answer(tmp_path, monkeypatch, code, answer):
++    backend = _answering(tmp_path, monkeypatch, code)
++
++    assert backend.check_dir(f"{HOST}/x") is answer
++    assert backend.is_dir(f"{HOST}/x") is answer
++
++
++@pytest.mark.parametrize("outcome, raised, message", [
++    (255, SshWorkspaceFsError, "the folder could not be checked on the SSH host (exit 255)"),
++    (124, SshWorkspaceFsError, "the folder could not be checked on the SSH host (exit 124)"),
++    (subprocess.TimeoutExpired(SSH_OUTPUT, 30), SshWorkspaceFsError,
++     "the folder could not be checked on the SSH host (TimeoutExpired)"),
++    (OSError("ssh did not start"), OSError, "ssh did not start"),
++], ids=["exit_255", "exit_124", "exception", "os_error"])
++def test_check_dir_raises_when_there_is_no_answer(tmp_path, monkeypatch, outcome, raised, message):
++    backend = _answering(tmp_path, monkeypatch, outcome)
++
++    with pytest.raises(raised) as caught:
++        backend.check_dir(f"{HOST}/x")
++
++    assert str(caught.value) == message
++    if isinstance(outcome, OSError):
++        assert caught.value is outcome
++    assert backend.is_dir(f"{HOST}/x") is False
++
++
++@pytest.mark.parametrize("outcome, cause", [
++    (255, "the folder could not be checked on the SSH host (exit 255)"),
++    (subprocess.TimeoutExpired(SSH_OUTPUT, 30), "the folder could not be checked on the SSH host (TimeoutExpired)"),
++], ids=["exit_255", "exception"])
++def test_lacks_dir_logs_when_there_is_no_answer(tmp_path, monkeypatch, caplog, outcome, cause):
++    assert _answering(tmp_path, monkeypatch, outcome).lacks_dir(f"{HOST}/x") is False
++
++    assert f"Workspace folder check got no answer: {cause}" in caplog.messages
++    assert SSH_OUTPUT not in caplog.text
++
++
++class ShEnv:
++    """Runs the adapter's commands in the local ``sh``."""
++
++    timeout = 5
++
++    def __init__(self, root, cwd=None):
++        self.root = root
++        self.cwd = cwd or str(root)
++        self._remote_home = self.cwd
++        self.calls = []
++
++    def execute(self, command, **kwargs):
++        self.calls.append(command)
++        proc = subprocess.run(["sh", "-c", command], cwd=self.root, capture_output=True, text=True,
++                              timeout=self.timeout, check=False)
++        return {"output": proc.stdout + proc.stderr, "returncode": proc.returncode}
++
++
++@pytest.mark.platforms("posix")
++@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
++def test_lacks_dir_is_false_for_links_into_a_folder_that_may_not_be_searched(tmp_path):
++    locked = tmp_path / "locked"
++    (locked / "child").mkdir(parents=True)
++    (tmp_path / "link").symlink_to(locked / "child")
++    (tmp_path / "other").symlink_to(locked / "child")
++    backend = SshWorkspaceFs(ShEnv(tmp_path))
++    mode = locked.stat().st_mode
++    locked.chmod(0o600)
++    try:
++        assert backend.lacks_dir(str(tmp_path / "link")) is False
++        assert backend.lacks_dir(str(tmp_path / "other" / "below")) is False
++    finally:
++        locked.chmod(mode)
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_is_false_for_a_broken_link(tmp_path):
++    (tmp_path / "broken").symlink_to(tmp_path / "never")
++
++    backend = SshWorkspaceFs(ShEnv(tmp_path))
++    assert backend.lacks_dir(str(tmp_path / "broken")) is False
++    assert backend.lacks_dir(str(tmp_path / "broken" / "below")) is False
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_is_true_for_a_link_to_a_file(tmp_path):
++    (tmp_path / "file").write_text("x")
++    (tmp_path / "link").symlink_to(tmp_path / "file")
++    backend = SshWorkspaceFs(ShEnv(tmp_path))
++
++    assert backend.lacks_dir(str(tmp_path / "link")) is True
++    assert backend.lacks_dir(str(tmp_path / "link" / "below")) is True
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_looks_through_a_good_link(tmp_path):
++    (tmp_path / "real").mkdir()
++    (tmp_path / "good").symlink_to(tmp_path / "real")
++    backend = SshWorkspaceFs(ShEnv(tmp_path))
++
++    assert backend.lacks_dir(str(tmp_path / "good")) is False
++    assert backend.lacks_dir(str(tmp_path / "good" / "absent")) is True
++
++
++@pytest.mark.platforms("posix")
++def test_lacks_dir_runs_nothing_for_a_path_that_stays_relative(tmp_path):
++    env = ShEnv(tmp_path, cwd="~")
++
++    assert SshWorkspaceFs(env).lacks_dir("proj") is False
++    assert env.calls == []
+ 
+ 
+ class FakeEnv:
 diff --git a/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py b/tests/hermes_cli/test_ssh_workspace_fs_run_argv.py
 new file mode 100644
 index 00000000..9e8c827a
@@ -2320,168 +3104,16 @@ index 00000000..b8498973
 +    r = _get(client, route, "/hostfs/repo", file)
 +    assert r.status_code == 403
 +    assert "KEY-BODY" not in r.text and _KEY not in r.text
-diff --git a/tests/hermes_cli/test_web_read_confinement.py b/tests/hermes_cli/test_web_read_confinement.py
-index 4e2e81c0..79db1bfa 100644
---- a/tests/hermes_cli/test_web_read_confinement.py
-+++ b/tests/hermes_cli/test_web_read_confinement.py
-@@ -87,7 +87,8 @@ def test_git_reads_filter_credentials_without_losing_safe_diffs(
-     assert ("PRIVATE_EXAMPLE" in diff) is not locked
-     for endpoint in ("/api/git/file-diff", "/api/git/review/diff"):
-         response = client.get(endpoint, params={"path": str(root), "file": ".env", "staged": change != "unstaged"})
--        assert response.status_code == (403 if locked else 200)
-+        # A credential file is refused as /api/fs refuses it, locked or not.
-+        assert response.status_code == 403
-         # A pathspec is not a file name and must not expand into credential files.
-         for file in (":(top)*", ".", "archive"):
-             response = client.get(endpoint, params={"path": str(root), "file": file, "staged": change != "unstaged"})
-diff --git a/tests/hermes_cli/test_web_server_git.py b/tests/hermes_cli/test_web_server_git.py
-index a94a827a..76f197dc 100644
---- a/tests/hermes_cli/test_web_server_git.py
-+++ b/tests/hermes_cli/test_web_server_git.py
-@@ -424,3 +424,146 @@ def test_worktree_add_base_refreshes_valid_branch_names_the_sanitizer_would_rewr
-     added = worktree_add(str(clone), {"base": "origin/fix+1", "name": "x"})
- 
-     assert _out(added["path"], "rev-parse", "HEAD") == _out(seed, "rev-parse", "HEAD")
-+
-+
-+_DIFF_ROUTES = ["/api/git/review/diff", "/api/git/file-diff"]
-+_KEY = "-----BEGIN " + "OPENSSH PRIVATE " + "KEY-----\nSECRET-KEY-BODY\n"  # in pieces: the publish audit scans for the whole marker
-+
-+
-+@pytest.fixture
-+def fake_ssh_key(tmp_path, monkeypatch):
-+    home = tmp_path / "home"
-+    (home / ".ssh").mkdir(parents=True)
-+    key = home / ".ssh" / "id_ed25519"
-+    key.write_text(_KEY, encoding="utf-8")
-+    monkeypatch.setenv("HOME", str(home))
-+    return key
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_refuses_credential_file_outside_repo(client, repo, fake_ssh_key, route):
-+    resp = client.get(route, params={"path": str(repo), "file": str(fake_ssh_key)})
-+    assert resp.status_code == 403
-+    assert "SECRET-KEY-BODY" not in resp.text
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_refuses_symlink_to_credential_file(client, repo, fake_ssh_key, route):
-+    (repo / "link").symlink_to(fake_ssh_key)
-+    resp = client.get(route, params={"path": str(repo), "file": "link"})
-+    assert resp.status_code == 403
-+    assert "SECRET-KEY-BODY" not in resp.text
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_serves_ordinary_tracked_modification(client, repo, route):
-+    resp = client.get(route, params={"path": str(repo), "file": "a.txt"})
-+    assert resp.status_code == 200
-+    assert "+three" in resp.json()["diff"]
-+
-+
-+@pytest.fixture
-+def outside_file(tmp_path):
-+    """An ordinary (non-credential) file beside the repository, not in it."""
-+    outside = tmp_path / "notes.txt"
-+    outside.write_text("OUTSIDE-REPO-BODY\n", encoding="utf-8")
-+    return outside
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+@pytest.mark.parametrize("spelling", ["absolute", "dotdot"])
-+def test_diff_route_refuses_file_outside_repo(client, repo, outside_file, route, spelling):
-+    file = str(outside_file) if spelling == "absolute" else "../notes.txt"
-+    resp = client.get(route, params={"path": str(repo), "file": file})
-+    assert resp.status_code == 403
-+    assert "OUTSIDE-REPO-BODY" not in resp.text
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_refuses_in_repo_symlink_leaving_repo(client, repo, outside_file, route):
-+    (repo / "notes-link").symlink_to(outside_file)
-+    resp = client.get(route, params={"path": str(repo), "file": "notes-link"})
-+    assert resp.status_code == 403
-+    assert "OUTSIDE-REPO-BODY" not in resp.text
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_refuses_sibling_repository_file(client, repo, tmp_path, route):
-+    sibling = tmp_path / "repo-sibling"
-+    sibling.mkdir()
-+    (sibling / "b.py").write_text("SIBLING-BODY\n", encoding="utf-8")
-+    resp = client.get(route, params={"path": str(repo), "file": "../repo-sibling/b.py"})
-+    assert resp.status_code == 403
-+    assert "SIBLING-BODY" not in resp.text
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_refuses_sensitive_file_inside_repo(client, repo, route):
-+    (repo / ".env").write_text("TOKEN=IN-REPO-SECRET\n", encoding="utf-8")
-+    resp = client.get(route, params={"path": str(repo), "file": ".env"})
-+    assert resp.status_code == 403
-+    assert "IN-REPO-SECRET" not in resp.text
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_serves_repo_files_from_a_subdirectory(client, repo, route):
-+    sub = repo / "pkg"
-+    sub.mkdir()
-+    (sub / "mod.py").write_text("print('in sub')\n", encoding="utf-8")
-+    tracked = client.get(route, params={"path": str(sub), "file": "../a.txt"})
-+    assert tracked.status_code == 200
-+    assert "+three" in tracked.json()["diff"]
-+    untracked = client.get(route, params={"path": str(sub), "file": "mod.py"})
-+    assert untracked.status_code == 200
-+    assert "+print('in sub')" in untracked.json()["diff"]
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_serves_untracked_file_and_in_repo_symlink(client, repo, route):
-+    (repo / "a-link").symlink_to(repo / "a.txt")
-+    linked = client.get(route, params={"path": str(repo), "file": "a-link"})
-+    assert linked.status_code == 200
-+    assert "+three" in linked.json()["diff"]
-+    untracked = client.get(route, params={"path": str(repo), "file": "new.py"})
-+    assert untracked.status_code == 200
-+    assert "+print(2)" in untracked.json()["diff"]
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_serves_linked_worktree_file(client, repo, tmp_path, route):
-+    _git(repo, "add", "-A")
-+    _git(repo, "commit", "-qm", "second")
-+    wt = tmp_path / "wt"
-+    _git(repo, "worktree", "add", "-q", str(wt))
-+    (wt / "a.txt").write_text("one\ntwo\nthree\nfour\n", encoding="utf-8")
-+    ok = client.get(route, params={"path": str(wt), "file": "a.txt"})
-+    assert ok.status_code == 200
-+    assert "+four" in ok.json()["diff"]
-+    # The main checkout is outside the linked worktree's root.
-+    assert client.get(route, params={"path": str(wt), "file": str(repo / "a.txt")}).status_code == 403
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+def test_diff_route_off_a_repository_stays_in_the_directory(client, tmp_path, outside_file, route):
-+    plain = tmp_path / "plain"
-+    plain.mkdir()
-+    resp = client.get(route, params={"path": str(plain), "file": "../notes.txt"})
-+    assert resp.status_code == 403
-+    assert "OUTSIDE-REPO-BODY" not in resp.text
-+
-+
-+@pytest.mark.parametrize("route", _DIFF_ROUTES)
-+@pytest.mark.parametrize("spelling", ["in-repo", "through-store"])
-+def test_diff_route_refuses_credential_store_relocated_into_repo(client, repo, tmp_path, monkeypatch, route, spelling):
-+    # ~/.ssh is a link to <repo>/keys: the key's resolved path names no credential directory.
-+    keys = repo / "keys"
-+    keys.mkdir()
-+    (keys / "id_ed25519").write_text(_KEY, encoding="utf-8")
-+    home = tmp_path / "home"
-+    home.mkdir()
-+    (home / ".ssh").symlink_to(keys)
-+    monkeypatch.setenv("HOME", str(home))
-+    file = "keys/id_ed25519" if spelling == "in-repo" else str(home / ".ssh" / "id_ed25519")
-+    resp = client.get(route, params={"path": str(repo), "file": file})
-+    assert resp.status_code == 403
-+    assert "SECRET-KEY-BODY" not in resp.text
+diff --git a/tui_gateway/contracts/canonical.py b/tui_gateway/contracts/canonical.py
+index 460702cd..5eb5121b 100644
+--- a/tui_gateway/contracts/canonical.py
++++ b/tui_gateway/contracts/canonical.py
+@@ -247,6 +247,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
+     desktop_protocol: str
+     profile_name: str
+     cwd: str | None = None
++    # Whether the user picked ``cwd``; absent when the terminal always works in the session's folder.
++    cwd_explicit: bool | None = None
+     # An ACP session's edit approval policy (``session.mutate edit_policy``): ask / workspace_session / session.
+     edit_approval_policy: Literal["ask", "workspace_session", "session"] | None = None
+     launch_request: dict[str, JsonValue] | None = None

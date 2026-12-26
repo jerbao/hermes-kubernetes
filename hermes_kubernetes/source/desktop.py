@@ -21,8 +21,14 @@ TESTS = [
     "src/lib/provider-limit.test.ts",
     "src/app/shell/model-menu-panel.test.tsx",
     "src/store/browser-tab-title.test.ts",
+    "src/store/session-pin-boot.test.ts",
     "src/components/assistant-ui/thread/turn-work-fold.test.ts",
     "src/components/assistant-ui/thread/response-group-background-fold.test.ts",
+    "src/app/gateway/hooks/use-gateway-boot.test.tsx",
+    "src/contrib/runtime-loader.remote.test.ts",
+    "src/contrib/runtime-loader.test.ts",
+    "src/lib/model-options.test.ts",
+    "src/store/session-control.test.ts",
 ]
 
 

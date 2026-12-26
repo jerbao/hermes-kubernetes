@@ -1,8 +1,8 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index eba7127a..5801b624 100644
+index e82fd9d3..0530e573 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -2765,7 +2765,7 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
+@@ -2710,7 +2710,7 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
      except Exception:
          pass
      import shutil
@@ -11,7 +11,7 @@ index eba7127a..5801b624 100644
      if hermes_bin:
          return [hermes_bin]
      return None
-@@ -3892,7 +3892,8 @@ class GatewayRunner(
+@@ -3770,7 +3770,8 @@ class GatewayRunner(
          ("compression", "proactive_prune_min_reclaim_tokens"),
          ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"),
          ("memory", "provider"), ("checkpoints", "enabled"), ("checkpoints", "max_snapshots"),
@@ -21,7 +21,7 @@ index eba7127a..5801b624 100644
  
      @staticmethod
      def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:
-@@ -4076,6 +4077,31 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
+@@ -3954,6 +3955,31 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
              fut.result(timeout=30)
  
  
@@ -53,7 +53,7 @@ index eba7127a..5801b624 100644
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4191,6 +4217,31 @@ def _housekeeping_checkpoint_prune() -> None:
+@@ -4069,6 +4095,31 @@ def _housekeeping_checkpoint_prune() -> None:
      ``git gc`` can block for tens of seconds on a large store."""
      from agent.checkpoints.maintenance import auto_prune_from_config
      auto_prune_from_config()
@@ -85,7 +85,7 @@ index eba7127a..5801b624 100644
  
  
  def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-@@ -4244,6 +4295,12 @@ def _start_gateway_housekeeping(
+@@ -4120,6 +4171,12 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),
@@ -95,15 +95,15 @@ index eba7127a..5801b624 100644
 +        # Every tick: the first scan is batched across ticks; once caught up it is a cheap max(id)
 +        # check and deletion is gated hourly inside.
 +        (1, "Attachment cleanup", profile_scoped_chore(runner, _housekeeping_attachment_cleanup)),
-         (60, "Paste sweep", housekeeping_paste_sweep)]
+         (60, "Paste sweep", housekeeping_paste_sweep), (1, "Disk reserve", tend_reserve)]
      # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
      chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
 diff --git a/gateway/run_attachment_cleanup.py b/gateway/run_attachment_cleanup.py
 new file mode 100644
-index 00000000..ed06cffe
+index 00000000..f128714c
 --- /dev/null
 +++ b/gateway/run_attachment_cleanup.py
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,152 @@
 +"""Delete chat attachments that no message has used for ``attachments.retention_days``.
 +
 +"Used" = the newest of the file's mtime and the latest message that references it, in any profile's
@@ -133,11 +133,18 @@ index 00000000..ed06cffe
 +_BATCH_ROWS = 5000
 +_BUDGET_S = 2.0  # wall time per run; a full scan of a 2.4 GB state.db takes ~44 s
 +_USAGE_FILE = "cache/attachment-usage.json"  # outside attachments/, which file sync copies
++_USAGE_VERSION = 3  # bump when _reference_forms matches more: rows below the saved marks must be read again
 +
 +
-+def _references(text: str, name: str) -> bool:
++def _plain(text: str) -> str:
++    """*text* without the backslashes and quotes that shell and (nested) JSON quoting add around a name."""
++    return text.replace("\\", "").replace('"', "").replace("'", "")
++
++
++def _reference_forms(name: str) -> set[str]:
 +    # no boundary check: prose ends names with '.', ':', '?', typographic quotes...; a false keep is the safe side
-+    return "attachments/" + name in text
++    # json.dumps: JSON columns may store non-ASCII names as \uXXXX
++    return {"attachments/" + _plain(form) for form in (name, json.dumps(name))}
 +
 +
 +def _message_dbs(home: Path) -> list[Path]:
@@ -155,6 +162,7 @@ index 00000000..ed06cffe
 +    """Fold up to one batch of messages with ``id > since`` into *used*. Returns the new high-water
 +    mark and whether the scan has caught up with the table. The mark is the AUTOINCREMENT id, not the
 +    unindexed timestamp, so each run seeks."""
++    forms = {name: _reference_forms(name) for name in names}
 +    uri = f"file:{db_path}?mode=ro"
 +    with closing(sqlite3.connect(uri, uri=True, timeout=5)) as db:
 +        top = db.execute("SELECT max(id) FROM messages").fetchone()[0] or 0
@@ -166,9 +174,10 @@ index 00000000..ed06cffe
 +            mark = row_id
 +            fetched += 1
 +            text = content if role == "user" else tool_calls
-+            if isinstance(text, str) and "attachments/" in text:
-+                for name in names:
-+                    if timestamp > used.get(name, 0.0) and _references(text, name):
++            # the quote may close before the slash ("/x/attachments"/a.pdf), so look for it only in the plain text
++            if isinstance(text, str) and "attachments" in text and "attachments/" in (text := _plain(text)):
++                for name, spellings in forms.items():
++                    if timestamp > used.get(name, 0.0) and any(form in text for form in spellings):
 +                        used[name] = timestamp
 +            if time.monotonic() > deadline:
 +                return mark, False
@@ -195,6 +204,8 @@ index 00000000..ed06cffe
 +    saved = {}
 +    with suppress(OSError, ValueError, TypeError, AttributeError, KeyError):
 +        saved = json.loads(usage_path.read_text(encoding="utf-8"))
++        if saved.get("version") != _USAGE_VERSION:
++            saved["dbs"] = {}  # "used" stays: it is the only record of messages deleted since
 +        used = {k: float(v) for k, v in saved["used"].items()}
 +        last_cleanup = float(saved.get("last_cleanup", 0.0))
 +        marks = {k: dict(v) for k, v in saved["dbs"].items()}
@@ -237,7 +248,7 @@ index 00000000..ed06cffe
 +                    removed += 1
 +                    used.pop(entry.name, None)
 +    used = {k: v for k, v in used.items() if k in names}
-+    state = {"dbs": dbs, "used": used, "last_cleanup": last_cleanup}
++    state = {"version": _USAGE_VERSION, "dbs": dbs, "used": used, "last_cleanup": last_cleanup}
 +    if state != saved:
 +        with suppress(OSError):
 +            usage_path.parent.mkdir(parents=True, exist_ok=True)
@@ -247,10 +258,10 @@ index 00000000..ed06cffe
 +    return removed
 diff --git a/tests/gateway/test_attachment_cleanup.py b/tests/gateway/test_attachment_cleanup.py
 new file mode 100644
-index 00000000..8bea11e1
+index 00000000..982274a1
 --- /dev/null
 +++ b/tests/gateway/test_attachment_cleanup.py
-@@ -0,0 +1,359 @@
+@@ -0,0 +1,505 @@
 +import json
 +import os
 +import sqlite3
@@ -260,6 +271,7 @@ index 00000000..8bea11e1
 +import pytest
 +
 +from gateway.run_attachment_cleanup import cleanup_attachments
++from hermes_state import SessionDB
 +
 +DAY = 86400
 +
@@ -419,10 +431,10 @@ index 00000000..8bea11e1
 +
 +
 +@pytest.mark.parametrize("text", [
-+    "abra attachments/report.pdf.",
-+    "arquivo: attachments/report.pdf:",
-+    "qual e attachments/report.pdf?",
-+    "abra “attachments/report.pdf”",
++    "open attachments/report.pdf.",
++    "file: attachments/report.pdf:",
++    "which is attachments/report.pdf?",
++    "open “attachments/report.pdf”",
 +])
 +def test_prose_punctuation_after_the_name_keeps_file(home, text):
 +    kept = attach(home, "report.pdf", 60)
@@ -610,14 +622,159 @@ index 00000000..8bea11e1
 +    monkeypatch.setattr("gateway.run_attachment_cleanup.sqlite3.connect",
 +                        lambda *a, **k: (opened.append(a), real(*a, **k))[1])
 +    assert cleanup_attachments(profile(root), 30) == 0 and opened == []
++
++
++ACCENTED = "relatório.pdf"
++
++
++@pytest.mark.parametrize("where", ["tool_calls", "multimodal"])
++def test_accented_name_stored_escaped_keeps_file(tmp_path, where):
++    """Rows come from the real writer: JSON columns store the name escaped (twice inside tool arguments)."""
++    (tmp_path / "attachments").mkdir()
++    kept = attach(tmp_path, ACCENTED, 60)
++    db = SessionDB(tmp_path / "state.db")
++    db.create_session("s1", source="desktop")
++    if where == "tool_calls":
++        args = json.dumps({"path": str(kept)})
++        db.append_message("s1", role="assistant", content="", timestamp=time.time() - DAY, tool_calls=[
++            {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": args}}])
++    else:
++        db.append_message("s1", role="user", timestamp=time.time() - DAY, content=[
++            {"type": "text", "text": f"compare @file:attachments/{ACCENTED}"},
++            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}])
++    db.close()
++    raw = sqlite3.connect(tmp_path / "state.db")
++    column = "tool_calls" if where == "tool_calls" else "content"
++    stored = raw.execute(f"SELECT {column} FROM messages").fetchone()[0]
++    raw.close()
++    backslashes = 2 if where == "tool_calls" else 1
++    assert ACCENTED not in stored and "relat" + "\\" * backslashes + "u00f3rio.pdf" in stored
++
++    assert cleanup_attachments(tmp_path, 30) == 0 and kept.exists()
++
++
++def test_usage_file_without_version_rereads_rows_below_its_mark(home):
++    kept = attach(home, ACCENTED, 60)
++    message(home, "assistant", 1, tool_calls=json.dumps([{"function": {"arguments": json.dumps(
++        {"path": f"attachments/{ACCENTED}"})}}]))
++    usage = home / "cache" / "attachment-usage.json"
++    usage.parent.mkdir()
++    usage.write_text(json.dumps({"used": {}, "last_cleanup": 0, "dbs": {str(home / "state.db"): {
++        "scanned": 1, "ino": (home / "state.db").stat().st_ino, "complete": True}}}))
++
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++def test_unreferenced_accented_name_is_still_removed(home):
++    gone = attach(home, ACCENTED, 60)
++    message(home, "user", 1, content=json.dumps([{"type": "text", "text": "attachments/relatorio.pdf"}]))
++
++    assert cleanup_attachments(home, 30) == 1 and not gone.exists()
++
++
++def test_usage_file_without_version_keeps_use_recorded_for_a_deleted_session(tmp_path):
++    (tmp_path / "attachments").mkdir()
++    kept = attach(tmp_path, "used.pdf", 60)
++    db = SessionDB(tmp_path / "state.db")
++    db.create_session("s1", source="desktop")
++    db.append_message("s1", role="user", content="attachments/used.pdf", timestamp=time.time() - DAY)
++    assert db.delete_session("s1")
++    db.close()
++    raw = sqlite3.connect(tmp_path / "state.db")
++    assert raw.execute("SELECT count(*) FROM messages").fetchone()[0] == 0
++    raw.close()
++    usage = tmp_path / "cache" / "attachment-usage.json"
++    usage.parent.mkdir(exist_ok=True)
++    usage.write_text(json.dumps({"used": {"used.pdf": time.time() - DAY}, "last_cleanup": 0, "dbs": {}}))
++
++    assert cleanup_attachments(tmp_path, 30) == 0 and kept.exists()
++
++
++def tool_call_row(tmp_path, command, ensure_ascii, age_days=1):
++    """Store a terminal tool call through the real writer."""
++    db = SessionDB(tmp_path / "state.db")
++    db.create_session("s1", source="desktop")
++    db.append_message("s1", role="assistant", content="", timestamp=time.time() - age_days * DAY, tool_calls=[
++        {"id": "c1", "type": "function", "function": {
++            "name": "terminal", "arguments": json.dumps({"command": command}, ensure_ascii=ensure_ascii)}}])
++    db.close()
++
++
++@pytest.mark.parametrize("ensure_ascii", [True, False])
++@pytest.mark.parametrize("name, command", [
++    pytest.param("my file.pdf", r"cat /opt/data/attachments/my\ file.pdf", id="backslash-space"),
++    pytest.param("my file.pdf", "cat '/opt/data/attachments/my file.pdf'", id="single-quoted-path"),
++    pytest.param("my file.pdf", "cat /opt/data/attachments/'my file.pdf'", id="single-quoted-name"),
++    pytest.param("o'brien.pdf", r"cat '/opt/data/attachments/o'\''brien.pdf'", id="apostrophe-in-name"),
++    pytest.param('draft "final".pdf', """cat '/opt/data/attachments/draft "final".pdf'""", id="double-quotes"),
++    pytest.param('draft "final".pdf', r'cat "/opt/data/attachments/draft \"final\".pdf"', id="escaped-double-quotes"),
++    pytest.param('résumé "final".pdf', """cat '/opt/data/attachments/résumé "final".pdf'""",
++                 id="accent-and-quotes"),
++    pytest.param(r"a\b.pdf", r"cat '/opt/data/attachments/a\b.pdf'", id="backslash-in-name"),
++])
++def test_recent_tool_call_with_quoted_name_keeps_file(tmp_path, name, command, ensure_ascii):
++    (tmp_path / "attachments").mkdir()
++    kept = attach(tmp_path, name, 60)
++    tool_call_row(tmp_path, command, ensure_ascii)
++
++    assert cleanup_attachments(tmp_path, 30) == 0 and kept.exists()
++
++
++@pytest.mark.parametrize("ensure_ascii", [True, False])
++@pytest.mark.parametrize("name", ["my file.pdf", "résumé.pdf", 'résumé "final".pdf'])
++def test_name_without_recent_citation_is_removed(tmp_path, name, ensure_ascii):
++    (tmp_path / "attachments").mkdir()
++    gone = attach(tmp_path, name, 90)
++    # an old citation of the file and a recent one of a different file
++    tool_call_row(tmp_path, f"cat 'attachments/{name}'", ensure_ascii, age_days=45)
++    db = SessionDB(tmp_path / "state.db")
++    db.append_message("s1", role="user", content="attachments/another file.pdf", timestamp=time.time() - DAY)
++    db.close()
++
++    assert cleanup_attachments(tmp_path, 30) == 1 and not gone.exists()
++
++
++def test_reference_forms_are_computed_once_per_name_per_scan(home, monkeypatch):
++    import gateway.run_attachment_cleanup as mod
++    for name in ("a.zip", "b.zip", "c.zip"):
++        attach(home, name, 60)
++    for _ in range(4):
++        message(home, "user", 1, content="attachments/a.zip")
++    calls, real = [], mod._reference_forms
++    monkeypatch.setattr(mod, "_reference_forms", lambda name: (calls.append(name), real(name))[1])
++
++    assert cleanup_attachments(home, 30) == 2
++    assert sorted(calls) == ["a.zip", "b.zip", "c.zip"]
++
++
++def test_version_2_usage_file_rereads_rows_below_its_mark(home):
++    kept = attach(home, "my file.pdf", 60)
++    message(home, "assistant", 1, tool_calls=json.dumps([{"function": {"arguments": json.dumps(
++        {"command": r"cat attachments/my\ file.pdf"})}}]))
++    usage = home / "cache" / "attachment-usage.json"
++    usage.parent.mkdir()
++    usage.write_text(json.dumps({"version": 2, "used": {}, "last_cleanup": 0, "dbs": {str(home / "state.db"): {
++        "scanned": 1, "ino": (home / "state.db").stat().st_ino, "complete": True}}}))
++
++    assert cleanup_attachments(home, 30) == 0 and kept.exists()
++
++
++@pytest.mark.parametrize("ensure_ascii", [True, False])
++def test_quote_closing_before_the_slash_keeps_only_the_cited_file(tmp_path, ensure_ascii):
++    (tmp_path / "attachments").mkdir()
++    kept, gone = attach(tmp_path, "a.pdf", 60), attach(tmp_path, "b.pdf", 60)
++    tool_call_row(tmp_path, 'cat "/x/attachments"/a.pdf', ensure_ascii)
++
++    assert cleanup_attachments(tmp_path, 30) == 1
++    assert kept.exists() and not gone.exists()
 diff --git a/tests/gateway/test_cron_delivery_housekeeping.py b/tests/gateway/test_cron_delivery_housekeeping.py
-index 407d31ce..670a5c06 100644
+index b228212a..443ab13c 100644
 --- a/tests/gateway/test_cron_delivery_housekeeping.py
 +++ b/tests/gateway/test_cron_delivery_housekeeping.py
-@@ -292,3 +292,167 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
-     # Hosts whose SQLite runs the queue in WAL mode write to the -wal file first.
-     (tmp_path / "deliveries.db-wal").write_bytes(b"frame")
-     assert watch.changed() is True
+@@ -306,3 +306,167 @@ def test_drain_lends_routed_platform_to_profile_with_own_bot_on_another_platform
+     assert len(drained) == 1 and isinstance(drained[0], SharedRouteAdapters)
+     assert drained[0].get(Platform.DISCORD, {"chat_id": "C1"}) is primary
+     assert drained[0].get(Platform.SLACK) is own_slack
 +
 +
 +WEB_CHORE = "Web full-text cleanup"
@@ -1177,10 +1334,10 @@ index a839f466..a55db093 100644
                  "url": url, "file": str(file_path), "title": title or "", "fetched_at": time.time(),
                  "content_sha256": _content_sha(content),
 diff --git a/tools/web_tools_truncate.py b/tools/web_tools_truncate.py
-index 3ed722a9..5c15ee2c 100644
+index 86cbc8bb..365f68d7 100644
 --- a/tools/web_tools_truncate.py
 +++ b/tools/web_tools_truncate.py
-@@ -20,6 +20,8 @@ DEFAULT_EXTRACT_CHAR_LIMIT = 15000
+@@ -21,6 +21,8 @@ DEFAULT_EXTRACT_CHAR_LIMIT = 15000
  # Ceiling on the full-text file written to cache/web so a multi-MB page can't write unbounded bytes on
  # every extract; the model only ever sees char_limit.
  MAX_STORED_TEXT_CHARS = 2_000_000
@@ -1189,7 +1346,7 @@ index 3ed722a9..5c15ee2c 100644
  
  _CHAR_LIMIT_FLOOR, _CHAR_LIMIT_CEILING = 2000, 500_000
  
-@@ -83,6 +85,27 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
+@@ -85,6 +87,27 @@ def _store_full_text(url: str, content: str) -> Optional[str]:
          return None
  
  

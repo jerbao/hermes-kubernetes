@@ -1,10 +1,10 @@
 diff --git a/apps/desktop/src/app/gateway/hooks/use-gateway-boot.test.tsx b/apps/desktop/src/app/gateway/hooks/use-gateway-boot.test.tsx
-index 56288ae6..957335ac 100644
+index 550a6914..3faab9e6 100644
 --- a/apps/desktop/src/app/gateway/hooks/use-gateway-boot.test.tsx
 +++ b/apps/desktop/src/app/gateway/hooks/use-gateway-boot.test.tsx
-@@ -59,6 +59,13 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
+@@ -60,6 +60,13 @@ import { FakeWebSocket } from '../../../test/fake-gateway-socket'
  import { takeGatewaySurvivor } from './gateway-hmr-survivor'
- import { primaryRuntimeConnectionId, useGatewayBoot } from './use-gateway-boot'
+ import { useGatewayBoot } from './use-gateway-boot'
  
 +const { refreshControlAfterReconnect } = vi.hoisted(() => ({ refreshControlAfterReconnect: vi.fn() }))
 +
@@ -16,7 +16,7 @@ index 56288ae6..957335ac 100644
  vi.mock(import('@/store/notifications'), async importOriginal => ({
    ...(await importOriginal()),
    notifyError: vi.fn()
-@@ -225,6 +232,7 @@ beforeEach(() => {
+@@ -212,6 +219,7 @@ beforeEach(() => {
    backendExit = null
    clearNotifications()
    vi.mocked(notifyError).mockReset()
@@ -24,7 +24,7 @@ index 56288ae6..957335ac 100644
    vi.mocked(warnIfTerminalBackendUnavailable).mockClear()
    ;(globalThis as { WebSocket: unknown }).WebSocket = FakeWebSocket
    ;(window as { hermesDesktop?: unknown }).hermesDesktop = fakeDesktop()
-@@ -1513,6 +1521,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () =>
+@@ -1431,6 +1439,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () =>
    })
  
    it('FIX: a successful reconnect after a prolonged drop restores the open gateway', async () => {
@@ -32,22 +32,29 @@ index 56288ae6..957335ac 100644
      render(<Harness />)
      await flushAsync()
  
-@@ -1532,6 +1541,10 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () =>
+@@ -1443,6 +1452,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () =>
+     }
+ 
+     expect($desktopBoot.get().error).toBeNull()
++    // Neither the first boot's gateway.ready nor the outage refreshes session controls.
++    expect(refreshControlAfterReconnect).not.toHaveBeenCalled()
+ 
+     // The remote comes back: next reconnect attempt opens.
+     FakeWebSocket.mode = 'open'
+@@ -1450,6 +1461,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () =>
  
      expect($gatewayState.get()).toBe('open')
      expect($desktopBoot.get().error).toBeNull()
-+    expect(refreshControlAfterReconnect).not.toHaveBeenCalled()
-+    act(() => FakeWebSocket.instances.at(-1)!.serverEvent('gateway.ready'))
 +    expect(refreshControlAfterReconnect).toHaveBeenCalledTimes(1)
 +    expect(refreshControlAfterReconnect).toHaveBeenCalledWith('active-session')
    })
  
    it('a getConnection() that hangs on reconnect does not permanently latch the backoff loop (#93454)', async () => {
 diff --git a/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts b/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
-index 49384a05..c673903b 100644
+index 02724382..152bfa0b 100644
 --- a/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
 +++ b/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
-@@ -43,6 +43,7 @@ import {
+@@ -45,6 +45,7 @@ import {
  import { resetBackgroundPollingGuard } from '@/store/composer-status'
  import { warnIfBackendNeedsAttention } from '@/store/config-issues-warning'
  import { primaryWireSource, recordConnectionWire } from '@/store/connection-wire'
@@ -55,7 +62,7 @@ index 49384a05..c673903b 100644
  import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
  import {
    $gateway,
-@@ -419,6 +420,7 @@ export function useGatewayBoot({
+@@ -406,6 +407,7 @@ export function useGatewayBoot({
  
      let bootCompleted = false
      let initialDialCompleted = false
@@ -63,7 +70,7 @@ index 49384a05..c673903b 100644
      // The other way a cold boot concludes. Main keeps startHermes() available
      // after the renderer gave up, and every later getConnection() caller
      // re-enters it, replaying `backend.resolve` (running:true) then
-@@ -1286,9 +1288,12 @@ export function useGatewayBoot({
+@@ -1277,9 +1279,12 @@ export function useGatewayBoot({
          // so dismiss it here once we're open again — otherwise the overlay sticks
          // at ~94%. A no-op on a normal (non-rebuild) reconnect.
          if (bootCompleted) {
@@ -76,8 +83,8 @@ index 49384a05..c673903b 100644
          wakeRecovery.noteSocketClosed()
  
          if (isStableOpen(openedAt)) {
-@@ -1323,6 +1328,15 @@ export function useGatewayBoot({
-         recordConnectionWire(primaryWireSource($primaryGatewayRoute.get(), $connection.get()), gateway.sessionWire)
+@@ -1317,6 +1322,15 @@ export function useGatewayBoot({
+         recordConnectionWire(primaryWireSource(route, descriptor), gateway.sessionWire)
        }
  
 +      if (event.type === 'gateway.ready' && refreshSessionControlOnReady) {
@@ -89,22 +96,22 @@ index 49384a05..c673903b 100644
 +        }
 +      }
 +
-       const connectionId = activeGatewayConnectionId()
+       const connectionId = route.connectionId ?? descriptor?.connectionId?.trim()
        const sourceProfile = canonicalOwnerProfile(event) ?? sourceProfileNow()
  
 diff --git a/apps/desktop/src/store/session-control.test.ts b/apps/desktop/src/store/session-control.test.ts
-index 00a93827..16a5405f 100644
+index eca3aca4..4aba2eb1 100644
 --- a/apps/desktop/src/store/session-control.test.ts
 +++ b/apps/desktop/src/store/session-control.test.ts
-@@ -19,6 +19,7 @@ import {
+@@ -21,6 +21,7 @@ import {
    clearSessionControl,
    parseSessionControlSnapshot,
    refreshSessionControl,
 +  refreshSessionControlAfterReconnect,
    refreshSupportedSessionControlAfterTurn,
    runSessionControlAction,
-   type SessionControlSnapshot
-@@ -435,6 +436,33 @@ describe('session-control store', () => {
+   type SessionControlSnapshot,
+@@ -484,6 +485,33 @@ describe('session-control store', () => {
      expect($sessionControlBySession.get().s1!.snapshot!.revision).toBe('newer-read')
    })
  
@@ -135,14 +142,14 @@ index 00a93827..16a5405f 100644
 +    })
 +  })
 +
-   it('does not let a late post-turn refresh overwrite a newer event', async () => {
-     applySessionControlSnapshot('s1', FULL_SNAPSHOT)
+   it('applies an authoritative action response after an intermediate event', async () => {
      const slow = deferred<unknown>()
+     useGateway(vi.fn(() => slow.promise))
 diff --git a/apps/desktop/src/store/session-control.ts b/apps/desktop/src/store/session-control.ts
-index e0038239..b08ac46f 100644
+index 0fe26afb..f9b23b29 100644
 --- a/apps/desktop/src/store/session-control.ts
 +++ b/apps/desktop/src/store/session-control.ts
-@@ -143,6 +143,7 @@ const ERROR_LIMIT = 240
+@@ -148,6 +148,7 @@ const ERROR_LIMIT = 240
  
  const versions = new Map<string, number>()
  const eventVersions = new Map<string, number>()
@@ -150,7 +157,7 @@ index e0038239..b08ac46f 100644
  
  export const $sessionControlBySession = atom<Record<string, SessionControlEntry>>({})
  
-@@ -608,6 +609,7 @@ export function clearSessionControl(sessionId: string): void {
+@@ -613,6 +614,7 @@ export function clearSessionControl(sessionId: string): void {
    }
  
    advanceVersion(sessionId)
@@ -158,7 +165,7 @@ index e0038239..b08ac46f 100644
    const entries = $sessionControlBySession.get()
  
    if (!(sessionId in entries)) {
-@@ -632,6 +634,7 @@ export function clearAllSessionControl(): void {
+@@ -637,6 +639,7 @@ export function clearAllSessionControl(): void {
    $sessionControlBySession.set({})
    versions.clear()
    eventVersions.clear()
@@ -166,8 +173,8 @@ index e0038239..b08ac46f 100644
  }
  
  function beginRead(sessionId: string, background: boolean): number {
-@@ -802,6 +805,31 @@ export async function refreshSessionControl(
-   }
+@@ -850,6 +853,31 @@ export async function readFreshSessionControl(sessionId: string): Promise<Sessio
+   return snapshot
  }
  
 +/** Refreshes a session after the gateway reconnects, coalescing that reconnect edge. */
@@ -198,20 +205,3 @@ index e0038239..b08ac46f 100644
  /** Runs an allowlisted backend control action; callers own any composer/UI dispatch. */
  export async function runSessionControlAction(
    sessionId: string,
-diff --git a/apps/desktop/src/test/fake-gateway-socket.ts b/apps/desktop/src/test/fake-gateway-socket.ts
-index 14c59e18..d0aaa707 100644
---- a/apps/desktop/src/test/fake-gateway-socket.ts
-+++ b/apps/desktop/src/test/fake-gateway-socket.ts
-@@ -88,6 +88,12 @@ export class FakeWebSocket {
-     // 'silent': swallow — a healthy socket answers, a half-open one never does.
-   }
- 
-+  serverEvent(type: string) {
-+    this.emit('message', {
-+      data: JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type } })
-+    })
-+  }
-+
-   private emit(type: string, ev: unknown) {
-     for (const fn of this.listeners[type] ?? []) {
-       fn(ev)

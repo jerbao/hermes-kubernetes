@@ -125,6 +125,9 @@ assert report.ok, f"{plugin}: " + "; ".join(report.failures)
 
 # fundamentum.terminal reaches the terminal through Hermes privates; a bump that renames them must fail here.
 TERMINAL_PROBE = """
+# Hermes installs these aliases at startup (hermes_bootstrap); the old module names resolve through them.
+from hermes_agent.compat import install
+install()
 from fundamentum.terminal import Workspace, for_task
 from tools.file_tools import _get_file_ops
 assert isinstance(for_task("fundamentum-contract"), Workspace)

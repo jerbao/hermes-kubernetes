@@ -16,7 +16,7 @@ and does not touch upstream files.
 ## Which upstream version
 
 `upstream.lock.json` names the upstream tag and commit. Today `main` pins
-upstream `v1.0.0`. Each distribution release keeps the pin it was built with.
+upstream `v1.1.0`. Each distribution release keeps the pin it was built with.
 To see the pin of a release, read the lock file at its tag:
 
 ```sh
@@ -79,8 +79,9 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   executor pod reached over SSH instead of inside the Hermes pod.
 - **Keep chosen tools visible** (`0026`). `tools.tool_search.keep` pins named
   plugin or MCP tools so tool search does not hide them.
-- **Delegation routes can narrow tools** (`0046`). A delegation route may give
-  its subagents fewer toolsets than the parent, never more.
+- **Delegation route toolsets** (`0046`). Upstream refuses a route that shares no
+  toolset with the parent; the patch also refuses it when the child is built, and
+  saving the delegation settings rejects an invalid toolset list.
 
 ### Models, providers and cost
 
@@ -89,8 +90,8 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   custom proxy providers, with every quota window shown in Desktop.
 - **Prompt cache lifetime** (`0021`). Cache markers say 5 minutes explicitly, so
   a proxy does not silently extend subagent caches to 1 hour.
-- **MiniMax models** (`0020`). Adds MiniMax-M3.1-Flash (backport) and
-  MiniMax-M4.
+- **MiniMax thinking effort** (`0020`). MiniMax M3.1 and M4 get only
+  `output_config.effort` on the Anthropic wire, never `budget_tokens`.
 - **Fallback hook** (`0039`). A plugin can ask for one compaction pass after the
   agent falls back to another provider.
 
@@ -109,20 +110,23 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 ### Desktop app
 
 - **Named Nyra** (`0034`, `0035`, `0038`). Window titles, menus, product name
-  and the dashboard icon say Nyra. File names, app id and user data stay
-  `hermes`, so existing settings carry over.
+  and the dashboard icon say Nyra. The browser tab shows the agent's own name.
+  File names, app id and user data stay `hermes`, so existing settings carry
+  over.
 - **Builds for macOS from Linux** (`0036`). Lets CI pack the macOS app on a
   Linux runner.
 - **Remote plugins** (`0040`). Desktop connected to a remote gateway loads that
   gateway's Desktop plugins.
-- **Fixes and backports** (`0010`, `0031`, `0045`). Session controls refresh
-  after a reconnect; pins removed on one client stay removed; an answer stays
-  visible when background work finishes after it.
+- **Session controls after a reconnect** (`0010`). They refresh when the
+  gateway comes back.
+- **Pins from earlier builds** (`0048`). A pin the gateway had not confirmed
+  before the update is still sent after it.
 
 ### Sessions, background work and Kanban
 
 - **Wake on completion** (`0025`). A background job can ask that its result
-  start a new turn even when nobody has the chat open.
+  start a new turn even when nobody has the chat open. The result of a job
+  that ran longer than 30 minutes is delivered too.
 - **Session limits on resume** (`0033`, `0037`). `chat -c <title>
   --create-if-missing` keeps its `--max-turns` and `--run-budget`; with
   `--update-limits`, a resumed session accepts new limits.
