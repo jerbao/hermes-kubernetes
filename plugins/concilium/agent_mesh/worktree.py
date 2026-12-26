@@ -182,7 +182,10 @@ def remove(
     save = (
         'g() { git -C "$wt" "$@"; }\n'
         f"{_own_root('"$wt"', '"$repo"')}"
-        '[ ! -e "$(g rev-parse --absolute-git-dir)/locked" ] || fail "worktree is locked"\n'
+        'x=$(g rev-parse --absolute-git-dir); [ ! -e "$x/locked" ] || fail "worktree is locked"\n'
+        # a stopped rebase keeps its autostash only in the worktree's git dir, which goes with the folder
+        '[ ! -e "$x/rebase-merge/autostash" ] && [ ! -e "$x/rebase-apply/autostash" ] '
+        '|| fail "rebase with an autostash is open"\n'
         # git add skips a changed file that carries one of these flags; a missing skip-worktree file is not a
         # deletion, a sparse checkout leaves it out
         "unhide() {\n"
@@ -198,13 +201,15 @@ def remove(
         # a merge the bot left open keeps its other parents, as `git commit` would
         "m=$(g rev-parse --path-format=absolute --git-path MERGE_HEAD); mp=\n"
         # its lines become arguments of commit-tree
-        '[ ! -f "$m" ] || { ! grep -qvxE \'[0-9a-f]{40}|[0-9a-f]{64}\' "$m" || fail "corrupt MERGE_HEAD"\n'
-        'mp=$(sed "s/^/-p /" "$m"); }\n'
+        '[ ! -f "$m" ] || { mp=$(cat "$m") || fail "unreadable MERGE_HEAD"\n'
+        '! printf "%s\\n" "$mp" | grep -qvxE \'[0-9a-f]{40}|[0-9a-f]{64}\' || fail "corrupt MERGE_HEAD"\n'
+        'mp=$(printf "%s\\n" "$mp" | sed "s/^/-p /"); }\n'
         "g diff --cached --quiet HEAD || "
         f"{_commit('g', 'mesh: unintegrated work of ' + agent_id, '$mp')} "
         '|| fail "commit failed"\n'
         # --quit only stores an autostash: put it back, so those edits are not dropped with the folder
-        'if [ -n "$mp" ]; then a=$(g rev-parse -q --verify MERGE_AUTOSTASH); g merge --quit\n'
+        # a squash merge leaves an autostash without MERGE_HEAD
+        'a=$(g rev-parse -q --verify MERGE_AUTOSTASH); if [ -n "$mp$a" ]; then g merge --quit\n'
         '[ -z "$a" ] || g stash apply -q "$a" || fail "autostash not restored"; fi\n'
         # git stores a nested repository as a bare pointer, without its files or its other branches
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
