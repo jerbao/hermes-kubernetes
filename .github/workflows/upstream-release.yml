@@ -21,7 +21,9 @@ jobs:
         with:
           python-version: '3.14'
       - run: python -m pip install -r requirements-dev.txt
-      - run: |
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
           mkdir -p .build
           python hermes_kubernetes/source/releases.py --update-lock --output .build/upstream-release.json
       - run: |

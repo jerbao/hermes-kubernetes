@@ -61,6 +61,10 @@ def fetch_releases(url: str = API) -> list[dict]:
                 "User-Agent": "hermes-kubernetes-upstream-release",
             },
         )
+        token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+        if token and request.full_url.startswith("https://api.github.com/"):
+            # A plain header would follow a redirect to another host.
+            request.add_unredirected_header("Authorization", "Bearer " + token)
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
                 payload = json.load(response)
