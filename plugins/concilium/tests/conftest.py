@@ -120,7 +120,10 @@ class FakeHost:
         return self.interrupt
 
     def terminal(self, command: str, *, task_id, timeout: int = 120) -> dict:
-        proc = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=timeout)
+        # the real terminal runs every command with bash, never /bin/sh
+        proc = subprocess.run(
+            command, shell=True, executable="bash", capture_output=True, text=True, timeout=timeout
+        )
         return {"exit_code": proc.returncode, "output": proc.stdout + proc.stderr}
 
 

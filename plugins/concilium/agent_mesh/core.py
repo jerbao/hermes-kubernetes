@@ -209,34 +209,31 @@ class Mesh:
     def _gc(self) -> None:
         now = time.time()
         budget = WORKTREE_GC_PER_SPAWN
+
+        def idle(a: dict[str, Any]) -> bool:
+            wt = a.get("worktree")
+            return bool(
+                wt
+                and not wt.get("removed")
+                and a["status"] in TERMINAL_STATUSES
+                and now - (a.get("finished_at") or a.get("updated_at") or now) > WORKTREE_IDLE_S
+                # a removal that keeps failing must not use up the budget of every spawn
+                and now - (wt.get("remove_failed_at") or 0) > WORKTREE_IDLE_S
+            )
+
         for team in iter_teams(self.root):
             state = team.read()
             for agent_id, a in state["agents"].items():
-                wt = a.get("worktree")
                 # only the checkout goes: the agent stays done (still wakeable, result still collectable) and
                 # unintegrated work is committed to its branch first
-                if (
-                    budget
-                    and wt
-                    and not wt.get("removed")
-                    and a["status"] in TERMINAL_STATUSES
-                    and now - (a.get("finished_at") or a.get("updated_at") or now) > WORKTREE_IDLE_S
-                ):
+                if budget and idle(a):
+                    # the removals before this one take time, and the agent may have been woken meanwhile
+                    current = team.read()["agents"][agent_id]
+                    if not idle(current):
+                        continue
                     budget -= 1
                     with contextlib.suppress(Exception):
-                        removed = worktree.remove(
-                            self.host, task_id=None, worktree=wt, agent_id=agent_id
-                        )
-                        if removed["ok"]:
-                            self._mark(
-                                team,
-                                agent_id,
-                                worktree={
-                                    **wt,
-                                    "removed": True,
-                                    "branch_kept": removed["branch_kept"],
-                                },
-                            )
+                        self._remove_worktree(team, agent_id, current["worktree"], task_id=None)
             state = team.read()
             agents = state["agents"].values()
             if any(a["status"] in LIVE_STATUSES for a in agents) or any(
@@ -347,6 +344,33 @@ class Mesh:
     def _mark(self, team: Team, agent_id: str, **fields: Any) -> None:
         with team.update() as state:
             state["agents"][agent_id].update(fields, updated_at=time.time())
+
+    def _remove_worktree(
+        self, team: Team, agent_id: str, wt: dict[str, Any], *, task_id: str | None
+    ) -> dict[str, Any]:
+        try:
+            removed = worktree.remove(self.host, task_id=task_id, worktree=wt, agent_id=agent_id)
+        except Exception as exc:
+            removed = {"ok": False, "branch_kept": False, "branch": None, "output": repr(exc)}
+        ok = removed["ok"]
+        if not ok and not removed["branch_kept"] and wt.get("branch_kept"):
+            # an earlier try saved the work, and this one failed before it could name the branch
+            saved = wt.get("kept_branch") or wt["branch"]
+            note = f"; if the branch is gone, its commit is in refs/mesh-removing/{wt['branch']}"
+            output = removed["output"] + note
+            removed = {**removed, "branch_kept": True, "branch": saved, "output": output}
+        result = {
+            "removed": ok,
+            "branch_kept": removed["branch_kept"],
+            "kept_branch": removed["branch"],
+            "remove_failed_at": None if ok else time.time(),
+            "remove_error": None if ok else removed["output"],
+        }
+        with team.update() as state:
+            record = state["agents"][agent_id]
+            record["worktree"].update(result)
+            record["updated_at"] = time.time()
+        return removed
 
     def _start_runner(self, team: Team, agent_id: str, *, task_id: str | None) -> dict[str, Any]:
         record = team.read()["agents"][agent_id]
@@ -695,21 +719,13 @@ class Mesh:
         out = {"agent_id": agent_id, "was": was}
         wt = record.get("worktree")
         if wt and not wt.get("removed"):
-            removed = worktree.remove(self.host, task_id=task_id, worktree=wt, agent_id=agent_id)
-            self._mark(
-                team,
-                agent_id,
-                worktree={**wt, "removed": removed["ok"], "branch_kept": removed["branch_kept"]},
-            )
-            out["worktree"] = (
-                (
-                    "removed; unintegrated changes committed to branch " + wt["branch"]
-                    if removed["branch_kept"]
-                    else "removed"
-                )
-                if removed["ok"]
-                else removed["output"]
-            )
+            removed = self._remove_worktree(team, agent_id, wt, task_id=task_id)
+            out["worktree"] = "removed" if removed["ok"] else removed["output"]
+            if not removed["ok"]:
+                out["folder"] = wt["path"]
+            if removed["branch_kept"]:
+                out["branch"] = removed["branch"]
+                out["worktree"] += f"; unintegrated changes committed to branch {removed['branch']}"
         return out
 
     def integrate(
@@ -733,7 +749,11 @@ class Mesh:
         if action == "apply":
             applied = worktree.apply(self.host, task_id=task_id, worktree=wt)
             if applied["status"] == "applied":
-                self._mark(team, agent_id, worktree={**wt, "integrated": True})
+                # what was applied, so that a later edit in the folder is not taken for integrated work
+                tree = applied.pop("tree")
+                self._mark(
+                    team, agent_id, worktree={**wt, "integrated": True, "integrated_tree": tree}
+                )
             return _ok(agent_id=agent_id, **applied)
         return _err("action must be diff or apply.")
 
@@ -796,10 +816,15 @@ class Mesh:
         closed = self.close_team(team, reason="conversation reset (/new)")
         if not closed:
             return None
-        kept = [c["agent_id"] for c in closed if "branch" in str(c.get("worktree", ""))]
+        kept = [f"{c['agent_id']}: {c['branch']}" for c in closed if c.get("branch")]
         message = f"agent-mesh: {len(closed)} agent(s) closed with the conversation."
         if kept:
-            message += f" Unintegrated changes stayed on mesh/ branches ({', '.join(kept)})."
+            message += f" Unintegrated changes stayed on branches ({', '.join(kept)})."
+        left = [f"{c['agent_id']}: {c['folder']}" for c in closed if c.get("folder")]
+        if left:
+            message += f" Folders not removed, check them, or <folder>.removing, for work ({', '.join(left)})."
+            if kept:
+                message += " If a branch is gone, look for its commit in refs/mesh-removing/."
         return {"message": message}
 
     def on_session_reset(
