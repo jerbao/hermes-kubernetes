@@ -207,10 +207,24 @@ def remove(
         "g diff --cached --quiet HEAD || "
         f"{_commit('g', 'mesh: unintegrated work of ' + agent_id, '$mp')} "
         '|| fail "commit failed"\n'
-        # --quit only stores an autostash: put it back, so those edits are not dropped with the folder
-        # a squash merge leaves an autostash without MERGE_HEAD
-        'a=$(g rev-parse -q --verify MERGE_AUTOSTASH); if [ -n "$mp$a" ]; then g merge --quit\n'
-        '[ -z "$a" ] || g stash apply -q "$a" || fail "autostash not restored"; fi\n'
+        # an autostash (a squash merge leaves one without MERGE_HEAD) is read from its file: by name, a
+        # branch or tag called MERGE_AUTOSTASH would answer. reftable has no such file
+        'a=; if [ -e "$x/MERGE_AUTOSTASH" ]; then\n'
+        'a=$(cat "$x/MERGE_AUTOSTASH") && [[ $a =~ ^[0-9a-f]{40,64}$ ]] || fail "unreadable MERGE_AUTOSTASH"\n'
+        'elif [ "$(g config extensions.refstorage)" = reftable ]; then\n'
+        "a=$(g for-each-ref --include-root-refs --format='%(refname) %(objectname)') "
+        '|| fail "unreadable MERGE_AUTOSTASH"\n'
+        'a=$(printf "%s\\n" "$a" | sed -n \'s/^MERGE_AUTOSTASH //p\'); fi\n'
+        # applied before --quit, so a try that fails or dies here still finds it. A conflict ends the merge
+        # only when every conflicted file changed: the next try then commits the edit from the files.
+        # shortcut: a binary conflict leaves the file as in HEAD, so every retry refuses; resolve it by hand
+        '[ -z "$a" ] || g stash apply -q "$a" || {\n'
+        "  [ -z \"$(g ls-files -u)\" ] || ! g ls-files -u -z | cut -z -f2- | while IFS= read -r -d '' f; do\n"
+        '    h=$(g rev-parse -q --verify "HEAD:$f"); [ ! -L "$wt/$f" ] && n=$(g hash-object -- "$f") '
+        '&& [ "$n" != "$h" ] || exit 1\n'
+        "  done || g merge --quit\n"
+        '  fail "autostash not restored"; }\n'
+        '[ -z "$mp$a" ] || g merge --quit\n'
         # git stores a nested repository as a bare pointer, without its files or its other branches
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
         # whether the repository named by the arguments has every commit in $c
