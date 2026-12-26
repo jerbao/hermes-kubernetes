@@ -95,6 +95,18 @@ class ReleaseTokenTests(unittest.TestCase):
     def test_no_token_means_no_authorization(self):
         self.assertIsNone(sent_request({}).get_header("Authorization"))
 
+    def test_line_breaks_are_stripped_from_the_token(self):
+        for token in ("secret\n", "sec\r\nret"):
+            with self.subTest(token=token):
+                request = sent_request({"GH_TOKEN": token})
+                self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
+    def test_blank_token_means_no_authorization(self):
+        for token in (" ", "\n", " \r\n "):
+            with self.subTest(token=token):
+                request = sent_request({"GH_TOKEN": token})
+                self.assertIsNone(request.get_header("Authorization"))
+
     def test_token_is_never_sent_outside_https_api_github_com(self):
         for url in (
             "https://evil.test/releases",
