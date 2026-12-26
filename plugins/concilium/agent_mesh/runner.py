@@ -387,6 +387,10 @@ class Runner:
                 continue
             outcome = step
             break
+        if outcome == "closed" and self._record()["status"] != "closed":
+            # A signal without agent_close: the record stays live so reconcile reports the death.
+            shutil.rmtree(self.tmpdir, ignore_errors=True)
+            return 1
         final = self._finish(outcome, detail, query)
         shutil.rmtree(self.tmpdir, ignore_errors=True)
         if final["status"] == "closed":
