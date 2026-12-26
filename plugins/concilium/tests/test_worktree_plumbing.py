@@ -254,3 +254,102 @@ def test_remove_refuses_a_merge_head_line_that_is_not_an_object_id(host, repo, t
     ).stdout
     assert b"canary-do-not-commit" not in objects
     assert (path / "work.txt").read_text() == "agent work\n"
+
+
+WHO = ("-c", "user.name=t", "-c", "user.email=t@t")
+
+
+def _commit_file(path, name, text):
+    (path / name).write_text(text)
+    _git(path, "add", name)
+    _git(path, *WHO, "commit", "-qm", name)
+
+
+def _side_branch(path, wt, name, text):
+    _git(path, "checkout", "-q", "-b", "side")
+    _commit_file(path, name, text)
+    _git(path, "checkout", "-q", wt["branch"])
+
+
+def _stops(path, *args, **env):
+    """Run a git command that is expected to stop or conflict."""
+    return subprocess.run(
+        [GIT, *WHO, *args],
+        cwd=path,
+        env={**os.environ, **env},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_remove_keeps_the_autostash_of_a_conflicted_squash_merge(host, repo, tmp_path):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _side_branch(path, wt, "other.txt", "side\n")
+    _commit_file(path, "other.txt", "mine\n")
+    (path / "app.py").write_text("local edit\n")
+    _stops(path, "merge", "--squash", "--autostash", "side")
+    assert _git(path, "rev-parse", "MERGE_AUTOSTASH")
+    assert not Path(_git(path, "rev-parse", "--absolute-git-dir"), "MERGE_HEAD").exists()
+
+    result = _remove(host, wt)
+    assert not result["ok"], result
+    assert (path / "app.py").read_text() == "local edit\n"
+
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "show", f"{result['branch']}:app.py") == "local edit"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a chmod 0 file")
+def test_remove_refuses_an_unreadable_merge_head(host, repo, tmp_path):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _side_branch(path, wt, "side.txt", "side\n")
+    _git(path, *WHO, "merge", "-q", "--no-ff", "--no-commit", "side")
+    merge_head = Path(_git(path, "rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"))
+    merge_head.chmod(0)
+
+    result = _remove(host, wt)
+    assert not result["ok"] and "unreadable MERGE_HEAD" in result["output"], result
+    assert (path / "side.txt").read_text() == "side\n"
+    assert _git(repo, "rev-parse", wt["branch"]) == wt["base"]
+
+
+@pytest.mark.parametrize("stop", ["break", "edit", "apply"])
+def test_remove_refuses_a_stopped_rebase_with_an_autostash(host, repo, tmp_path, stop):
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    if stop == "apply":
+        _side_branch(path, wt, "other.txt", "side\n")
+        _commit_file(path, "other.txt", "mine\n")
+        (path / "app.py").write_text("local edit\n")
+        _stops(path, "rebase", "--apply", "--autostash", "side")
+        state = "rebase-apply"
+    else:
+        _commit_file(path, "own.txt", "own\n")
+        (path / "app.py").write_text("local edit\n")
+        editor = {"break": "sed -i '1i break'", "edit": "sed -i '1s/^pick/edit/'"}
+        _stops(
+            path,
+            "rebase",
+            "-i",
+            "--autostash",
+            "HEAD~1",
+            GIT_SEQUENCE_EDITOR=editor[stop],
+        )
+        state = "rebase-merge"
+    git_dir = Path(_git(path, "rev-parse", "--absolute-git-dir"))
+    autostash = git_dir / state / "autostash"
+    stashed = autostash.read_text()
+    tip = _git(repo, "rev-parse", wt["branch"])
+
+    result = _remove(host, wt)
+    assert not result["ok"], result
+    assert "rebase with an autostash is open" in result["output"], result
+    assert (path / ".git").exists()
+    assert autostash.read_text() == stashed
+    assert _git(repo, "rev-parse", wt["branch"]) == tip
