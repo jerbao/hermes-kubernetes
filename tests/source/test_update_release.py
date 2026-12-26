@@ -107,6 +107,10 @@ class ReleaseTokenTests(unittest.TestCase):
                 request = sent_request({"GH_TOKEN": token})
                 self.assertIsNone(request.get_header("Authorization"))
 
+    def test_blank_gh_token_falls_back_to_github_token(self):
+        request = sent_request({"GH_TOKEN": " \n", "GITHUB_TOKEN": "secret"})
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
     def test_token_is_never_sent_outside_https_api_github_com(self):
         for url in (
             "https://evil.test/releases",
