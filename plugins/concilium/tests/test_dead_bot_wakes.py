@@ -192,3 +192,93 @@ def test_live_bot_in_one_team_does_not_hide_a_dead_one_in_the_next(mesh, host, p
     assert dead.read()["agents"]["lima"]["status"] == "failed"
     assert alive.read()["agents"]["lima"]["status"] == "running"
     _assert_one_wake(plugin, keys[dead.path], "runner stopped")
+
+
+def _dead_bot(mesh, host):
+    """A bot whose failure notice is posted and not yet injected."""
+    _spawn(mesh, "@work 300")
+    team = _only_team(mesh)
+    _kill_runner(host, team)
+    mesh.reconcile(team)
+    return team
+
+
+def _turn(mesh, user_message="bom dia"):
+    out = mesh.parent_pre_llm_call(session_id="s1", user_message=user_message)
+    return out["context"] if out else ""
+
+
+def test_accepted_injection_without_its_turn_reaches_the_next_one_once(mesh, host):
+    _dead_bot(mesh, host)
+    assert mesh.deliver_urgent() == 1
+
+    assert _turn(mesh).count("lima failed") == 1
+    assert _turn(mesh) == ""
+
+
+def test_injected_turn_does_not_repeat_the_notice(mesh, host):
+    _dead_bot(mesh, host)
+    assert mesh.deliver_urgent() == 1
+    ((_, text),) = mesh.injected
+
+    assert _turn(mesh, text) == ""
+    assert _turn(mesh) == ""
+
+
+def test_refused_injection_reaches_the_next_turn_once(mesh, host):
+    _dead_bot(mesh, host)
+    mesh.inject = lambda text, session_key: False
+    assert mesh.deliver_urgent() == 0
+
+    assert _turn(mesh).count("lima failed") == 1
+    assert _turn(mesh) == ""
+
+
+@pytest.mark.parametrize(
+    "handle",
+    [
+        lambda mesh: mesh.close({"id": "lima"}, session_id="s1"),
+        lambda mesh: mesh.send(
+            {"to": "lima", "message": "@work 300", "wake": True}, session_id="s1"
+        ),
+        lambda mesh: mesh.list_agents(session_id="s1"),
+    ],
+    ids=["agent_close", "agent_send_wake", "agent_list"],
+)
+def test_failure_handled_before_the_watcher_wakes_nothing(mesh, host, handle):
+    _dead_bot(mesh, host)
+    result = json.loads(handle(mesh))
+    assert "error" not in result, result
+
+    assert mesh.deliver_urgent() == 0
+    assert mesh.injected == []
+
+
+def test_refused_injection_backs_off_to_16x_and_success_resets_it(mesh, host, monkeypatch):
+    interval = 1000
+    monkeypatch.setattr("agent_mesh.core.INJECT_INTERVAL_S", interval)
+    team = _dead_bot(mesh, host)
+    accept, attempts = [False], []
+    mesh.inject = lambda text, session_key: attempts.append(text) or accept[0]
+
+    def attempted_after(elapsed):
+        with team.update() as state:
+            state["last_injection"] = time.time() - elapsed
+        before = len(attempts)
+        mesh.deliver_urgent()
+        return len(attempts) > before
+
+    assert mesh.deliver_urgent() == 0
+    for factor in (1, 2, 4, 8, 16, 16):
+        assert not attempted_after(factor * interval - 10), factor
+        assert attempted_after(factor * interval + 1), factor
+
+    accept[0] = True
+    assert attempted_after(16 * interval + 1)
+
+    accept[0] = False
+    with team.update() as state:
+        team.post(state, sender="lima", to=PARENT, urgent=True, body="again")
+    assert attempted_after(interval + 1)
+    assert not attempted_after(interval - 10)
+    assert attempted_after(interval + 1)
