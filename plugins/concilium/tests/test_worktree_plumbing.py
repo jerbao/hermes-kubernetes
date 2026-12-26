@@ -99,7 +99,18 @@ def test_remove_keeps_both_parents_of_an_open_merge(host, repo, tmp_path, refuse
     _git(path, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "side")
     side = _git(path, "rev-parse", "HEAD")
     _git(path, "checkout", "-q", wt["branch"])
-    _git(path, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-commit", "side")
+    _git(
+        path,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "merge",
+        "-q",
+        "--no-ff",
+        "--no-commit",
+        "side",
+    )
     assert _git(path, "rev-parse", "MERGE_HEAD") == side
 
     refuse_commit()

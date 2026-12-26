@@ -39,9 +39,11 @@ def _q(value: str) -> str:
 def _commit(git: str, message: str, parents: str = "") -> str:
     """Commit the index on HEAD with plumbing: `git commit` on the terminal goes through the regula gate,
     which is for deliveries and would refuse these internal copies."""
+    # an orphan branch has no HEAD yet; the old value keeps a commit made meanwhile from being dropped
     return (
-        f"{{ t=$({git} write-tree) && c=$({git} -c user.name=agent-mesh -c user.email=agent-mesh@localhost "
-        f'commit-tree "$t" -p HEAD {parents} -m {_q(message)}) && {git} update-ref HEAD "$c"; }}'
+        f"{{ h=$({git} rev-parse -q --verify HEAD); t=$({git} write-tree) && "
+        f"c=$({git} -c user.name=agent-mesh -c user.email=agent-mesh@localhost "
+        f'commit-tree "$t" ${{h:+-p $h}} {parents} -m {_q(message)}) && {git} update-ref HEAD "$c" "$h"; }}'
     )
 
 
@@ -194,12 +196,16 @@ def remove(
         # without --sparse, git refuses files outside a sparse checkout and they would be deleted unsaved
         'g add -A --sparse || fail "add failed"\n'
         # a merge the bot left open keeps its other parents, as `git commit` would
-        'm=$(g rev-parse --path-format=absolute --git-path MERGE_HEAD); mp=\n'
-        '[ ! -f "$m" ] || mp=$(sed "s/^/-p /" "$m")\n'
+        "m=$(g rev-parse --path-format=absolute --git-path MERGE_HEAD); mp=\n"
+        # its lines become arguments of commit-tree
+        '[ ! -f "$m" ] || { ! grep -qvxE \'[0-9a-f]{40}|[0-9a-f]{64}\' "$m" || fail "corrupt MERGE_HEAD"\n'
+        'mp=$(sed "s/^/-p /" "$m"); }\n'
         "g diff --cached --quiet HEAD || "
         f"{_commit('g', 'mesh: unintegrated work of ' + agent_id, '$mp')} "
         '|| fail "commit failed"\n'
-        '[ -z "$mp" ] || g merge --quit\n'
+        # --quit only stores an autostash: put it back, so those edits are not dropped with the folder
+        'if [ -n "$mp" ]; then a=$(g rev-parse -q --verify MERGE_AUTOSTASH); g merge --quit\n'
+        '[ -z "$a" ] || g stash apply -q "$a" || fail "autostash not restored"; fi\n'
         # git stores a nested repository as a bare pointer, without its files or its other branches
         "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
         # whether the repository named by the arguments has every commit in $c
