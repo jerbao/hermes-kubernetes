@@ -2,10 +2,12 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -15,6 +17,7 @@ from hermes_kubernetes.source.releases import (
     CandidateRejected,
     ReleaseUnavailable,
     evaluate_candidate,
+    fetch_releases,
     inspect_latest,
     main,
     select_release,
@@ -68,6 +71,64 @@ def fixture(base):
     }
     (project / "upstream.lock.json").write_text(json.dumps(lock, indent=2) + "\n")
     return project, upstream, previous, commit
+
+
+def sent_request(env, *args):
+    """Run fetch_releases offline and return the request it handed to urlopen."""
+    response = io.BytesIO(b"[]")
+    response.headers = {}
+    with (
+        patch.dict(os.environ, env, clear=True),
+        patch("urllib.request.urlopen", return_value=response) as urlopen,
+    ):
+        fetch_releases(*args)
+    return urlopen.call_args.args[0]
+
+
+class ReleaseTokenTests(unittest.TestCase):
+    def test_token_from_either_variable_is_sent_to_the_github_api(self):
+        for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            with self.subTest(name):
+                request = sent_request({name: "secret"})
+                self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
+    def test_no_token_means_no_authorization(self):
+        self.assertIsNone(sent_request({}).get_header("Authorization"))
+
+    def test_line_breaks_are_stripped_from_the_token(self):
+        for token in ("secret\n", "sec\r\nret"):
+            with self.subTest(token=token):
+                request = sent_request({"GH_TOKEN": token})
+                self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
+    def test_blank_token_means_no_authorization(self):
+        for token in (" ", "\n", " \r\n "):
+            with self.subTest(token=token):
+                request = sent_request({"GH_TOKEN": token})
+                self.assertIsNone(request.get_header("Authorization"))
+
+    def test_blank_gh_token_falls_back_to_github_token(self):
+        request = sent_request({"GH_TOKEN": " \n", "GITHUB_TOKEN": "secret"})
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+
+    def test_token_is_never_sent_outside_https_api_github_com(self):
+        for url in (
+            "https://evil.test/releases",
+            "https://api.github.com.evil.test/releases",
+            "https://api.github.com@evil.test/releases",
+            "http://api.github.com/releases",
+        ):
+            with self.subTest(url):
+                request = sent_request({"GH_TOKEN": "secret"}, url)
+                self.assertIsNone(request.get_header("Authorization"))
+
+    def test_redirect_does_not_carry_the_token(self):
+        request = sent_request({"GH_TOKEN": "secret"})
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret")
+        redirected = urllib.request.HTTPRedirectHandler().redirect_request(
+            request, None, 302, "Found", {}, "https://evil.test/releases"
+        )
+        self.assertIsNone(redirected.get_header("Authorization"))
 
 
 class UpdateReleaseTests(unittest.TestCase):

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -418,6 +418,20 @@ def test_execute_code_with_an_unread_graphql_query_is_blocked(hooks, source, as_
     assert out and out["action"] == "block" and "query is in a file or stdin" in out["message"], out
 
 
+def test_unread_graphql_query_in_text_that_does_not_parse_is_blocked(hooks):  # noqa: F811
+    setup(hooks)
+    command = 'gh api graphql -F query=@q.gql\necho "'
+    out = pre(hooks, "execute_code", code=f"import os\nos.system({command!r})")
+    assert out and out["action"] == "block" and "query is in a file or stdin" in out["message"], out
+
+
+def test_unread_graphql_query_behind_an_empty_expansion_is_blocked(hooks):  # noqa: F811
+    setup(hooks)
+    command = "gh api graph${x}ql -F query=@q.gql"
+    out = pre(hooks, "execute_code", code=f"import os\nos.system({command!r})")
+    assert out and out["action"] == "block" and "in a file or stdin" in out["message"], out
+
+
 @pytest.mark.parametrize("extra", [[], ["-F", "body=@reply.txt"]], ids=["query", "body-file"])
 def test_execute_code_with_an_inline_read_query_passes(hooks, extra):  # noqa: F811
     setup(hooks)
@@ -544,41 +558,113 @@ def test_url_that_is_not_a_pr_is_refused():
         gate._pr_args("gh pr merge https://github.com/o/r/issues/6")
 
 
-HIDDEN = "this merge has a `$(...)`, a `<(...)` or an argument after a redirection"
+FAKE_GH = """import json, os, sys
+with open(os.environ["GH_LOG"], "a") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\\n")
+"""
+
+
+def bash_gh(tmp_path, command, **extra):
+    """The argv of every `gh` call bash makes for this command."""
+    box = tmp_path / "bash"  # the gate fixtures keep their own gh and gh.log in tmp_path
+    fake, log = box / "bin" / "gh", box / "gh.log"
+    fake.parent.mkdir(parents=True)
+    fake.write_text(f"#!{sys.executable}\n{FAKE_GH}")
+    fake.chmod(0o755)
+    env = {"PATH": f"{fake.parent}:/usr/bin:/bin", "GH_LOG": str(log), "HOME": str(box), **extra}
+    subprocess.run(
+        ["bash", "-c", command],
+        cwd=box,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=20,
+    )
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def reads(tmp_path, command, argv, repo, number):
+    """bash hands `argv` to gh, and the gate takes the same repo and PR from the command."""
+    assert bash_gh(tmp_path, command) == [argv]
+    got = gate._pr_args(command)
+    assert gate.unreadable(command) is None and gate._unexpanded(got) is None
+    assert (got["merge"], got["repo"], got["number"]) == (True, repo, number)
+
+
+MERGE_5 = ["pr", "merge", "5"]
+MERGE_6 = ["pr", "merge", "6"]
+TO_OTHER = [*MERGE_5, "-R", "o/other"]
 
 
 @pytest.mark.parametrize(
-    "command",
+    "command,argv,repo,number",
     [
-        "gh pr merge 5>/dev/null 6",
-        "gh pr merge 5>&1 6",
-        "gh pr merge 5</dev/null 6",
-        "gh pr merge --squash 5>/dev/null 6 -R o/r",
-        "gh pr merge 5>/dev/null https://github.com/o/r/pull/6",
-        "bash -c 'gh pr merge 5>/dev/null 6'",
-        "gh pr merge >/dev/null 6",
-        "gh pr merge &>/dev/null 6",
-        "gh pr merge > >(cat) 6",
-        "gh pr merge 5 >/dev/null -R o/other",
-        "gh pr merge 5 < <(true) -R o/other",
-        "gh pr merge 5 >$(echo /dev/null) -R o/other",
-        "gh pr merge 5 $(true) -R o/other",
-        "bash -c 'gh pr merge 5 < <(true) -R o/other'",
-        "gh api -X PUT repos/o/r/pulls/5/merge >/dev/null -f sha=x",
-        "gh pr merge -t > 5 7 > y 6 > z",
+        ("gh pr merge 5>/dev/null 6", MERGE_6, "", "6"),
+        ("gh pr merge 5>&1 6", MERGE_6, "", "6"),
+        ("gh pr merge 5</dev/null 6", MERGE_6, "", "6"),
+        (
+            "gh pr merge --squash 5>/dev/null 6 -R o/r",
+            ["pr", "merge", "--squash", "6", "-R", "o/r"],
+            "o/r",
+            "6",
+        ),
+        (
+            "gh pr merge 5>/dev/null https://github.com/o/r/pull/6",
+            ["pr", "merge", "https://github.com/o/r/pull/6"],
+            "o/r",
+            "6",
+        ),
+        ("bash -c 'gh pr merge 5>/dev/null 6'", MERGE_6, "", "6"),
+        ("gh pr merge >/dev/null 6", MERGE_6, "", "6"),
+        ("gh pr merge &>/dev/null 6", MERGE_6, "", "6"),
+        ("gh pr merge > >(cat) 6", MERGE_6, "", "6"),
+        ("gh pr merge 5 >/dev/null -R o/other", TO_OTHER, "o/other", "5"),
+        ("gh pr merge 5 < <(true) -R o/other", TO_OTHER, "o/other", "5"),
+        ("gh pr merge 5 >$(echo /dev/null) -R o/other", TO_OTHER, "o/other", "5"),
+        ("bash -c 'gh pr merge 5 < <(true) -R o/other'", TO_OTHER, "o/other", "5"),
+        (
+            "gh api -X PUT repos/o/r/pulls/5/merge >/dev/null -f sha=x",
+            ["api", "-X", "PUT", "repos/o/r/pulls/5/merge", "-f", "sha=x"],
+            "o/r",
+            "5",
+        ),
+        ("gh pr merge -t > 5 7 > y 6 > z", ["pr", "merge", "-t", "7", "6"], "", "6"),
+        ("gh pr merge 5 $'-Ro/other'", [*MERGE_5, "-Ro/other"], "o/other", "5"),
+        ("gh pr merge 5 -t $'a'", [*MERGE_5, "-t", "a"], "", "5"),
+        # the shell passes `-t 1 2`: a digit apart from its `>` is an argument
+        ("gh pr merge -t > 5 1 > y 2 > z", ["pr", "merge", "-t", "1", "2"], "", "2"),
+        (
+            'gh pr merge 5 -t "$(echo "a #b")" -R o/other',
+            [*MERGE_5, "-t", "a #b", "-R", "o/other"],
+            "o/other",
+            "5",
+        ),
+        (
+            'gh pr merge 5 -t "${x:-"a #b"}" -R o/other',
+            [*MERGE_5, "-t", "a #b", "-R", "o/other"],
+            "o/other",
+            "5",
+        ),
+        # a removed comment holding `)"` or `}"` may look like quoted text
+        ('gh pr merge 5 # see (the "note)"', MERGE_5, "", "5"),
+        ('gh pr merge 5 # see {the "note}"', MERGE_5, "", "5"),
     ],
 )
-def test_merge_with_an_argument_the_gate_cannot_see_is_refused(command):
-    with pytest.raises(ValueError, match=re.escape(HIDDEN)):
-        gate._pr_args(command)
+def test_merge_names_the_pr_bash_hands_to_gh(tmp_path, command, argv, repo, number):
+    reads(tmp_path, command, argv, repo, number)
 
 
-LOOSE = "this merge has more than one PR argument, an unquoted expansion or `xargs`"
+LOOSE = "an unquoted or extra argument"
+
+
+def unread(*_):
+    raise AssertionError("verdicts were read for a merge the gate cannot tell")
 
 
 @pytest.mark.parametrize(
     "command",
     [
+        "gh pr merge 5 $(true) -R o/other",
         "gh pr merge 5 6",
         "gh pr merge 5 -t $X",
         "gh pr merge 5 `cat args`",
@@ -586,8 +672,6 @@ LOOSE = "this merge has more than one PR argument, an unquoted expansion or `xar
         "X='-R o/other'; gh pr merge 5 $X",
         "gh pr merge 5 {-R,o/other}",
         "gh pr merge 5 -t {a,-Ro/other}",
-        "gh pr merge 5 $'-Ro/other'",
-        "gh pr merge 5 -t $'a'",
         'gh pr merge 5 -t "$@"',
         'gh pr merge 5 -t "${a[@]}"',
         "echo -R o/other | xargs gh pr merge 5",
@@ -596,15 +680,9 @@ LOOSE = "this merge has more than one PR argument, an unquoted expansion or `xar
         "bash -c 'gh pr merge 5 -t $X'",
         'eval "gh pr merge 5 -t $X"',
         "gh pr merge 5 -t \\\\$X",
-        # the shell passes `-t 1 2`: a digit apart from its `>` is an argument
-        "gh pr merge -t > 5 1 > y 2 > z",
+        "gh pr merge 5 -t \\\\\\\\$X",
         'X=Ro/other; gh pr merge 5 -d"$X"',
         'X=repo=o/other; gh pr merge 5 "--$X"',
-        'gh pr merge 5 -t "$(echo "a #b")" -R o/other',
-        'gh pr merge 5 -t "${x:-"a #b"}" -R o/other',
-        # a removed comment holding `)"` or `}"` may have been quoted text
-        'gh pr merge 5 # see (the "note)"',
-        'gh pr merge 5 # see {the "note}"',
         "\\bash -c 'gh pr merge 5 -t $X'",
         "\"bash\" -c 'gh pr merge 5 -t $X'",
         "b'a'sh -c 'gh pr merge 5 -t $X'",
@@ -613,9 +691,28 @@ LOOSE = "this merge has more than one PR argument, an unquoted expansion or `xar
         "\\eval 'gh pr merge 5 -t $X'",
     ],
 )
-def test_merge_with_a_loose_argument_is_refused(command):
-    with pytest.raises(ValueError, match=re.escape(LOOSE)):
-        gate._pr_args(command)
+def test_merge_with_a_loose_argument_is_refused(tmp_path, command):
+    assert gate._unexpanded(gate._pr_args(command)) == LOOSE
+    msg = gate.check("pr", command, unread, found(tmp_path))
+    assert msg and msg.startswith(f"regula: PR blocked: {LOOSE} holds"), msg
+
+
+@pytest.mark.parametrize("slashes", range(6))
+@pytest.mark.parametrize(
+    "form",
+    ["{}", "bash -c '{}'", 'eval "{}"', 'bash -c "{}"', "eval {}"],
+    ids=["direct", "bash-single", "eval-double", "bash-double", "eval-bare"],
+)
+def test_backslashes_before_a_variable_do_not_hide_the_repo_it_adds(tmp_path, form, slashes):
+    command = form.format("gh pr merge 5 -t " + "\\" * slashes + "$X")
+    [argv] = bash_gh(tmp_path, command, X="v -R o/other")
+    if "-R" in argv:
+        msg = gate.check("pr", command, unread, found(tmp_path))
+        assert msg and msg.startswith("regula: PR blocked"), (argv, msg)
+    else:
+        got = gate._pr_args(command)
+        assert gate.unreadable(command) is None and gate._unexpanded(got) is None, argv
+        assert (got["merge"], got["repo"], got["number"]) == (True, "", "5")
 
 
 @pytest.mark.parametrize(
@@ -680,22 +777,29 @@ def test_many_merge_lines_are_read_within_the_hook_limit():
     assert time.monotonic() - start < 10
 
 
-UNPAIRED = "the quotes in this command do not pair"
 HERE = "cat <<EOF\nit's\nEOF\n"
+TITLED = [*MERGE_5, "-t", "x -R o/good -t y"]
 
 
 @pytest.mark.parametrize(
-    "command",
+    "command,argv",
     [
-        "gh pr merge 5\n" + HERE + "gh pr merge 6",
-        HERE + 'gh pr merge 5 -t "x -R o/good -t y"',
-        'gh pr merge 5 -t "x -R o/good -t y";\\',
-        HERE + "gh pr merge 5",
+        (HERE + 'gh pr merge 5 -t "x -R o/good -t y"', TITLED),
+        ('gh pr merge 5 -t "x -R o/good -t y";\\', TITLED),
+        (HERE + "gh pr merge 5", MERGE_5),
     ],
 )
-def test_merge_in_a_command_with_unpaired_quotes_is_refused(command):
-    with pytest.raises(ValueError, match=UNPAIRED):
+def test_apostrophe_or_backslash_outside_a_merge_keeps_its_arguments(tmp_path, command, argv):
+    reads(tmp_path, command, argv, "", "5")
+
+
+def test_second_merge_after_an_apostrophe_in_a_heredoc_is_refused(tmp_path):
+    command = "gh pr merge 5\n" + HERE + "gh pr merge 6"
+    assert bash_gh(tmp_path, command) == [MERGE_5, MERGE_6]
+    with pytest.raises(ValueError, match="more than one PR; run one per call"):
         gate._pr_args(command)
+    msg = gate.check("pr", command, unread, found(tmp_path))
+    assert msg and "more than one `gh pr create/merge`" in msg, msg
 
 
 @pytest.mark.parametrize(
@@ -712,9 +816,8 @@ def test_unpaired_quotes_do_not_hide_a_push_or_a_pr_create(command, kinds):
         assert gate._pr_args(command)["merge"] is False
 
 
-def test_redirection_glued_to_the_only_number_is_refused():
-    with pytest.raises(ValueError, match="a redirection is glued to the PR number"):
-        gate._pr_args("gh pr merge 5>/dev/null")
+def test_redirection_glued_to_the_only_number_is_a_descriptor_not_a_pr(tmp_path):
+    reads(tmp_path, "gh pr merge 5>/dev/null", ["pr", "merge"], "", "")
 
 
 def test_the_redirection_check_does_not_apply_to_pr_create():
@@ -877,27 +980,24 @@ def test_terminal_merge_reads_the_verdicts_of_the_repo_it_names(two_repos, good,
 
 def test_redirected_number_does_not_borrow_the_verdicts_of_another_pr(two_repos):
     assert pre(two_repos, "terminal", command="gh pr merge 5") is None
-    out = pre(two_repos, "terminal", command="gh pr merge 6")
-    assert out and "regula/review" in out["message"], out
-    out = pre(two_repos, "terminal", command="gh pr merge 5>/dev/null 6")
-    assert out and out["action"] == "block", out
-    assert HIDDEN in out["message"], out
+    unapproved = pre(two_repos, "terminal", command="gh pr merge 6")
+    assert unapproved and "lacks regula/review" in unapproved["message"], unapproved
+    assert pre(two_repos, "terminal", command="gh pr merge 5>/dev/null 6") == unapproved
 
 
 def test_argument_behind_a_process_substitution_does_not_borrow_the_verdicts(two_repos):
     assert pre(two_repos, "terminal", command="gh pr merge 5") is None
-    out = pre(two_repos, "terminal", command="gh pr merge 5 -R o/other")
-    assert out and "regula/review" in out["message"], out
-    out = pre(two_repos, "terminal", command="gh pr merge 5 < <(true) -R o/other")
-    assert out and out["action"] == "block", out
-    assert HIDDEN in out["message"], out
+    unapproved = pre(two_repos, "terminal", command="gh pr merge 5 -R o/other")
+    assert unapproved and "lacks regula/review" in unapproved["message"], unapproved
+    command = "gh pr merge 5 < <(true) -R o/other"
+    assert pre(two_repos, "terminal", command=command) == unapproved
 
 
 def test_argument_fed_by_xargs_does_not_borrow_the_verdicts(two_repos):
     assert pre(two_repos, "terminal", command="gh pr merge 5") is None
     out = pre(two_repos, "terminal", command="echo -R o/other | xargs gh pr merge 5")
     assert out and out["action"] == "block", out
-    assert LOOSE in out["message"], out
+    assert f"PR blocked: {LOOSE} holds" in out["message"], out
 
 
 def test_apostrophe_in_a_comment_does_not_hide_or_refuse_a_merge(two_repos):
@@ -908,17 +1008,13 @@ def test_apostrophe_in_a_comment_does_not_hide_or_refuse_a_merge(two_repos):
 
 
 @pytest.mark.parametrize(
-    "command,why",
-    [
-        ("gh pr merge 6;\\", "the quotes in this command do not pair"),
-        ("echo \\\\\n# x\ngh pr merge 6", "regula/review"),
-    ],
-    ids=["end", "pair"],
+    "command", ["gh pr merge 6;\\", "echo \\\\\n# x\ngh pr merge 6"], ids=["end", "pair"]
 )
-def test_backslashes_do_not_hide_a_merge_from_the_hook(two_repos, command, why):
-    out = pre(two_repos, "terminal", command=command)
-    assert out and out["action"] == "block", out
-    assert why in out["message"], out
+def test_backslashes_do_not_hide_a_merge_from_the_hook(two_repos, tmp_path, command):
+    assert bash_gh(tmp_path, command) == [MERGE_6]
+    unapproved = pre(two_repos, "terminal", command="gh pr merge 6")
+    assert unapproved and "lacks regula/review" in unapproved["message"], unapproved
+    assert pre(two_repos, "terminal", command=command) == unapproved
 
 
 def test_quoted_repo_flag_after_an_apostrophe_does_not_borrow_verdicts(two_repos, tmp_path):
@@ -929,12 +1025,11 @@ def test_quoted_repo_flag_after_an_apostrophe_does_not_borrow_verdicts(two_repos
     prs["5"], prs["o/other#5"] = prs["o/other#5"], prs["5"]
     fixture.write_text(json.dumps(data))
     assert pre(two_repos, "terminal", command="gh pr merge 5 -R o/other") is None
-    out = pre(two_repos, "terminal", command="gh pr merge 5")
-    assert out and "regula/review" in out["message"], out
+    unapproved = pre(two_repos, "terminal", command="gh pr merge 5")
+    assert unapproved and "lacks regula/review" in unapproved["message"], unapproved
     command = HERE + 'gh pr merge 5 -t "x -R o/other -t y"'
-    out = pre(two_repos, "terminal", command=command)
-    assert out and out["action"] == "block", out
-    assert UNPAIRED in out["message"], out
+    assert bash_gh(tmp_path, command) == [[*MERGE_5, "-t", "x -R o/other -t y"]]
+    assert pre(two_repos, "terminal", command=command) == unapproved
 
 
 def test_execute_code_pr_create_with_variable_text_is_not_refused(two_repos):

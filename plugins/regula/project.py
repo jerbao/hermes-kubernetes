@@ -343,7 +343,7 @@ def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
         if code == 3:
             return None
         if code != 0:
-            raise ProjectError(f"exit code {code}: {(out or '').strip()[:300]}")
+            raise ProjectError(f"exit code {code}: {(out or '').strip()[-300:]}")
         line = next((l for l in (out or "").splitlines() if l.startswith(MARKER)), None)
         if line is None:
             raise ProjectError(

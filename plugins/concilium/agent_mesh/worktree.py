@@ -28,10 +28,23 @@ _PRUNE_BRANCHES = (
     "  fi\n"
     "done\n"
 )
+# An exported GIT_DIR (or a sibling) would send every git command to another repository.
+_OWN_GIT_ENV = "unset $(git rev-parse --local-env-vars)\n"
 
 
 def _q(value: str) -> str:
     return shlex.quote(value)
+
+
+def _own_root(wt: str, repo: str) -> str:
+    """Stop unless the folder is still a worktree of the repository: without its .git, or replaced by a clone
+    or a link, git would act on something else."""
+    common = "rev-parse --path-format=absolute --git-common-dir"
+    return (
+        f'[ ! -L {wt} ] && [ "$(git -C {wt} rev-parse --show-toplevel)" = "$(cd {wt} && pwd -P)" ] && '
+        f'[ "$(git -C {wt} {common})" = "$(git -C {repo} {common})" ] || '
+        "{ echo 'MESH not a worktree any more'; exit 1; }\n"
+    )
 
 
 def create(
@@ -47,7 +60,7 @@ def create(
     branch = f"mesh/{team}/{agent_id}"
     root_expr = root.replace("~", "$HOME", 1) if root.startswith("~") else _q(root)
     script = (
-        "set -e\n"
+        f"set -e\n{_OWN_GIT_ENV}"
         f"repo=$(git -C {_q(repo)} rev-parse --show-toplevel)\n"
         'head=$(git -C "$repo" rev-parse HEAD)\n'
         f"{_PRUNE_BRANCHES}"
@@ -85,9 +98,9 @@ def create(
 
 
 def diff(host: Any, *, task_id: str | None, worktree: dict[str, Any]) -> dict[str, Any]:
-    wt, base = _q(worktree["path"]), _q(worktree["base"])
+    wt, repo, base = _q(worktree["path"]), _q(worktree["repo"]), _q(worktree["base"])
     script = (
-        f"set -e\ngit -C {wt} add -A\ngit -C {wt} diff --cached --stat {base}\n"
+        f"set -e\n{_OWN_GIT_ENV}{_own_root(wt, repo)}git -C {wt} add -A\ngit -C {wt} diff --cached --stat {base}\n"
         f"echo ---\ngit -C {wt} diff --cached {base}"
     )
     result = host.terminal(f"bash -c {_q(script)}", task_id=task_id)
@@ -99,11 +112,14 @@ def diff(host: Any, *, task_id: str | None, worktree: dict[str, Any]) -> dict[st
 def apply(host: Any, *, task_id: str | None, worktree: dict[str, Any]) -> dict[str, Any]:
     wt, repo, base = _q(worktree["path"]), _q(worktree["repo"]), _q(worktree["base"])
     script = (
-        "set -e\n"
+        f"set -e\n{_OWN_GIT_ENV}{_own_root(wt, repo)}"
         "patch=$(mktemp)\ntrap 'rm -f \"$patch\"' EXIT\n"
         f"git -C {wt} add -A\n"
         f'git -C {wt} diff --cached --binary {base} > "$patch"\n'
         "if [ ! -s \"$patch\" ]; then echo 'MESH empty'; exit 0; fi\n"
+        # the patch would carry a bare pointer, without the files
+        f"if git -C {wt} diff --cached --raw {base} | grep '^:000000 160000 '; then\n"
+        "  echo 'MESH nested repository: its files cannot be applied'; exit 1\nfi\n"
         # --3way needs the file and the index to match; the base snapshot already holds the checkout's
         # unstaged and untracked edits, so with those the patch goes to the working tree alone
         f"dirty=$(git -C {wt} diff --cached --name-only --no-renames -z {base} "
@@ -111,50 +127,168 @@ def apply(host: Any, *, task_id: str | None, worktree: dict[str, Any]) -> dict[s
         'if [ -n "$dirty" ]; then three=; else three=--3way; fi\n'
         f'git -C {repo} apply $three "$patch"\n'
         f"git -C {repo} status --short\n"
-        "echo 'MESH applied'\n"
+        f'echo "MESH applied $(git -C {wt} write-tree)"\n'
     )
     result = host.terminal(f"bash -c {_q(script)}", task_id=task_id)
     output = result["output"].strip()
     if result["exit_code"] != 0:
         return {"status": "conflict", "output": output[-DIFF_CHARS:]}
-    return {
-        "status": "empty" if "MESH empty" in output else "applied",
-        "output": output[-DIFF_CHARS:],
-    }
+    if "MESH empty" in output:
+        return {"status": "empty", "output": output[-DIFF_CHARS:]}
+    mark = "MESH applied "
+    tree = next((ln for ln in output.splitlines() if ln.startswith(mark)), mark)[len(mark) :]
+    return {"status": "applied", "output": output[-DIFF_CHARS:], "tree": tree}
 
 
 def remove(
     host: Any, *, task_id: str | None, worktree: dict[str, Any], agent_id: str
 ) -> dict[str, Any]:
     """Remove the worktree. Work not integrated yet (edits, or commits the bot made anyway) is committed to
-    the agent's branch, which is kept; otherwise the branch goes too."""
-    wt, repo, branch, base = (
-        _q(worktree["path"]),
-        _q(worktree["repo"]),
-        _q(worktree["branch"]),
-        _q(worktree["base"]),
+    the agent's branch, which is kept; otherwise the branch goes too. Files ignored by git are not work:
+    they are deleted with the folder. The saved commit is pinned by a ref until the folder is gone, and a
+    folder left by an earlier try is compared with it before it is deleted; in doubt, the folder stays."""
+    wt, branch = _q(worktree["path"]), worktree["branch"]
+    tree = worktree.get("integrated_tree") if worktree.get("integrated") else None
+    # whether the commit in $1 holds only integrated work: its files are the ones that were applied
+    done = f'[ "$(git -C "$repo" rev-parse "$1^{{tree}}")" = {_q(tree)} ]' if tree else "false"
+    head = (
+        f"wt={wt}; repo={_q(worktree['repo'])}; b={_q(branch)}; base={_q(worktree['base'])}\n"
+        f'old="$wt.removing"; ref={_q("refs/mesh-removing/" + branch)}\n'
+        'fail() { echo "MESH $1"; exit 1; }\n'
+        f"integrated() {{ {done}; }}\n"
+        # a CodeGraph watcher may recreate .codegraph/, also in a submodule, right after the removal
+        'left() { [ -d "$1" ] && find "$1/" -mindepth 1 -name .codegraph -prune -o '
+        "! -type d -print -quit 2>&1 | grep -q .; }\n"
+        'bare() { [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -z "$(ls -A -I .codegraph "$1" 2>&1)" ]; }; }\n'
+        'if ! d=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir); then\n'
+        '  if left "$wt" || left "$old"; then fail "the origin repository is gone"; fi\n'
+        # two removals at once: one would commit the folder the other is deleting
+        "elif command -v flock >/dev/null; then\n"
+        '  exec 9>"$d/mesh-remove.lock"; flock -w 60 9 || fail "another removal is running"\nfi\n'
+        # the group hides the lock from git, whose hooks may leave a process that would keep holding it
+        "{\n"
     )
-    keep = (
-        ""
-        if worktree.get("integrated")
-        else (
-            f"git -C {wt} add -A\n"
-            f"if ! git -C {wt} diff --cached --quiet HEAD; then\n"
-            f"  git -C {wt} -c user.name=agent-mesh -c user.email=agent-mesh@localhost commit -q --no-verify -m "
-            f"{_q('mesh: unintegrated work of ' + agent_id)} || {{ echo 'MESH commit failed'; exit 1; }}\n"
-            "fi\n"
-            f'if [ "$(git -C {wt} rev-list --count {base}..HEAD)" != 0 ]; then kept=1; fi\n'
-        )
+    save = (
+        'g() { git -C "$wt" "$@"; }\n'
+        f"{_own_root('"$wt"', '"$repo"')}"
+        '[ ! -e "$(g rev-parse --absolute-git-dir)/locked" ] || fail "worktree is locked"\n'
+        # git add skips a changed file that carries one of these flags; a missing skip-worktree file is not a
+        # deletion, a sparse checkout leaves it out
+        "unhide() {\n"
+        "if git -C \"$1\" ls-files -v | grep -q '^[a-zS] '; then\n"
+        "git -C \"$1\" ls-files -v -z | grep -za '^[a-z] ' | cut -z -b3- | "
+        'git -C "$1" update-index -z --no-assume-unchanged --stdin &&\n'
+        "git -C \"$1\" ls-files -v -z | grep -za '^S ' | cut -z -b3- | while IFS= read -r -d '' f; do\n"
+        '  if [ -e "$1/$f" ] || [ -L "$1/$f" ]; then printf \'%s\\0\' "$f"; fi\n'
+        'done | git -C "$1" update-index -z --no-skip-worktree --stdin\nfi\n}\n'
+        'unhide "$wt" || fail "could not read the index"\n'
+        # without --sparse, git refuses files outside a sparse checkout and they would be deleted unsaved
+        'g add -A --sparse || fail "add failed"\n'
+        "g diff --cached --quiet HEAD || g -c user.name=agent-mesh -c user.email=agent-mesh@localhost "
+        f"commit -q --no-verify -m {_q('mesh: unintegrated work of ' + agent_id)} "
+        '|| fail "commit failed"\n'
+        # git stores a nested repository as a bare pointer, without its files or its other branches
+        "if g diff --raw --ignore-submodules=none \"$base\" HEAD | grep '^:000000 160000 '; then fail 'nested repository'; fi\n"
+        # whether the repository named by the arguments has every commit in $c
+        'known() { [ -z "$c" ] || { c=$(printf "%s\\n" "$c" | git "$@" cat-file --batch-check 2>/dev/null) '
+        # not `case`: the terminal's command guard would scan the script twice; not ${c#* missing}: quadratic
+        '&& [ "$c" = "${c/ missing/}" ]; }; }\n'
+        # $1: a folder, $2: the same folder in the origin repository. git status does not show files in a
+        # submodule that was never initialised.
+        "subs() {\n"
+        "git -C \"$1\" ls-files -s -z | grep -za '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
+        '  if [ ! -e "$1/$n/.git" ]; then bare "$1/$n" || exit 1; continue; fi\n'
+        '  unhide "$1/$n" && s=$(git -C "$1/$n" status --porcelain -unormal --ignore-submodules=none) '
+        '&& [ -z "$s" ] || exit 1\n'
+        '  c=$(git -C "$1/$n" rev-list HEAD --all --not --remotes) || exit 1\n'
+        '  known -C "$2/$n" || exit 1\n'
+        '  subs "$1/$n" "$2/$n" || exit 1\n'
+        "done\n}\n"
+        'subs "$wt" "$repo" || fail \'nested repository with work that exists nowhere else\'\n'
+        # git keeps the commits of a submodule after `git rm` or `deinit`, but deletes them with the worktree
+        'm=$(g rev-parse --absolute-git-dir)/modules; o=$(git -C "$repo" rev-parse --absolute-git-dir)/modules\n'
+        'if [ -d "$m" ]; then\n'
+        "find \"$m\" -type d -name objects -print0 | while IFS= read -r -d '' x; do\n"
+        '  x=${x%/objects}; [ -e "$x/HEAD" ] && [ -d "$x/refs" ] || continue\n'
+        '  c=$(git --git-dir="$x" --work-tree=/ rev-list HEAD --all --not --remotes) || exit 1\n'
+        '  known --git-dir="$o${x#"$m"}" --work-tree=/ || exit 1\n'
+        "done || fail 'submodule with commits that exist nowhere else'\nfi\n"
+        's=$(g status --porcelain -unormal --ignore-submodules=none) && [ -z "$s" ] || fail "not saved: $s"\n'
+        '[ -n "$(g for-each-ref --count=1 --contains HEAD refs/heads)" ] || integrated "$(g rev-parse HEAD)" || '
+        'fail "HEAD is detached"\n'
+        'git -C "$repo" update-ref "$ref" "$(g rev-parse HEAD)" || fail "could not pin the saved commit"\n'
     )
-    script = (
-        f"kept=\nif [ -d {wt} ]; then\n{keep}git -C {repo} worktree remove --force {wt}\nfi\n"
-        f"git -C {repo} worktree prune\n"
-        f'if [ -z "$kept" ]; then git -C {repo} branch -D {branch} >/dev/null 2>&1 || true; fi\n'
-        'echo "MESH kept=${kept:-0}"\n'
+    finish = (
+        'git -C "$repo" worktree prune\nkept=0; on=$b\n'
+        'r() { git -C "$repo" "$@"; }\n'
+        'within() { r merge-base --is-ancestor "$1" "$2" 2>/dev/null; }\n'
+        'if r rev-parse -q --verify "$ref" >/dev/null && [ "$(r rev-list --count "$base..$ref")" != 0 ] '
+        '&& ! integrated "$ref"; then\n'
+        # the agent may have left its work on a branch of its own; another agent's mesh/ branch does not count
+        '  kept=1; within "$ref" "refs/heads/$b" || '
+        "on=$(r for-each-ref --contains \"$ref\" --format='%(refname:short)' refs/heads | grep -v '^mesh/' | head -n 1)\n"
+        # somebody deleted or moved the branch between two tries: the pinned commit is the only copy left
+        '  if [ -z "$on" ]; then\n'
+        '    on=$b; ! r rev-parse -q --verify "refs/heads/$b" >/dev/null || within "refs/heads/$b" "$ref" || '
+        'on="$b-$(r rev-parse --short "$ref")"\n'
+        '    r branch -f "$on" "$ref" || fail "the saved commit is only on $ref"\n  fi\n'
+        'elif r rev-parse -q --verify "refs/heads/$b" >/dev/null && [ "$(r rev-list --count "$base..$b")" != 0 ] '
+        '&& ! integrated "$b"; then kept=1\nfi\n'
+        'echo "MESH kept=$kept $on"\n'
+        'if left "$wt" || left "$old"; then echo "MESH folder left"; else\n'
+        # spelled out, not through r, so a command guard sees what it is
+        '  if [ $kept = 0 ] || { [ "$on" != "$b" ] && within "refs/heads/$b" "refs/heads/$on"; }; then git -C "$repo" branch -D "$b" >/dev/null 2>&1; fi\n'
+        '  r update-ref -d "$ref" 2>/dev/null\nfi\ntrue\n} 9>&-\n'
     )
-    result = host.terminal(f"bash -c {_q(script)}", task_id=task_id)
+    normal = (
+        f'{head}if [ -e "$old" ] && {{ left "$old" || left "$wt"; }}; then echo "MESH folder left"; exit 0; fi\n'
+        f'if left "$wt"; then\n{save}'
+        'mv -T "$wt" "$old" || fail "rename failed"\n'
+        'git -C "$repo" worktree repair "$old" >/dev/null 2>&1\n'
+        # a write that arrived between the status and the rename: the next try saves it
+        's=$(git -C "$old" status --porcelain -unormal --ignore-submodules=all) && [ -z "$s" ] || {\n'
+        '  mv -T "$old" "$wt"; git -C "$repo" worktree repair "$wt" >/dev/null 2>&1; fail "changed meanwhile: $s"; }\n'
+        f'git -C "$repo" worktree remove --force "$old"\nfi\n{finish}'
+    )
+    # The folder may have lost its .git and any of its files, so a fresh index of the saved commit judges it:
+    # missing files are fine, changed or unknown ones are not.
+    leftover = (
+        f"{head}"
+        'if left "$old"; then\n'
+        '  [ ! -L "$old" ] && git -C "$repo" rev-parse -q --verify "$ref" >/dev/null || fail "unknown content in $old"\n'
+        "  t=$(mktemp -d); trap 'rm -r \"$t\"' EXIT\n"
+        '  k() { GIT_INDEX_FILE="$t/i" git --git-dir="$d" --work-tree="$old" "$@"; }\n'
+        '  k read-tree "$ref" && k ls-files -d -z > "$t/gone" && k update-index -z --skip-worktree --stdin < "$t/gone" '
+        '|| fail "could not check $old"\n'
+        "  k update-index -q --refresh >/dev/null 2>&1\n"
+        "  k ls-files -s -z | grep -za '^160000 ' | cut -z -f2- | while IFS= read -r -d '' n; do\n"
+        '    bare "$old/$n" || exit 1\n  done || fail "not saved, in $old: a submodule still has files"\n'
+        "  s=$(k diff-files --name-only --ignore-submodules=all && k ls-files -o --exclude-standard -x .codegraph) "
+        '&& [ -z "$s" ] || fail "not saved, in $old: $s"\nfi\n'
+        f'rm -rf -- "$old"\n{finish}'
+    )
+
+    def run(script: str) -> dict[str, Any]:
+        # A subshell, not `bash -c`: a command guard reads a quoted script twice. The session's aliases and
+        # functions must not reach it, and aliases expand when the subshell is parsed, so they go first.
+        clean = f"unset -f $(compgen -A function)\nset +o pipefail\n{_OWN_GIT_ENV}"
+        command = f"unalias -a\n(\n{clean}{script}\n)"
+        return host.terminal(command, task_id=task_id, timeout=600)
+
+    result = run(normal)
+    output = result["output"]
+    if result["exit_code"] == 0 and "MESH folder left" in output:
+        # A separate call, so a command guard that refuses `rm -rf` does not also refuse the normal removal.
+        result = run(leftover)
+        output = f"{output.strip()}\n{result['output']}"
+        if result["exit_code"] == 0 and "MESH folder left" in result["output"]:
+            # the old folder is out of the way; the one recreated beside it still has to be saved
+            result = run(normal)
+            output = f"{output.strip()}\n{result['output']}"
+    kept = [ln.split(" ", 2)[2] for ln in output.splitlines() if ln.startswith("MESH kept=1 ")]
     return {
-        "ok": result["exit_code"] == 0,
-        "branch_kept": "MESH kept=1" in result["output"],
-        "output": result["output"].strip()[-800:],
+        "ok": result["exit_code"] == 0 and "MESH folder left" not in result["output"],
+        "branch_kept": bool(kept),
+        "branch": kept[-1] if kept else None,
+        "output": output.strip()[-800:] or f"exit code {result['exit_code']}",
     }

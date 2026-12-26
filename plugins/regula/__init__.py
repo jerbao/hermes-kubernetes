@@ -62,6 +62,7 @@ _INFRA = (
     "regula: could not evaluate permissions",
     gate.INFRA,
 )
+_FOLDER = "regula: blocked: the folder"  # outside _INFRA: shadow must not lift it
 _STAMP = (
     # the same root as project.load; `$c` and `$o` change when safe.directory admits cwd or root
     r"cd {cwd} && c=$(git rev-parse --git-dir >/dev/null 2>&1; echo $?) && "
@@ -292,6 +293,10 @@ def _publication(tool_name: str, args: Any) -> str | None:
                     return _REPO_MSG + shlex.join(part)
                 if _posts(prog, g):
                     return _POST_MSG + shlex.join(part)
+    # an expansion that prints nothing still names a file: `query=$x@q.gql`
+    if isinstance(text, str) and gate.unread_query(text):
+        # not the command: the rest of it may hold a secret or push `gh` out of the approval card
+        return _REPO_MSG + "gh api graphql, with a query this check cannot read"
     return None
 
 
@@ -722,7 +727,7 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
     if not isinstance(text, str):
         return None
     commands = gate.code_commands(text) if tool_name == "execute_code" else []
-    if any("graphql" in c and gate.unread_query(c) for c in commands):
+    if any(gate.unread_query(c) for c in commands):
         # in the terminal the same call asks the user (`_publication`)
         return {
             "action": "block",
@@ -732,7 +737,9 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                 "If it is only text for a file, use write_file"
             ),
         }
-    found_kinds = gate.code_kinds(text) if tool_name == "execute_code" else gate.kinds(text)
+    read = {"execute_code": gate.code_kinds, "process_manage": gate.typed_kinds}
+    found_kinds = read.get(tool_name, gate.kinds)(text)
+    unread = gate.unreadable(text) if found_kinds and tool_name != "execute_code" else None
     if not found_kinds:
         return None
     if (
@@ -753,6 +760,8 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
         return {"action": "block", "message": gate.sign_message()}
     if found_kinds == ["status"]:
         return None
+    if unread:
+        return {"action": "block", "message": unread}
     if not _live(task_id):
         # opening the remote terminal here can outlast the 30 s hook limit
         return {
@@ -763,32 +772,68 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
         raw = (a.get("workdir") if tool_name == "terminal" else None) or _cwd(task_id) or "."
         base = _abs(task_id, raw, _live(task_id), deadline)
         for k in (k for k in found_kinds if k != "status"):
-            where = (
-                _abs(task_id, gate.where(text, base, k), True, deadline)
-                if tool_name == "terminal"
-                else base
-            )
-            run = _bounded(_runner(task_id, where), deadline)
-            found = project.load(run, where, _COLD_TIMEOUT)
-            if found is None:
-                continue
-            # each PR command in the code names its own PR, repository and host
-            named = [c for c in commands if k == "pr" and "pr" in gate.kinds(c)]
-            if k == "pr" and tool_name == "execute_code" and not named:
-                # the terminal's Python can be newer than the one running this hook
-                raise ValueError(
-                    "this code does not parse here, so its PR command cannot be read; "
-                    "run the command in the terminal"
-                )
-            for command in named or [text]:
-                if k == "pr" and tool_name == "execute_code":
-                    gate.code_pr(command)
-                got = gate.check(k, command, run, found, where)
-                if got:
-                    return {"action": "block", "message": got}
+            for folder in gate.where(text, base, k) if tool_name == "terminal" else [None]:
+                if folder and re.search(r"[$`]", folder.removeprefix(base)):
+                    return {
+                        "action": "block",
+                        "message": f"{_FOLDER} {folder} is only known when the shell runs; write its path out",
+                    }
+                where = base if folder is None else folder
+                if where.startswith("~"):
+                    # only the home: a missing folder under it must reach the folder check below
+                    where = _abs(task_id, "~", True, deadline) + where[1:]
+                run = _bounded(_runner(task_id, where), deadline)
+                # the local runner cannot start in a missing folder
+                gone = where != base and _local() and not os.path.isdir(where)
+                found = None if gone else project.load(run, where, _COLD_TIMEOUT)
+                if found is None:
+                    # over ssh a missing folder also reads as one without a project: `cd wor*`, a `cd` that fails
+                    code = gone or (
+                        where != base and run(f"test -d {shlex.quote(where)}", _COLD_TIMEOUT)[0]
+                    )
+                    if code == 1:
+                        return {
+                            "action": "block",
+                            "message": (
+                                f"{_FOLDER} {where} does not exist on the terminal; write its path out, "
+                                "or create it in an earlier command"
+                            ),
+                        }
+                    if code:
+                        raise ValueError(f"test -d {where}: exit code {code}")
+                    continue
+                # each PR command in the code names its own PR, repository and host
+                named = [c for c in commands if k == "pr" and "pr" in gate.typed_kinds(c)]
+                if k == "pr" and tool_name == "execute_code" and not named:
+                    # the terminal's Python can be newer than the one running this hook
+                    raise ValueError(
+                        "this code does not parse here, so its PR command cannot be read; "
+                        "run the command in the terminal"
+                    )
+                for command in named or [text]:
+                    if k == "pr" and tool_name == "execute_code":
+                        gate.code_pr(command)
+                    got = gate.check(k, command, run, found, where)
+                    if got:
+                        return {"action": "block", "message": got}
     except Exception as exc:
         return {"action": "block", "message": f"{gate.INFRA} ({exc})"}
     return None
+
+
+def _ask(tool_name: str, args: Any, published: str, task_id: str) -> dict[str, str]:
+    # without a rule_key the core uses the tool name, and one "always" would release every later request;
+    # an MCP tool is released by name, a shell command only with the same arguments in the same folder
+    scope = published
+    if not tool_name.startswith("mcp__"):
+        try:
+            folder = _cwd(task_id)
+        except Exception as exc:  # the request must reach the user even without a folder
+            log.warning("regula: session folder unknown: %s", exc)
+            folder = None
+        scope = json.dumps([folder, args], sort_keys=True, default=str)
+    digest = hashlib.sha256(f"{tool_name}\n{scope}".encode()).hexdigest()[:16]
+    return {"action": "approve", "message": published, "rule_key": f"regula:publish:{digest}"}
 
 
 def pre_tool_call(
@@ -841,8 +886,7 @@ def pre_tool_call(
     if got and got["action"] == "block":
         return got
     if published:
-        # no rule_key: the allowlist key hashes the message, so an "always" answer covers this exact command only
-        return {"action": "approve", "message": published}
+        return _ask(tool_name, args, published, task_id)
     if not verdict:
         if rules and not mcp and rules[0].broken:
             # last: the readable rules, and the user's say on this call, come first
@@ -982,6 +1026,8 @@ _REASONS = (
     ("regula: only the reviewer and the acceptance tester sign", "sign"),
     ("regula: the terminal is not open yet", "terminal_not_open"),
     ("regula: PR blocked", "pr"),
+    ("regula: blocked: this check could not read the command", "unreadable"),
+    (_FOLDER, "folder"),
     ("regula: glob expansion failed", "rule_glob"),
     ("regula: could not evaluate permissions", "permissions_load"),
     ("regula: project permissions could not be loaded", "permissions_load"),
@@ -1313,7 +1359,11 @@ def _switched(name: str, fn: Any) -> Any:
                 kwargs.get("tool_name", ""), kwargs.get("args")
             )
             # OFF lifts project rules and hooks, not the user's say on what gets published
-            return {"action": "approve", "message": published} if published else None
+            if not published:
+                return None
+            return _ask(
+                kwargs["tool_name"], kwargs.get("args"), published, kwargs.get("task_id", "")
+            )
         got = fn(*args, **kwargs)
         if current != "shadow" or name != "pre_tool_call" or not isinstance(got, dict):
             return got

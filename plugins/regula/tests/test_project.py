@@ -168,6 +168,12 @@ def test_exit_0_without_marker_error_names_marker_and_output(out, snippet):
     assert snippet in str(e.value)
 
 
+def test_long_runner_error_keeps_the_last_line_in_project_error():
+    out = "Traceback (most recent call last):\n" + "  frame\n" * 60 + "ValueError: boom\n"
+    with pytest.raises(project.ProjectError, match="ValueError: boom"):
+        project.load(lambda c, t: (1, out), "/r")
+
+
 def test_exit_0_with_marker_after_noise_loads():
     p = project.load(lambda c, t: (0, "ruido\n" + VALID), "/r")
     assert p.root == "/r" and p.files == {}

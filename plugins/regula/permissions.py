@@ -435,6 +435,7 @@ class Rules:
         # returns (verdict, rule-file hit) for the path pieces of a command or code
         deny = [d for d in self.deny if d[1] != "Bash" and d[2] is not None]
         ruled = False
+        rule_files = _rule_files()  # compiled once: a long command has thousands of pieces
         for piece, wd, lost, glob in pieces:
             try:
                 if lost and deny and not posixpath.isabs(piece) and not piece.startswith("~"):
@@ -465,7 +466,7 @@ class Rules:
                     ):
                         return ("block", f"Blocked by project rule {rule}: {p}"), ruled
                     ruled = ruled or bool(
-                        (spec := _rule_files()) and any(spec.match_file(x) for x in rels)
+                        rule_files and any(rule_files.match_file(x) for x in rels)
                     )
             except _Tilde as e:
                 return ("block", f"regula: {e}: {cmd}"), ruled
