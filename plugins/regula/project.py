@@ -172,7 +172,7 @@ def refused(folder):
     return subprocess.run(["git", "-C", folder, "rev-parse", "--git-dir"], capture_output=True).returncode != 0
 foreign = refused(cwd)
 if foreign:
-    gitdir = git("rev-parse", "--absolute-git-dir").stdout.strip()
+    gitdir = git("rev-parse", "--absolute-git-dir").stdout.removesuffix("\n")
     root = os.path.realpath(cwd)
     while not (os.path.lexists(os.path.join(root, ".git")) or root == gitdir):
         if root == os.path.dirname(root):
