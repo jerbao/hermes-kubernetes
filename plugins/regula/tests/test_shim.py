@@ -1164,10 +1164,12 @@ BARE_TO_SEND = (
 )
 
 
-def assert_foreign(box: Box, command: str, root: Path):
+def assert_foreign(box: Box, command: str, root: Path) -> str:
     error = box.refused(command, **FOREIGN)
     assert "belongs to another user" in error
-    assert f"git config --global --add safe.directory {root.resolve()}\n" in error
+    allow = f"git config --global --add safe.directory {shlex.quote(str(root.resolve()))}"
+    assert f"{allow}\n" in error
+    return allow
 
 
 @pytest.mark.parametrize(
@@ -1177,8 +1179,9 @@ def assert_foreign(box: Box, command: str, root: Path):
         "git push origin feat",
         'R="$PWD" && cd / && git -C "$R" push',
         "cd d && git push",
+        "git -c safe.directory='*' push origin feat",
     ],
-    ids=["push", "push-branch", "C-from-outside", "subfolder"],
+    ids=["push", "push-branch", "C-from-outside", "subfolder", "safe-directory-option"],
 )
 def test_push_in_a_foreign_repo_names_the_owner(box: Box, command: str):
     box.out(TO_SEND)
@@ -1189,7 +1192,11 @@ def test_push_in_a_foreign_repo_names_the_owner(box: Box, command: str):
 
 
 @pytest.mark.parametrize("folder", ["../b.git", "../b.git/refs"], ids=["at-root", "in-refs"])
-@pytest.mark.parametrize("push", ["git push", "git push origin feat"], ids=["push", "push-branch"])
+@pytest.mark.parametrize(
+    "push",
+    ["git push", "git push origin feat", "git -c safe.directory='*' push origin feat"],
+    ids=["push", "push-branch", "safe-directory-option"],
+)
 def test_push_in_a_foreign_bare_names_its_root(box: Box, folder: str, push: str):
     box.out(BARE_TO_SEND)
     command = f"cd {folder} && {push}"
@@ -1220,6 +1227,60 @@ def test_refusal_runs_nothing_the_foreign_bare_names(box: Box):
     box.passes("cd ../b.git && git push")
     box.out("git -C ../b.git zz")
     assert all(m.exists() for m in markers.values())
+
+
+def nest_bare(box: Box, outer: str, name: str) -> Path:
+    """A bare clone with a branch to send, inside the work tree `work` or the bare `b.git`."""
+    box.out(BARE_TO_SEND)
+    # receive-pack checks the owner too, and the remote is the user's own
+    remote = shlex.quote(str((box.work.parent / "remote.git").resolve()))
+    box.out(f"git config --global --add safe.directory {remote}")
+    bare = box.work.parent / outer / name
+    path = shlex.quote(str(bare))
+    box.out(
+        f'git clone -q --bare . {path} && git -C {path} remote set-url origin "$PWD/../remote.git"'
+    )
+    return bare
+
+
+def assert_sends_feat(box: Box, command: str):
+    assert not box.out("git ls-remote origin refs/heads/feat")
+    box.passes(command, **FOREIGN)
+    sent = box.out("git ls-remote origin refs/heads/feat").split()
+    assert sent[:1] == box.out("git rev-parse feat").split()
+
+
+# GIT_TEST_ASSUME_DIFFERENT_OWNER makes every folder foreign; safe.directory in the Box HOME is
+# what makes one of them the user's own
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {outer} && git --git-dir=mine.git push origin feat",
+        'cd {outer} && git --git-dir="$PWD/mine.git" push origin feat',
+        "cd {outer} && GIT_DIR=mine.git git push origin feat",
+        "git -C {outer} --git-dir=mine.git push origin feat",
+    ],
+    ids=["relative", "absolute", "GIT_DIR", "C-and-git-dir"],
+)
+@pytest.mark.parametrize("outer", ["work", "b.git"], ids=["in-foreign-repo", "in-foreign-bare"])
+def test_push_of_an_own_bare_nested_in_a_foreign_one_passes(box: Box, outer: str, command: str):
+    mine = nest_bare(box, outer, "mine.git")
+    box.out(f"git config --global --add safe.directory {shlex.quote(str(mine.resolve()))}")
+    assert_sends_feat(box, command.format(outer=f"../{outer}"))
+
+
+def test_push_of_a_foreign_bare_nested_in_a_foreign_repo_names_the_bare(box: Box):
+    theirs = nest_bare(box, "work", "theirs.git")
+    command = "git --git-dir=theirs.git push origin feat"
+    box.out(assert_foreign(box, command, theirs))
+    assert_sends_feat(box, command)
+
+
+def test_push_in_a_foreign_bare_ending_in_a_space_names_it_whole(box: Box):
+    bare = nest_bare(box, ".", "space.git ")
+    command = "cd '../space.git ' && git push origin feat"
+    box.out(assert_foreign(box, command, bare))
+    assert_sends_feat(box, command)
 
 
 def test_push_in_a_plain_folder_keeps_its_own_refusal(box: Box):

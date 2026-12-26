@@ -698,6 +698,12 @@ def test_hook_passes_a_push_from_an_own_bare(tmp_path, hooks, monkeypatch, folde
     assert pre(hooks, "terminal", command="git push") is None
 
 
+def test_foreign_keeps_a_root_that_ends_in_a_space(tmp_path, monkeypatch):
+    bare = bare_clone(tmp_path).rename(tmp_path / "space.git ")
+    foreign(monkeypatch, bare, "--git-dir")
+    assert project.foreign(run, str(bare)).root == str(bare.resolve())
+
+
 def test_hook_refusal_runs_nothing_the_foreign_bare_names(tmp_path, hooks, monkeypatch):
     bare = bare_clone(tmp_path)
     markers = {name: tmp_path / name for name in ("fsmonitor", "hook", "alias")}
