@@ -469,5 +469,143 @@ def test_remove_keeps_refusing_an_autostash_that_conflicts_on_a_binary_file(host
         assert not result["ok"], result
         assert (path / ".git").exists()
     # still reachable: either the open merge or the stash list holds it
+    assert autostash in _holders(repo, path)
+
+
+def _holders(repo, path):
     held = _stops(path, "rev-parse", "-q", "--verify", "MERGE_AUTOSTASH").stdout.split()
-    assert autostash in held + _git(repo, "stash", "list", "--format=%H").split()
+    return held + _git(repo, "stash", "list", "--format=%H").split()
+
+
+def _put(path, name, content):
+    """bytes: a regular file; str: a symlink to it; None: no file."""
+    file = path / name
+    file.unlink(missing_ok=True)
+    if isinstance(content, str):
+        file.symlink_to(content)
+    elif content is not None:
+        file.write_bytes(content)
+
+
+def _conflicted_autostash(host, repo, tmp_path, base, side, local):
+    """An open merge whose autostash (`local`) conflicts with what the merge brought (`side`).
+    Each argument maps a file name to its content, as `_put` takes it."""
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+
+    def commit(files, message):
+        for name, content in files.items():
+            _put(path, name, content)
+        _git(path, "add", "-A")
+        _git(path, *WHO, "commit", "-qm", message)
+
+    commit(base, "base")
+    _git(path, "checkout", "-q", "-b", "side")
+    commit(side, "side")
+    _git(path, "checkout", "-q", wt["branch"])
+    for name, content in local.items():
+        _put(path, name, content)
+    _stops(path, "merge", "--no-ff", "--no-commit", "--autostash", "side")
+    return wt, path, _git(path, "rev-parse", "MERGE_AUTOSTASH")
+
+
+# base, side, autostash, hand resolution
+CONFLICTS = {
+    "binary": (b"\0base\n", b"\0side\n", b"\0local\n", b"\0merged\n"),
+    "deletion": (b"base\n", b"side\n", None, b"merged\n"),
+    "symlink": ("base", "side", "local", "merged"),
+}
+
+
+@pytest.mark.parametrize("kind", ["deletion", "symlink"])
+def test_remove_refusing_a_deletion_or_symlink_conflict_says_how_to_unblock(
+    host, repo, tmp_path, kind
+):
+    base, side, local, _ = CONFLICTS[kind]
+    wt, path, autostash = _conflicted_autostash(
+        host, repo, tmp_path, {"f": base}, {"f": side}, {"f": local}
+    )
+
+    for _ in range(3):
+        result = _remove(host, wt)
+        assert not result["ok"], result
+        assert (
+            "resolve it in the worktree, git add, git commit, then remove again"
+            in (result["output"])
+        ), result
+        assert (path / ".git").exists()
+        assert autostash in _holders(repo, path)
+    stashed = _git(repo, "ls-tree", autostash, "--", "f")
+    if local is None:
+        assert not stashed
+    else:
+        assert stashed.startswith("120000 ")
+        assert _git(repo, "show", f"{autostash}:f") == local
+
+
+@pytest.mark.parametrize("kind", list(CONFLICTS))
+def test_remove_succeeds_after_the_conflict_is_resolved_and_committed(host, repo, tmp_path, kind):
+    base, side, local, merged = CONFLICTS[kind]
+    wt, path, _ = _conflicted_autostash(
+        host, repo, tmp_path, {"f": base}, {"f": side}, {"f": local}
+    )
+    result = _remove(host, wt)
+    assert not result["ok"], result
+
+    _put(path, "f", merged)
+    _git(path, "add", "-A")
+    _git(path, *WHO, "commit", "-qm", "resolved")
+
+    result = _remove(host, wt)
+    assert result["ok"] and result["branch_kept"], result
+    entry = _git(repo, "ls-tree", result["branch"], "--", "f")
+    assert entry.startswith("120000 " if kind == "symlink" else "100644 "), entry
+    expected = merged if isinstance(merged, str) else merged.decode().strip()
+    assert _git(repo, "show", f"{result['branch']}:f") == expected
+
+
+def test_remove_never_succeeds_without_the_edit_on_text_plus_binary_conflicts(host, repo, tmp_path):
+    wt, path, autostash = _conflicted_autostash(
+        host,
+        repo,
+        tmp_path,
+        {"f": b"base\n", "b": b"\0base\n"},
+        {"f": b"side\n", "b": b"\0side\n"},
+        {"f": b"local\n", "b": b"\0local\n"},
+    )
+
+    for _ in range(4):
+        result = _remove(host, wt)
+        if result["ok"]:
+            assert "local" in _git(repo, "show", f"{result['branch']}:f")
+            assert _git(repo, "show", f"{result['branch']}:b") == "\0local"
+            break
+        assert (path / ".git").exists()
+        assert autostash in _holders(repo, path)
+
+
+@pytest.mark.parametrize("named", ["name", "uri"])
+def test_remove_keeps_the_autostash_of_a_reftable_repository(host, tmp_path, named):
+    repo = tmp_path / "reftable"
+    repo.mkdir()
+    _git(repo, "init", "-q", "--ref-format=reftable")
+    _commit_file(repo, "app.py", "base\n")
+    wt = _create(host, repo, tmp_path)
+    assert "error" not in wt, wt
+    path = Path(wt["path"])
+    _side_branch(path, wt, "side.txt", "side\n")
+    (path / "app.py").write_text("local edit\n")
+    _git(path, *WHO, "merge", "-q", "--no-ff", "--no-commit", "--autostash", "side")
+    assert _git(path, "rev-parse", "MERGE_AUTOSTASH")
+    if named == "uri":
+        _git(repo, "config", "extensions.refstorage", f"reftable://{repo}/.git")
+        if _stops(path, "rev-parse", "HEAD").returncode:
+            pytest.skip("this git takes no URI in extensions.refstorage")
+
+    for _ in range(3):
+        result = _remove(host, wt)
+        if result["ok"]:
+            break
+    assert result["ok"] and result["branch_kept"], result
+    assert _git(repo, "show", f"{result['branch']}:app.py") == "local edit"
