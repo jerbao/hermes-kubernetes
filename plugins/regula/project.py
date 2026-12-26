@@ -70,7 +70,7 @@ def safe_git(cwd: str, *a: str):
 
     # the folder may belong to another user, so nothing its config names may run: fsmonitor, hooks,
     # and the transport that a lazy fetch in a partial clone would start
-    return subprocess.run(
+    done = subprocess.run(
         [
             "git",
             "-c",
@@ -84,7 +84,6 @@ def safe_git(cwd: str, *a: str):
             *a,
         ],
         capture_output=True,
-        text=True,
         env={
             **os.environ,  # process env
             "LC_ALL": "C",
@@ -92,6 +91,9 @@ def safe_git(cwd: str, *a: str):
             "GIT_ALLOW_PROTOCOL": "",
         },
     )
+    # not text=True: it turns a `\r` in a path into `\n`; strict decode, so a non-UTF-8 path still refuses
+    done.stdout, done.stderr = done.stdout.decode(), done.stderr.decode()
+    return done
 
 
 def main_checkout(root: str, own: str):
