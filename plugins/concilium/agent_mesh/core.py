@@ -200,6 +200,7 @@ class Mesh:
                     sender=current["id"],
                     to=PARENT,
                     kind="notice",
+                    urgent=True,
                     body=(
                         f"{current['id']} failed: {reason}. Use agent_send(to='{current['id']}', message=..., "
                         "wake=true) to resume it in the same session."
@@ -840,6 +841,15 @@ class Mesh:
             and state.get("owner_profile", self.host.profile_name()) == self.host.profile_name()
         )
 
+    def _injectable(self, state: dict) -> bool:
+        key = state.get("session_key", "")
+        return bool(
+            not state.get("closed_at")
+            and self._owns(state)
+            and key
+            and not key.startswith("session:")
+        )
+
     def deliver_urgent(self) -> int:
         """Push urgent parent messages into their conversation as a turn (needs gateway injection). The
         batch is claimed under the lock first, so the parent's own turn never gets it twice; injections into
@@ -852,10 +862,7 @@ class Mesh:
             with team.update() as state:
                 key = state.get("session_key", "")
                 if (
-                    state.get("closed_at")
-                    or not self._owns(state)
-                    or not key
-                    or key.startswith("session:")
+                    not self._injectable(state)
                     or now - state.get("last_injection", 0) < INJECT_INTERVAL_S
                     or state.get("parent_waiting_until", 0) > now
                 ):
@@ -886,6 +893,7 @@ class Mesh:
     def has_live_agents(self) -> bool:
         """Live agents in conversations this process hosts. Reconciles them first: this runs on every
         dispatch tick, so an agent whose runner died leaves 'running' even if nobody opens its chat."""
+        live = False
         for team in iter_teams(self.root):
             state = team.read()
             if not (
@@ -895,6 +903,20 @@ class Mesh:
                 continue
             self.reconcile(team)
             if any(r["status"] in LIVE_STATUSES for r in team.read()["agents"].values()):
+                live = True
+        return live
+
+    def has_unread_urgent_notice(self) -> bool:
+        """Read from disk, not from the reconcile that posted it, so a restart in between keeps the wake-up."""
+        for team in iter_teams(self.root):
+            state = team.read()
+            read = state.get("parent_read_seq", 0)
+            if not self._injectable(state) or state.get("next_seq", 1) - 1 <= read:
+                continue
+            if any(
+                m["kind"] == "notice" and m.get("urgent")
+                for m in team.messages(to=PARENT, after=read)
+            ):
                 return True
         return False
 

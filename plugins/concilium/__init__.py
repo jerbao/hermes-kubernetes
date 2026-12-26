@@ -123,15 +123,15 @@ class _UrgentWatcher:
 
 def _dispatch_loop(mesh: Mesh, watcher: _UrgentWatcher) -> None:
     """In the gateway process, start runners the Desktop's dashboard queued on the shared volume; in any
-    hosting process, keep the urgent watcher alive while its conversations have agents (also after a
-    restart of this process)."""
+    hosting process, keep the urgent watcher alive while its conversations have agents or an unread
+    urgent notice (also after a restart of this process)."""
     running: list = []
     while True:
         time.sleep(DISPATCH_POLL_S)
         try:
             if mesh.host.role() == "gateway":
                 running += dispatch.claim_and_start(mesh_root())
-            if mesh.has_live_agents():
+            if mesh.has_live_agents() or mesh.has_unread_urgent_notice():
                 watcher.ensure()
         except Exception:
             logger.debug("agent-mesh dispatch failed", exc_info=True)
