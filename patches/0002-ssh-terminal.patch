@@ -592,7 +592,7 @@ index d44f650b..af89f26a 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index 27c8a06d..e497d9dc 100644
+index 27c8a06d..fbf8cfa2 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,6 +2,7 @@
@@ -925,7 +925,7 @@ index 27c8a06d..e497d9dc 100644
          if result.returncode != 0:
              stderr = result.stderr.decode(errors="replace").strip()
              # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
-@@ -370,14 +596,43 @@ class SSHEnvironment(BaseEnvironment):
+@@ -370,13 +596,43 @@ class SSHEnvironment(BaseEnvironment):
                  raise _sync_error(f"SSH bulk download failed: {stderr}",
                                    f"File sync from {self.host}")
  
@@ -947,9 +947,12 @@ index 27c8a06d..e497d9dc 100644
 +                               f"Remote file cleanup on {self.host}")
  
      def _before_execute(self) -> None:
-         if self._sync_manager is not None:
-             self._sync_manager.sync()  # rate-limited internally
- 
+-        if self._sync_manager is not None:
+-            self._sync_manager.sync()  # rate-limited internally
++        sync_manager = self._sync_manager  # cleanup() on another thread clears it
++        if sync_manager is not None:
++            sync_manager.sync()  # rate-limited internally
++
 +    def _wait_for_process(self, proc, *args, **kwargs) -> dict:
 +        """Base wait, then the ssh client's own log when ssh failed: exit 255 and no cwd marker, which
 +        the wrapper prints once the remote command has run."""
@@ -967,11 +970,10 @@ index 27c8a06d..e497d9dc 100644
 +            if client_log is not None:
 +                with contextlib.suppress(OSError):
 +                    client_log.unlink()
-+
+ 
      def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                    stdin_data: str | None = None) -> subprocess.Popen:
-         """Forward the passthrough allowlist (skill ``required_environment_variables`` +
-@@ -391,10 +646,21 @@ class SSHEnvironment(BaseEnvironment):
+@@ -391,10 +647,21 @@ class SSHEnvironment(BaseEnvironment):
          )
          pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
          script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
@@ -994,19 +996,28 @@ index 27c8a06d..e497d9dc 100644
          return proc
  
      def _kill_process(self, proc):
-@@ -423,8 +689,9 @@ class SSHEnvironment(BaseEnvironment):
+@@ -421,10 +688,17 @@ class SSHEnvironment(BaseEnvironment):
+ 
+     def cleanup(self):
          self.stop_all_processes()
-         if self._sync_manager:
+-        if self._sync_manager:
++        sync_manager = self._sync_manager
++        if sync_manager:
              logger.info("SSH: syncing files from sandbox...")
 -            self._sync_manager.sync_back()
 -        # Kills still in flight may ride the ControlMaster ``-O exit`` closes below: let them land
-+            with self._own_sync_home():
-+                self._sync_manager.sync_back()
++            try:
++                with self._own_sync_home():
++                    sync_manager.sync_back()
++            finally:
++                # Its callbacks are bound methods of this environment: the cycle would keep the file maps
++                # in memory until a full garbage collection.
++                self._sync_manager = None
 +        # Kills still in flight may need the ControlMaster ``-O stop`` closes to new sessions below: let them land
          # first (bounded once for all of them; they were launched concurrently).
          wait_remote_kills(self._pending_remote_kills)
          self._pending_remote_kills = []
-@@ -434,11 +701,13 @@ class SSHEnvironment(BaseEnvironment):
+@@ -434,11 +708,13 @@ class SSHEnvironment(BaseEnvironment):
              close_shared = _release_control_socket_ref(self.control_socket)
          if not close_shared:
              return
