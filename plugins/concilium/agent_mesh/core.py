@@ -502,10 +502,13 @@ class Mesh:
         if unknown:
             return _err(f"Unknown agent(s): {', '.join(unknown)}.", agents=sorted(state["agents"]))
         explicit = bool(ids)
+        # A delegate_task child only looks: the mailbox and the deliveries belong to the main agent.
+        child = self.host.is_delegated_child()
         deadline = time.monotonic() + timeout
         # Held off deliver_urgent while this wait runs, so an urgent request ends the wait instead of a later turn.
-        with team.update() as state:
-            state["parent_waiting_until"] = time.time() + timeout + 5
+        if not child:
+            with team.update() as state:
+                state["parent_waiting_until"] = time.time() + timeout + 5
         interrupted = False
         unread: list[dict] = []
         drained = False
@@ -522,7 +525,7 @@ class Mesh:
                     for a in targets
                     if state["agents"][a]["status"] in TERMINAL_STATUSES | {"paused"}
                 ]
-                messages = team.peek_unread(PARENT)
+                messages = [] if child else team.peek_unread(PARENT)
                 # An urgent request ends even an "all" wait: deliver_urgent is held off until this wait returns.
                 ready = (
                     (len(finished) == len(targets) or any(m.get("urgent") for m in messages))
@@ -538,24 +541,26 @@ class Mesh:
             results = []
             for agent_id in finished:
                 record = state["agents"][agent_id]
-                self.host.consume_completion(record.get("process_id"))
+                if not child:
+                    self.host.consume_completion(record.get("process_id"))
                 results.append(self._result_view(team, record))
             drained = True
         finally:
             # Cleared and drained under one lock, so deliver_urgent cannot claim the batch in between; after an
             # exception nothing is drained, so the messages stay for the next turn.
-            with team.update() as state:
-                state.pop("parent_waiting_until", None)
-                if drained:
-                    self._mark_failures_seen(state, finished)
-                    unread = team.messages(to=PARENT, after=state.get("parent_read_seq", 0))
-                    if unread:
-                        state["parent_read_seq"] = unread[-1]["seq"]
+            if not child:
+                with team.update() as state:
+                    state.pop("parent_waiting_until", None)
+                    if drained:
+                        self._mark_failures_seen(state, finished)
+                        unread = team.messages(to=PARENT, after=state.get("parent_read_seq", 0))
+                        if unread:
+                            state["parent_read_seq"] = unread[-1]["seq"]
         # A mailbox result (Desktop delivery) of an agent already in ``finished`` is a duplicate; any other
         # one is delivered here, inside ``messages``.
         messages = [m for m in unread if not (m.get("kind") == "result" and m["from"] in finished)]
         delivered = set(finished) | {m["from"] for m in messages if m.get("kind") == "result"}
-        if delivered:
+        if delivered and not child:
             with team.update() as state:
                 for agent_id in delivered & set(state["agents"]):
                     state["agents"][agent_id]["result_delivered"] = True
