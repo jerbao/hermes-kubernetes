@@ -95,13 +95,14 @@ class Registration(unittest.TestCase):
         plugin._MIDDLEWARE.clear()
         self.addCleanup(plugin._MIDDLEWARE.clear)
 
-    def test_the_six_hooks_are_registered_and_nothing_else(self):
+    def test_the_seven_hooks_are_registered_and_nothing_else(self):
         seen = {}
         ctx = mock.Mock(register_hook=lambda name, fn: seen.__setitem__(name, fn))
         plugin.register(ctx)
         self.assertEqual(
             sorted(seen),
             [
+                "post_compaction",
                 "post_tool_call",
                 "pre_llm_call",
                 "pre_tool_call",
@@ -118,6 +119,7 @@ class Registration(unittest.TestCase):
             "pre_tool_call",
             "post_tool_call",
             "subagent_start",
+            "post_compaction",
             "transform_llm_output",
         ):
             self.assertIn(f"- {hook}", text)
@@ -140,7 +142,13 @@ class Registration(unittest.TestCase):
         if not source.exists():
             self.skipTest("hermes source not on this machine")
         text = source.read_text()
-        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start"):
+        for hook in (
+            "pre_llm_call",
+            "pre_tool_call",
+            "post_tool_call",
+            "subagent_start",
+            "post_compaction",
+        ):
             self.assertIn(f'"{hook}"', text)
 
 
@@ -353,6 +361,96 @@ class Gates(Env):
         self.mode(gates="on")
         with mock.patch.object(plugin.evidence, "seen", side_effect=RuntimeError("boom")):
             self.assertEqual(self.edit()["action"], "block")
+
+
+class Compaction(Env):
+    """An exploration lasts while the session's context holds it."""
+
+    def setUp(self):
+        super().setUp()
+        self.mode(gates="on")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+
+    def explore(self, session="s", turn="t", repo=None):
+        path = (repo or self.repo) / "m.py"
+        plugin.post_tool_call(
+            "read_file", {"path": str(path)}, session, turn, "ok", result="x = 1\n"
+        )
+
+    def verdict(self, session, turn):
+        args = {"path": str(self.repo / "m.py"), "content": "y"}
+        return plugin.pre_tool_call("write_file", args, session, turn)
+
+    def assertAllowed(self, session="s", turn="t"):
+        self.assertIsNone(self.verdict(session, turn))
+
+    def assertBlocked(self, session="s", turn="t"):
+        self.assertEqual((self.verdict(session, turn) or {}).get("action"), "block")
+
+    def test_an_exploration_outlasts_many_turns_spent_reading_other_repositories(self):
+        other = self.dir / "other"
+        other.mkdir()
+        (other / "m.py").write_text("x = 1\n")
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        self.explore(turn="t0")
+        for i in range(1, 30):
+            self.explore(turn=f"t{i}", repo=other)
+        self.assertAllowed(turn="t30")
+
+    def test_the_same_edit_is_refused_after_a_compaction_until_explored_again(self):
+        self.assertBlocked()
+        self.explore()
+        self.assertAllowed()
+        plugin.post_compaction(session_id="s", old_session_id="", kind="summarize")
+        self.assertBlocked()
+        self.explore(turn="t2")
+        self.assertAllowed(turn="t2")
+
+    def test_both_session_ids_forget_and_no_other_session_does(self):
+        for session in ("new", "old", "bystander"):
+            self.explore(session)
+        plugin.post_compaction(session_id="new", old_session_id="old", kind="summarize")
+        self.assertBlocked("new")
+        self.assertBlocked("old")
+        self.assertAllowed("bystander")
+
+    def test_pruning_tool_results_forgets_too(self):
+        self.explore()
+        plugin.post_compaction(session_id="s", old_session_id="", kind="prune_tool_results")
+        self.assertBlocked()
+
+    def test_empty_session_ids_forget_nothing(self):
+        self.explore()
+        plugin.post_compaction(session_id="", old_session_id="", kind="summarize")
+        plugin.post_compaction()
+        self.assertAllowed()
+
+    def spawn_after_exploring(self):
+        self.explore("parent", "t1")
+        plugin.subagent_start(
+            parent_session_id="parent", child_session_id="child", parent_turn_id="t1"
+        )
+
+    def test_compacting_the_parent_takes_nothing_from_the_child(self):
+        self.spawn_after_exploring()
+        plugin.post_compaction(session_id="parent", kind="summarize")
+        self.assertBlocked("parent")
+        self.assertAllowed("child")
+
+    def test_compacting_the_child_takes_nothing_from_the_parent(self):
+        self.spawn_after_exploring()
+        plugin.post_compaction(session_id="child", kind="summarize")
+        self.assertBlocked("child")
+        self.assertAllowed("parent")
+
+    def test_what_either_side_looks_at_after_the_spawn_stays_on_that_side(self):
+        self.spawn_after_exploring()
+        # same parent turn as the spawn: a shared set would leak this to the child
+        evidence.record("parent", "t1", "codegraph", str(self.dir / "later"))
+        evidence.record("child", "c1", "codegraph", str(self.dir / "mine"))
+        later, mine = str(self.dir / "later" / "m.py"), str(self.dir / "mine" / "m.py")
+        self.assertFalse(evidence.covers(evidence.seen("child"), "codegraph", later))
+        self.assertFalse(evidence.covers(evidence.seen("parent"), "codegraph", mine))
 
 
 class GateStall(Env):

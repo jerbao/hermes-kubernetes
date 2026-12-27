@@ -159,7 +159,7 @@ class ShellScan(Tmp):
 class Evidence(Tmp):
     def test_covered_root_covers_files_inside_it_only(self):
         evidence.record("s", "t", "codegraph", str(self.dir / "repo"))
-        seen = evidence.seen("s", "t")
+        seen = evidence.seen("s")
         self.assertTrue(evidence.covers(seen, "codegraph", str(self.dir / "repo" / "pkg" / "m.py")))
         self.assertFalse(evidence.covers(seen, "codegraph", str(self.dir / "repo2" / "m.py")))
         self.assertFalse(evidence.covers(seen, "helper-bot", str(self.dir / "repo" / "m.py")))
@@ -167,37 +167,29 @@ class Evidence(Tmp):
     def test_a_sibling_directory_with_the_same_prefix_is_not_covered(self):
         evidence.record("s", "t", "codegraph", str(self.dir / "repo"))
         self.assertFalse(
-            evidence.covers(
-                evidence.seen("s", "t"), "codegraph", str(self.dir / "repo-evil" / "m.py")
-            )
+            evidence.covers(evidence.seen("s"), "codegraph", str(self.dir / "repo-evil" / "m.py"))
         )
 
-    def test_evidence_carries_across_recent_turns_in_same_session(self):
-        evidence.record("s", "t1", "codegraph", str(self.dir / "repo"))
-        # t2 and t3 still see t1
+    def test_evidence_outlasts_any_number_of_turns_in_the_same_session(self):
+        evidence.record("s", "t0", "codegraph", str(self.dir / "repo"))
+        for i in range(1, 30):
+            evidence.record("s", f"t{i}", "codegraph", str(self.dir / f"other{i}"))
         self.assertTrue(
-            evidence.covers(evidence.seen("s", "t2"), "codegraph", str(self.dir / "repo" / "m.py"))
-        )
-        self.assertTrue(
-            evidence.covers(evidence.seen("s", "t3"), "codegraph", str(self.dir / "repo" / "m.py"))
+            evidence.covers(evidence.seen("s"), "codegraph", str(self.dir / "repo" / "m.py"))
         )
         # a different session does not see it
-        self.assertEqual(evidence.seen("s2", "t1"), set())
+        self.assertEqual(evidence.seen("s2"), set())
 
     def test_a_subagent_inherits_from_the_turn_that_spawned_it(self):
         evidence.record("parent", "t1", "codegraph", str(self.dir / "repo"))
         evidence.link_child("child", "parent", "t1")
         self.assertTrue(
-            evidence.covers(
-                evidence.seen("child", "x"), "codegraph", str(self.dir / "repo" / "m.py")
-            )
+            evidence.covers(evidence.seen("child"), "codegraph", str(self.dir / "repo" / "m.py"))
         )
         # what the parent looks at in a later turn is not what the child was spawned with
         evidence.record("parent", "t2", "codegraph", str(self.dir / "other"))
         self.assertFalse(
-            evidence.covers(
-                evidence.seen("child", "x"), "codegraph", str(self.dir / "other" / "m.py")
-            )
+            evidence.covers(evidence.seen("child"), "codegraph", str(self.dir / "other" / "m.py"))
         )
 
     def test_bad_input_is_ignored_and_the_store_is_bounded(self):
@@ -205,7 +197,7 @@ class Evidence(Tmp):
         evidence.link_child("a", "a", "t")
         for i in range(evidence._MAX_TURNS + 50):
             evidence.record("s", str(i), "codegraph", "/x")
-        self.assertEqual(evidence.seen("", "t"), set())
+        self.assertEqual(evidence.seen(""), set())
         self.assertLessEqual(len(evidence._SEEN), evidence._MAX_TURNS)
 
 
