@@ -1,8 +1,9 @@
 """What the agent has already looked at, kept while its context still holds it.
 
 Memory only, bounded, thread-safe. A compaction of the session drops its records. A subagent
-starts with what its parent saw in the turn that spawned it. A record says "CodeGraph covered
-this root", never what was in the result.
+starts with what its parent saw in the turn that spawned it. A detached fork shares its parent's
+session id, so its own records are kept under its turn, where the parent does not see them. A
+record says "CodeGraph covered this root", never what was in the result.
 """
 
 from __future__ import annotations
@@ -30,12 +31,17 @@ def _touch(session: str) -> Dict[str, str]:
     return entries
 
 
-def record(session: str, turn: str, kind: str, root: str) -> None:
+def _fork_key(session: str, turn: str) -> str:
+    return f"{session}\0{turn}"
+
+
+def record(session: str, turn: str, kind: str, root: str, fork: bool = False) -> None:
     """Note that ``kind`` (e.g. ``codegraph``) covered everything under ``root``."""
     if not (session and turn and kind and root):
         return
+    key = _fork_key(session, turn) if fork else session
     with _LOCK:
-        _touch(session)[f"{kind}:{_root(root)}"] = turn
+        _touch(key)[f"{kind}:{_root(root)}"] = turn
 
 
 def link_child(child_session: str, parent_session: str, parent_turn: str) -> None:
@@ -50,9 +56,11 @@ def link_child(child_session: str, parent_session: str, parent_turn: str) -> Non
                 entries.setdefault(entry, _INHERITED)
 
 
-def seen(session: str) -> Set[str]:
+def seen(session: str, fork_turn: str = "") -> Set[str]:
+    """What the session looked at; with ``fork_turn``, also what the fork running that turn did."""
+    keys = [session, _fork_key(session, fork_turn)] if fork_turn else [session]
     with _LOCK:
-        return set(_touch(session)) if session in _SEEN else set()
+        return {entry for key in keys if key in _SEEN for entry in _touch(key)}
 
 
 def forget(*sessions: str) -> None:

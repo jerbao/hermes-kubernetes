@@ -134,7 +134,7 @@ def _gate_call(
 ) -> Optional[Dict[str, str]]:
     space = _space(task_id)
     if mode != "off":
-        verdict = gate.check(tool_name, args, session_id, turn_id, workspace=space)
+        verdict = gate.check(tool_name, args, session_id, turn_id, workspace=space, fork=_in_fork())
         if not verdict.allow:
             refusals.refusal(
                 "aegis",
@@ -301,7 +301,7 @@ def _record_evidence(
     tool_name: str, args: Any, session_id: str, turn_id: str, task_id: str, result: Any = None
 ) -> None:
     looked = _looked_at(tool_name, args)
-    if not looked or (_mode("gates") == "off" and _mode("verify") != "on") or _in_fork():
+    if not looked or (_mode("gates") == "off" and _mode("verify") != "on"):
         return
     path, kind = looked
     if kind == "codegraph" and _unindexed(result):
@@ -323,7 +323,7 @@ def _record_evidence(
             info.get("real") if info.get("exists") and not info.get("dir") else None
         )  # the file read, only
     if root:
-        evidence.record(session_id, turn_id, "codegraph", root)
+        evidence.record(session_id, turn_id, "codegraph", root, fork=_in_fork())
 
 
 def post_tool_call(
@@ -364,7 +364,7 @@ def post_tool_call(
             before["shot"],
             verify.snapshot(before["cwd"], workspace=before["host"], track=before["shot"]),
         )
-        entries = evidence.seen(session_id)
+        entries = evidence.seen(session_id, turn_id if _in_fork() else "")
         unseen = [p for p in moved if not evidence.covers(entries, "codegraph", p)]
         if unseen:
             audit.write(
@@ -452,6 +452,8 @@ def subagent_start(
 
 
 def post_compaction(session_id: str = "", old_session_id: str = "", **_: Any) -> None:
+    if _in_fork():  # it compacts its own transcript; the parent's context is untouched
+        return
     # the hook does not say which tool results went, so any committed compaction counts as a loss
     evidence.forget(session_id, old_session_id)
 
@@ -776,6 +778,7 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
     """execute_code: every process the script starts goes through the shell gate with its final argv."""
     session, turn, mode = kw.get("session_id") or "", kw.get("turn_id") or "", _mode("gates")
     space = _space(kw.get("task_id") or "")
+    fork = _in_fork()  # read here: check() may run in a thread without this context
 
     def check(command: str, cwd: str, refuse: bool = False) -> Dict[str, Any]:
         if refuse:  # ctypes reaching a libc spawn: there is no argv to judge
@@ -785,7 +788,12 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
             )
         else:
             verdict = gate.check(
-                "terminal", {"command": command, "workdir": cwd}, session, turn, workspace=space
+                "terminal",
+                {"command": command, "workdir": cwd},
+                session,
+                turn,
+                workspace=space,
+                fork=fork,
             )
             if verdict.allow:
                 return {"allow": True}
