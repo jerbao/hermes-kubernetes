@@ -6,6 +6,7 @@ taken out of the program regula sends to the shell must create the marker.
 
 import base64
 import json
+import os
 import re
 import shlex
 import shutil
@@ -42,7 +43,10 @@ def foreign(monkeypatch, root, ask="--show-toplevel"):
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")  # a host safe.directory lifts the refusal
     plain = subprocess.run(
-        ["git", "-C", str(root), "rev-parse", ask], capture_output=True, text=True
+        ["git", "-C", str(root), "rev-parse", ask],
+        capture_output=True,
+        text=True,
+        errors="replace",  # the refusal quotes the path, which may not be UTF-8
     )
     assert plain.returncode == 128 and "dubious ownership" in plain.stderr
 
@@ -727,15 +731,77 @@ def test_hook_refusal_runs_nothing_the_foreign_bare_names(tmp_path, hooks, monke
     assert all(m.exists() for m in markers.values())
 
 
-def test_rules_of_a_foreign_bare_ending_in_a_space_stay_inside_it(tmp_path, monkeypatch):
+CR_NAMES = pytest.mark.parametrize("name", ["g\r", "g\rz"], ids=["cr-end", "cr-middle"])
+NESTED = pytest.mark.parametrize(
+    "name", ["g sp ", "g\r", "g\rz"], ids=["space", "cr-end", "cr-middle"]
+)
+
+
+def nested_bare(tmp_path, name):
+    """A git dir with its own AGENTS.md inside the repository `outer`, work tree elsewhere."""
     source = bare_clone(tmp_path)
     outer = tmp_path / "outer"
     git(tmp_path, "init", "-q", str(outer))
     (outer / "AGENTS.md").write_text("OUTER")
-    bare = source.rename(outer / "g sp ")
+    bare = source.rename(outer / name)
     (bare / "AGENTS.md").write_text("INSIDE")
     (tmp_path / "tree").mkdir()
     git(bare, "--git-dir=.", "config", "core.bare", "false")
     git(bare, "--git-dir=.", "config", "core.worktree", str(tmp_path / "tree"))
+    return bare
+
+
+@NESTED
+def test_rules_of_a_foreign_git_dir_stay_inside_it(tmp_path, monkeypatch, name):
+    bare = nested_bare(tmp_path, name)
     foreign(monkeypatch, bare, "--git-dir")
     assert project.load(run, str(bare)).files["AGENTS.md"] == "INSIDE"
+
+
+@NESTED
+def test_deny_rules_of_a_foreign_git_dir_block(tmp_path, hooks, monkeypatch, name):
+    bare = nested_bare(tmp_path, name)
+    (bare / ".claude").mkdir()
+    deny = {"permissions": {"deny": ["Read(.env)", "Bash(rm *)"]}}
+    (bare / ".claude" / "settings.json").write_text(json.dumps(deny))
+    foreign(monkeypatch, bare, "--git-dir")
+    hooks.state.cwd = str(bare)
+    for rule, tool, args in (
+        ("Read(.env)", "read_file", {"path": ".env"}),
+        ("Bash(rm *)", "terminal", {"command": "rm -rf x"}),
+    ):
+        denied = pre(hooks, tool, **args)
+        assert denied and denied["action"] == "block" and rule in denied["message"]
+    assert pre(hooks, "terminal", command="ls") is None
+
+
+@CR_NAMES
+def test_linked_worktree_with_a_carriage_return_shares_the_folder(tmp_path, hooks, name):
+    mine = private_repo(tmp_path)
+    tree = tmp_path / name
+    git(mine, "worktree", "add", "-q", "--detach", str(tree))
+    found = project.load(run, str(tree))
+    assert found.root == str(tree.resolve())
+    assert found.shared == str((mine / ".nyra").resolve())
+    assert found.files[".nyra/status.md"] == "READER-PRIVATE\n"
+
+
+@CR_NAMES
+def test_hook_judges_a_commit_in_a_folder_with_a_carriage_return(tmp_path, hooks, name):
+    root = shortcut_repo(tmp_path / "p", "commit")
+    root = root.rename(root.parent / name)
+    hooks.state.cwd = str(root)
+    denied = pre(hooks, "terminal", command="git commit -m c")
+    assert denied["message"].startswith("regula: commit blocked: shortcut in a.py ")
+    gh.write(root, {"a.py": "x = 1\n"})
+    gh.git(root, "add", "-A")
+    assert pre(hooks, "terminal", command="git commit -m c") is None
+
+
+@pytest.mark.parametrize("owner", ["own", "foreign"])
+def test_a_git_dir_path_outside_utf8_refuses_the_load(tmp_path, hooks, monkeypatch, owner):
+    root = make_repo(tmp_path, RULES).rename(tmp_path / os.fsdecode(b"g\xff"))
+    if owner == "foreign":
+        foreign(monkeypatch, root)
+    with pytest.raises(project.ProjectError):
+        project.load(run, str(root))
