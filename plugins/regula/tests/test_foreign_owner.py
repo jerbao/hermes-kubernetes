@@ -23,6 +23,7 @@ import test_gate_pr as gh
 from test_gate import CFG, pre
 from test_hooks import call, hooks, make_repo  # noqa: F401  (fixture)
 from test_project import run
+from test_shim import superproject
 
 RULES = {".claude/settings.json": json.dumps(CFG), "CLAUDE.md": "project rule text"}
 FSMONITOR = ('"core.fsmonitor=false"', '"x.y=z"')
@@ -770,10 +771,14 @@ def nested_bare(tmp_path, name):
 
 
 @NESTED
-def test_rules_of_a_foreign_git_dir_stay_inside_it(tmp_path, monkeypatch, name):
+def test_rules_of_a_foreign_git_dir_stay_inside_it(tmp_path, hooks, monkeypatch, name):
     bare = nested_bare(tmp_path, name)
     foreign(monkeypatch, bare, "--git-dir")
-    assert project.load(run, str(bare)).files["AGENTS.md"] == "INSIDE"
+    with pytest.raises(project.ForeignBare):
+        project.load(run, str(bare))
+    hooks.state.cwd = str(bare)
+    context = str(call(hooks))
+    assert "OUTER" not in context and "INSIDE" not in context
 
 
 @NESTED
@@ -784,13 +789,16 @@ def test_deny_rules_of_a_foreign_git_dir_block(tmp_path, hooks, monkeypatch, nam
     (bare / ".claude" / "settings.json").write_text(json.dumps(deny))
     foreign(monkeypatch, bare, "--git-dir")
     hooks.state.cwd = str(bare)
-    for rule, tool, args in (
-        ("Read(.env)", "read_file", {"path": ".env"}),
-        ("Bash(rm *)", "terminal", {"command": "rm -rf x"}),
+    with pytest.raises(project.ForeignBare):
+        project.load(run, str(bare))
+    for tool, args in (
+        ("read_file", {"path": ".env"}),
+        ("terminal", {"command": "rm -rf x"}),
+        ("terminal", {"command": "ls"}),
     ):
         denied = pre(hooks, tool, **args)
-        assert denied and denied["action"] == "block" and rule in denied["message"]
-    assert pre(hooks, "terminal", command="ls") is None
+        assert denied and denied["action"] == "block", (tool, args)
+        assert "bare repository of another user" in denied["message"]
 
 
 @CR_NAMES
@@ -1903,6 +1911,7 @@ BARE_LIKE = [
     "in-dotgit",
     "in-objects",
     "in-wtgit",
+    "in-modgit",
 ]
 
 
@@ -1912,12 +1921,13 @@ NAMED = {
     "corebare-sub": ".",
     "dotbare": ".",
     "in-dotbare": ".bare",
+    "in-modgit": ".git/modules/m",
     "in-wtgit": ".git/worktrees/wt",
     "purebare": ".",
 }
 
 
-@pytest.mark.parametrize("kind", ["emptygit", "emptygit-deep", "in-modgit", "linked"])
+@pytest.mark.parametrize("kind", ["emptygit", "emptygit-deep", "linked"])
 def test_foreign_layout_keeps_the_rules(tmp_path, hooks, monkeypatch, kind):
     root, cwd = layout(tmp_path, kind)
     top = cwd if kind == "linked" else root
@@ -1980,7 +1990,7 @@ def test_foreign_corebare_with_an_empty_sub_git_names_the_repository(tmp_path, h
         ("emptygit-deep", "repo"),
         ("in-modgit", "repo/sub"),
         ("linked", "wt"),
-        *[(kind, None) for kind in BARE_LIKE],
+        *[(kind, None) for kind in BARE_LIKE if kind != "in-modgit"],
     ],
 )
 def test_own_layout_loads_as_before(tmp_path, hooks, monkeypatch, kind, top):
@@ -1988,3 +1998,91 @@ def test_own_layout_loads_as_before(tmp_path, hooks, monkeypatch, kind, top):
     owned_by(monkeypatch, "own")
     found = project.load(run, str(cwd))
     assert (found and found.root) == (top and str((tmp_path / top).resolve()))
+
+
+# ---- inside a git dir that core.worktree gives a work tree ----
+
+# kind: (session folder, work tree whose rules an own repository loads)
+GIT_DIRS = {
+    "dotbare": (".bare", "."),
+    "dotbare-objects": (".bare/objects", "."),
+    "separate-store": ("../store", "."),
+    "symlinked-git": ("real", "."),
+    "env-init": (".cfg", "."),
+    "dotgit": (".git", "."),
+    "dotgit-objects": (".git/objects", "."),
+    "bare-module": (".bare/modules/m", "sub"),
+}
+
+
+def git_dir(tmp_path, kind):
+    """(repository, session folder) with the session inside a git dir that has core.worktree."""
+    root = make_repo(tmp_path, LAYOUT_FILES)
+    dot, cwd = root / ".git", (root / GIT_DIRS[kind][0]).resolve()
+    if kind == "env-init":
+        shutil.rmtree(dot)
+        git(root, f"--git-dir={cwd}", f"--work-tree={root}", "init", "-q")
+    elif kind == "separate-store":
+        dot.rename(cwd)
+        dot.write_text(f"gitdir: {cwd}\n")
+    elif kind == "symlinked-git":
+        dot.rename(cwd)
+        dot.symlink_to("real")
+    elif kind in ("dotbare", "dotbare-objects", "bare-module"):
+        dot.rename(root / ".bare")
+        dot.write_text("gitdir: ./.bare\n")
+    if kind == "bare-module":
+        subprocess.run(["git", "init", "-q", "--bare", str(cwd)], check=True)
+        git(cwd, "--git-dir=.", "config", "core.bare", "false")
+        git(cwd, "--git-dir=.", "config", "core.worktree", "../../../sub")
+        (root / "sub/.git").write_text("gitdir: ../.bare/modules/m\n")
+    else:
+        store = cwd.parent if cwd.name == "objects" else cwd
+        git(store, "--git-dir=.", "config", "core.worktree", str(root))
+    return root, cwd
+
+
+def env_and_rm(hooks, root):
+    return (
+        pre(hooks, "read_file", path=str(root / ".env")),
+        pre(hooks, "terminal", command="rm x"),
+    )
+
+
+@pytest.mark.parametrize("kind", GIT_DIRS)
+def test_foreign_git_dir_with_a_work_tree_blocks(tmp_path, hooks, monkeypatch, kind):
+    root, cwd = git_dir(tmp_path, kind)
+    owned_by(monkeypatch, "foreign")
+    hooks.state.cwd = str(cwd)
+    for got in env_and_rm(hooks, root):
+        assert got and got["action"] == "block", got
+        assert "bare repository of another user" in got["message"]
+
+
+@pytest.mark.parametrize("kind", GIT_DIRS)
+def test_own_git_dir_with_a_work_tree_loads_as_before(tmp_path, hooks, monkeypatch, kind):
+    root, cwd = git_dir(tmp_path, kind)
+    top = GIT_DIRS[kind][1]
+    owned_by(monkeypatch, "own")
+    assert project.load(run, str(cwd)).root == str((root / top).resolve())
+    hooks.state.cwd = str(cwd)
+    read, rm = env_and_rm(hooks, root)
+    if top == "sub":  # the work tree of the module carries no rules
+        assert read is None and rm is None
+        return
+    assert read["action"] == "block" and "Read(.env)" in read["message"]
+    assert rm["action"] == "block" and "Bash(rm *)" in rm["message"]
+
+
+@pytest.mark.parametrize("command", ["git push", "git --git-dir=. push"], ids=["push", "git-dir"])
+def test_hook_refuses_a_push_from_the_module_git_dir_of_an_allowed_repo(
+    tmp_path, hooks, monkeypatch, command
+):
+    top = superproject(tmp_path)
+    module = top / ".git/modules/sub"
+    (tmp_path / ".gitconfig").write_text(f"[safe]\n\tdirectory = {top.resolve()}\n")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL")  # HOME is tmp_path (hooks fixture)
+    owned_by(monkeypatch, "foreign")
+    hooks.state.cwd = str(module)
+    got = pre(hooks, "terminal", command=command)
+    assert got == {"action": "block", "message": refusal(module.resolve())}
