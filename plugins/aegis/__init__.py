@@ -287,11 +287,21 @@ def _unindexed(result: Any) -> bool:
     return bool(match) and match.start() < 120
 
 
+def _in_fork() -> bool:
+    """True in a detached fork (review, side question, plugin): it runs under its parent's session id,
+    but what it reads never reaches the parent's context."""
+    try:
+        from tools.skill_provenance import get_current_write_origin
+    except ImportError:  # outside Hermes
+        return False
+    return get_current_write_origin() not in ("foreground", "assistant_tool")
+
+
 def _record_evidence(
     tool_name: str, args: Any, session_id: str, turn_id: str, task_id: str, result: Any = None
 ) -> None:
     looked = _looked_at(tool_name, args)
-    if not looked or (_mode("gates") == "off" and _mode("verify") != "on"):
+    if not looked or (_mode("gates") == "off" and _mode("verify") != "on") or _in_fork():
         return
     path, kind = looked
     if kind == "codegraph" and _unindexed(result):
@@ -354,9 +364,8 @@ def post_tool_call(
             before["shot"],
             verify.snapshot(before["cwd"], workspace=before["host"], track=before["shot"]),
         )
-        unseen = [
-            p for p in moved if not evidence.covers(evidence.seen(session_id), "codegraph", p)
-        ]
+        entries = evidence.seen(session_id)
+        unseen = [p for p in moved if not evidence.covers(entries, "codegraph", p)]
         if unseen:
             audit.write(
                 "verify",

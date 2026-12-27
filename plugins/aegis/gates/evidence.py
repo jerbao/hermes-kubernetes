@@ -9,12 +9,13 @@ from __future__ import annotations
 
 import posixpath
 import threading
-from typing import Dict, Set, Tuple
+from typing import Dict, Set
 
-_MAX_TURNS = 512
-_INHERITED = ""  # turn key of what a subagent got from its parent; real turn ids are never empty
+_MAX_SESSIONS = 512
+_INHERITED = ""  # turn of what a subagent got from its parent; real turn ids are never empty
 _LOCK = threading.Lock()
-_SEEN: Dict[Tuple[str, str], Set[str]] = {}
+# session -> entry -> last turn that saw it; the least recently used session comes first
+_SEEN: Dict[str, Dict[str, str]] = {}
 
 
 def _root(path: str) -> str:
@@ -22,9 +23,11 @@ def _root(path: str) -> str:
     return posixpath.normpath(path)
 
 
-def _evict(table: dict) -> None:
-    while len(table) > _MAX_TURNS:
-        table.pop(next(iter(table)))
+def _touch(session: str) -> Dict[str, str]:
+    entries = _SEEN[session] = _SEEN.pop(session, {})
+    while len(_SEEN) > _MAX_SESSIONS:
+        _SEEN.pop(next(iter(_SEEN)))
+    return entries
 
 
 def record(session: str, turn: str, kind: str, root: str) -> None:
@@ -32,11 +35,7 @@ def record(session: str, turn: str, kind: str, root: str) -> None:
     if not (session and turn and kind and root):
         return
     with _LOCK:
-        key = (session, turn)
-        entries = _SEEN.pop(key, set())
-        entries.add(f"{kind}:{_root(root)}")
-        _SEEN[key] = entries
-        _evict(_SEEN)
+        _touch(session)[f"{kind}:{_root(root)}"] = turn
 
 
 def link_child(child_session: str, parent_session: str, parent_turn: str) -> None:
@@ -44,22 +43,23 @@ def link_child(child_session: str, parent_session: str, parent_turn: str) -> Non
         return
     with _LOCK:
         # a copy: compacting the parent takes nothing from the child's own context
-        entries = _SEEN.get((parent_session, parent_turn))
-        if entries:
-            _SEEN.setdefault((child_session, _INHERITED), set(entries))
-            _evict(_SEEN)
+        got = [e for e, turn in _SEEN.get(parent_session, {}).items() if turn == parent_turn]
+        if got:
+            entries = _touch(child_session)
+            for entry in got:
+                entries.setdefault(entry, _INHERITED)
 
 
 def seen(session: str) -> Set[str]:
     with _LOCK:
-        return {e for (owner, _), entries in _SEEN.items() if owner == session for e in entries}
+        return set(_touch(session)) if session in _SEEN else set()
 
 
 def forget(*sessions: str) -> None:
     """Drop what these sessions looked at: their context no longer holds it."""
     with _LOCK:
-        for key in [k for k in _SEEN if k[0] in sessions]:
-            del _SEEN[key]
+        for session in sessions:
+            _SEEN.pop(session, None)
 
 
 def covers(entries: Set[str], kind: str, path: str) -> bool:
