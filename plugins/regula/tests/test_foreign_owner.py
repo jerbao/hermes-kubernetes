@@ -1567,3 +1567,185 @@ def test_new_deny_when_the_stamp_command_raises(tmp_path, hooks, monkeypatch, ow
     call(hooks)
     assert blocked(hooks, ".env")
     assert (blocked(hooks, "new.txt") is None) == (owner == "own")
+
+
+# ---- globs, ~ and unresolved paths after a refused reload ----
+
+SSH_DENY = json.dumps({"permissions": {"deny": ["Read(.env)", "Read(~/.ssh/**)", MCP]}})
+UNRESOLVED = ("cannot expand", "cannot resolve", "glob expansion failed")
+
+
+def refused_shell(tmp_path, hooks, monkeypatch, mode):
+    """Turn 1 loads the denies and resolves the home; turn 2 of a foreign repo refuses them."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    files = {"CLAUDE.md": "rule", "a.py": "", ".claude/settings.json": SSH_DENY}
+    root = start(tmp_path, hooks, monkeypatch, "foreign", files)
+    if mode == "shadow":
+        hooks._set_mode("shadow")
+    assert call(hooks)
+    assert pre(hooks, "terminal", command="cat ~/x") is None
+    (root / ".claude" / "settings.json").write_text("\n" * LIMIT + SSH_DENY)
+    call(hooks)
+    return root
+
+
+def shell(hooks, command):
+    denied = pre(hooks, "terminal", command=command)
+    return denied["message"] if denied and denied["action"] == "block" else None
+
+
+def test_shadow_after_a_refused_reload_blocks_only_by_a_rule(tmp_path, hooks, monkeypatch):
+    refused_shell(tmp_path, hooks, monkeypatch, "shadow")
+    for command in ("ls *.py", "cat ~/x", "cat .e*", "cat ~bob/x"):
+        assert shell(hooks, command) is None, command
+    for command in ("cat .env", "cat *.py .env", "cat ~bob/x .env"):
+        assert "Blocked by project rule Read(.env)" in (shell(hooks, command) or ""), command
+
+
+@pytest.mark.parametrize("command", ["ls *.py", "cat ~/x"])
+def test_on_after_a_refused_reload_names_only_the_refusal(tmp_path, hooks, monkeypatch, command):
+    refused_shell(tmp_path, hooks, monkeypatch, "on")
+    denied = shell(hooks, command)
+    assert denied and "could not be loaded" in denied and TOO_LONG in denied
+    assert not any(cause in denied for cause in UNRESOLVED), denied
+
+
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+def test_home_rule_blocks_an_absolute_path_after_a_refused_reload(
+    tmp_path, hooks, monkeypatch, mode
+):
+    refused_shell(tmp_path, hooks, monkeypatch, mode)
+    denied = blocked(hooks, str(tmp_path / ".ssh" / "id"))
+    assert denied and "Blocked by project rule Read(~/.ssh/**)" in denied
+
+
+# ---- an unresolved piece of a command does not hide a later deny ----
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["cd $D && ls a; cat ~+/x /tmp/y", "cat ~bob/x .env", "cat *.py .env"],
+    ids=["untracked-cd", "tilde", "failed-glob"],
+)
+def test_later_deny_wins_over_an_unresolved_piece(tmp_path, hooks, monkeypatch, command):
+    command = command.replace("/tmp/y", str(tmp_path / ".ssh" / "id"))
+    files = {"a.py": "", ".claude/settings.json": SSH_DENY}
+    start(tmp_path, hooks, monkeypatch, "foreign", files)
+    assert call(hooks)
+
+    def fails(*_):
+        def expand(*_):
+            raise OSError("no terminal")
+
+        return expand
+
+    if "*" in command:
+        monkeypatch.setattr(hooks, "_expander", fails)
+    denied = shell(hooks, command)
+    assert denied and "Blocked by project rule Read(" in denied
+
+
+def test_first_unresolved_piece_is_the_reported_one(tmp_path, hooks, monkeypatch):
+    start(tmp_path, hooks, monkeypatch, "foreign", {".claude/settings.json": SSH_DENY})
+    assert call(hooks)
+    denied = shell(hooks, "cat ~bob/x ~amy/y")
+    assert (
+        denied and "~bob" in denied.split(": cat ")[0] and "~amy" not in denied.split(": cat ")[0]
+    )
+
+
+# ---- a trusted hook whose script changes ----
+
+SCRIPTS = [".claude/h.sh", ".claude/hooks/h.sh"]
+BY_SCRIPT = ["agent-folder", "hooks-folder"]
+SAFE = "mcp__srv__safe"
+
+
+def hook_settings(script, *deny):
+    hook = {"hooks": [{"type": "command", "command": f"sh {script}"}]}
+    perms = {"deny": ["Read(.env)", MCP, *deny]}
+    return json.dumps({"permissions": perms, "hooks": {"PreToolUse": [hook]}})
+
+
+def trusted_hook(tmp_path, hooks, monkeypatch, owner, script):
+    """Turn 1 loads and trusts a PreToolUse hook that marks each run."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    hooks.hooks._KNOWN.clear()
+    mark = tmp_path / "ran"
+    files = {".claude/settings.json": hook_settings(script), script: f"echo x >> {mark}\n"}
+    root = start(tmp_path, hooks, monkeypatch, owner, files)
+    assert call(hooks)
+    (item,) = hooks.hooks.pending(hooks._CACHE[str(root)][1])
+    hooks.hooks.trust(item["id"])
+    assert pre(hooks, SAFE) is None and mark.exists()
+    mark.unlink()
+    return root, mark
+
+
+def untrusted(hooks, root):
+    return len(hooks.hooks.pending(hooks._CACHE[str(root)][1]))
+
+
+@pytest.mark.parametrize("script", SCRIPTS, ids=BY_SCRIPT)
+def test_changed_hook_script_keeps_the_old_deny_of_a_foreign_repo(
+    tmp_path, hooks, monkeypatch, script
+):
+    root, mark = trusted_hook(tmp_path, hooks, monkeypatch, "foreign", script)
+    settings = root / ".claude" / "settings.json"
+    settings.write_text("\n" * LIMIT + hook_settings(script))
+    (root / script).write_text(f"echo changed >> {mark}\n")
+    call(hooks)
+    assert "script changed since trust" in pre(hooks, SAFE)["message"]
+    assert not mark.exists()
+    for turn in ("same", "next"):
+        if turn == "next":
+            call(hooks)
+        denied = pre(hooks, MCP)
+        assert denied and denied["action"] == "block", turn
+        assert f"project rule {MCP}" in denied["message"], turn
+
+    settings.write_text(hook_settings(script, "Read(new.txt)"))
+    hooks._FAILED.clear()  # a slow refused load is remembered for a few seconds
+    call(hooks)
+    denied = blocked(hooks, "new.txt")
+    assert denied and "Read(new.txt)" in denied and "could not be loaded" not in denied
+    assert untrusted(hooks, root) == 1
+    assert pre(hooks, SAFE) is None and not mark.exists()
+
+
+def test_changed_hook_script_of_an_own_repo_reloads_as_untrusted(tmp_path, hooks, monkeypatch):
+    root, mark = trusted_hook(tmp_path, hooks, monkeypatch, "own", SCRIPTS[0])
+    (root / SCRIPTS[0]).write_text(f"echo changed >> {mark}\n")
+    assert "script changed since trust" in pre(hooks, SAFE)["message"]
+    assert str(root) not in hooks._CACHE  # dropped, so the next call reads the new hashes
+    assert MCP in pre(hooks, MCP)["message"]
+    assert untrusted(hooks, root) == 1 and not mark.exists()
+
+
+@pytest.mark.parametrize("command", ["ls *.py", "cat ~/x"])
+def test_own_repo_in_shadow_passes_when_the_home_lookup_fails(
+    tmp_path, hooks, monkeypatch, command
+):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    files = {"a.py": "", ".claude/settings.json": SSH_DENY}
+    start(tmp_path, hooks, monkeypatch, "own", files)
+    hooks._set_mode("shadow")
+    assert call(hooks)
+    real = hooks._runner
+    failed = []
+
+    def runner(*args):
+        inner = real(*args)
+
+        def go(cmd, timeout):
+            if "cd ~ && pwd" in cmd:
+                failed.append(cmd)
+                return 255, ""
+            return inner(cmd, timeout)
+
+        return go
+
+    monkeypatch.setattr(hooks, "_runner", runner)
+    assert shell(hooks, command) is None
+    assert failed
+    assert f"project rule {MCP}" in pre(hooks, MCP)["message"]
