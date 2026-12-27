@@ -53,7 +53,7 @@ class CodeGraphUnindexedEvidence(Env):
         )
 
     def covered(self):
-        return evidence.covers(evidence.seen("s", "t"), "codegraph", str(self.repo / "m.py"))
+        return evidence.covers(evidence.seen("s"), "codegraph", str(self.repo / "m.py"))
 
     def test_an_unindexed_answer_is_not_evidence(self):
         # Covers: CodeGraph answered "isn't indexed" (status "ok", no code read).

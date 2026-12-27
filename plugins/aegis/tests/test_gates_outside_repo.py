@@ -552,7 +552,7 @@ class UnindexedRefusal(Env):
         (self.repo / ".codegraph").mkdir()
 
     def covered(self):
-        return evidence.covers(evidence.seen("s", "t"), "codegraph", str(self.repo / "m.py"))
+        return evidence.covers(evidence.seen("s"), "codegraph", str(self.repo / "m.py"))
 
     def explore(self, result):
         plugin.post_tool_call(

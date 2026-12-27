@@ -9,6 +9,7 @@ provides_hooks:
   - pre_tool_call
   - post_tool_call
   - subagent_start
+  - post_compaction
   - transform_llm_output
   - pre_verify
 provides_tools:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import datetime
 import json
 import os
@@ -71,6 +72,19 @@ class Env(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "m.py").write_text("x = 1\n")
 
+    def as_origin(self, origin, fn):
+        """Run ``fn`` as ``origin`` (e.g. a detached fork), in a context of its own."""
+        try:
+            from tools import skill_provenance
+        except ImportError as e:
+            self.skipTest(f"tools.skill_provenance is not importable (no Hermes checkout): {e}")
+
+        def run():
+            skill_provenance.set_current_write_origin(origin)
+            return fn()
+
+        return contextvars.copy_context().run(run)  # the origin does not leak into other tests
+
     def mode(self, **modes):
         for feature, value in modes.items():
             switches.set_mode(feature, value)
@@ -95,13 +109,14 @@ class Registration(unittest.TestCase):
         plugin._MIDDLEWARE.clear()
         self.addCleanup(plugin._MIDDLEWARE.clear)
 
-    def test_the_six_hooks_are_registered_and_nothing_else(self):
+    def test_the_seven_hooks_are_registered_and_nothing_else(self):
         seen = {}
         ctx = mock.Mock(register_hook=lambda name, fn: seen.__setitem__(name, fn))
         plugin.register(ctx)
         self.assertEqual(
             sorted(seen),
             [
+                "post_compaction",
                 "post_tool_call",
                 "pre_llm_call",
                 "pre_tool_call",
@@ -118,6 +133,7 @@ class Registration(unittest.TestCase):
             "pre_tool_call",
             "post_tool_call",
             "subagent_start",
+            "post_compaction",
             "transform_llm_output",
         ):
             self.assertIn(f"- {hook}", text)
@@ -140,7 +156,13 @@ class Registration(unittest.TestCase):
         if not source.exists():
             self.skipTest("hermes source not on this machine")
         text = source.read_text()
-        for hook in ("pre_llm_call", "pre_tool_call", "post_tool_call", "subagent_start"):
+        for hook in (
+            "pre_llm_call",
+            "pre_tool_call",
+            "post_tool_call",
+            "subagent_start",
+            "post_compaction",
+        ):
             self.assertIn(f'"{hook}"', text)
 
 
@@ -355,6 +377,167 @@ class Gates(Env):
             self.assertEqual(self.edit()["action"], "block")
 
 
+FORKS = ("background_review", "side_question", "plugin_fork:x")
+
+
+class Compaction(Env):
+    """An exploration lasts while the session's context holds it."""
+
+    def setUp(self):
+        super().setUp()
+        self.mode(gates="on")
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+
+    def explore(self, session="s", turn="t", repo=None):
+        path = (repo or self.repo) / "m.py"
+        plugin.post_tool_call(
+            "read_file", {"path": str(path)}, session, turn, "ok", result="x = 1\n"
+        )
+
+    def verdict(self, session, turn):
+        args = {"path": str(self.repo / "m.py"), "content": "y"}
+        return plugin.pre_tool_call("write_file", args, session, turn)
+
+    def assertAllowed(self, session="s", turn="t"):
+        self.assertIsNone(self.verdict(session, turn))
+
+    def assertBlocked(self, session="s", turn="t"):
+        self.assertEqual((self.verdict(session, turn) or {}).get("action"), "block")
+
+    def test_an_exploration_outlasts_many_turns_spent_reading_other_repositories(self):
+        other = self.dir / "other"
+        other.mkdir()
+        (other / "m.py").write_text("x = 1\n")
+        subprocess.run(["git", "init", "-q", str(other)], check=True)
+        self.explore(turn="t0")
+        for i in range(1, 30):
+            self.explore(turn=f"t{i}", repo=other)
+        self.assertAllowed(turn="t30")
+
+    def test_the_same_edit_is_refused_after_a_compaction_until_explored_again(self):
+        self.assertBlocked()
+        self.explore()
+        self.assertAllowed()
+        plugin.post_compaction(session_id="s", old_session_id="", kind="summarize")
+        self.assertBlocked()
+        self.explore(turn="t2")
+        self.assertAllowed(turn="t2")
+
+    def test_both_session_ids_forget_and_no_other_session_does(self):
+        for session in ("new", "old", "bystander"):
+            self.explore(session)
+        plugin.post_compaction(session_id="new", old_session_id="old", kind="summarize")
+        self.assertBlocked("new")
+        self.assertBlocked("old")
+        self.assertAllowed("bystander")
+
+    def test_pruning_tool_results_forgets_too(self):
+        self.explore()
+        plugin.post_compaction(session_id="s", old_session_id="", kind="prune_tool_results")
+        self.assertBlocked()
+
+    def test_empty_session_ids_forget_nothing(self):
+        self.explore()
+        plugin.post_compaction(session_id="", old_session_id="", kind="summarize")
+        plugin.post_compaction()
+        self.assertAllowed()
+
+    def spawn_after_exploring(self):
+        self.explore("parent", "t1")
+        plugin.subagent_start(
+            parent_session_id="parent", child_session_id="child", parent_turn_id="t1"
+        )
+
+    def test_compacting_the_parent_takes_nothing_from_the_child(self):
+        self.spawn_after_exploring()
+        plugin.post_compaction(session_id="parent", kind="summarize")
+        self.assertBlocked("parent")
+        self.assertAllowed("child")
+
+    def test_compacting_the_child_takes_nothing_from_the_parent(self):
+        self.spawn_after_exploring()
+        plugin.post_compaction(session_id="child", kind="summarize")
+        self.assertBlocked("child")
+        self.assertAllowed("parent")
+
+    def test_what_either_side_looks_at_after_the_spawn_stays_on_that_side(self):
+        self.spawn_after_exploring()
+        # same parent turn as the spawn: a shared set would leak this to the child
+        evidence.record("parent", "t1", "codegraph", str(self.dir / "later"))
+        evidence.record("child", "c1", "codegraph", str(self.dir / "mine"))
+        later, mine = str(self.dir / "later" / "m.py"), str(self.dir / "mine" / "m.py")
+        self.assertFalse(evidence.covers(evidence.seen("child"), "codegraph", later))
+        self.assertFalse(evidence.covers(evidence.seen("parent"), "codegraph", mine))
+
+    def explore_as(self, origin, session, turn="t"):
+        self.as_origin(origin, lambda: self.explore(session, turn))
+
+    def test_what_a_detached_fork_reads_does_not_release_the_parent(self):
+        for origin in ("background_review", "side_question", "plugin_fork:x"):
+            with self.subTest(origin=origin):
+                self.explore_as(origin, origin)
+                self.assertBlocked(origin)
+
+    def test_what_a_regular_agent_reads_releases_its_edit(self):
+        for origin in ("assistant_tool", "foreground"):
+            with self.subTest(origin=origin):
+                self.explore_as(origin, origin)
+                self.assertAllowed(origin)
+
+    def test_a_detached_fork_edits_what_it_explored_in_the_same_turn(self):
+        for origin in FORKS:
+            with self.subTest(origin=origin):
+
+                def explore_and_edit():
+                    self.assertBlocked(origin)
+                    self.explore(origin)
+                    self.assertAllowed(origin)
+
+                self.as_origin(origin, explore_and_edit)
+
+    def test_what_only_a_fork_read_releases_no_turn_of_the_parent(self):
+        self.explore_as("background_review", "s", "fork")
+        self.assertBlocked(turn="fork")
+        self.assertBlocked(turn="t2")
+
+    def test_a_fork_edits_what_its_parent_explored(self):
+        self.explore()
+        for origin in FORKS:
+            with self.subTest(origin=origin):
+                self.as_origin(origin, lambda: self.assertAllowed(turn=origin))
+
+    def test_a_fork_does_not_use_what_another_fork_read(self):
+        self.explore_as("background_review", "s", "f1")
+        self.as_origin("background_review", lambda: self.assertAllowed(turn="f1"))
+        self.as_origin("side_question", lambda: self.assertBlocked(turn="f2"))
+
+    def test_a_compaction_forgets_even_with_a_fork_origin_in_the_context(self):
+        for origin in FORKS:
+            with self.subTest(origin=origin):
+                self.explore()
+                self.assertAllowed()
+                self.as_origin(origin, lambda: plugin.post_compaction("s", "s", kind="summarize"))
+                self.assertBlocked()
+
+    def spawn_check(self, turn):
+        """The check execute_code hands to the spawn gate for a script of session "s"."""
+        with mock.patch.object(plugin.spawn, "run") as run:
+            plugin._spawn_gate({"session_id": "s", "turn_id": turn, "next_call": None})
+        return run.call_args.args[3]
+
+    def test_the_spawn_check_keeps_the_origin_it_was_created_in(self):
+        self.explore_as("background_review", "s", "f1")
+        in_fork = self.as_origin("background_review", lambda: self.spawn_check("f1"))
+        outside = self.spawn_check("f1")
+
+        def write(check):
+            return check("sed -i s/1/2/ m.py", str(self.repo))["allow"]
+
+        # an empty context, as in a thread that did not copy the fork's
+        self.assertTrue(contextvars.Context().run(write, in_fork))
+        self.assertFalse(self.as_origin("background_review", lambda: write(outside)))
+
+
 class GateStall(Env):
     """The gate check runs in a worker: a hung terminal must not hold the turn forever."""
 
@@ -498,6 +681,21 @@ class VerifyHook(Env):
         evidence.record("s", "t", "codegraph", str(self.repo))
         self.run_command("python3 fix.py", lambda: (self.repo / "m.py").write_text("x = 2\n"))
         self.assertEqual(self.events("verify"), [])
+
+    def test_a_change_in_what_the_fork_explored_is_not_reported_as_uncovered(self):
+        git_baseline(self.repo)
+        self.mode(gates="on", verify="on")
+
+        def explore_and_run():
+            path = str(self.repo / "m.py")
+            plugin.post_tool_call("read_file", {"path": path}, "s", "t", "ok", result="x = 1\n")
+            self.run_command("python3 fix.py", lambda: Path(path).write_text("x = 2\n"))
+
+        self.as_origin("background_review", explore_and_run)
+        self.assertEqual(self.events("verify"), [])
+        # the same change by the parent, which never saw that read, is reported
+        self.run_command("python3 fix.py", lambda: (self.repo / "m.py").write_text("x = 3\n"))
+        self.assertEqual([e["ev"] for e in self.events("verify")], ["uncovered_change"])
 
     def test_off_means_no_snapshot_is_taken(self):
         git_baseline(self.repo)
