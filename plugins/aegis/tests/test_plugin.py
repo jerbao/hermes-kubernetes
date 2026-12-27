@@ -511,14 +511,13 @@ class Compaction(Env):
         self.as_origin("background_review", lambda: self.assertAllowed(turn="f1"))
         self.as_origin("side_question", lambda: self.assertBlocked(turn="f2"))
 
-    def test_a_compaction_inside_a_fork_keeps_the_parent_exploration(self):
-        self.explore()
+    def test_a_compaction_forgets_even_with_a_fork_origin_in_the_context(self):
         for origin in FORKS:
             with self.subTest(origin=origin):
-                self.as_origin(origin, lambda: plugin.post_compaction("s", "s", kind="summarize"))
+                self.explore()
                 self.assertAllowed()
-        self.as_origin("foreground", lambda: plugin.post_compaction("s", kind="summarize"))
-        self.assertBlocked()
+                self.as_origin(origin, lambda: plugin.post_compaction("s", "s", kind="summarize"))
+                self.assertBlocked()
 
     def spawn_check(self, turn):
         """The check execute_code hands to the spawn gate for a script of session "s"."""

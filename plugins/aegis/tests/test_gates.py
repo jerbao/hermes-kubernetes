@@ -241,6 +241,30 @@ class Evidence(Tmp):
         self.assertEqual(evidence.seen("parent"), set())
         self.assertEqual(evidence.seen("child"), expected)
 
+    def test_fork_turns_never_push_a_session_out_and_are_bounded(self):
+        evidence.record("s", "t", "codegraph", "/kept")
+        for i in range(evidence._MAX_SESSIONS + 50):
+            evidence.record("s", f"f{i}", "codegraph", "/x", fork=True)
+        self.assertEqual(evidence.seen("s"), {"codegraph:/kept"})
+        self.assertEqual(len(evidence._FORKS), evidence._MAX_SESSIONS)
+
+    def test_a_subagent_of_a_fork_inherits_what_that_fork_read_in_that_turn(self):
+        evidence.record("parent", "f1", "codegraph", "/mine", fork=True)
+        evidence.record("parent", "f2", "codegraph", "/another", fork=True)
+        evidence.link_child("child", "parent", "f1")
+        self.assertEqual(evidence.seen("child"), {"codegraph:/mine"})
+
+    def test_a_subagent_of_the_parent_inherits_nothing_a_fork_read(self):
+        evidence.record("parent", "t1", "codegraph", "/parent")
+        evidence.record("parent", "f1", "codegraph", "/fork", fork=True)
+        evidence.link_child("child", "parent", "t1")
+        self.assertEqual(evidence.seen("child"), {"codegraph:/parent"})
+
+    def test_forget_all_drops_what_forks_read(self):
+        evidence.record("s", "f1", "codegraph", "/x", fork=True)
+        evidence.forget_all()
+        self.assertEqual(evidence.seen("s", "f1"), set())
+
 
 class Gate(Tmp):
     def covered(self):
