@@ -452,8 +452,8 @@ def subagent_start(
 
 
 def post_compaction(session_id: str = "", old_session_id: str = "", **_: Any) -> None:
-    if _in_fork():  # it compacts its own transcript; the parent's context is untouched
-        return
+    # no _in_fork() check: the core never fires this for a fork, and outside a turn the origin
+    # may be a leftover from one that ran on the same thread
     # the hook does not say which tool results went, so any committed compaction counts as a loss
     evidence.forget(session_id, old_session_id)
 

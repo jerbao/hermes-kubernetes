@@ -17,6 +17,8 @@ _INHERITED = ""  # turn of what a subagent got from its parent; real turn ids ar
 _LOCK = threading.Lock()
 # session -> entry -> last turn that saw it; the least recently used session comes first
 _SEEN: Dict[str, Dict[str, str]] = {}
+# the same for detached forks, by session and turn; apart, so they never push a session out
+_FORKS: Dict[str, Dict[str, str]] = {}
 
 
 def _root(path: str) -> str:
@@ -24,10 +26,10 @@ def _root(path: str) -> str:
     return posixpath.normpath(path)
 
 
-def _touch(session: str) -> Dict[str, str]:
-    entries = _SEEN[session] = _SEEN.pop(session, {})
-    while len(_SEEN) > _MAX_SESSIONS:
-        _SEEN.pop(next(iter(_SEEN)))
+def _touch(store: Dict[str, Dict[str, str]], key: str) -> Dict[str, str]:
+    entries = store[key] = store.pop(key, {})
+    while len(store) > _MAX_SESSIONS:
+        store.pop(next(iter(store)))
     return entries
 
 
@@ -39,9 +41,9 @@ def record(session: str, turn: str, kind: str, root: str, fork: bool = False) ->
     """Note that ``kind`` (e.g. ``codegraph``) covered everything under ``root``."""
     if not (session and turn and kind and root):
         return
-    key = _fork_key(session, turn) if fork else session
+    store, key = (_FORKS, _fork_key(session, turn)) if fork else (_SEEN, session)
     with _LOCK:
-        _touch(key)[f"{kind}:{_root(root)}"] = turn
+        _touch(store, key)[f"{kind}:{_root(root)}"] = turn
 
 
 def link_child(child_session: str, parent_session: str, parent_turn: str) -> None:
@@ -50,17 +52,21 @@ def link_child(child_session: str, parent_session: str, parent_turn: str) -> Non
     with _LOCK:
         # a copy: compacting the parent takes nothing from the child's own context
         got = [e for e, turn in _SEEN.get(parent_session, {}).items() if turn == parent_turn]
+        got += _FORKS.get(_fork_key(parent_session, parent_turn), {})  # the parent may be a fork
         if got:
-            entries = _touch(child_session)
+            entries = _touch(_SEEN, child_session)
             for entry in got:
                 entries.setdefault(entry, _INHERITED)
 
 
 def seen(session: str, fork_turn: str = "") -> Set[str]:
     """What the session looked at; with ``fork_turn``, also what the fork running that turn did."""
-    keys = [session, _fork_key(session, fork_turn)] if fork_turn else [session]
+    fork = _fork_key(session, fork_turn)
     with _LOCK:
-        return {entry for key in keys if key in _SEEN for entry in _touch(key)}
+        entries = set(_touch(_SEEN, session)) if session in _SEEN else set()
+        if fork_turn and fork in _FORKS:
+            entries.update(_touch(_FORKS, fork))
+        return entries
 
 
 def forget(*sessions: str) -> None:
@@ -87,3 +93,4 @@ def covers(entries: Set[str], kind: str, path: str) -> bool:
 def forget_all() -> None:
     with _LOCK:
         _SEEN.clear()
+        _FORKS.clear()
