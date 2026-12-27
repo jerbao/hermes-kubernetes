@@ -103,6 +103,12 @@ def _pid_alive(pid: int | None, marker: str) -> bool:
     return True
 
 
+def _child_saw(record: dict, session_id: str | None) -> bool:
+    """This delegate_task child already got this run; a woken agent finishes at another time."""
+    seen = record.get("child_seen", {})
+    return str(session_id) in seen and seen[str(session_id)] == record.get("finished_at")
+
+
 def _outdated(state: dict, message: dict) -> bool:
     """A failure notice for an agent since resumed, closed or listed."""
     record = state["agents"].get(message["from"], {})
@@ -503,6 +509,7 @@ class Mesh:
             return _err(f"Unknown agent(s): {', '.join(unknown)}.", agents=sorted(state["agents"]))
         explicit = bool(ids)
         # A delegate_task child only looks: the mailbox and the deliveries belong to the main agent.
+        # It records what it saw apart from them, so that its next wait moves on.
         child = self.host.is_delegated_child()
         deadline = time.monotonic() + timeout
         # Held off deliver_urgent while this wait runs, so an urgent request ends the wait instead of a later turn.
@@ -518,7 +525,9 @@ class Mesh:
                 targets = ids or [
                     a
                     for a, r in state["agents"].items()
-                    if r["status"] != "closed" and not r.get("result_delivered")
+                    if r["status"] != "closed"
+                    and not r.get("result_delivered")
+                    and not (child and _child_saw(r, session_id))
                 ]
                 finished = [
                     a
@@ -543,6 +552,10 @@ class Mesh:
                 record = state["agents"][agent_id]
                 if not child:
                     self.host.consume_completion(record.get("process_id"))
+                else:
+                    with team.update() as current:
+                        seen = current["agents"][agent_id].setdefault("child_seen", {})
+                        seen[str(session_id)] = record.get("finished_at")
                 results.append(self._result_view(team, record))
             drained = True
         finally:
@@ -972,6 +985,11 @@ class Mesh:
     def _unread_failure(self, team: Team, state: dict) -> bool:
         read = state.get("parent_read_seq", 0)
         if not self._injectable(state) or state.get("next_seq", 1) - 1 <= read:
+            return False
+        # no unseen failure makes every notice outdated: spare the mailbox read on each tick
+        if not any(
+            r["status"] == "failed" and not r.get("failure_seen") for r in state["agents"].values()
+        ):
             return False
         return any(
             m.get("failure") and not _outdated(state, m)
