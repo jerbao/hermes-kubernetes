@@ -264,3 +264,42 @@ def test_main_without_hermes_cli_flag_builds_the_host_argv(tmp_path, monkeypatch
 def test_argv_without_budget_sends_no_limits(tmp_path):
     argv = _argv_of(tmp_path, session_id="sid", budget={})
     assert not {"--max-turns", "--run-budget", "--update-limits"} & set(argv)
+
+
+@pytest.mark.parametrize("cut", [1, 2], ids=["first_byte", "second_byte"])
+def test_mailbox_line_cut_inside_a_character_keeps_the_whole_messages(tmp_path, cut):
+    team = _team_with(tmp_path, "a")
+    with team.update() as state:
+        for body in ("first", "second €"):
+            team.post(state, sender="a", to="parent", body=body)
+    with open(team.mailbox_file, "ab") as fh:
+        fh.write(b'{"seq": 3, "body": "' + "€".encode()[:cut])
+
+    assert [m["body"] for m in team.messages()] == ["first", "second €"]
+
+
+def test_mailbox_body_with_a_unicode_line_separator_comes_back_whole(tmp_path):
+    team = _team_with(tmp_path, "a")
+    body = "before\u2028after"
+    with team.update() as state:
+        team.post(state, sender="a", to="parent", body=body)
+
+    assert [m["body"] for m in team.messages()] == [body]
+
+
+@pytest.mark.parametrize("reader", [PARENT, "lima"])
+def test_post_after_a_failed_update_is_read_once(tmp_path, reader):
+    team = _team_with(tmp_path, "lima")
+
+    def post(state, body):
+        team.post(state, sender="pesquisa", to=reader, body=body)
+
+    with pytest.raises(OSError), team.update() as state:
+        post(state, "orphan line")
+        raise OSError("disk full")
+    assert [m["body"] for m in team.take_unread(reader)] == ["orphan line"]
+    with team.update() as state:
+        post(state, "next post")
+
+    assert [m["body"] for m in team.take_unread(reader)] == ["next post"]
+    assert team.take_unread(reader) == []
