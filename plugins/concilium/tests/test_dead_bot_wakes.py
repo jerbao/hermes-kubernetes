@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import ROOT, wait_status
 
-from agent_mesh.store import PARENT, iter_teams
+from agent_mesh.store import PARENT, Team, iter_teams
 
 NAME = "concilium_dead_bot_under_test"
 
@@ -204,7 +204,7 @@ def _dead_bot(mesh, host):
     return team
 
 
-def _turn(mesh, user_message="bom dia"):
+def _turn(mesh, user_message="good morning"):
     out = mesh.parent_pre_llm_call(session_id="s1", user_message=user_message)
     return out["context"] if out else ""
 
@@ -296,12 +296,12 @@ def test_delegated_child_list_keeps_the_notice_in_the_next_urgent_batch(mesh, ho
     team = _dead_bot(mesh, host)
     _as_delegated_child(host, lambda: mesh.list_agents(session_id="s1"))
     with team.update() as state:
-        team.post(state, sender="pesquisa", to=PARENT, urgent=True, body="achei a causa")
+        team.post(state, sender="pesquisa", to=PARENT, urgent=True, body="found the cause")
 
     assert mesh.deliver_urgent() == 1
 
     ((_, text),) = mesh.injected
-    assert text.count("lima failed") == 1 and "achei a causa" in text
+    assert text.count("lima failed") == 1 and "found the cause" in text
 
 
 @pytest.mark.parametrize("child", [True, False], ids=["delegated_child", "main_agent"])
@@ -480,3 +480,73 @@ def test_turn_resets_the_backoff_for_the_next_dead_bot(mesh, host, monkeypatch):
         state["last_injection"] = time.time() - interval - 1
 
     assert mesh.deliver_urgent() == 1
+
+
+def test_delegated_child_wait_without_ids_does_not_return_an_agent_twice(mesh, host):
+    _spawn(mesh, "@work 1")
+    mesh.spawn({"bot": "pesquisa", "task": "@work 300"}, task_id="t1", session_id="s1")
+    team = _only_team(mesh)
+    host.finish(team.read()["agents"]["lima"]["process_id"])
+    wait_status(team, "pesquisa", {"running"})
+    with team.update() as state:
+        team.post(state, sender="pesquisa", to=PARENT, body="halfway there")
+    mailbox, read_seq = team.messages(), team.read().get("parent_read_seq", 0)
+
+    def child_wait():
+        host.delegated = True
+        result = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+        host.delegated = False
+        assert "error" not in result, result
+        return [r["agent_id"] for r in result["finished"]], result["running"]
+
+    assert child_wait() == (["lima"], ["pesquisa"])
+    started = time.monotonic()
+    assert child_wait() == ([], ["pesquisa"])
+    assert time.monotonic() - started >= 1  # it waited for the one still running
+
+    assert not team.read()["agents"]["lima"]["result_delivered"]
+    assert team.messages() == mailbox and team.read().get("parent_read_seq", 0) == read_seq
+    assert host.consumed == set()
+
+    parent = json.loads(mesh.wait({"timeout_s": 1}, session_id="s1"))
+    assert [r["agent_id"] for r in parent["finished"]] == ["lima"]
+    assert [m["body"] for m in parent["messages"]] == ["halfway there"]
+    assert host.consumed == {team.read()["agents"]["lima"]["process_id"]}
+
+
+def _tell_the_bot(mesh):
+    """Leaves the newest mailbox entry addressed to a bot, past the parent's read cursor."""
+    result = json.loads(mesh.send({"to": "lima", "message": "noted"}, session_id="s1"))
+    assert "error" not in result, result
+
+
+@pytest.mark.parametrize("outcome", ["done", "failed"])
+def test_no_unseen_failure_answers_without_reading_the_mailbox(mesh, host, monkeypatch, outcome):
+    if outcome == "done":
+        _spawn(mesh, "@work 1")
+        team = _only_team(mesh)
+        host.finish(team.read()["agents"]["lima"]["process_id"])
+        mesh.reconcile(team)
+    else:  # already shown to the main agent
+        team = _dead_bot(mesh, host)
+        mesh.list_agents(session_id="s1")
+    _tell_the_bot(mesh)
+    state = team.read()
+    assert state["agents"]["lima"]["status"] == outcome
+    assert state["next_seq"] - 1 > state.get("parent_read_seq", 0)
+
+    reads = []
+    original = Team.messages
+    monkeypatch.setattr(
+        Team, "messages", lambda self, **kw: reads.append(kw) or original(self, **kw)
+    )
+
+    assert mesh.has_live_agents(or_unread_failure=True) is False
+    assert reads == []
+
+
+def test_unseen_failure_still_wakes_when_the_newest_message_is_for_a_bot(mesh, host):
+    _dead_bot(mesh, host)
+    _tell_the_bot(mesh)
+
+    assert mesh.has_live_agents(or_unread_failure=True) is True
