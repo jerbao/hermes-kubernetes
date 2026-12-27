@@ -1033,3 +1033,124 @@ def test_returned_messages_and_a_new_urgent_share_one_batch(mesh, host):
     assert _turn(mesh, text) == ""
     assert _turn(mesh) == ""
     assert _retry(mesh, team) == 0
+
+
+def _refused_while_the_mailbox_is_read(mesh, team):
+    """The failure notice ends in "returned": the cursor passes it while inject runs, with no turn."""
+    accept = mesh.inject
+
+    def refuse(text, session_key):
+        _post_newer(team)
+        team.take_unread(PARENT)
+        return False
+
+    mesh.inject = refuse
+    assert mesh.deliver_urgent() == 0
+    mesh.inject = accept
+    assert team.read()["returned"]
+
+
+def _returned_urgent(mesh, host):
+    team = _plain_urgent_only(mesh, host)
+    _refused_after_a_turn_read_a_newer_message(mesh, team)
+    assert team.read()["returned"]
+    return team
+
+
+def _wait(mesh, **args):
+    result = json.loads(mesh.wait({"timeout_s": 1, **args}, session_id="s1"))
+    assert "error" not in result, result
+    return result
+
+
+def _bodies(result):
+    return [m["body"] for m in result["messages"]]
+
+
+def test_crash_while_reinjecting_a_returned_notice_still_wakes(mesh, host):
+    team = _dead_bot(mesh, host)
+    _refused_while_the_mailbox_is_read(mesh, team)
+    restarted = Mesh(host=host, settings=mesh.settings, inject=mesh.inject)
+
+    def die(text, session_key):
+        raise _Stop
+
+    mesh.inject = die
+    with pytest.raises(_Stop):
+        _retry(mesh, team)
+
+    assert restarted.has_live_agents(or_unread_failure=True) is True
+    assert _retry(restarted, team) == 1
+    ((_, text),) = mesh.injected
+    assert text.count("lima failed") == 1 and "newer message" not in text, text
+
+
+@pytest.mark.parametrize("mode", ["any", "all"])
+def test_returned_urgent_ends_a_wait_on_a_live_bot_once(mesh, host, mode):
+    team = _returned_urgent(mesh, host)
+    mesh.spawn({"bot": "pesquisa", "task": "@work 300"}, task_id="t1", session_id="s1")
+    wait_status(team, "pesquisa", {"running"})
+
+    started = time.monotonic()
+    result = _wait(mesh, ids=["pesquisa"], mode=mode, timeout_s=2)
+
+    assert time.monotonic() - started < 2
+    assert result["running"] == ["pesquisa"] and _bodies(result) == ["lone urgent"]
+    assert _turn(mesh) == ""
+    assert _retry(mesh, team) == 0 and mesh.injected == []
+
+
+def test_wait_drains_a_returned_message_without_moving_the_cursor_back(mesh, host):
+    team = _returned_urgent(mesh, host)
+    read = team.read()["parent_read_seq"]
+
+    assert _bodies(_wait(mesh)) == ["lone urgent"]
+
+    assert team.read()["parent_read_seq"] == read
+    assert team.take_unread(PARENT) == []
+    assert _bodies(_wait(mesh)) == [] and _turn(mesh) == ""
+
+
+def test_wait_returns_returned_and_new_messages_once_each(mesh, host):
+    team = _returned_urgent(mesh, host)
+    _post_urgent(team, "fresh urgent")
+
+    assert _bodies(_wait(mesh)) == ["lone urgent", "fresh urgent"]
+
+    assert team.read()["parent_read_seq"] == team.messages(to=PARENT)[-1]["seq"]
+    assert _bodies(_wait(mesh)) == [] and _turn(mesh) == ""
+    assert _retry(mesh, team) == 0
+
+
+def test_delegated_child_wait_leaves_the_returned_message_for_the_main_agent(mesh, host):
+    team = _returned_urgent(mesh, host)
+    mesh.spawn({"bot": "pesquisa", "task": "@work 300"}, task_id="t1", session_id="s1")
+    wait_status(team, "pesquisa", {"running"})
+    before = team.read()
+
+    host.delegated = True
+    started = time.monotonic()
+    assert _bodies(_wait(mesh, ids=["pesquisa"])) == []
+    assert time.monotonic() - started >= 1  # the returned urgent did not end the child's wait
+    host.delegated = False
+
+    after = team.read()
+    for key in ("returned", "parent_read_seq"):
+        assert after[key] == before[key], key
+    assert _turn(mesh).count("lone urgent") == 1
+    assert _turn(mesh) == "" and _retry(mesh, team) == 0
+
+
+def test_outdated_returned_notice_neither_ends_a_wait_nor_shows_in_it(mesh, host):
+    team = _dead_bot(mesh, host)
+    _refused_while_the_mailbox_is_read(mesh, team)
+    mesh.list_agents(session_id="s1")  # the failure is seen: its returned notice is outdated
+    mesh.spawn({"bot": "pesquisa", "task": "@work 300"}, task_id="t1", session_id="s1")
+    wait_status(team, "pesquisa", {"running"})
+    assert team.read()["returned"]
+
+    started = time.monotonic()
+    result = _wait(mesh, ids=["pesquisa"])
+
+    assert time.monotonic() - started >= 1
+    assert result["running"] == ["pesquisa"] and _bodies(result) == []
