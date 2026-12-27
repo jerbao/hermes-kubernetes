@@ -231,7 +231,7 @@ def listing(found: Any) -> list[str]:
             )
         elif not hooks._trusted(it, store):
             lines.append(
-                f"untrusted, not registered: {it['text']} root={it['root']}\n  /regula trust {it['id']} ({_NOTE})"
+                f"untrusted, not registered: {it['text']} root={hooks.shown(it['root'])}\n  /regula trust {it['id']} ({_NOTE})"
             )
     return lines
 

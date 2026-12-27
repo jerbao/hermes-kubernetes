@@ -328,7 +328,7 @@ _READERS = set(
 _OPENERS = {"{", "if", "while", "until", "for", "select", "case"}
 _CLOSERS = {"}", "fi", "done", "esac"}
 _REMOTE = r'''
-import json, os, re, subprocess, sys
+import json, os, re, shlex, subprocess, sys
 a = json.loads(sys.argv[1])
 root = a["root"]
 def run(*c):
@@ -342,6 +342,15 @@ def sh(*c):
     if code:
         raise SystemExit(out(error=" ".join(c[:3]) + ": " + text[:200]))
     return text
+code, text = run("git", "rev-parse", "--git-dir")
+if code and "detected dubious ownership" in text:
+    why = "this repository belongs to another user, so git refuses to read it"
+    # safe.directory reads a trailing /* as every repository under the folder; the name is the
+    # other owner's, and shlex.quote leaves \\r, \\n and ESC raw in the command to be copied
+    if root.isprintable() and not root.endswith("/*"):
+        why += (". Only if the user trusts this repository, they can allow it with this command:\n"
+                "git config --global --add safe.directory " + shlex.quote(root) + "\n")
+    raise SystemExit(out(error=why))
 origin = run("git", "remote", "get-url", "origin")
 LEDGERS = ["docs/pending.md", OWN + "/pending.md", "docs/MEMORIA.md"] + [d + "/PENDENCIAS.md" for d in AGENTS]
 if classify("" if origin[0] else origin[1], OWNERS) == "third-party":
@@ -2183,7 +2192,7 @@ def _remote(
         (project.remote_prelude() + f"AGENTS = {list(project.agent_dirs())!r}\n" + _REMOTE).encode()
     ).decode()
     code, out = run(
-        f"cd {shlex.quote(found.root)} && python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+        f"cd {shlex.quote(found.root)} && {project.PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(json.dumps(args))}",
         project.TIMEOUT,
     )

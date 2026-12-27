@@ -435,14 +435,16 @@ class Rules:
         # returns (verdict, rule-file hit) for the path pieces of a command or code
         deny = [d for d in self.deny if d[1] != "Bash" and d[2] is not None]
         ruled = False
+        unresolved = None  # held back so a deny on a later piece still wins
         rule_files = _rule_files()  # compiled once: a long command has thousands of pieces
         for piece, wd, lost, glob in pieces:
             try:
                 if lost and deny and not posixpath.isabs(piece) and not piece.startswith("~"):
-                    return (
+                    unresolved = unresolved or (
                         "block",
                         f"regula: cannot resolve {piece!r} after an untrackable cd: {cmd}",
-                    ), ruled
+                    )
+                    continue
                 found = [piece]
                 if glob and not deny:
                     # without a deny the glob is not expanded, so match the pattern against the rule files instead
@@ -469,11 +471,12 @@ class Rules:
                         rule_files and any(rule_files.match_file(x) for x in rels)
                     )
             except _Tilde as e:
-                return ("block", f"regula: {e}: {cmd}"), ruled
+                unresolved = unresolved or ("block", f"regula: {e}: {cmd}")
             except Exception as e:
                 if glob:
-                    return ("block", f"regula: glob expansion failed ({e}): {cmd}"), ruled
-        return None, ruled
+                    failed = f"regula: glob expansion failed ({e}): {cmd}"
+                    unresolved = unresolved or ("block", failed)
+        return unresolved, ruled
 
     def _terminal(self, args: dict, cwd: str | None, home: str | None = None, expand=None):
         cmd = args.get("command")
@@ -581,12 +584,19 @@ class Rules:
         if tool == "patch" and isinstance(args.get("patch"), str):
             paths += _v4a_paths(args["patch"])
         given = [p for p in paths if isinstance(p, str) and p.strip()]
-        rels = [self._rels(p, cwd, home) for p in given]
-        fulls = [self._fulls(p, cwd, home) for p in given]
+        rels, fulls, lost = [], [], None
+        for p in given:
+            try:
+                rels.append(self._rels(p, cwd, home))
+                fulls.append(self._fulls(p, cwd, home))
+            except _Tilde as e:
+                lost = lost or e  # held back so a deny on another file still wins
         kinds = ("Read", "Edit") if kind == "Edit" else ("Read",)
         for r, f in zip(rels, fulls):
             if rule := self._match(self.deny, kinds, r, f, home):
                 return "block", f"Blocked by project rule {rule}: {r[0] if r else f[0]}"
+        if lost:
+            raise lost
         for r, f in zip(rels, fulls):
             if rule := self._match(self.ask, (kind,), r, f, home):
                 return "approve", f"regula:{rule}"

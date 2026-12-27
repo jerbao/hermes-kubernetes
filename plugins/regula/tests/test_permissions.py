@@ -5,6 +5,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 PLUGIN = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN))
 import permissions  # noqa: E402
@@ -242,3 +244,13 @@ def test_search_files_in_directory_denied_by_folder_pattern():
     r = rules(ignore="secrets/\n")
     assert r.decide("search_files", {"path": "secrets"})[0] == "block"
     assert r.decide("search_files", {"path": "."}) is None
+
+
+@pytest.mark.parametrize("paths", [("~bob/x", ".env"), (".env", "~bob/x")])
+def test_patch_deny_on_another_file_wins_over_an_unresolved_path(paths):
+    r = rules({"deny": ["Read(.env)"], "ask": ["Edit(ask.txt)"]})
+    verdict, message = r.decide("patch", v4a(*(f"*** Update File: {p}" for p in paths)))
+    assert verdict == "block" and "rule Read(.env)" in message
+    asked = v4a("*** Update File: ~bob/x", "*** Update File: ask.txt")
+    verdict, message = r.decide("patch", asked)
+    assert verdict == "block" and "cannot resolve" in message

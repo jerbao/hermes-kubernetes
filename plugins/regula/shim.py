@@ -53,7 +53,7 @@ def _raw(*cmd: str) -> str:
 
 
 def _out(*cmd: str) -> str:
-    return _raw(*cmd).strip()
+    return _raw(*cmd).rstrip("\r\n")
 
 
 def _forwards(real: str, opts: list[str], alias: str) -> bool:
@@ -214,6 +214,16 @@ def _clone(real: str, opts: list[str]) -> tuple[str, str, str]:
     return own, "", top
 
 
+def _start(opts: list[str]) -> str:
+    """The folder git starts in: the current one with each `-C` applied in order."""
+    here, i = os.getcwd(), 0
+    while i < len(opts):
+        if opts[i] == "-C":
+            here = os.path.join(here, opts[i + 1])
+        i += 2 if opts[i] in VALUED else 1
+    return here
+
+
 def check(real: str, name: str, args: list[str]) -> str | None:
     if name == "git":
         opts, text = _git(real, args)
@@ -260,7 +270,24 @@ def check(real: str, name: str, args: list[str]) -> str | None:
         if kind == "commit" and own and top:
             # top may have no .git, or belong to another clone
             os.environ.update(GIT_DIR=own, GIT_WORK_TREE=top)  # process env
-        found = project.load(_run, where) if where else None
+        try:
+            found = project.load(_run, where) if where else None
+        except project.ForeignBare:
+            found = None  # project.foreign names the folder below
+        if not found:
+            # git may refuse the folder for its owner; this wrapper has to say so itself, because
+            # a shell alias with `safe.directory=*` would not come back here
+            start = _start(opts) if name == "git" else os.getcwd()
+            other = project.foreign(_run, own or start)
+            if other and own:
+                trusted = (real, "-c", "safe.directory=*", "-C", start)
+                if _out(*trusted, "rev-parse", "--absolute-git-dir") != own:
+                    # --git-dir or GIT_DIR names a repository other than the one of the start
+                    # folder, so the folder to allow comes from the repository
+                    start = own.removesuffix("/.git")
+                other = project.foreign(_run, start) or other
+            if other:
+                found, where = other, other.root
         if not found and kind == "push" and own:
             found, where = project.Project(own, None, {}, False), own
         if found:
