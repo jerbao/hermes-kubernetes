@@ -306,7 +306,9 @@ def exclusive(folder):
         os.close(descriptor)
 
 
-def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=False):
+def ensure(
+    root, source=None, *, allow_local_edits=False, preserve_existing=False, unattended=False
+):
     root = Path(root).resolve()
     source = Path(source or root / "hermes-agent").absolute()
     if source.resolve() == root or root.is_relative_to(source.resolve()):
@@ -358,6 +360,12 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
                     "is preserved; a branch, stash, note or linked worktree counts as local work, and "
                     "`git worktree prune` forgets deleted worktrees. Use a separate --output, or explicitly --preserve-existing to archive it before switching."
                 )
+            if unattended and has_local_work(source):
+                raise SourceUpdateError(
+                    "Source has local work that the timer does not move: a nested repository, a staged "
+                    "or unpublished change, a ref, tag or Git hook of your own, a `.env`, or an incomplete "
+                    "HEAD reflog. Run `python3 hermes.py source` to archive it and switch."
+                )
         with tempfile.TemporaryDirectory(prefix=".hermes-source-", dir=source.parent) as temporary:
             candidate = Path(temporary) / "checkout"
             checkout(root, candidate)
@@ -373,6 +381,7 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
                     != before["actual_revision"]
                     or running_processes(source)
                     or (has_local_git_state(source) and not preserve_existing)
+                    or (unattended and has_local_work(source))
                 ):
                     raise SourceUpdateError(
                         "Source changed or entered use during preparation; no source was switched"
@@ -402,7 +411,8 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
 def has_unpublished_commits(archive):
     # Tags do not tell: fetched ones also point outside the remote branches.
     # The first entry of a complete reflog has no previous commit; Git expires old entries.
-    if not (archive / ".git/logs/HEAD").read_bytes().startswith(b"0" * 40):
+    reflog = archive / ".git/logs/HEAD"
+    if not reflog.is_file() or not reflog.read_bytes().startswith(b"0" * 40):
         return True
     visited = git(archive, "log", "--walk-reflogs", "--format=%H", "HEAD").decode().split()
     return bool(git(archive, "rev-list", *visited, "--not", "HEAD", "--remotes").strip())
@@ -414,6 +424,40 @@ def has_environment_file(archive):
     return bool(git(archive, *ignored, ":(glob)**/.env", *dependencies).strip())
 
 
+def has_own_hook(source):
+    # Installing the core's dependencies writes lefthook's generated hooks.
+    hooks = source / ".git/hooks"
+    return hooks.is_dir() and any(
+        path.suffix != ".sample" and b"call_lefthook" not in path.read_bytes()
+        for path in hooks.iterdir()
+    )
+
+
+def has_own_tag(source):
+    """Only tags on HEAD can be told apart: other ones may have been fetched."""
+    record = json.loads((source / ".git/hermes-personal-source.json").read_text())
+    tags = git(source, "for-each-ref", "--points-at", "HEAD", "--format=%(refname)", "refs/tags")
+    return bool(set(tags.decode().split()) - {f"refs/tags/{record.get('upstream_release')}"})
+
+
+def has_own_ref(source):
+    refs = git(source, "for-each-ref", "--format=%(refname)").decode().split()
+    return any(not ref.startswith(("refs/tags/", "refs/remotes/")) for ref in refs)
+
+
+def has_local_work(source):
+    """What the source fingerprint does not see and the lock cannot rebuild."""
+    return (
+        has_local_git_state(source)
+        or has_unpublished_commits(source)
+        or bool(git(source, "status", "--porcelain", "--untracked-files=all").strip())
+        or has_environment_file(source)
+        or has_own_hook(source)
+        or has_own_tag(source)
+        or has_own_ref(source)
+    )
+
+
 def is_disposable(archive):
     """Only a copy that the lock can rebuild; anything unreadable or edited is kept."""
     try:
@@ -421,10 +465,7 @@ def is_disposable(archive):
         revision = record.get("derived_revision") or record["upstream_revision"]
         return (
             git(archive, "rev-parse", "HEAD").decode().strip() == revision
-            and not has_local_git_state(archive)
-            and not has_unpublished_commits(archive)
-            and not git(archive, "status", "--porcelain", "--untracked-files=all").strip()
-            and not has_environment_file(archive)
+            and not has_local_work(archive)
             and fingerprint(archive) == record["source_tree_sha256"]
             and not running_processes(archive)
         )
@@ -488,7 +529,7 @@ def refresh(root, source, marker):
         marker.write_text(expected)
         previous = signal.signal(signal.SIGTERM, terminate)
         try:
-            after = ensure(root, source)
+            after = ensure(root, source, unattended=True)
         except (OSError, ValueError, subprocess.SubprocessError, Terminated) as error:
             marker.write_text(f"{expected}\n{error}")
             return {"state": "failed", "error": str(error)}

@@ -39,6 +39,203 @@ def advance(upstream, project, release="new-release"):
     return lock["revision"]
 
 
+TIMER_REFUSAL = "local work that the timer does not move"
+
+
+def release(upstream, project, tag):
+    """Lock the current upstream HEAD as a published release."""
+    git(upstream, "tag", tag)
+    lock = json.loads((project / "upstream.lock.json").read_text())
+    lock["revision"] = git(upstream, "rev-parse", "HEAD")
+    url = f"{lock['repository'].rstrip('/')}/releases/tag/{tag}"
+    lock["release"] = {"tag": tag, "commit": lock["revision"], "url": url}
+    (project / "upstream.lock.json").write_text(json.dumps(lock))
+
+
+def commit(root):
+    identity = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.test")
+    git(root, *identity, "commit", "-q", "--allow-empty", "-m", "mine")
+
+
+def commit_and_leave(root, *ref):
+    head = git(root, "rev-parse", "HEAD")
+    commit(root)
+    if ref:
+        git(root, *ref)
+    git(root, "checkout", "-q", "--detach", head)
+
+
+def commit_outside_head(root, ref):
+    """A commit that only the ref holds: HEAD and its reflog never saw it."""
+    identity = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.test")
+    made = git(root, *identity, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "mine")
+    git(root, "update-ref", ref, made)
+
+
+def nested_repository(root):
+    (root / "plugins/mine").mkdir(parents=True)
+    git(root / "plugins/mine", "init", "-q")
+    (root / "plugins/mine/work.py").write_text("mine\n")
+
+
+def index_only(root):
+    original = (root / "agent.py").read_text()
+    (root / "agent.py").write_text("print('staged')\n")
+    git(root, "add", "agent.py")
+    (root / "agent.py").write_text(original)
+
+
+def missing_reflog(root):
+    (root / ".git/logs/HEAD").unlink()
+
+
+def ignored_environment(name):
+    def leave(root):
+        with (root / ".git/info/exclude").open("a") as stream:
+            stream.write(".env\n")
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("TOKEN=fixture\n")
+
+    return leave
+
+
+def file_under_local(root):
+    (root / ".local").mkdir()
+    (root / ".local/notes.md").write_text("mine\n")
+
+
+def own_hook(root):
+    (root / ".git/hooks").mkdir(exist_ok=True)
+    (root / ".git/hooks/pre-commit").write_text("#!/bin/sh\nexit 0\n")
+
+
+def generated_hooks(root):
+    (root / ".git/hooks").mkdir(exist_ok=True)
+    (root / ".git/hooks/pre-commit").write_text("#!/bin/sh\ncall_lefthook run pre-commit\n")
+    (root / ".git/hooks/pre-push.sample").write_text("#!/bin/sh\nexit 0\n")
+
+
+def annotated_tag(root):
+    identity = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.test")
+    git(root, *identity, "tag", "-a", "mine", "-m", "mine")
+
+
+def light_tag(root):
+    git(root, "tag", "mine")
+
+
+LOCAL_WORK = {
+    "nested repository": nested_repository,
+    "index only": index_only,
+    "commit held by the reflog": commit_and_leave,
+    "commit held by a tag": lambda root: commit_and_leave(root, "tag", "mine"),
+    "commit held by an own ref": lambda root: commit_and_leave(
+        root, "update-ref", "refs/wip/x", "HEAD"
+    ),
+    "commit only in an own ref": lambda root: commit_outside_head(root, "refs/wip/x"),
+    "missing reflog": missing_reflog,
+    ".env at the root": ignored_environment(".env"),
+    ".env in a subfolder": ignored_environment("docker/.env"),
+    "new file under .local": file_under_local,
+    "own hook": own_hook,
+    "annotated tag on HEAD": annotated_tag,
+    "light tag on HEAD": light_tag,
+}
+
+
+def work_tree(root):
+    """Every file of a checkout; Git rewrites the index when it only reads."""
+    return {
+        str(path.relative_to(root)): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file() and path != root / ".git/index"
+    }
+
+
+class TimerLocalWorkTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+
+    def checkout_in_use(self, name):
+        (self.base / name).mkdir()
+        self.upstream, self.project, self.revision = fixture(self.base / name)
+        self.source = self.project / "hermes-agent"
+        self.history = self.project / ".local/source-history"
+        ensure(self.project)
+
+    def refresh(self):
+        return refresh(self.project, self.source, self.project / ".local/source-refresh")
+
+    def test_timer_refuses_and_a_manual_switch_archives_the_work(self):
+        for number, (name, leave) in enumerate(LOCAL_WORK.items()):
+            with self.subTest(name):
+                self.checkout_in_use(str(number))
+                leave(self.source)
+                before = work_tree(self.source)
+                staged = git(self.source, "diff", "--cached")
+                latest = advance(self.upstream, self.project)
+
+                result = self.refresh()
+
+                self.assertEqual(result["state"], "failed", result)
+                self.assertIn(TIMER_REFUSAL, result["error"])
+                self.assertEqual(git(self.source, "rev-parse", "HEAD"), self.revision)
+                self.assertEqual(work_tree(self.source), before)
+                self.assertFalse(self.history.exists())
+
+                switched = ensure(self.project)
+
+                self.assertEqual(switched["action"], "updated")
+                self.assertEqual(git(self.source, "rev-parse", "HEAD"), latest)
+                archived = Path(switched["previous_source"])
+                self.assertEqual(work_tree(archived), before)
+                self.assertEqual(git(archived, "diff", "--cached"), staged)
+
+    def test_work_created_during_preparation_aborts_the_timer_switch(self):
+        for name, leave in (("own hook", own_hook), ("index only", index_only)):
+            with self.subTest(name):
+                self.checkout_in_use(name)
+                advance(self.upstream, self.project)
+
+                def checkout_then_work(*args):
+                    result = checkout(*args)
+                    leave(self.source)
+                    return result
+
+                with patch.object(editable, "checkout", side_effect=checkout_then_work):
+                    result = self.refresh()
+
+                self.assertEqual(result["state"], "failed", result)
+                self.assertIn("changed or entered use", result["error"])
+                self.assertEqual(git(self.source, "rev-parse", "HEAD"), self.revision)
+                self.assertFalse(list(self.history.glob("*")))
+
+    def test_timer_switches_a_copy_with_a_remote_tracking_ref(self):
+        self.checkout_in_use("remote")
+        commit_outside_head(self.source, "refs/remotes/origin/side")
+        advance(self.upstream, self.project)
+        self.assertEqual(self.refresh()["state"], "updated")
+
+    def test_timer_switches_a_copy_with_only_generated_and_sample_hooks(self):
+        self.checkout_in_use("hooks")
+        generated_hooks(self.source)
+        advance(self.upstream, self.project)
+        self.assertEqual(self.refresh()["state"], "updated")
+
+    def test_timer_switches_a_copy_tagged_with_its_recorded_release(self):
+        self.checkout_in_use("release")
+        advance(self.upstream, self.project)
+        release(self.upstream, self.project, "v1.0.0")
+        ensure(self.project)
+        self.assertEqual(git(self.source, "tag", "--points-at", "HEAD"), "v1.0.0")
+        advance(self.upstream, self.project, "third-release")
+        release(self.upstream, self.project, "v1.1.0")
+        result = self.refresh()
+        self.assertEqual((result["state"], result.get("release")), ("updated", "v1.1.0"), result)
+
+
 class WindowsTests(unittest.TestCase):
     def test_processes_match_the_source_path_but_not_siblings_or_own_ancestors(self):
         inside = r"C:\Repo\Hermes-Agent\venv\python.exe"
@@ -513,7 +710,7 @@ class RefreshTests(unittest.TestCase):
         advance(self.upstream, self.project)
         seen = []
 
-        def killed(*args):
+        def killed(*args, **kwargs):
             seen.append(self.marker.read_text() if self.marker.exists() else None)
             raise SystemExit("service timeout")
 
@@ -636,8 +833,8 @@ class RefreshTests(unittest.TestCase):
         ensure(self.project)
         advance(self.upstream, self.project)
 
-        def ensure_then_lose_marker(*args):
-            result = ensure(*args)
+        def ensure_then_lose_marker(*args, **kwargs):
+            result = ensure(*args, **kwargs)
             self.marker.unlink()
             return result
 
@@ -1112,14 +1309,65 @@ class HistoryTests(unittest.TestCase):
     def test_nested_repository_is_kept(self):
         self.assert_kept(self.nested_repository)
 
-    def test_nested_repository_survives_two_timer_switches(self):
+    def test_nested_repository_survives_timer_switches_after_a_manual_one(self):
         self.nested_repository(self.source)
         advance(self.upstream, self.project)
-        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 0})
-        (first,) = self.history().iterdir()
-        advance(self.upstream, self.project, "third-release")
-        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 0})
+        refused = self.refresh()
+        self.assertEqual(refused["state"], "failed")
+        self.assertIn(TIMER_REFUSAL, refused["error"])
+        first = Path(ensure(self.project, self.source)["previous_source"])
+        for release in ("third-release", "fourth-release"):
+            advance(self.upstream, self.project, release)
+            self.assertEqual(self.refresh()["state"], "updated")
         self.assertEqual((first / "plugins/mine/work.py").read_text(), "mine\n")
+
+    def test_own_hook_or_tag_on_head_keeps_the_copy(self):
+        self.archive(self.NEWEST)
+        for name, leave in (
+            ("hook", own_hook),
+            ("annotated tag", annotated_tag),
+            ("light tag", light_tag),
+        ):
+            with self.subTest(name):
+                old = self.archive(self.OLDEST)
+                leave(old)
+                self.assertEqual(self.prune(), {"discarded": 0})
+                self.assertTrue(old.is_dir())
+                shutil.rmtree(old)
+
+    def test_commit_only_in_an_own_ref_keeps_the_copy(self):
+        self.assert_kept(lambda old: commit_outside_head(old, "refs/wip/x"))
+
+    def assert_discarded_with_ref(self, ref):
+        self.archive(self.NEWEST)
+        old = self.archive(self.OLDEST)
+        commit_outside_head(old, ref)
+        self.assertEqual(self.prune(), {"discarded": 1})
+        self.assertFalse(old.exists())
+
+    def test_remote_tracking_ref_does_not_keep_the_copy(self):
+        self.assert_discarded_with_ref("refs/remotes/origin/side")
+
+    def test_documented_limit_own_tag_outside_head_does_not_keep_the_copy(self):
+        self.assert_discarded_with_ref("refs/tags/mine")
+
+    def test_generated_and_sample_hooks_do_not_keep_the_copy(self):
+        self.archive(self.NEWEST)
+        old = self.archive(self.OLDEST)
+        generated_hooks(old)
+        self.assertEqual(self.prune(), {"discarded": 1})
+        self.assertFalse(old.exists())
+
+    def test_tag_of_the_recorded_release_does_not_keep_the_copy(self):
+        advance(self.upstream, self.project)
+        release(self.upstream, self.project, "v1.0.0")
+        ensure(self.project, self.source)
+        shutil.rmtree(self.history())
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        self.assertEqual(git(old, "tag", "--points-at", "HEAD"), "v1.0.0")
+        self.assertEqual(self.prune(), {"discarded": 1})
+        self.assertFalse(old.exists())
 
     def test_untracked_file_under_local_is_kept(self):
         def note(old):

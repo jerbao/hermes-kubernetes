@@ -15,12 +15,16 @@ Use `python3 hermes.py runtime info` to inspect the live runtime and
 `python3 hermes.py sync --publish` for native/Git reconciliation. Run
 `python3 hermes.py source` for the exact patched core checkout on the terminal;
 later synchronizations update it when the pinned release or its patches change.
-Each of those updates keeps the newest replaced checkout in `source-history` and
-deletes older ones, except those with local edits, commits, branches, stashes,
-notes, linked worktrees or a `.env` outside dependency folders, and those whose
-commit history cannot be checked because the HEAD reflog is incomplete. Other
-files ignored by Git are deleted with them, and so is a commit made in a linked
-worktree that was removed, unless a branch holds it: a tag is not enough.
+They leave a checkout with local work in place and report `failed`. Local work is
+an edit, a commit, a branch, a stash, a note, a linked worktree, a nested
+repository, a Git hook of your own, a tag of your own on the current commit, any
+other ref that is not a tag or a remote branch, or a `.env` outside dependency
+folders. An incomplete HEAD reflog counts too, because
+the commit history cannot be checked.
+Each update keeps the newest replaced checkout in `source-history` and deletes
+older ones without local work. Other files ignored by Git, tags on other commits
+and the checkout's own Git configuration are deleted with them, and so is a commit
+made in a linked worktree that was removed, unless a branch holds it.
 The ignored cache is replaceable; personal state is not.
 
 `python3 hermes.py update` writes a candidate version lock and Kubernetes image
