@@ -440,9 +440,18 @@ def test_submodule_keeps_its_own_root(tmp_path, hooks, monkeypatch):
     assert found.root == str(sub.resolve()) and set(found.files) == set(RULES)
 
 
-@pytest.mark.parametrize("program", ["load", "glob", "gate"])
+def utf8_mode(monkeypatch, mode):
+    if mode is None:
+        monkeypatch.delenv("PYTHONUTF8", raising=False)
+    else:
+        monkeypatch.setenv("PYTHONUTF8", mode)
+
+
+@pytest.mark.parametrize("program", ["load", "glob", "foreign", "gate"])
 @pytest.mark.parametrize("path", [".", ":/nowhere"], ids=["dot", "empty-entry"])
-def test_pythonpath_does_not_reach_the_folder(tmp_path, hooks, monkeypatch, program, path):
+@pytest.mark.parametrize("mode", [None, "1"], ids=["utf8-unset", "utf8-1"])
+def test_pythonpath_does_not_reach_the_folder(tmp_path, hooks, monkeypatch, program, path, mode):
+    utf8_mode(monkeypatch, mode)
     marker = tmp_path / "marker"
     root = make_repo(tmp_path, RULES)
     for name in ("base64.py", "sitecustomize.py"):
@@ -457,6 +466,8 @@ def test_pythonpath_does_not_reach_the_folder(tmp_path, hooks, monkeypatch, prog
     elif program == "glob":
         code, out = in_folder(project.glob_command(str(root), "*.md"), 20)
         assert code == 0 and "CLAUDE.md" in out
+    elif program == "foreign":
+        assert project.foreign(in_folder, str(root)) is None
     else:
         gate._remote(
             in_folder, project.Project(str(root), ".claude", {}, False), "push", "git push"
@@ -816,9 +827,12 @@ def latin1_env(tmp_path):
     """The environment of a host in ISO-8859-1. No skip: a host that cannot do it fails."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    # -X: the load runs `python3 -E`, and 3.15 turns UTF-8 mode on by default
+    # 3.15 turns UTF-8 mode on by default and `-E` hides the variable. The first `-X utf8` wins, so
+    # the default is only added to a command that brings no mode of its own
+    python = shlex.quote(sys.executable)
     (bin_dir / "python3").write_text(
-        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -X utf8=0 "$@"\n'
+        f'#!/bin/sh\ncase " $* " in *" -Xutf8="*) exec {python} "$@" ;; esac\n'
+        f'exec {python} -X utf8=0 "$@"\n'
     )
     (bin_dir / "python3").chmod(0o755)
     env = {
@@ -867,3 +881,103 @@ def test_own_repo_with_an_accent_under_an_iso_8859_1_locale(request, tmp_path):
     denied = pre(hooks, "terminal", command="rm -rf x")
     assert denied and denied["action"] == "block" and "Bash(rm *)" in denied["message"]
     assert pre(hooks, "terminal", command="git commit -m c") is None
+
+
+# ---- a UTF-8 gateway with a terminal that is not ----
+
+
+def latin1_terminal(tmp_path, monkeypatch, mode):
+    """Only what the commands run sees the ISO-8859-1 locale; this process stays in UTF-8."""
+    assert sys.getfilesystemencoding() == "utf-8"
+    env = latin1_env(tmp_path)
+    for name in ("PATH", "LC_ALL", "LOCPATH"):
+        if name in env:
+            monkeypatch.setenv(name, env[name])
+    utf8_mode(monkeypatch, mode)
+
+
+@pytest.mark.parametrize("check", ["read", "bash", "hook", "commit"])
+def test_utf8_mode_of_the_terminal_keeps_the_rules_of_an_accented_repo(
+    tmp_path, hooks, monkeypatch, check
+):
+    latin1_terminal(tmp_path, monkeypatch, "1")
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    hooks.hooks._KNOWN.clear()
+    root = shortcut_repo(tmp_path / "p", "commit")
+    root = root.rename(root.parent / os.fsdecode(b"p\xc3\xa9"))
+    exit_2 = {"type": "command", "command": "echo nope >&2; exit 2"}
+    settings = {
+        "permissions": {"deny": ["Read(.env)", "Bash(rm *)"]},
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [exit_2]}]},
+    }
+    (root / ".claude").mkdir()
+    (root / ".claude" / "settings.json").write_text(json.dumps(settings))
+    hooks.state.cwd = str(root)
+    if check == "read":
+        denied = pre(hooks, "read_file", path=".env")
+        assert denied and denied["action"] == "block" and "Read(.env)" in denied["message"]
+    elif check == "bash":
+        denied = pre(hooks, "terminal", command="rm -rf x")
+        assert denied and denied["action"] == "block" and "Bash(rm *)" in denied["message"]
+    elif check == "hook":
+        (item,) = hooks.hooks.pending(project.load(run, str(root)))
+        hooks.hooks.trust(item["id"])
+        denied = pre(hooks, "terminal", command="ls")
+        assert denied and denied["action"] == "block" and "nope" in denied["message"]
+    else:
+        # the staged shortcut blocks: the gate did judge this repository
+        denied = pre(hooks, "terminal", command="git commit -m c")
+        assert denied and denied["message"].startswith("regula: commit blocked: shortcut in a.py ")
+        gh.write(root, {"a.py": "x = 1\n"})
+        gh.git(root, "add", "-A")
+        # the hook above stays untrusted here, so only the gate answers
+        assert pre(hooks, "terminal", command="git commit -m c") is None
+
+
+def child(command):
+    """What the interpreter of a remote command gets: the command line kept, the program swapped."""
+    probe = "import json,sys; print(json.dumps([sys.getfilesystemencoding(), sys.orig_argv]))"
+    swap = f"b64decode('{base64.b64encode(probe.encode()).decode()}')"
+    changed, count = re.subn(r"b64decode\('[^']+'\)", swap, command)
+    assert count == 1
+    code, out = run(changed, 20)
+    assert code == 0
+    encoding, argv = json.loads(out)
+    return encoding, [a for a in argv if a.startswith("-Xutf8")]
+
+
+@pytest.mark.parametrize(
+    "mode,encoding,flags",
+    [
+        ("1", "utf-8", ["-Xutf8=1"]),
+        ("0", "iso8859-1", ["-Xutf8=0"]),  # the shim alone gives this encoding: see the flag
+        (None, "iso8859-1", []),
+        ("", "iso8859-1", []),
+    ],
+    ids=["1", "0", "unset", "empty"],
+)
+def test_every_remote_command_gets_the_utf8_mode_of_the_terminal(
+    tmp_path, monkeypatch, mode, encoding, flags
+):
+    latin1_terminal(tmp_path, monkeypatch, mode)
+    root = str(tmp_path)
+    sent = [project._command(root), project.glob_command(root, "*.md")]
+
+    def keep(out):
+        def runner(command, timeout):
+            sent.append(command)
+            return out
+
+        return runner
+
+    assert project.foreign(keep((3, "")), root) is None
+    found = project.Project(root, ".claude", {}, False)
+    gate._remote(keep((0, "REGULA-GATE null")), found, "push", "git push")
+    assert [child(command) for command in sent] == [(encoding, flags)] * 4
+
+
+@pytest.mark.parametrize("mode", [None, ""], ids=["unset", "empty"])
+def test_rule_load_under_an_iso_8859_1_terminal_without_utf8_mode(tmp_path, monkeypatch, mode):
+    latin1_terminal(tmp_path, monkeypatch, mode)
+    root = make_repo(tmp_path, RULES)
+    assert set(project.load(run, str(root)).files) == set(RULES)
