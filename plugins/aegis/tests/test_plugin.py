@@ -72,6 +72,19 @@ class Env(unittest.TestCase):
         self.repo.mkdir()
         (self.repo / "m.py").write_text("x = 1\n")
 
+    def as_origin(self, origin, fn):
+        """Run ``fn`` as ``origin`` (e.g. a detached fork), in a context of its own."""
+        try:
+            from tools import skill_provenance
+        except ImportError as e:
+            self.skipTest(f"tools.skill_provenance is not importable (no Hermes checkout): {e}")
+
+        def run():
+            skill_provenance.set_current_write_origin(origin)
+            return fn()
+
+        return contextvars.copy_context().run(run)  # the origin does not leak into other tests
+
     def mode(self, **modes):
         for feature, value in modes.items():
             switches.set_mode(feature, value)
@@ -364,6 +377,9 @@ class Gates(Env):
             self.assertEqual(self.edit()["action"], "block")
 
 
+FORKS = ("background_review", "side_question", "plugin_fork:x")
+
+
 class Compaction(Env):
     """An exploration lasts while the session's context holds it."""
 
@@ -453,17 +469,8 @@ class Compaction(Env):
         self.assertFalse(evidence.covers(evidence.seen("child"), "codegraph", later))
         self.assertFalse(evidence.covers(evidence.seen("parent"), "codegraph", mine))
 
-    def explore_as(self, origin, session):
-        try:
-            from tools import skill_provenance
-        except ImportError as e:
-            self.skipTest(f"tools.skill_provenance is not importable (no Hermes checkout): {e}")
-
-        def run():
-            skill_provenance.set_current_write_origin(origin)
-            self.explore(session)
-
-        contextvars.copy_context().run(run)  # the origin does not leak into other tests
+    def explore_as(self, origin, session, turn="t"):
+        self.as_origin(origin, lambda: self.explore(session, turn))
 
     def test_what_a_detached_fork_reads_does_not_release_the_parent(self):
         for origin in ("background_review", "side_question", "plugin_fork:x"):
@@ -476,6 +483,60 @@ class Compaction(Env):
             with self.subTest(origin=origin):
                 self.explore_as(origin, origin)
                 self.assertAllowed(origin)
+
+    def test_a_detached_fork_edits_what_it_explored_in_the_same_turn(self):
+        for origin in FORKS:
+            with self.subTest(origin=origin):
+
+                def explore_and_edit():
+                    self.assertBlocked(origin)
+                    self.explore(origin)
+                    self.assertAllowed(origin)
+
+                self.as_origin(origin, explore_and_edit)
+
+    def test_what_only_a_fork_read_releases_no_turn_of_the_parent(self):
+        self.explore_as("background_review", "s", "fork")
+        self.assertBlocked(turn="fork")
+        self.assertBlocked(turn="t2")
+
+    def test_a_fork_edits_what_its_parent_explored(self):
+        self.explore()
+        for origin in FORKS:
+            with self.subTest(origin=origin):
+                self.as_origin(origin, lambda: self.assertAllowed(turn=origin))
+
+    def test_a_fork_does_not_use_what_another_fork_read(self):
+        self.explore_as("background_review", "s", "f1")
+        self.as_origin("background_review", lambda: self.assertAllowed(turn="f1"))
+        self.as_origin("side_question", lambda: self.assertBlocked(turn="f2"))
+
+    def test_a_compaction_inside_a_fork_keeps_the_parent_exploration(self):
+        self.explore()
+        for origin in FORKS:
+            with self.subTest(origin=origin):
+                self.as_origin(origin, lambda: plugin.post_compaction("s", "s", kind="summarize"))
+                self.assertAllowed()
+        self.as_origin("foreground", lambda: plugin.post_compaction("s", kind="summarize"))
+        self.assertBlocked()
+
+    def spawn_check(self, turn):
+        """The check execute_code hands to the spawn gate for a script of session "s"."""
+        with mock.patch.object(plugin.spawn, "run") as run:
+            plugin._spawn_gate({"session_id": "s", "turn_id": turn, "next_call": None})
+        return run.call_args.args[3]
+
+    def test_the_spawn_check_keeps_the_origin_it_was_created_in(self):
+        self.explore_as("background_review", "s", "f1")
+        in_fork = self.as_origin("background_review", lambda: self.spawn_check("f1"))
+        outside = self.spawn_check("f1")
+
+        def write(check):
+            return check("sed -i s/1/2/ m.py", str(self.repo))["allow"]
+
+        # an empty context, as in a thread that did not copy the fork's
+        self.assertTrue(contextvars.Context().run(write, in_fork))
+        self.assertFalse(self.as_origin("background_review", lambda: write(outside)))
 
 
 class GateStall(Env):
@@ -621,6 +682,21 @@ class VerifyHook(Env):
         evidence.record("s", "t", "codegraph", str(self.repo))
         self.run_command("python3 fix.py", lambda: (self.repo / "m.py").write_text("x = 2\n"))
         self.assertEqual(self.events("verify"), [])
+
+    def test_a_change_in_what_the_fork_explored_is_not_reported_as_uncovered(self):
+        git_baseline(self.repo)
+        self.mode(gates="on", verify="on")
+
+        def explore_and_run():
+            path = str(self.repo / "m.py")
+            plugin.post_tool_call("read_file", {"path": path}, "s", "t", "ok", result="x = 1\n")
+            self.run_command("python3 fix.py", lambda: Path(path).write_text("x = 2\n"))
+
+        self.as_origin("background_review", explore_and_run)
+        self.assertEqual(self.events("verify"), [])
+        # the same change by the parent, which never saw that read, is reported
+        self.run_command("python3 fix.py", lambda: (self.repo / "m.py").write_text("x = 3\n"))
+        self.assertEqual([e["ev"] for e in self.events("verify")], ["uncovered_change"])
 
     def test_off_means_no_snapshot_is_taken(self):
         git_baseline(self.repo)
