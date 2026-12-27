@@ -1,8 +1,10 @@
 import errno
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -11,14 +13,16 @@ ROOT = Path(__file__).resolve().parents[2]
 
 from hermes_kubernetes.source import editable
 from hermes_kubernetes.source.editable import (
+    RETRY_SECONDS,
     SourceUpdateError,
     ensure,
+    refresh,
     running_processes,
     status,
 )
 from hermes_kubernetes.source.patches import export
 from hermes_kubernetes.source.tree import fingerprint
-from hermes_kubernetes.source.upstream import checkout, git as source_git
+from hermes_kubernetes.source.upstream import checkout, git as source_git, inputs_digest
 from tests.source.test_upstream_source import fixture, git
 
 
@@ -336,6 +340,179 @@ class EditableSourceTests(unittest.TestCase):
                 ensure(project)
             self.assertEqual(git(source, "rev-parse", "refs/tags/v1.0.0"), different)
             self.assertEqual(git(source, "rev-parse", "HEAD"), revision)
+
+
+class RefreshTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.upstream, self.project, self.revision = fixture(Path(temporary.name))
+        self.source = self.project / "hermes-agent"
+        self.marker = self.project / ".local/source-refresh"
+
+    def refresh(self):
+        return refresh(self.project, self.source, self.marker)
+
+    def watched(self, name):
+        return patch.object(editable, name, wraps=getattr(editable, name))
+
+    def edited_and_outdated(self):
+        ensure(self.project)
+        (self.source / "agent.py").write_text("print('unpublished')\n")
+        advance(self.upstream, self.project)
+
+    def test_checkout_without_record_is_left_alone_and_never_created(self):
+        with self.watched("ensure") as ensured:
+            self.assertEqual(self.refresh(), {"state": "not-managed"})
+            self.assertFalse(self.source.exists())
+            ensure(self.project)
+            (self.source / ".git/hermes-personal-source.json").unlink()
+            advance(self.upstream, self.project)
+            self.assertEqual(self.refresh(), {"state": "not-managed"})
+        ensured.assert_not_called()
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), self.revision)
+
+    def test_matching_digest_returns_without_scanning_the_tree(self):
+        ensure(self.project)
+        with (
+            self.watched("ensure") as ensured,
+            self.watched("status") as inspected,
+            self.watched("fingerprint") as hashed,
+        ):
+            self.assertEqual(self.refresh(), {"state": "unchanged"})
+        ensured.assert_not_called()
+        inspected.assert_not_called()
+        hashed.assert_not_called()
+
+    def test_changed_lock_installs_the_new_release_and_archives_the_old_copy(self):
+        lock = self.project / "upstream.lock.json"
+
+        def release(tag):
+            value = json.loads(lock.read_text())
+            git(self.upstream, "tag", tag)
+            value["release"] = {
+                "tag": tag,
+                "commit": value["revision"],
+                "url": f"{self.upstream}/releases/tag/{tag}",
+            }
+            lock.write_text(json.dumps(value))
+
+        release("v1.0.0")
+        ensure(self.project)
+        revision = advance(self.upstream, self.project)
+        release("v2.0.0")
+        self.marker.parent.mkdir(exist_ok=True)
+        self.marker.write_text("digest of an earlier failed attempt")
+        self.assertEqual(self.refresh(), {"state": "updated", "release": "v2.0.0"})
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), revision)
+        (old,) = (self.project / ".local/source-history").iterdir()
+        self.assertEqual(git(old, "rev-parse", "HEAD"), self.revision)
+        self.assertFalse(self.marker.exists())
+
+    def test_new_digest_with_identical_content_is_recorded_without_switching(self):
+        ensure(self.project)
+        lock = self.project / "upstream.lock.json"
+        lock.write_text(lock.read_text() + "\n")
+        self.assertEqual(self.refresh()["state"], "unchanged")
+        self.assertFalse((self.project / ".local/source-history").exists())
+        self.assertFalse(self.marker.exists())
+        record = json.loads((self.source / ".git/hermes-personal-source.json").read_text())
+        self.assertEqual(record["source_inputs_sha256"], inputs_digest(self.project))
+        with self.watched("ensure") as ensured:
+            self.assertEqual(self.refresh(), {"state": "unchanged"})
+        ensured.assert_not_called()
+
+    def test_running_process_keeps_the_copy_and_leaves_no_marker(self):
+        ensure(self.project)
+        before = fingerprint(self.source)
+        advance(self.upstream, self.project)
+        with (
+            patch.object(editable, "running_processes", return_value=[12345]),
+            self.watched("ensure") as ensured,
+        ):
+            self.assertEqual(self.refresh(), {"state": "in-use"})
+        ensured.assert_not_called()
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), self.revision)
+        self.assertEqual(fingerprint(self.source), before)
+        self.assertFalse(self.marker.exists())
+
+    def test_local_edit_fails_is_preserved_and_records_the_attempt(self):
+        self.edited_and_outdated()
+        result = self.refresh()
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("Local work", result["error"])
+        self.assertEqual((self.source / "agent.py").read_text(), "print('unpublished')\n")
+        self.assertEqual(self.marker.read_text(), inputs_digest(self.project))
+
+    def assert_fails_without_ensure(self, message):
+        before = fingerprint(self.source)
+        with self.watched("ensure") as ensured:
+            result = self.refresh()
+        self.assertEqual(result["state"], "failed")
+        self.assertIn(message, result["error"])
+        ensured.assert_not_called()
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), self.revision)
+        self.assertEqual(fingerprint(self.source), before)
+
+    def test_record_that_is_not_an_object_fails_without_raising(self):
+        ensure(self.project)
+        (self.source / ".git/hermes-personal-source.json").write_text("[]")
+        self.assert_fails_without_ensure("'list' object has no attribute 'get'")
+
+    def test_process_listing_timeout_fails_without_switching(self):
+        ensure(self.project)
+        advance(self.upstream, self.project)
+        timeout = subprocess.TimeoutExpired("ps", 15)
+        with patch.object(editable, "running_processes", side_effect=timeout):
+            self.assert_fails_without_ensure("timed out")
+
+    def test_unreadable_record_fails_without_switching(self):
+        ensure(self.project)
+        advance(self.upstream, self.project)
+        read_text = Path.read_text
+
+        def unreadable(path, *args, **kwargs):
+            if path.name == "hermes-personal-source.json":
+                raise OSError("fixture read failure")
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", unreadable):
+            self.assert_fails_without_ensure("fixture read failure")
+
+    def test_failure_is_retried_only_after_the_delay_or_a_new_digest(self):
+        def age(seconds):
+            then = time.time() - seconds
+            os.utime(self.marker, (then, then))
+
+        self.edited_and_outdated()
+        self.assertEqual(self.refresh()["state"], "failed")
+        with self.watched("ensure") as ensured:
+            age(RETRY_SECONDS - 60)
+            self.assertEqual(self.refresh(), {"state": "retry-later"})
+            ensured.assert_not_called()
+            age(RETRY_SECONDS + 1)
+            self.assertEqual(self.refresh()["state"], "failed")
+            self.assertEqual(ensured.call_count, 1)
+            self.assertEqual(self.refresh(), {"state": "retry-later"})
+            lock = self.project / "upstream.lock.json"
+            lock.write_text(lock.read_text() + "\n")
+            self.assertEqual(self.refresh()["state"], "failed")
+            self.assertEqual(ensured.call_count, 2)
+
+    def test_marker_exists_before_the_attempt_so_a_killed_run_is_remembered(self):
+        ensure(self.project)
+        advance(self.upstream, self.project)
+        seen = []
+
+        def killed(*args):
+            seen.append(self.marker.read_text() if self.marker.exists() else None)
+            raise SystemExit("service timeout")
+
+        with patch.object(editable, "ensure", side_effect=killed):
+            with self.assertRaises(SystemExit):
+                self.refresh()
+        self.assertEqual(seen, [inputs_digest(self.project)])
+        self.assertEqual(self.refresh(), {"state": "retry-later"})
 
 
 if __name__ == "__main__":
