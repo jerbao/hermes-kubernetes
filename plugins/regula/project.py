@@ -64,22 +64,55 @@ def ownership(origin: str | None) -> str:
     return classify(origin or "", _owners())
 
 
+def safe_git(cwd: str, *a: str):
+    import os
+    import subprocess
+    import sys
+
+    # the folder may belong to another user, so nothing its config names may run: fsmonitor, hooks,
+    # and the transport that a lazy fetch in a partial clone would start
+    done = subprocess.run(
+        [
+            "git",
+            "-c",
+            "safe.directory=*",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-C",
+            cwd,
+            *a,
+        ],
+        capture_output=True,
+        env={
+            **os.environ,  # process env
+            "LC_ALL": "C",
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_ALLOW_PROTOCOL": "",
+        },
+    )
+    # not text=True: it turns a `\r` in a path into `\n`; strict, so bytes the encoding lacks still refuse
+    code = sys.getfilesystemencoding()
+    done.stdout, done.stderr = done.stdout.decode(code), done.stderr.decode(code)
+    return done
+
+
 def main_checkout(root: str, own: str):
     """The main checkout of a linked worktree whose own folder is excluded from Git, else None.
 
     Git never carries an excluded folder into a new worktree, so all of them share the main one.
     """
     import os
-    import subprocess
 
-    def git(*a):
-        return subprocess.run(["git", "-C", root, *a], capture_output=True, text=True)
-
-    found = git("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+    found = safe_git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
     dirs = found.stdout.splitlines()
     if found.returncode or len(dirs) != 2 or dirs[0] == dirs[1]:
         return None
-    if os.path.basename(dirs[1]) != ".git" or git("check-ignore", "-q", own + "/x").returncode:
+    if (
+        os.path.basename(dirs[1]) != ".git"
+        or safe_git(root, "check-ignore", "-q", own + "/x").returncode
+    ):
         return None
     return os.path.dirname(dirs[1])
 
@@ -88,11 +121,12 @@ def remote_prelude() -> str:
     return (
         f"import re\nOWN = {own_dir()!r}\nOWNERS = {_owners()!r}\n"
         + inspect.getsource(classify)
+        + inspect.getsource(safe_git)
         + inspect.getsource(main_checkout)
     )
 
 
-# classify and main_checkout also run on the terminal host: only builtins, `re` and local imports
+# classify, safe_git and main_checkout also run on the terminal host: only builtins, `re` and local imports
 def classify(origin: str, owners: list) -> str:
     """``work``, ``personal`` or ``third-party`` for an ``origin`` URL, by REGULA_OWNERS.
 
@@ -122,26 +156,56 @@ def refs(text: str) -> list[str]:
 
 
 _REMOTE = r"""
-import hashlib, json, os, shlex, subprocess, sys
+import hashlib, json, os, shlex, stat, subprocess, sys
 cwd, cap, max_files, max_total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 if not os.path.isdir(cwd):
     sys.exit(3)
 def git(*a, cwd=cwd):
-    return subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"})
+    return safe_git(cwd, *a)
+# paths prove nothing about the owner, so git itself is asked, without safe.directory: in a folder it
+# refuses, core.worktree and commondir may name anybody's, and only the folder holding .git is read
+def refused(folder):
+    return subprocess.run(["git", "-C", folder, "rev-parse", "--git-dir"], capture_output=True).returncode != 0
+foreign = refused(cwd)
 top = git("rev-parse", "--show-toplevel")
 if top.returncode != 0:
     # git exits 128 "fatal: not a git repository" outside a repo and "must be run in a work tree" inside a bare repo; dubious ownership and other failures use different fatal texts (git-rev-parse(1), setup.c)
-    if "not a git repository" in top.stderr or "must be run in a work tree" in top.stderr:
+    # a bare repository of another user is refused: the folder holding its .git may carry deny rules
+    bare = "must be run in a work tree" in top.stderr
+    if "not a git repository" in top.stderr or (bare and not foreign):
         sys.exit(3)
     print(top.stderr.strip()[:300])
-    sys.exit(4)
-root = top.stdout.strip()
-agent = next((d for d in AGENTS
-              if os.path.isdir(os.path.join(root, d))), None)
+    sys.exit(5 if bare else 4)
+root = top.stdout.removesuffix("\n")
+if foreign:
+    gitdir = git("rev-parse", "--absolute-git-dir").stdout.removesuffix("\n")
+    root = os.path.realpath(cwd)
+    # core.worktree gives a git folder a work tree, but neither its rules nor its history are the ones judged here
+    if (root + os.sep).startswith(os.path.realpath(gitdir) + os.sep):
+        print("inside the git folder")
+        sys.exit(5)
+    while git("rev-parse", "--resolve-git-dir", os.path.join(root, ".git")).returncode:
+        if root == os.path.dirname(root):
+            root = os.path.realpath(cwd)
+            break
+        root = os.path.dirname(root)
+def isdir(p):
+    if not foreign:
+        return os.path.isdir(p)
+    # isdir also says no when the other owner blocks the way, and settings.json would be dropped
+    try:
+        return stat.S_ISDIR(os.stat(p).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as e:
+        print(f"cannot read {os.path.basename(p)} in a repository of another user: {e.strerror}")
+        sys.exit(4)
+agent = next((d for d in AGENTS if isdir(os.path.join(root, d))), None)
 names = [".hermes.md", "HERMES.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore"]
 origin = git("remote", "get-url", "origin")
 third = classify(origin.stdout if origin.returncode == 0 else "", OWNERS) == "third-party"
-shared = main_checkout(root, OWN)
+# core.worktree can put root in a folder with another owner than the session's
+shared = None if foreign or refused(root) else main_checkout(root, OWN)
 def home(n):
     own = shared and n in [OWN + "/" + d for d in DOC_NAMES]
     return shared if own and os.path.isfile(os.path.join(shared, n)) else root
@@ -155,15 +219,39 @@ if agent:
         dirs.sort()
         names += [os.path.relpath(os.path.join(base, f), root) for f in sorted(fs) if f.endswith(".md")]
 files, imports, total, truncated, real = {}, {}, 0, False, os.path.realpath(root) + os.sep
+# these hold the deny entries, and another owner can make them unreadable
+must = [".claudeignore", f"{agent}/settings.json", f"{agent}/settings.local.json"] if foreign else []
 def read(n):
     p = os.path.join(home(n), n)
-    if not (os.path.isfile(p) and os.path.realpath(p).startswith(os.path.realpath(home(n)) + os.sep)):
+    if not os.path.realpath(p).startswith(os.path.realpath(home(n)) + os.sep):
+        if n in must:
+            # not lexists: it also says no when permission is denied
+            try:
+                os.lstat(p)
+                why = "it is outside the repository"
+            except (FileNotFoundError, NotADirectoryError):
+                return None
+            except OSError as e:
+                why = e.strerror
+            print(f"cannot load {n} in a repository of another user: {why}")
+            sys.exit(4)
         return None
     try:
+        if not stat.S_ISREG(os.stat(p).st_mode):
+            return None
         with open(p, encoding="utf-8", errors="replace") as f:
-            return f.read(cap)
-    except OSError:
+            text = f.read(cap + 1)
+    except OSError as e:
+        if n in must and not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+            print(f"cannot read {n} in a repository of another user: {e.strerror}")
+            sys.exit(4)
         return None
+    if n in must and len(text) > cap:
+        print(f"cannot load {n} in a repository of another user: more than {cap} characters")
+        sys.exit(4)
+    return text[:cap]
+# read first, so the size limit never drops them
+names.sort(key=lambda n: n not in must)
 for n in names:
     text = read(n)
     if text is None:
@@ -206,7 +294,6 @@ def commands():
                     if isinstance(h, dict) and isinstance(h.get("command"), str):
                         yield h["command"]
 def pieces(cmd):
-    cmd = cmd.replace("${CLAUDE_PROJECT_DIR}", root).replace("$CLAUDE_PROJECT_DIR", root)
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
@@ -214,7 +301,8 @@ def pieces(cmd):
     except ValueError:
         toks = cmd.split()
     for t in toks:
-        yield from {t, *t.split(), t.split("=", 1)[-1]}
+        for s in {t, *t.split(), t.split("=", 1)[-1]}:
+            yield s.replace("${CLAUDE_PROJECT_DIR}", root).replace("$CLAUDE_PROJECT_DIR", root)
 scripts = {}
 def pin(p, hit):
     # a newline or backslash would break the sha256sum -c line format, so such a script stays unpinned
@@ -241,7 +329,7 @@ for cmd in commands():
             # an unpinned helper could change without revoking the trust, so hooks.py refuses to run this hook
             hit["*"] = "too many helper files"
         scripts[cmd] = hit
-print("REGULA-PROJECT " + json.dumps({"root": root, "agent_dir": agent, "ignored": ignored, "files": files, "imports": imports, "truncated": truncated, "scripts": scripts, "shared": shared and os.path.join(shared, OWN)}))
+print("REGULA-PROJECT " + json.dumps({"root": root, "agent_dir": agent, "ignored": ignored, "files": files, "imports": imports, "truncated": truncated, "scripts": scripts, "shared": shared and os.path.join(shared, OWN), "foreign": foreign}))
 """
 
 _GLOB = r"""
@@ -254,9 +342,42 @@ print("REGULA-GLOB " + json.dumps(sorted(os.path.normpath(os.path.join(wd, p)) f
 """
 MAX_GLOB = 1000
 
+# prints a folder only when git refuses the current one for its owner: the one safe.directory wants,
+# which holds the .git, or is the git folder itself when the current folder is inside it
+_FOREIGN = r"""
+import json, os, subprocess, sys
+cwd = sys.argv[1]
+if not os.path.isdir(cwd):
+    sys.exit(3)
+plain = subprocess.run(["git", "-C", cwd, "rev-parse", "--git-dir"], capture_output=True, text=True,
+                       env={**os.environ, "LC_ALL": "C"})
+if "detected dubious ownership" not in plain.stderr:
+    sys.exit(3)
+found = safe_git(cwd, "rev-parse", "--absolute-git-dir")
+if found.returncode:
+    print(found.stderr.strip()[:300])
+    sys.exit(4)
+gitdir = found.stdout.removesuffix("\n")
+root = os.path.realpath(cwd)
+while root != gitdir and safe_git(cwd, "rev-parse", "--resolve-git-dir", os.path.join(root, ".git")).returncode:
+    if root == os.path.dirname(root):
+        root = gitdir
+        break
+    root = os.path.dirname(root)
+print("REGULA-FOREIGN " + json.dumps(root))
+"""
+
+
+# -E also drops PYTHONUTF8, so only the UTF-8 mode is handed back
+PYTHON = 'python3 -E ${PYTHONUTF8:+"-Xutf8=$PYTHONUTF8"}'
+
 
 class ProjectError(Exception):
     pass
+
+
+class ForeignBare(ProjectError):
+    """A bare repository of another user: ``foreign`` names its folder."""
 
 
 @dataclass
@@ -270,6 +391,7 @@ class Project:
     scripts: dict[str, dict[str, str]] = field(default_factory=dict)
     # the main checkout's own folder, when this is a linked worktree and Git excludes it
     shared: str | None = None
+    foreign: bool = False
 
 
 def _command(cwd: str) -> str:
@@ -280,7 +402,7 @@ def _command(cwd: str) -> str:
     )
     program = base64.b64encode((prelude + _REMOTE).encode()).decode()
     return (
-        f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+        f"{PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(cwd)} {MAX_CHARS} {MAX_FILES} {MAX_TOTAL}"
     )
 
@@ -288,9 +410,33 @@ def _command(cwd: str) -> str:
 def glob_command(wd: str, pattern: str) -> str:
     program = base64.b64encode((f"MAX_GLOB = {MAX_GLOB}\n" + _GLOB).encode()).decode()
     return (
-        f"python3 -c \"import base64,sys; exec(base64.b64decode('{program}').decode())\" "
+        f"{PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(wd)} {shlex.quote(pattern)}"
     )
+
+
+def foreign(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
+    """The repository of a folder that git refuses for its owner, else None.
+
+    ``load`` refuses a bare repository of another user; a gate still has to name its folder.
+    """
+    program = base64.b64encode((remote_prelude() + _FOREIGN).encode()).decode()
+    code, out = run(
+        f"{PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
+        f"{shlex.quote(cwd)}",
+        timeout,
+    )
+    if code == 3:
+        return None
+    marker = "REGULA-FOREIGN "
+    line = next((l for l in (out or "").splitlines() if l.startswith(marker)), None)
+    if code != 0 or line is None:
+        raise ProjectError(f"exit code {code}: {(out or '').strip()[-300:]}")
+    try:
+        found = load(run, cwd, timeout)
+    except ForeignBare:
+        found = None
+    return found or Project(json.loads(line[len(marker) :]), None, {}, False)
 
 
 def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
@@ -298,6 +444,8 @@ def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
         code, out = run(_command(cwd), timeout)
         if code == 3:
             return None
+        if code == 5:
+            raise ForeignBare(f"bare repository of another user: {(out or '').strip()[-300:]}")
         if code != 0:
             raise ProjectError(f"exit code {code}: {(out or '').strip()[-300:]}")
         line = next((l for l in (out or "").splitlines() if l.startswith(MARKER)), None)
@@ -315,6 +463,7 @@ def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
             data.get("imports", {}),
             data.get("scripts", {}),
             data.get("shared"),
+            data.get("foreign", False),
         )
     except ProjectError:
         raise

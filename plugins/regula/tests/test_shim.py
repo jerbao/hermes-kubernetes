@@ -1159,3 +1159,313 @@ def test_option_value_named_like_a_builtin_does_not_hide_the_push(box: Box):
     (box.work / "n.py").write_text(MARKER)
     box.out("git add n.py && git commit -qm marked && git branch status")
     assert "push blocked" in box.refused("git --attr-source status push -q")
+
+
+# ---- a repository of another owner, simulated by git itself ----
+
+FOREIGN = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}  # Box.env already sets GIT_CONFIG_NOSYSTEM
+# a commit and a branch still to send, so an accepted push moves the remote
+TO_SEND = f"{ABSOLUTE_REMOTE} && echo c >> a.py && git commit -qam c && git branch feat && mkdir d"
+# the same in a bare clone, whose own origin would be the working clone
+BARE_TO_SEND = (
+    f'{TO_SEND} && {BARE} && git -C ../b.git remote set-url origin "$PWD/../remote.git"'
+    " && git -C ../b.git config push.default current"
+)
+
+
+def assert_foreign(box: Box, command: str, root: Path) -> str:
+    error = box.refused(command, **FOREIGN)
+    assert "belongs to another user" in error
+    allow = f"git config --global --add safe.directory {shlex.quote(str(root.resolve()))}"
+    assert f"{allow}\n" in error
+    return allow
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push",
+        "git push origin feat",
+        'R="$PWD" && cd / && git -C "$R" push',
+        "cd d && git push",
+        "git -c safe.directory='*' push origin feat",
+    ],
+    ids=["push", "push-branch", "C-from-outside", "subfolder", "safe-directory-option"],
+)
+def test_push_in_a_foreign_repo_names_the_owner(box: Box, command: str):
+    box.out(TO_SEND)
+    assert_foreign(box, command, box.work)
+    before = box.refs()
+    box.passes(command)  # control: only the owner stood in the way
+    assert box.refs() != before
+
+
+@pytest.mark.parametrize("folder", ["../b.git", "../b.git/refs"], ids=["at-root", "in-refs"])
+@pytest.mark.parametrize(
+    "push",
+    ["git push", "git push origin feat", "git -c safe.directory='*' push origin feat"],
+    ids=["push", "push-branch", "safe-directory-option"],
+)
+def test_push_in_a_foreign_bare_names_its_root(box: Box, folder: str, push: str):
+    box.out(BARE_TO_SEND)
+    command = f"cd {folder} && {push}"
+    assert_foreign(box, command, box.work.parent / "b.git")
+    before = box.refs()
+    box.passes(command)
+    assert box.refs() != before
+
+
+def test_refusal_runs_nothing_the_foreign_bare_names(box: Box):
+    box.out(BARE_TO_SEND)
+    root = box.work.parent
+    markers = {name: root / name for name in ("fsmonitor", "hook", "alias")}
+    (root / "hk").mkdir()
+    (root / "hk/pre-push").write_text(f"#!/bin/sh\ntouch {markers['hook']}\n")
+    (root / "hk/pre-push").chmod(0o755)
+    for key, value in (
+        ("core.fsmonitor", f"touch {markers['fsmonitor']}; false"),
+        ("core.hooksPath", str(root / "hk")),
+        ("alias.zz", f"!touch {markers['alias']}"),
+    ):
+        box.out(f"git -C ../b.git config {key} {shlex.quote(value)}")
+    for command in ("git push", "git -c safe.directory='*' push origin feat"):
+        assert_foreign(box, f"cd ../b.git && {command}", root / "b.git")
+    assert not [m for m in markers.values() if m.exists()]
+    # control: once the owner is accepted, git runs all three
+    box.out("cd ../b.git && git --git-dir=. --work-tree=../work status --porcelain")
+    box.passes("cd ../b.git && git push")
+    box.out("git -C ../b.git zz")
+    assert all(m.exists() for m in markers.values())
+
+
+def nest_bare(box: Box, outer: str, name: str) -> Path:
+    """A bare clone with a branch to send, inside the work tree `work` or the bare `b.git`."""
+    box.out(BARE_TO_SEND)
+    # receive-pack checks the owner too, and the remote is the user's own
+    remote = shlex.quote(str((box.work.parent / "remote.git").resolve()))
+    box.out(f"git config --global --add safe.directory {remote}")
+    bare = box.work.parent / outer / name
+    path = shlex.quote(str(bare))
+    box.out(
+        f'git clone -q --bare . {path} && git -C {path} remote set-url origin "$PWD/../remote.git"'
+    )
+    return bare
+
+
+def assert_sends_feat(box: Box, command: str):
+    assert not box.out("git ls-remote origin refs/heads/feat")
+    box.passes(command, **FOREIGN)
+    sent = box.out("git ls-remote origin refs/heads/feat").split()
+    assert sent[:1] == box.out("git rev-parse feat").split()
+
+
+# GIT_TEST_ASSUME_DIFFERENT_OWNER makes every folder foreign; safe.directory in the Box HOME is
+# what makes one of them the user's own
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {outer} && git --git-dir=mine.git push origin feat",
+        'cd {outer} && git --git-dir="$PWD/mine.git" push origin feat',
+        "cd {outer} && GIT_DIR=mine.git git push origin feat",
+        "git -C {outer} --git-dir=mine.git push origin feat",
+    ],
+    ids=["relative", "absolute", "GIT_DIR", "C-and-git-dir"],
+)
+@pytest.mark.parametrize("outer", ["work", "b.git"], ids=["in-foreign-repo", "in-foreign-bare"])
+def test_push_of_an_own_bare_nested_in_a_foreign_one_passes(box: Box, outer: str, command: str):
+    mine = nest_bare(box, outer, "mine.git")
+    box.out(f"git config --global --add safe.directory {shlex.quote(str(mine.resolve()))}")
+    assert_sends_feat(box, command.format(outer=f"../{outer}"))
+
+
+def test_push_of_a_foreign_bare_nested_in_a_foreign_repo_names_the_bare(box: Box):
+    theirs = nest_bare(box, "work", "theirs.git")
+    command = "git --git-dir=theirs.git push origin feat"
+    box.out(assert_foreign(box, command, theirs))
+    assert_sends_feat(box, command)
+
+
+def test_push_in_a_foreign_bare_ending_in_a_space_names_it_whole(box: Box):
+    bare = nest_bare(box, ".", "space.git ")
+    command = "cd '../space.git ' && git push origin feat"
+    box.out(assert_foreign(box, command, bare))
+    assert_sends_feat(box, command)
+
+
+def test_push_in_a_plain_folder_keeps_its_own_refusal(box: Box):
+    error = box.refused("mkdir ../plain && cd ../plain && git push", **FOREIGN)
+    assert "this gate reads a clone; run it inside one" in error
+    assert "another user" not in error
+
+
+def mixed_folder(box: Box) -> Path:
+    """A clone beside `work` with `feat` still to send; `work` and the remote are the user's own."""
+    box.out(TO_SEND)
+    box.out("cp -a . ../mixed")
+    for own in (box.work, box.work.parent / "remote.git"):
+        box.out(f"git config --global --add safe.directory {shlex.quote(str(own.resolve()))}")
+    return box.work.parent / "mixed"
+
+
+# safe.directory for `mixed/.git` alone is how the simulation writes an own .git in a folder of
+# another owner
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git --git-dir=../mixed/.git push origin feat",
+        "mkdir ../plain && cd ../plain && git --git-dir=../mixed/.git push origin feat",
+        "cd ../mixed && git --git-dir=.git push origin feat",
+        "GIT_DIR=../mixed/.git git push origin feat",
+        "cd ../mixed && GIT_DIR=.git git push origin feat",
+        "mkdir ../plain && cd ../plain && "
+        "git --git-dir=../mixed/.git --work-tree=../mixed push origin feat",
+        "cd ../mixed && git -c safe.directory='*' push origin feat",
+        "git -c safe.directory='*' -C ../mixed push origin feat",
+    ],
+    ids=[
+        "from-own-clone",
+        "from-plain-folder",
+        "inside",
+        "GIT_DIR",
+        "GIT_DIR-inside",
+        "work-tree",
+        "star-inside",
+        "star-C",
+    ],
+)
+def test_push_of_an_own_git_dir_in_a_foreign_folder_passes(box: Box, command: str):
+    mixed = mixed_folder(box)
+    assert_foreign(box, "cd ../mixed && git push origin feat", mixed)
+    gitdir = shlex.quote(str(mixed.resolve() / ".git"))
+    box.out(f"git config --global --add safe.directory {gitdir}")
+    assert_sends_feat(box, command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git --git-dir=../mixed/.git push origin feat",
+        "mkdir -p ../plain && cd ../plain && git --git-dir=../mixed/.git push origin feat",
+        "GIT_DIR=../mixed/.git git push origin feat",
+    ],
+    ids=["from-own-clone", "from-plain-folder", "GIT_DIR"],
+)
+def test_push_of_a_foreign_git_dir_names_the_folder_git_refuses(box: Box, command: str):
+    theirs = mixed_folder(box)
+    box.out(assert_foreign(box, command, theirs))
+    assert_sends_feat(box, command)
+
+
+def spaced_clone(box: Box) -> Path:
+    """An own clone whose folder ends in a space, with a commit still to send."""
+    box.out(TO_SEND)
+    box.out("cp -a . '../sp '")
+    return box.work.parent / "sp "
+
+
+def test_push_and_commit_in_an_own_clone_ending_in_a_space_pass(box: Box):
+    spaced_clone(box)
+    box.passes("cd '../sp ' && git push origin feat")
+    sent = box.out("git ls-remote origin refs/heads/feat").split()
+    assert sent[:1] == box.out("git rev-parse feat").split()
+    head = box.out("git -C '../sp ' rev-parse HEAD")
+    box.passes("cd '../sp ' && echo d >> a.py && git commit -qam d")
+    assert box.out("git -C '../sp ' rev-parse HEAD") != head
+
+
+def test_commit_with_unbooked_marker_in_a_clone_ending_in_a_space_is_refused(box: Box):
+    clone = spaced_clone(box)
+    with (clone / "a.py").open("a") as file:
+        file.write(MARKER)
+    head = box.out("git -C '../sp ' rev-parse HEAD")
+    error = box.refused("cd '../sp ' && git commit -qam marked")
+    assert "could not evaluate" not in error
+    assert "a shortcut needs a ledger line" in error
+    assert box.out("git -C '../sp ' rev-parse HEAD") == head
+
+
+@pytest.mark.parametrize("folder", ["../b.git", "../b.git/refs"], ids=["at-root", "in-refs"])
+def test_pr_create_in_a_foreign_bare_names_its_root(box: Box, folder: str):
+    box.out(BARE_TO_SEND)
+    command = f"cd {folder} && gh pr create --title t --body b"
+    assert_foreign(box, command, box.work.parent / "b.git")
+    assert "Traceback" not in box.refused(command, **FOREIGN)
+
+
+BARE_LAYOUTS = {
+    "corebare": "git config core.bare true",
+    "dotbare": "mv .git .bare && echo 'gitdir: ./.bare' > .git && git config core.bare true",
+}
+
+
+@pytest.mark.parametrize(
+    "command", ["git push", "gh pr create --title t --body b"], ids=["push", "pr"]
+)
+@pytest.mark.parametrize("kind", BARE_LAYOUTS)
+def test_foreign_bare_layout_names_the_repository(box: Box, kind: str, command: str):
+    box.out(f"{TO_SEND} && {BARE_LAYOUTS[kind]}")
+    box.out(assert_foreign(box, command, box.work))
+    allowed = box.sh("git rev-parse --git-dir", **FOREIGN)
+    assert allowed.returncode == 0, allowed.stderr
+
+
+def superproject(folder: Path) -> Path:
+    """A clean, pushed ``X``; its submodule ``sub`` holds a commit with an unbooked marker."""
+    env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_TEST_ASSUME_DIFFERENT_OWNER": "0"}
+    identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+
+    def git(cwd, *args):
+        command = ["git", "-C", str(cwd), *identity, "-c", "protocol.file.allow=always"]
+        subprocess.run([*command, *map(str, args)], check=True, capture_output=True, env=env)
+
+    for name in ("x.git", "m.git"):
+        git(folder, "init", "-q", "--bare", "-b", "main", name)
+    seed, top = folder / "seed", folder / "X"
+    git(folder, "init", "-q", "-b", "main", seed)
+    (seed / "a.py").write_text("a\n")
+    git(seed, "add", "-A")
+    git(seed, "commit", "-qm", "b")
+    git(seed, "push", "-q", folder / "m.git", "main")
+    git(folder, "init", "-q", "-b", "main", top)
+    (top / "b.py").write_text("b\n")
+    git(top, "submodule", "add", "-q", folder / "m.git", "sub")
+    git(top, "add", "-A")
+    git(top, "commit", "-qm", "x")
+    git(top, "remote", "add", "origin", folder / "x.git")
+    git(top, "push", "-q", "-u", "origin", "main")
+    git(top, "remote", "set-head", "origin", "main")
+    (top / "sub/a.py").write_text("a\n" + MARKER)
+    git(top / "sub", "commit", "-qam", "marked")
+    return top
+
+
+@pytest.mark.parametrize("allowed", [False, True], ids=["X-refused", "X-allowed"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd {home} && git --git-dir={module} {push}",
+        "cd {home} && GIT_DIR={module} git {push}",
+        "cd {top} && git --git-dir={module} {push}",
+        "cd {top} && GIT_DIR={module} git {push}",
+    ],
+    ids=["git-dir-outside", "GIT_DIR-outside", "git-dir-from-X", "GIT_DIR-from-X"],
+)
+def test_push_of_a_foreign_module_git_dir_is_refused(
+    box: Box, tmp_path: Path, command: str, allowed: bool
+):
+    top = superproject(tmp_path).resolve()
+    module = top / ".git/modules/sub"
+    safe = [tmp_path / "m.git", tmp_path / "x.git", *([top] if allowed else [])]
+    for folder in safe:
+        box.out(f"git config --global --add safe.directory {shlex.quote(str(folder.resolve()))}")
+    command = command.format(
+        home=box.home, top=top, module=module, push="push origin HEAD:refs/heads/z"
+    )
+    error = box.refused(command, **FOREIGN)
+    assert "belongs to another user" in error
+    assert f"git config --global --add safe.directory {module}\n" in error
+    assert f"git config --global --add safe.directory {top}\n" not in error
+    remote = f"git --git-dir={tmp_path / 'm.git'} for-each-ref refs/heads/z"
+    assert box.out(remote) == ""
+    box.passes(command, agent=False, **FOREIGN)  # control: git itself sends it
+    assert box.out(remote) != ""

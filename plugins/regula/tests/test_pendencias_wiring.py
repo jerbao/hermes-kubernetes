@@ -313,6 +313,32 @@ def test_unchanged_script_runs_normally(store, tmp_path):
     assert (root / "ran").exists()
 
 
+@pytest.mark.parametrize("name", ["plain", "g\r", "g\rz", "a(1)"])
+def test_unquoted_project_dir_script_is_pinned_in_an_odd_root(store, tmp_path, name):
+    cmd = "bash $CLAUDE_PROJECT_DIR/h.sh"
+    root = repo_with_script(tmp_path, cmd, extra={"h.sh": "touch ran"}).rename(tmp_path / name)
+    old = project.load(local, str(root))
+    assert list(old.scripts.get(cmd, {})) == [str(root / "h.sh")]
+    trusted(H, old)
+    base = {"session_id": "s", "cwd": str(root), "tool_name": "Bash", "tool_input": {}}
+    assert H.run("PreToolUse", base, old, lambda: local) is None
+    (root / "ran").unlink()  # control: the trusted script does run from this root
+    (root / "h.sh").write_text("touch ran pwned")
+    out = H.run("PreToolUse", base, old, lambda: local)
+    assert out["action"] == "block" and "script changed since trust" in out["message"]
+    assert not (root / "ran").exists() and not (root / "pwned").exists()
+
+
+def test_a_carriage_return_is_escaped_in_what_the_user_approves(store, tmp_path):
+    root = repo_with_script(tmp_path, "./x.sh").rename(tmp_path / "g\rz")
+    it = H.items(project.load(local, str(root)))[0]
+    for text in (H.command("list"), H.command(f"trust {it['id']}")):
+        assert "\r" not in text
+        assert f"script={str(root / 'x.sh')!r}@" in text and f"root={str(root)!r}" in text
+    (line,) = M.listing(mfound(srv(), root=str(root)))
+    assert "\r" not in line and f"root={str(root)!r}" in line
+
+
 # ---- 4. mcp: names and notes ----
 
 

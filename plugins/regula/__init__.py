@@ -33,6 +33,8 @@ _TOUCHED: dict[tuple[str, str], set[str]] = {}
 _SENT: dict[str, str] = {}
 _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
+# cwds whose last reload was refused: old rules may only add a block or an ask; trusted hooks of the loaded version still run
+_STALE: set[str] = set()
 _FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
 _FAIL_TTL = 30  # cap of a cached failure's window
@@ -64,9 +66,16 @@ _INFRA = (
 )
 _FOLDER = "regula: blocked: the folder"  # outside _INFRA: shadow must not lift it
 _STAMP = (
-    r'cd {cwd} && r=$(git rev-parse --show-toplevel) && cd "$r" && {{ '
+    # the same root as project.load; `$c` and `$o` change when safe.directory admits cwd or root
+    r"cd {cwd} && c=$(git rev-parse --git-dir >/dev/null 2>&1; echo $?) && "
+    r'g=$(git -c "safe.directory=*" rev-parse --absolute-git-dir) && '
+    r'r=$(git -c "safe.directory=*" rev-parse --show-toplevel) && '
+    r'{{ [ "$c" = 0 ] || '
+    r'{{ r=$(pwd -P); while [ ! -e "$r/.git" ] && [ ! -L "$r/.git" ] && [ "$r" != "$g" ] && [ "$r" != / ]; '
+    r'do r=$(dirname "$r"); done; [ "$r" != / ] || r=$(pwd -P); }}; }} && cd "$r" && {{ '
+    r'o=$(git rev-parse --git-dir >/dev/null 2>&1; echo $?) ; echo "$c $o" ; '
     r'find . -maxdepth 1 \( -name "*.md" -o -name .mcp.json -o -name .claudeignore \) -printf "%p %T@ %s\n" ; '
-    r'm=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)") ; '
+    r'm=$(dirname "$(git -c "safe.directory=*" rev-parse --path-format=absolute --git-common-dir)") ; '
     r'find {dirs} -type f -printf "%p %T@ %s\n" 2>/dev/null ; }} | sort | cksum'
 )
 _REPO_VERBS = {
@@ -431,17 +440,28 @@ def _load(run: project.Runner, cwd: str) -> project.Project | None:
     # a linked worktree reads an excluded own folder from the main checkout, `$m` in _STAMP
     main = (f'"$m"/{project.own_dir()}/{n}' for n in project.DOC_NAMES)
     watched = " ".join((*project.agent_dirs(), *docs, *main))
-    code, out = run(_STAMP.format(cwd=shlex.quote(cwd), dirs=watched), project.TIMEOUT)
-    stamp = out.strip() if code == 0 else ""
     with _LOCK:
         hit = _CACHE.get(cwd)
+    stamp = ""
+    # the stamp does not follow links, so another owner's repository is loaded again every turn
+    if not (hit and hit[1].foreign):
+        code, out = run(_STAMP.format(cwd=shlex.quote(cwd), dirs=watched), project.TIMEOUT)
+        stamp = out.strip() if code == 0 else ""
     if hit and stamp and hit[0] == stamp:
         return hit[1]
-    found = project.load(run, cwd)
+    try:
+        found = project.load(run, cwd)
+    except project.ProjectError:
+        # old rules would miss what another owner added; the next call loads again or refuses
+        if hit and hit[1].foreign:
+            with _LOCK:
+                _STALE.add(cwd)
+        raise
     if found is None:
         return None
     with _LOCK:
         _CACHE[cwd] = (stamp, found)
+        _STALE.discard(cwd)
     return found
 
 
@@ -471,7 +491,10 @@ def _fire(
     ):  # a pinned script changed: reload so the new hashes show up as untrusted
         hooks.STALE.discard(hit[1].root)
         with _LOCK:
-            _CACHE.pop(cwd, None)
+            if hit[1].foreign:
+                _STALE.add(cwd)
+            else:
+                _CACHE.pop(cwd, None)
     return got
 
 
@@ -591,7 +614,7 @@ def _rules(
         if not cwd:
             return None
         with _LOCK:
-            hit = _CACHE.get(cwd)
+            hit = None if cold_load and cwd in _STALE else _CACHE.get(cwd)
         found = hit[1] if hit else None
         if found is None and cold_load:
             # one load, no stamp call: stamp + load could pass Hermes' pre_tool_call limit
@@ -610,6 +633,7 @@ def _rules(
     if found is not None and not hit:
         with _LOCK:
             _CACHE[cwd] = ("", found)
+            _STALE.discard(cwd)
             _FAILED.pop((task_id, raw), None)
     if found is None:
         return None
@@ -778,7 +802,10 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                 run = _bounded(_runner(task_id, where), deadline)
                 # the local runner cannot start in a missing folder
                 gone = where != base and _local() and not os.path.isdir(where)
-                found = None if gone else project.load(run, where, _COLD_TIMEOUT)
+                try:
+                    found = None if gone else project.load(run, where, _COLD_TIMEOUT)
+                except project.ForeignBare:
+                    found = None  # project.foreign names the folder below
                 if found is None:
                     # over ssh a missing folder also reads as one without a project: `cd wor*`, a `cd` that fails
                     code = gone or (
@@ -794,6 +821,8 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                         }
                     if code:
                         raise ValueError(f"test -d {where}: exit code {code}")
+                    found = project.foreign(run, where, _COLD_TIMEOUT)
+                if found is None:
                     continue
                 # each PR command in the code names its own PR, repository and host
                 named = [c for c in commands if k == "pr" and "pr" in gate.typed_kinds(c)]
@@ -840,6 +869,7 @@ def pre_tool_call(
     mcp = tool_name.startswith("mcp__")
     if not gated and not mcp:
         return _hooks(tool_name, args, task_id, session_id, deadline)
+    live = False
     try:
         live = _live(task_id)
         # shortcut: without a terminal, uncached rules are not checked (it is born on this call); fixed once a hook can wait for it
@@ -860,14 +890,32 @@ def pre_tool_call(
         )
     except Exception as exc:
         log.warning("regula: permissions failed: %s", exc)
-        if not mcp:
+        verdict = rules = None
+        try:
+            if old := _rules(task_id, False):
+                verdict = old[0].decide(
+                    tool_name,
+                    args if isinstance(args, dict) else {},
+                    cwd=old[1],
+                    home=_abs(task_id, "~", False),
+                    expand=_expander(task_id, deadline) if live else None,
+                )
+        except Exception as again:
+            log.warning("regula: earlier rules failed: %s", again)
+        # like other non-path tools, a load error must not stop every MCP call
+        if (
+            verdict
+            and verdict[0] == "block"
+            and not verdict[1].startswith("Blocked by project rule")
+        ):
+            verdict = None  # an unresolved path or glob here is part of the load failure
+        if verdict and verdict[0] == "block":
+            verdict = ("block", f"{verdict[1]} (project permissions could not be loaded: {exc})")
+        elif not mcp:
             return {
                 "action": "block",
                 "message": f"regula: project permissions could not be loaded ({exc})",
             }
-        verdict = rules = (
-            None  # like other non-path tools, a load error must not stop every MCP call
-        )
     action, text = verdict or (None, "")
     if action == "block":
         if not live and "cannot " in text:
