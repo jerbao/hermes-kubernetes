@@ -355,9 +355,7 @@ def post_tool_call(
             verify.snapshot(before["cwd"], workspace=before["host"], track=before["shot"]),
         )
         unseen = [
-            p
-            for p in moved
-            if not evidence.covers(evidence.seen(session_id, turn_id), "codegraph", p)
+            p for p in moved if not evidence.covers(evidence.seen(session_id), "codegraph", p)
         ]
         if unseen:
             audit.write(
@@ -442,6 +440,11 @@ def subagent_start(
     parent_session_id: str = "", child_session_id: str = "", parent_turn_id: str = "", **_: Any
 ) -> None:
     evidence.link_child(child_session_id, parent_session_id, parent_turn_id)
+
+
+def post_compaction(session_id: str = "", old_session_id: str = "", **_: Any) -> None:
+    # the hook does not say which tool results went, so any committed compaction counts as a loss
+    evidence.forget(session_id, old_session_id)
 
 
 # -- pre_llm_call: remind to look facts up (advice only, never blocks) ------------------------
@@ -881,6 +884,7 @@ def register(ctx: Any) -> None:
     ctx.register_hook("pre_tool_call", _timed)
     ctx.register_hook("post_tool_call", post_tool_call)
     ctx.register_hook("subagent_start", subagent_start)
+    ctx.register_hook("post_compaction", post_compaction)
     ctx.register_hook("transform_llm_output", transform_llm_output)
     ctx.register_hook("pre_verify", pre_verify)
     if hasattr(ctx, "register_tool"):

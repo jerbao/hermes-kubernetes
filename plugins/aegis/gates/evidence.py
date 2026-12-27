@@ -1,7 +1,8 @@
-"""What the agent has already looked at this turn, keyed by (session, turn).
+"""What the agent has already looked at, kept while its context still holds it.
 
-Memory only, bounded, thread-safe. A subagent inherits what its parent saw in the turn that
-spawned it. A record says "CodeGraph covered this root", never what was in the result.
+Memory only, bounded, thread-safe. A compaction of the session drops its records. A subagent
+starts with what its parent saw in the turn that spawned it. A record says "CodeGraph covered
+this root", never what was in the result.
 """
 
 from __future__ import annotations
@@ -11,11 +12,9 @@ import threading
 from typing import Dict, Set, Tuple
 
 _MAX_TURNS = 512
-_MAX_HISTORY_TURNS = 3
+_INHERITED = ""  # turn key of what a subagent got from its parent; real turn ids are never empty
 _LOCK = threading.Lock()
 _SEEN: Dict[Tuple[str, str], Set[str]] = {}
-_HISTORY: Dict[str, list[str]] = {}  # session -> [turn_id, ...] (ordered history of turns)
-_PARENT: Dict[str, Tuple[str, str]] = {}
 
 
 def _root(path: str) -> str:
@@ -37,33 +36,30 @@ def record(session: str, turn: str, kind: str, root: str) -> None:
         entries = _SEEN.pop(key, set())
         entries.add(f"{kind}:{_root(root)}")
         _SEEN[key] = entries
-        history = _HISTORY.setdefault(session, [])
-        if turn not in history:
-            history.append(turn)
-            if len(history) > _MAX_HISTORY_TURNS:
-                history.pop(0)
         _evict(_SEEN)
-        _evict(_HISTORY)
 
 
 def link_child(child_session: str, parent_session: str, parent_turn: str) -> None:
     if not (child_session and parent_session and parent_turn) or child_session == parent_session:
         return
     with _LOCK:
-        _PARENT.setdefault(child_session, (parent_session, parent_turn))
-        _evict(_PARENT)
+        # a copy: compacting the parent takes nothing from the child's own context
+        entries = _SEEN.get((parent_session, parent_turn))
+        if entries:
+            _SEEN.setdefault((child_session, _INHERITED), set(entries))
+            _evict(_SEEN)
 
 
-def seen(session: str, turn: str) -> Set[str]:
+def seen(session: str) -> Set[str]:
     with _LOCK:
-        out = set(_SEEN.get((session, turn), ()))
-        # recent turns count too: editing one or two turns after exploring is not blocked
-        for prior in _HISTORY.get(session, []):
-            out |= _SEEN.get((session, prior), set())
-        parent = _PARENT.get(session)
-        if parent:
-            out |= _SEEN.get(parent, set())
-        return out
+        return {e for (owner, _), entries in _SEEN.items() if owner == session for e in entries}
+
+
+def forget(*sessions: str) -> None:
+    """Drop what these sessions looked at: their context no longer holds it."""
+    with _LOCK:
+        for key in [k for k in _SEEN if k[0] in sessions]:
+            del _SEEN[key]
 
 
 def covers(entries: Set[str], kind: str, path: str) -> bool:
@@ -83,5 +79,3 @@ def covers(entries: Set[str], kind: str, path: str) -> bool:
 def forget_all() -> None:
     with _LOCK:
         _SEEN.clear()
-        _HISTORY.clear()
-        _PARENT.clear()

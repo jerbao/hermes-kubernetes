@@ -166,7 +166,7 @@ def check(
         if not isinstance(args, dict):
             return Verdict(False, "Aegis gates: invalid arguments; call blocked.", "bad_input")
         space = workspace or spaces.Lazy(spaces.LocalWorkspace)
-        entries = evidence.seen(session, turn)
+        entries = evidence.seen(session)
         if tool in EDIT_TOOLS:
             return _check_edit(tool, args, entries, space)
         if tool == "execute_code":
@@ -310,7 +310,7 @@ def _check_shell(
             return Verdict(False, f"{root}: {RECIPE}", "uncovered")
     top = (facts.get("repos") or {}).get(cwd)
     if not top or evidence.covers(entries, "codegraph", top):
-        return ALLOW  # outside a repo, or the agent looked at this one this turn
+        return ALLOW  # outside a repo, or the agent's context still holds a look at this one
     if privacy.is_sensitive(command):  # redact misses a bare `PASSWORD=x`, so nothing is sent
         is_write, p = True, 1.0
     else:
