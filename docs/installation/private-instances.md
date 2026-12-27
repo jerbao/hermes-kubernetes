@@ -13,7 +13,8 @@ controller projects native changes into the private repository, as before.
 
 Use `python3 hermes.py runtime info` to inspect the live runtime and
 `python3 hermes.py sync --publish` for native/Git reconciliation. Run
-`python3 hermes.py source` for the exact patched core checkout on the terminal.
+`python3 hermes.py source` for the exact patched core checkout on the terminal;
+later synchronizations update it when the pinned release changes.
 The ignored cache is replaceable; personal state is not.
 
 `python3 hermes.py update` writes a candidate version lock and Kubernetes image

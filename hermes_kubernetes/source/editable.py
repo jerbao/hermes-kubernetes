@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 try:
@@ -44,6 +45,9 @@ def lock(handle):
                 # LK_LOCK gives up with EDEADLK after ten one-second attempts; flock would wait.
                 if error.errno != errno.EDEADLK:
                     raise
+
+
+RETRY_SECONDS = 3600
 
 
 class SourceUpdateError(ValueError):
@@ -336,3 +340,30 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
             previous_source=str(archive) if archive else None,
         )
         return after
+
+
+def refresh(root, source, marker):
+    """Follow a changed lock from the timer without scanning the whole tree on every run."""
+    record = source / ".git/hermes-personal-source.json"
+    if not record.is_file():
+        return {"state": "not-managed"}
+    try:
+        expected = inputs_digest(root)
+        if json.loads(record.read_text()).get("source_inputs_sha256") == expected:
+            return {"state": "unchanged"}
+        if running_processes(source):
+            return {"state": "in-use"}
+        if (
+            marker.exists()
+            and marker.read_text() == expected
+            and time.time() - marker.stat().st_mtime < RETRY_SECONDS
+        ):
+            return {"state": "retry-later"}
+        # Written before the attempt: a service timeout kills the process without raising.
+        marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        marker.write_text(expected)
+        after = ensure(root, source)
+        marker.unlink()
+    except (AttributeError, OSError, ValueError, subprocess.SubprocessError) as error:
+        return {"state": "failed", "error": str(error)}
+    return {"state": after.get("action", "unchanged"), "release": after["expected_release"]}
