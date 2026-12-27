@@ -1078,14 +1078,26 @@ def test_unreadable_settings_of_an_own_repo_is_skipped(tmp_path, monkeypatch, lo
 
 @NEEDS_CHMOD
 def test_git_file_naming_an_unreadable_folder_is_no_project(tmp_path, monkeypatch, lock):
-    # open in the books: git words this "not a git repository", not as an ownership refusal
+    # open in the books: git does not word this as an ownership refusal, and the wording varies by
+    # version; "not a git repository" is no project, anything else refuses the load
     (tmp_path / "private").mkdir()
     real = make_repo(tmp_path / "private", {})
     (tmp_path / "evil").mkdir()
     (tmp_path / "evil" / ".git").write_text(f"gitdir: {real / '.git'}\n")
     lock(tmp_path / "private")
     monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-    assert project.load(run, str(tmp_path / "evil")) is None
+    said = subprocess.run(
+        ["git", "-C", str(tmp_path / "evil"), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    assert said.returncode == 128
+    if "not a git repository" in said.stderr:
+        assert project.load(run, str(tmp_path / "evil")) is None
+    else:
+        with pytest.raises(project.ProjectError, match=re.escape(said.stderr.strip()[:100])):
+            project.load(run, str(tmp_path / "evil"))
 
 
 def test_folder_outside_a_repository_is_no_project(tmp_path, monkeypatch):
