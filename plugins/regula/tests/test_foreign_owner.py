@@ -86,15 +86,20 @@ def test_deny_rule_still_blocks_and_cd_out_passes(tmp_path, hooks, monkeypatch):
     assert pre(hooks, "read_file", path="CLAUDE.md") is None
 
 
-def test_rules_reach_the_context_and_the_stamp_caches_them(tmp_path, hooks, monkeypatch):
+@pytest.mark.parametrize("owner", ["foreign", "own"])
+def test_rules_reach_the_context_and_only_an_own_repo_is_cached_by_stamp(
+    tmp_path, hooks, monkeypatch, owner
+):
     root = make_repo(tmp_path, RULES)
-    foreign(monkeypatch, root)
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    if owner == "foreign":
+        foreign(monkeypatch, root)
     hooks.state.cwd = str(root)
     assert "project rule text" in call(hooks)["context"]
     stamp, found = hooks._CACHE[str(root)]
     assert stamp  # an empty stamp means the stamp command failed and every call reloads
     call(hooks)
-    assert hooks._CACHE[str(root)][1] is found
+    assert (hooks._CACHE[str(root)][1] is found) == (owner == "own")
 
 
 def test_gitconfig_is_not_touched(tmp_path, hooks, monkeypatch):
@@ -1388,4 +1393,177 @@ def test_refused_reload_keeps_the_old_rules_only_in_an_own_repo(
     call(hooks)
     denied = blocked(hooks, ".env")
     assert denied and ("bad config" if owner == "foreign" else "Read(.env)") in denied
+    assert (blocked(hooks, "new.txt") is None) == (owner == "own")
+
+
+# ---- the earlier deny entries after a refused reload ----
+
+MCP = "mcp__srv__danger"
+MCP_DENY = json.dumps({"permissions": {"deny": ["Read(.env)", MCP]}})
+MCP_NEW_DENY = json.dumps({"permissions": {"deny": ["Read(.env)", "Read(new.txt)", MCP]}})
+OWNERS = ["foreign", "own"]
+TOO_LONG = f"more than {LIMIT} characters"
+
+
+def start(tmp_path, hooks, monkeypatch, owner, files):
+    root = make_repo(tmp_path, files)
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    if owner == "foreign":
+        foreign(monkeypatch, root)
+    hooks.state.cwd = str(root)
+    return root
+
+
+def refused_turn(tmp_path, hooks, monkeypatch, owner):
+    """Turn 1 loads the denies; on turn 2 settings.json is too long to load (an own repo cuts it)."""
+    files = {"CLAUDE.md": "rule", ".claude/settings.json": MCP_DENY}
+    root = start(tmp_path, hooks, monkeypatch, owner, files)
+    assert call(hooks)
+    assert blocked(hooks, ".env") and MCP in pre(hooks, MCP)["message"]
+    settings = root / ".claude" / "settings.json"
+    settings.write_text("\n" * LIMIT + MCP_NEW_DENY)
+    call(hooks)
+    return settings
+
+
+@pytest.mark.parametrize("owner", OWNERS)
+def test_denied_mcp_tool_after_a_refused_reload(tmp_path, hooks, monkeypatch, owner):
+    refused_turn(tmp_path, hooks, monkeypatch, owner)
+    denied = pre(hooks, MCP)  # first call of the turn: no gated call has touched the cache
+    if owner == "own":  # the cut file has no deny left
+        assert denied is None
+        return
+    assert denied and denied["action"] == "block"
+    assert f"project rule {MCP}" in denied["message"] and TOO_LONG in denied["message"]
+
+
+@pytest.mark.parametrize("owner", OWNERS)
+def test_other_mcp_tool_after_a_refused_reload_passes(tmp_path, hooks, monkeypatch, owner):
+    refused_turn(tmp_path, hooks, monkeypatch, owner)
+    assert pre(hooks, "mcp__srv__safe") is None
+
+
+@pytest.mark.parametrize("how", ["no-terminal", "shadow"])
+@pytest.mark.parametrize("owner", OWNERS)
+def test_denied_read_after_a_refused_reload_without_terminal_or_in_shadow(
+    tmp_path, hooks, monkeypatch, owner, how
+):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    if how == "shadow":
+        hooks._set_mode("shadow")
+    refused_turn(tmp_path, hooks, monkeypatch, owner)
+    if how == "no-terminal":
+        monkeypatch.setattr(hooks, "_live", lambda *_: False)
+    denied = blocked(hooks, ".env")
+    if owner == "own":
+        assert denied is None
+        return
+    assert denied and "Read(.env)" in denied
+    assert blocked(hooks, "CLAUDE.md") is None  # no rule: the load error alone does not block here
+
+
+@pytest.mark.parametrize("owner", OWNERS)
+def test_read_without_a_rule_after_a_refused_reload(tmp_path, hooks, monkeypatch, owner):
+    refused_turn(tmp_path, hooks, monkeypatch, owner)
+    denied = blocked(hooks, "CLAUDE.md")
+    if owner == "own":
+        assert denied is None
+        return
+    assert denied and "could not be loaded" in denied and TOO_LONG in denied
+
+
+@pytest.mark.parametrize("owner", OWNERS)
+def test_valid_file_after_a_refused_reload_loads_again(tmp_path, hooks, monkeypatch, owner):
+    settings = refused_turn(tmp_path, hooks, monkeypatch, owner)
+    pre(hooks, MCP)  # the refused load of a tool call
+    settings.write_text(MCP_NEW_DENY)
+    hooks._FAILED.clear()  # a slow refused load is remembered for a few seconds
+    call(hooks)
+    for path in (".env", "new.txt"):
+        denied = blocked(hooks, path)
+        assert denied and f"Read({path})" in denied and "could not be loaded" not in denied
+    assert MCP in pre(hooks, MCP)["message"]
+    assert blocked(hooks, "CLAUDE.md") is None and pre(hooks, "mcp__srv__safe") is None
+
+
+@pytest.mark.parametrize("owner", OWNERS)
+def test_denied_mcp_tool_after_a_passing_load_failure(tmp_path, hooks, monkeypatch, owner):
+    files = {"CLAUDE.md": "rule", ".claude/settings.json": MCP_DENY}
+    root = start(tmp_path, hooks, monkeypatch, owner, files)
+    assert call(hooks)
+    (root / "CLAUDE.md").write_text("rule changed")  # an own repo only loads on a new stamp
+    failed = []
+
+    def fails(*_, **__):
+        failed.append(True)
+        raise hooks.project.ProjectError("timed out")
+
+    monkeypatch.setattr(hooks.project, "load", fails)  # the plugin's own module, not `project`
+    call(hooks)
+    assert failed
+    denied = pre(hooks, MCP)
+    assert denied and denied["action"] == "block" and MCP in denied["message"]
+    assert ("timed out" in denied["message"]) == (owner == "foreign")
+
+
+# ---- links, and a stamp command that fails ----
+
+
+@pytest.mark.parametrize("name", [".claudeignore", ".claude/settings.json", ".claude"])
+@pytest.mark.parametrize("owner", OWNERS)
+def test_deny_added_behind_a_link_inside_the_repo(tmp_path, hooks, monkeypatch, owner, name):
+    ignore = name == ".claudeignore"
+    target = "cfg/ign" if ignore else "cfg/settings.json"
+    old, new = (".env\n", ".env\nnew.txt\n") if ignore else (DENY, NEW_DENY)
+    root = make_repo(tmp_path, {"CLAUDE.md": "rule", target: old})
+    (root / name).parent.mkdir(exist_ok=True)
+    (root / name).symlink_to(root / ("cfg" if name == ".claude" else target))
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    if owner == "foreign":
+        foreign(monkeypatch, root)
+    hooks.state.cwd = str(root)
+    assert call(hooks)
+    assert blocked(hooks, ".env") and blocked(hooks, "new.txt") is None
+    (root / target).write_text(new)
+    call(hooks)
+    assert blocked(hooks, ".env")
+    # own repo: the open limit in .nyra/pending.md, the stamp does not follow the link
+    assert (blocked(hooks, "new.txt") is None) == (owner == "own")
+
+
+@pytest.mark.parametrize("owner", OWNERS)
+def test_settings_created_in_a_linked_outside_folder(tmp_path, hooks, monkeypatch, owner):
+    (tmp_path / "shared").mkdir()
+    root = start(tmp_path, hooks, monkeypatch, owner, {"CLAUDE.md": "rule"})
+    (root / ".claude").symlink_to(tmp_path / "shared")
+    assert call(hooks)
+    assert blocked(hooks, ".env") is None
+    (tmp_path / "shared" / "settings.json").write_text(DENY)
+    call(hooks)
+    denied = blocked(hooks, ".env")
+    if owner == "own":
+        assert denied is None
+        return
+    assert denied and outside_why(".claude") in denied
+
+
+@pytest.mark.parametrize("owner", OWNERS)
+def test_new_deny_when_the_stamp_command_raises(tmp_path, hooks, monkeypatch, owner):
+    path, new = two_turns(tmp_path, hooks, monkeypatch, owner, ".claude/settings.json")
+    path.write_text(new)
+    real = hooks._runner
+
+    def runner(*args):
+        inner = real(*args)
+
+        def go(command, timeout):
+            if "cksum" in command:  # only the stamp command
+                raise subprocess.TimeoutExpired("sh", timeout)
+            return inner(command, timeout)
+
+        return go
+
+    monkeypatch.setattr(hooks, "_runner", runner)
+    call(hooks)
+    assert blocked(hooks, ".env")
     assert (blocked(hooks, "new.txt") is None) == (owner == "own")
