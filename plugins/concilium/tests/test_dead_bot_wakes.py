@@ -711,3 +711,167 @@ def test_bot_that_dies_again_after_a_crashed_mixed_batch_reports_the_new_death(m
     assert text.count("lima failed") == 1 and "found the cause" not in text, text
     assert _turn(restarted, text) == ""
     assert _turn(restarted) == ""
+
+
+def _post_urgent(team, body):
+    with team.update() as state:
+        team.post(state, sender="pesquisa", to=PARENT, urgent=True, body=body)
+
+
+def _overlapping_injections(mesh, host, *, first_ok, second_ok):
+    """A second process claims while the first is still inside inject; the first answers first.
+
+    Returns the team and the texts the gateway accepted.
+    """
+    team = _dead_bot(mesh, host)
+    _post_urgent(team, "first urgent")
+    first_in, second_in, first_done = (threading.Event() for _ in range(3))
+    accepted = []
+
+    def first(text, session_key):
+        first_in.set()
+        assert second_in.wait(10)
+        if first_ok:
+            accepted.append(text)
+        return first_ok
+
+    def second(text, session_key):
+        second_in.set()
+        assert first_done.wait(10)
+        if second_ok:
+            accepted.append(text)
+        return second_ok
+
+    def run_first():
+        Mesh(host=host, settings=mesh.settings, inject=first).deliver_urgent()
+        first_done.set()
+
+    thread = threading.Thread(target=run_first, daemon=True)
+    thread.start()
+    assert first_in.wait(10)
+    _post_urgent(team, "second urgent")
+    _let_the_injection_interval_pass(team)
+    Mesh(host=host, settings=mesh.settings, inject=second).deliver_urgent()
+    thread.join(10)
+    assert not thread.is_alive() and second_in.is_set()
+    return team, accepted
+
+
+def _drain(mesh, team, accepted):
+    """Every text that reaches the conversation: accepted injections and what their turns add."""
+    _let_the_injection_interval_pass(team)
+    mesh.deliver_urgent()
+    texts = accepted + [text for _, text in mesh.injected]
+    contexts = [_turn(mesh, text) for text in texts]
+    return texts + contexts + [_turn(mesh), _turn(mesh)]
+
+
+def test_refusal_after_an_overlapping_accept_keeps_the_newer_message(mesh, host):
+    team, accepted = _overlapping_injections(mesh, host, first_ok=True, second_ok=False)
+
+    delivered = _drain(mesh, team, accepted)
+
+    # only the newer message is pinned: the refused batch also carried the accepted ones, which repeat
+    assert "".join(delivered).count("second urgent") == 1, delivered
+
+
+def test_late_refusal_leaves_the_newer_claim_alone(mesh, host):
+    team, accepted = _overlapping_injections(mesh, host, first_ok=False, second_ok=True)
+
+    delivered = _drain(mesh, team, accepted)
+
+    everything = "".join(delivered)
+    for text in ("lima failed", "first urgent", "second urgent"):
+        assert everything.count(text) == 1, (text, delivered)
+
+
+def _post_newer(team):
+    with team.update() as state:
+        team.post(state, sender="pesquisa", to=PARENT, body="newer message")
+
+
+def _assert_all_three_once(delivered):
+    _assert_each_once(delivered)
+    assert "".join(delivered).count("newer message") == 1, delivered
+
+
+def _then_inject_and_drain(mesh, team, delivered, injected):
+    """Adds to ``delivered`` whatever the next injection and the later turns bring."""
+    _let_the_injection_interval_pass(team)
+    mesh.deliver_urgent()
+    for _, text in injected:
+        delivered += [text, _turn(mesh, text)]
+    return delivered + [_turn(mesh), _turn(mesh)]
+
+
+def test_crash_then_newer_message_and_turn_delivers_all_three_once(mesh, host):
+    team, restarted = _die_inside_inject(mesh, host, _mixed_batch)
+    _post_newer(team)
+    turn = _turn(restarted)
+
+    _assert_all_three_once(_then_inject_and_drain(restarted, team, [turn], mesh.injected))
+
+
+def test_refusal_after_a_turn_read_a_newer_message_delivers_all_three_once(mesh, host):
+    team = _mixed_batch(mesh, host)
+    accept, delivered = mesh.inject, []
+
+    def refuse(text, session_key):
+        _post_newer(team)
+        delivered.append(_turn(mesh))
+        return False
+
+    mesh.inject = refuse
+    assert mesh.deliver_urgent() == 0
+    mesh.inject = accept
+
+    _assert_all_three_once(_then_inject_and_drain(mesh, team, delivered, mesh.injected))
+
+
+def _plain_urgent_only(mesh, host):
+    """No live bot and no pending failure notice: nothing keeps a watcher running."""
+    team = _dead_bot(mesh, host)
+    _turn(mesh)
+    _post_urgent(team, "lone urgent")
+    return team
+
+
+def _age_the_claim(team):
+    with team.update() as state:
+        state["injecting"]["at"] = time.time() - INJECT_INTERVAL_S - 1
+
+
+def test_turn_recovers_a_stale_claim_when_no_watcher_is_left(mesh, host):
+    team, restarted = _die_inside_inject(mesh, host, _plain_urgent_only)
+    assert restarted.has_live_agents(or_unread_failure=True) is False
+    _age_the_claim(team)
+
+    assert _turn(restarted).count("lone urgent") == 1
+    assert _turn(restarted) == ""
+
+
+@pytest.mark.parametrize("claim", ["held", "stale", "returned"])
+def test_injected_turn_does_not_repeat_its_own_text(mesh, host, claim):
+    team = _mixed_batch(mesh, host)
+    texts, contexts = [], []
+
+    def inject(text, session_key):
+        texts.append(text)
+        if claim == "held":
+            contexts.append(_turn(mesh, text))
+        if claim == "stale":
+            raise _Stop
+        return claim == "held"
+
+    mesh.inject = inject
+    if claim == "stale":
+        with pytest.raises(_Stop):
+            mesh.deliver_urgent()
+        _age_the_claim(team)
+    else:
+        mesh.deliver_urgent()
+    if claim != "held":
+        contexts.append(_turn(mesh, texts[0]))
+
+    assert contexts == [""]
+    assert _turn(mesh) == ""

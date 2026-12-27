@@ -285,3 +285,21 @@ def test_mailbox_body_with_a_unicode_line_separator_comes_back_whole(tmp_path):
         team.post(state, sender="a", to="parent", body=body)
 
     assert [m["body"] for m in team.messages()] == [body]
+
+
+@pytest.mark.parametrize("reader", [PARENT, "lima"])
+def test_post_after_a_failed_update_is_read_once(tmp_path, reader):
+    team = _team_with(tmp_path, "lima")
+
+    def post(state, body):
+        team.post(state, sender="pesquisa", to=reader, body=body)
+
+    with pytest.raises(OSError), team.update() as state:
+        post(state, "orphan line")
+        raise OSError("disk full")
+    assert [m["body"] for m in team.take_unread(reader)] == ["orphan line"]
+    with team.update() as state:
+        post(state, "next post")
+
+    assert [m["body"] for m in team.take_unread(reader)] == ["next post"]
+    assert team.take_unread(reader) == []
