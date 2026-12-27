@@ -10,8 +10,12 @@ from pathlib import Path, PurePosixPath
 
 
 def git(root, *args):
+    # The timer runs this in an editable checkout, whose config can name a command here.
     return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, check=True, timeout=300
+        ["git", "-c", "core.fsmonitor=false", "-C", str(root), *args],
+        capture_output=True,
+        check=True,
+        timeout=300,
     ).stdout
 
 

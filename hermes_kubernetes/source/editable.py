@@ -11,7 +11,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 try:
@@ -257,8 +257,8 @@ def status(root, source=None):
 
 
 def has_local_git_state(source):
-    """Branches, stashes and linked worktrees live only in this repository's .git."""
-    if git(source, "for-each-ref", "refs/heads", "refs/stash").strip():
+    """Branches, stashes, notes and linked worktrees live only in this repository's .git."""
+    if git(source, "for-each-ref", "refs/heads", "refs/stash", "refs/notes").strip():
         return True
     entries = git(source, "worktree", "list", "--porcelain").splitlines()
     return sum(line.startswith(b"worktree ") for line in entries) > 1
@@ -440,25 +440,31 @@ def prune_history(instance, latest):
         for path in platform.glob("*/.local/source-history")
         if path.resolve() == platform.resolve() / path.relative_to(platform)
     ]
-    entries = [path for history in histories for path in history.iterdir() if not path.is_symlink()]
-    archives = sorted(path.name for path in entries if ARCHIVE_NAME.fullmatch(path.name))
-    # The clock can go back, and another distribution can switch before this cleanup.
-    kept = {latest, *archives[-1:]}
     discarded, errors = 0, []
-    for path in entries:
-        leftover = path.name.startswith(DISCARDED)
-        if not leftover and (
-            path.name in kept or path.name not in archives or not is_disposable(path)
-        ):
-            continue
-        try:
-            if not leftover:
-                # Renamed first: an interrupted removal must not look like a copy with local edits.
-                path = path.rename(path.with_name(DISCARDED + path.name))
-            shutil.rmtree(path)
-            discarded += 1
-        except OSError as error:
-            errors.append(str(error))
+    with ExitStack() as guards:
+        # A manual update of another --output archives here under its distribution lock only.
+        for history in sorted(histories):
+            lock(guards.enter_context((history.parent / "source-update.lock").open("a")))
+        entries = [
+            path for history in histories for path in history.iterdir() if not path.is_symlink()
+        ]
+        archives = sorted(path.name for path in entries if ARCHIVE_NAME.fullmatch(path.name))
+        # The clock can go back, and another distribution can switch before this cleanup.
+        kept = {latest, *archives[-1:]}
+        for path in entries:
+            leftover = path.name.startswith(DISCARDED)
+            if not leftover and (
+                path.name in kept or path.name not in archives or not is_disposable(path)
+            ):
+                continue
+            try:
+                if not leftover:
+                    # Renamed first: an interrupted removal must not look like local edits.
+                    path = path.rename(path.with_name(DISCARDED + path.name))
+                shutil.rmtree(path)
+                discarded += 1
+            except OSError as error:
+                errors.append(str(error))
     return {"discarded": discarded, **({"history_error": "; ".join(errors)} if errors else {})}
 
 

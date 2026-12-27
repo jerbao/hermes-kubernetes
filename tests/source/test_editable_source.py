@@ -1,6 +1,7 @@
 import errno
 import json
 import os
+import select
 import shutil
 import signal
 import subprocess
@@ -559,6 +560,14 @@ class RefreshTests(unittest.TestCase):
         self.assert_local_git_state_blocks_the_timer()
         self.assert_preserve_existing_still_switches()
 
+    def test_git_notes_are_not_archived_by_the_timer(self):
+        ensure(self.project)
+        git(self.source, "config", "user.name", "fixture")
+        git(self.source, "config", "user.email", "fixture@example.test")
+        git(self.source, "notes", "add", "-m", "mine")
+        self.assert_local_git_state_blocks_the_timer()
+        self.assert_preserve_existing_still_switches()
+
     def test_linked_worktree_is_not_broken_by_the_timer(self):
         ensure(self.project)
         linked = self.project / "linked"
@@ -974,6 +983,50 @@ class HistoryTests(unittest.TestCase):
 
         self.assert_kept(stash)
 
+    def test_git_notes_are_kept(self):
+        self.assert_kept(lambda old: git(old, "notes", "add", "-m", "mine"))
+
+    def test_fsmonitor_command_of_a_checkout_never_runs(self):
+        ran = self.base / "ran"
+        hook = self.base / "hook.sh"
+        hook.write_text(f"#!/bin/sh\necho ran >> '{ran}'\nexit 1\n")
+        hook.chmod(0o755)
+        git(self.source, "config", "core.fsmonitor", str(hook))
+        git(self.source, "status", "--porcelain")
+        self.assertTrue(ran.exists(), "this Git ignores the hook, so the test proves nothing")
+        ran.unlink()
+        advance(self.upstream, self.project)
+        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 0})
+        git(self.source, "config", "core.fsmonitor", str(hook))
+        advance(self.upstream, self.project, "third-release")
+        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 1})
+        self.assertFalse(ran.exists())
+
+    def assert_locks_are_free(self):
+        locks = list(self.instance.glob(".local/platform/*/.local/source-update.lock"))
+        self.assertTrue(locks)
+        code = (
+            "import fcntl, sys\n"
+            "for name in sys.argv[1:]:\n"
+            "    fcntl.flock(open(name, 'a'), fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        )
+        child = subprocess.run(
+            [sys.executable, "-c", code, *map(str, locks)],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr)
+
+    def test_cleanup_releases_the_locks_even_after_a_removal_error(self):
+        self.archive(self.OLDEST, "rev-b")
+        self.archive(self.NEWEST)
+        with patch.object(editable.shutil, "rmtree", side_effect=OSError("fixture")):
+            self.assertEqual(self.prune(), {"discarded": 0, "history_error": "fixture"})
+            self.assert_locks_are_free()
+        self.assertEqual(self.prune(), {"discarded": 1})
+        self.assert_locks_are_free()
+
     def test_linked_worktree_is_kept(self):
         linked = str(self.base / "linked")
         self.assert_kept(lambda old: git(old, "worktree", "add", "-q", "--detach", linked))
@@ -1296,6 +1349,152 @@ class HistoryTests(unittest.TestCase):
         self.assertFalse(old.exists())
         (archived,) = self.history().iterdir()
         self.assertEqual(git(archived, "rev-parse", "HEAD"), self.revision)
+
+
+# One side of a race in its own process: it reports on stdout and pauses until a line on stdin.
+RACER = """
+import fcntl, json, sys
+from pathlib import Path
+from hermes_kubernetes.source import editable
+
+role, root, source = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+
+def say(text):
+    print(text, flush=True)
+
+lock = editable.lock
+
+def reporting(handle):
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        say("blocked")
+    lock(handle)
+
+editable.lock = reporting
+
+if role == "manual-pausing":
+    rename, iterdir = Path.rename, Path.iterdir
+
+    def paused(path, target):
+        if path == source / "mine":
+            say("moving")
+            sys.stdin.readline()
+        return rename(path, target)
+
+    def mine_last(path):
+        found = iterdir(path)
+        return sorted(found, key=lambda child: child.name == "mine") if path == source else found
+
+    Path.rename, Path.iterdir = paused, mine_last
+
+if role == "timer-pausing":
+    running = editable.running_processes
+
+    def checked(path):
+        found = running(path)
+        if path.parent.parts[-3:] == ("rev-a", ".local", "source-history"):
+            say("checked")
+            sys.stdin.readline()
+        return found
+
+    editable.running_processes = checked
+
+if role.startswith("manual"):
+    say(editable.ensure(root, source, preserve_existing=True)["action"])
+else:
+    say(json.dumps(editable.refresh(root, source, root / ".local/source-refresh")))
+"""
+
+
+class CleanupRaceTests(unittest.TestCase):
+    """A manual update of another --output against the timer of a second distribution."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        base = Path(temporary.name).resolve()
+        upstream, project, _ = fixture(base)
+        instance = base / "instance"
+        self.manual = instance / ".local/platform/rev-a"
+        self.manual.parent.mkdir(parents=True)
+        project.rename(self.manual)
+        self.source = instance / "hermes-agent"
+        ensure(self.manual, self.source)
+        self.output = base / "elsewhere/copy"
+        self.output.parent.mkdir()
+        ensure(self.manual, self.output)
+        advance(upstream, self.manual)
+        self.timer = self.manual.with_name("rev-b")
+        shutil.copytree(self.manual, self.timer)
+        self.history = self.manual / ".local/source-history"
+
+    def start(self, role, root, source):
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-c", RACER, role, str(root), str(source)],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+        def stop():
+            process.kill()
+            process.communicate()
+
+        self.addCleanup(stop)
+        return process
+
+    def said(self, process):
+        # Unbuffered reads, one byte at a time, so select never misses a buffered line.
+        line = b""
+        while not line.endswith(b"\n"):
+            self.assertTrue(select.select([process.stdout], [], [], 60)[0], "no report in 60 s")
+            byte = os.read(process.stdout.fileno(), 1)
+            if not byte:
+                self.fail(process.communicate(timeout=60)[1].decode())
+            line += byte
+        return line.decode().strip()
+
+    def resume(self, process):
+        process.stdin.write(b"\n")
+        process.stdin.flush()
+
+    def assert_manual_archive_survives(self, timer_role):
+        (self.output / "mine").mkdir()
+        (self.output / "mine/notes").write_text("untracked")
+        manual = self.start("manual-pausing", self.manual, self.output)
+        self.assertEqual(self.said(manual), "moving")
+        timer = self.start(timer_role, self.timer, self.source)
+        first = self.said(timer)
+        self.resume(manual)
+        outcome = self.said(manual)
+        self.resume(timer)
+        report = json.loads(self.said(timer))
+        self.assertEqual((first, outcome), ("blocked", "updated"))
+        self.assertEqual(report, {"state": "updated", "release": None, "discarded": 0})
+        (archived,) = self.history.iterdir()
+        self.assertEqual((archived / "mine/notes").read_text(), "untracked")
+
+    def test_cleanup_waits_for_a_manual_update_that_is_still_archiving(self):
+        self.assert_manual_archive_survives("timer")
+
+    def test_copy_is_not_checked_while_a_manual_update_is_still_filling_it(self):
+        self.assert_manual_archive_survives("timer-pausing")
+
+    def test_manual_update_waits_while_the_cleanup_holds_a_checked_copy(self):
+        old = self.history / "20000101T000000.000000Z-aaaaaaaaaaaa"
+        shutil.copytree(self.output, old)
+        timer = self.start("timer-pausing", self.timer, self.source)
+        self.assertEqual(self.said(timer), "checked")
+        manual = self.start("manual", self.manual, self.output)
+        first = self.said(manual)
+        self.resume(timer)
+        report = json.loads(self.said(timer))
+        self.assertEqual(first, "blocked")
+        self.assertEqual(report, {"state": "updated", "release": None, "discarded": 1})
+        self.assertEqual(self.said(manual), "updated")
+        self.assertFalse(old.exists())
 
 
 if __name__ == "__main__":
