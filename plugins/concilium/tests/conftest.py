@@ -132,6 +132,9 @@ def host(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_MESH_ROOT", str(tmp_path / "mesh"))
     monkeypatch.delenv("HERMES_MESH_AGENT_ID", raising=False)
     monkeypatch.delenv("HERMES_MESH_TEAM_DIR", raising=False)
+    # under SSH, `bash -c` reads ~/.bashrc, whose PATH would shadow the fake git of a test
+    for name in ("SSH_CLIENT", "SSH2_CLIENT"):
+        monkeypatch.delenv(name, raising=False)
     fake = FakeHost(tmp_path)
     yield fake
     for process in fake.processes.values():

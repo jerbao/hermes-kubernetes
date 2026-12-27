@@ -157,16 +157,22 @@ def request(**fields: Any) -> Dict[str, Any]:
 
 
 def check(
-    tool: str, args: Any, session: str = "", turn: str = "", workspace: Optional[spaces.Lazy] = None
+    tool: str,
+    args: Any,
+    session: str = "",
+    turn: str = "",
+    workspace: Optional[spaces.Lazy] = None,
+    fork: bool = False,
 ) -> Verdict:
-    """The verdict for one tool call. ``workspace`` defaults to this machine."""
+    """The verdict for one tool call. ``workspace`` defaults to this machine. ``fork``: the call
+    comes from a detached fork, which also counts what it looked at itself."""
     try:
         if tool not in EDIT_TOOLS + ("terminal", "execute_code", "process_manage"):
             return ALLOW
         if not isinstance(args, dict):
             return Verdict(False, "Aegis gates: invalid arguments; call blocked.", "bad_input")
         space = workspace or spaces.Lazy(spaces.LocalWorkspace)
-        entries = evidence.seen(session, turn)
+        entries = evidence.seen(session, turn if fork else "")
         if tool in EDIT_TOOLS:
             return _check_edit(tool, args, entries, space)
         if tool == "execute_code":
@@ -310,7 +316,7 @@ def _check_shell(
             return Verdict(False, f"{root}: {RECIPE}", "uncovered")
     top = (facts.get("repos") or {}).get(cwd)
     if not top or evidence.covers(entries, "codegraph", top):
-        return ALLOW  # outside a repo, or the agent looked at this one this turn
+        return ALLOW  # outside a repo, or the agent's context still holds a look at this one
     if privacy.is_sensitive(command):  # redact misses a bare `PASSWORD=x`, so nothing is sent
         is_write, p = True, 1.0
     else:

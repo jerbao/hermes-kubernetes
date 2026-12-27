@@ -225,7 +225,16 @@ PR_COMMANDS = [
 ]
 
 
-@pytest.mark.parametrize("command", PR_COMMANDS)
+def test_pr_create_needs_no_verdict(box: Box):
+    box.passes("gh pr create --title t --body b")
+    assert box.ran.exists()
+
+
+def test_pr_create_with_an_unbooked_pending_item_is_refused(box: Box):
+    assert "pending item" in box.refused("gh pr create --title t --body 'TODO: x'")
+
+
+@pytest.mark.parametrize("command", PR_COMMANDS[1:])
 def test_pr_without_verdicts_is_refused(box: Box, command: str):
     assert "t/review" in box.refused(command)
 
