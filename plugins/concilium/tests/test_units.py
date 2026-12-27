@@ -270,12 +270,12 @@ def test_argv_without_budget_sends_no_limits(tmp_path):
 def test_mailbox_line_cut_inside_a_character_keeps_the_whole_messages(tmp_path, cut):
     team = _team_with(tmp_path, "a")
     with team.update() as state:
-        for body in ("first", "segundo €"):
+        for body in ("first", "second €"):
             team.post(state, sender="a", to="parent", body=body)
     with open(team.mailbox_file, "ab") as fh:
         fh.write(b'{"seq": 3, "body": "' + "€".encode()[:cut])
 
-    assert [m["body"] for m in team.messages()] == ["first", "segundo €"]
+    assert [m["body"] for m in team.messages()] == ["first", "second €"]
 
 
 def test_mailbox_body_with_a_unicode_line_separator_comes_back_whole(tmp_path):

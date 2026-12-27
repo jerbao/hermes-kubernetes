@@ -875,3 +875,161 @@ def test_injected_turn_does_not_repeat_its_own_text(mesh, host, claim):
 
     assert contexts == [""]
     assert _turn(mesh) == ""
+
+
+def _refused_after_a_turn_read_a_newer_message(mesh, team, *, dies=False):
+    """The claimed batch ends behind the cursor: a turn reads a newer message while inject runs."""
+    accept = mesh.inject
+
+    def inject(text, session_key):
+        _post_newer(team)
+        turn = _turn(mesh)
+        assert turn.count("newer message") == 1 and "lone urgent" not in turn, turn
+        if dies:
+            raise _Stop
+        return False
+
+    mesh.inject = inject
+    if dies:
+        with pytest.raises(_Stop):
+            mesh.deliver_urgent()
+    else:
+        assert mesh.deliver_urgent() == 0
+    mesh.inject = accept
+
+
+def _retry(mesh, team):
+    """One more pass, past any backoff."""
+    with team.update() as state:
+        state["last_injection"] = 0
+    return mesh.deliver_urgent()
+
+
+@pytest.mark.parametrize("dies", [False, True], ids=["refused", "process_died"])
+def test_urgent_left_behind_the_cursor_is_injected_again(mesh, host, dies):
+    team = _plain_urgent_only(mesh, host)
+    _refused_after_a_turn_read_a_newer_message(mesh, team, dies=dies)
+
+    assert _retry(mesh, team) == 1
+
+    assert _retry(mesh, team) == 0  # before any turn could clear what was returned
+    ((_, text),) = mesh.injected
+    assert text.count("lone urgent") == 1 and "newer message" not in text, text
+    assert _turn(mesh, text) == ""
+    assert _turn(mesh) == ""
+
+
+def test_returned_message_newer_than_the_last_live_urgent_is_still_injected(mesh, host):
+    _spawn(mesh, "@work 300")
+    team = _only_team(mesh)
+    _post_urgent(team, "lone urgent")
+    with team.update() as state:
+        team.post(state, sender="pesquisa", to=PARENT, body="quiet note")
+    _kill_runner(host, team)
+    mesh.reconcile(team)  # the failure notice is the last urgent of the claimed batch
+    accept = mesh.inject
+
+    def refuse(text, session_key):
+        _post_newer(team)
+        team.take_unread(PARENT)
+        return False
+
+    mesh.inject = refuse
+    assert mesh.deliver_urgent() == 0
+    mesh.inject = accept
+    mesh.list_agents(session_id="s1")  # handles the failure: its notice is now outdated
+
+    assert _retry(mesh, team) == 1
+
+    ((_, text),) = mesh.injected
+    assert text.count("lone urgent") == 1 and text.count("quiet note") == 1, text
+    assert "lima failed" not in text and "newer message" not in text, text
+
+
+def test_urgent_left_behind_the_cursor_reaches_a_user_turn_once(mesh, host):
+    team = _plain_urgent_only(mesh, host)
+    _refused_after_a_turn_read_a_newer_message(mesh, team)
+
+    turn = _turn(mesh)
+
+    assert turn.count("lone urgent") == 1 and "newer message" not in turn, turn
+    assert _turn(mesh) == ""
+    assert _retry(mesh, team) == 0
+
+
+def test_two_more_refusals_keep_the_returned_urgent_and_the_cursor(mesh, host):
+    team = _plain_urgent_only(mesh, host)
+    _refused_after_a_turn_read_a_newer_message(mesh, team)
+    read = team.messages(to=PARENT)[-1]["seq"]  # what that turn read
+    accept, refused, cursors = mesh.inject, [], []
+
+    def refuse(text, session_key):
+        refused.append(text)
+        cursors.append(team.read()["parent_read_seq"])
+        return False
+
+    mesh.inject = refuse
+    for _ in range(2):
+        assert _retry(mesh, team) == 0
+        cursors.append(team.read()["parent_read_seq"])
+    mesh.inject = accept
+    assert _retry(mesh, team) == 1
+
+    ((_, text),) = mesh.injected
+    assert len(refused) == 2, refused
+    for sent in [*refused, text]:
+        assert sent.count("lone urgent") == 1 and "newer message" not in sent, sent
+    assert min(cursors) >= read, cursors
+    assert team.read()["parent_read_seq"] >= read
+    assert _turn(mesh, text) == ""
+    assert _turn(mesh) == ""
+
+
+def test_failure_read_from_the_mailbox_during_a_refused_injection_still_wakes(mesh, host):
+    team = _dead_bot(mesh, host)
+    accept = mesh.inject
+
+    def refuse(text, session_key):
+        _post_newer(team)
+        team.take_unread(PARENT)
+        return False
+
+    mesh.inject = refuse
+    assert mesh.deliver_urgent() == 0
+    mesh.inject = accept
+
+    assert mesh.has_live_agents(or_unread_failure=True) is True
+    assert _retry(mesh, team) == 1
+    ((_, text),) = mesh.injected
+    assert text.count("lima failed") == 1 and "newer message" not in text, text
+
+
+def test_accepted_failure_notice_is_not_injected_by_later_passes(mesh, host):
+    team = _dead_bot(mesh, host)
+    assert mesh.deliver_urgent() == 1
+
+    for _ in range(3):
+        assert _retry(mesh, team) == 0
+
+    ((_, text),) = mesh.injected
+    assert text.count("lima failed") == 1, text
+
+
+def test_returned_messages_and_a_new_urgent_share_one_batch(mesh, host):
+    team = _plain_urgent_only(mesh, host)
+    with team.update() as state:
+        # claimed together with the urgent one posted after it
+        team.post(state, sender="pesquisa", to=PARENT, body="quiet note")
+    _post_urgent(team, "closing urgent")
+    _refused_after_a_turn_read_a_newer_message(mesh, team)
+    _post_urgent(team, "fresh urgent")
+
+    assert _retry(mesh, team) == 1
+
+    ((_, text),) = mesh.injected
+    for body in ("lone urgent", "quiet note", "closing urgent", "fresh urgent"):
+        assert text.count(body) == 1, (body, text)
+    assert "newer message" not in text, text
+    assert _turn(mesh, text) == ""
+    assert _turn(mesh) == ""
+    assert _retry(mesh, team) == 0
