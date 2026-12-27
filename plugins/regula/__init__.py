@@ -33,6 +33,8 @@ _TOUCHED: dict[tuple[str, str], set[str]] = {}
 _SENT: dict[str, str] = {}
 _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
+# cwds whose last reload was refused: old rules may only add a block or an ask
+_STALE: set[str] = set()
 _FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
 _FAIL_TTL = 30  # cap of a cached failure's window
@@ -438,10 +440,13 @@ def _load(run: project.Runner, cwd: str) -> project.Project | None:
     # a linked worktree reads an excluded own folder from the main checkout, `$m` in _STAMP
     main = (f'"$m"/{project.own_dir()}/{n}' for n in project.DOC_NAMES)
     watched = " ".join((*project.agent_dirs(), *docs, *main))
-    code, out = run(_STAMP.format(cwd=shlex.quote(cwd), dirs=watched), project.TIMEOUT)
-    stamp = out.strip() if code == 0 else ""
     with _LOCK:
         hit = _CACHE.get(cwd)
+    stamp = ""
+    # the stamp does not follow links, so another owner's repository is loaded again every turn
+    if not (hit and hit[1].foreign):
+        code, out = run(_STAMP.format(cwd=shlex.quote(cwd), dirs=watched), project.TIMEOUT)
+        stamp = out.strip() if code == 0 else ""
     if hit and stamp and hit[0] == stamp:
         return hit[1]
     try:
@@ -450,12 +455,13 @@ def _load(run: project.Runner, cwd: str) -> project.Project | None:
         # old rules would miss what another owner added; the next call loads again or refuses
         if hit and hit[1].foreign:
             with _LOCK:
-                _CACHE.pop(cwd, None)
+                _STALE.add(cwd)
         raise
     if found is None:
         return None
     with _LOCK:
         _CACHE[cwd] = (stamp, found)
+        _STALE.discard(cwd)
     return found
 
 
@@ -605,7 +611,7 @@ def _rules(
         if not cwd:
             return None
         with _LOCK:
-            hit = _CACHE.get(cwd)
+            hit = None if cold_load and cwd in _STALE else _CACHE.get(cwd)
         found = hit[1] if hit else None
         if found is None and cold_load:
             # one load, no stamp call: stamp + load could pass Hermes' pre_tool_call limit
@@ -624,6 +630,7 @@ def _rules(
     if found is not None and not hit:
         with _LOCK:
             _CACHE[cwd] = ("", found)
+            _STALE.discard(cwd)
             _FAILED.pop((task_id, raw), None)
     if found is None:
         return None
@@ -856,6 +863,7 @@ def pre_tool_call(
     mcp = tool_name.startswith("mcp__")
     if not gated and not mcp:
         return _hooks(tool_name, args, task_id, session_id, deadline)
+    live = False
     try:
         live = _live(task_id)
         # shortcut: without a terminal, uncached rules are not checked (it is born on this call); fixed once a hook can wait for it
@@ -876,14 +884,22 @@ def pre_tool_call(
         )
     except Exception as exc:
         log.warning("regula: permissions failed: %s", exc)
-        if not mcp:
+        verdict = rules = None
+        try:
+            if old := _rules(task_id, False):
+                verdict = old[0].decide(
+                    tool_name, args if isinstance(args, dict) else {}, cwd=old[1], home=None
+                )
+        except Exception as again:
+            log.warning("regula: earlier rules failed: %s", again)
+        # like other non-path tools, a load error must not stop every MCP call
+        if verdict and verdict[0] == "block":
+            verdict = ("block", f"{verdict[1]} (project permissions could not be loaded: {exc})")
+        elif not mcp:
             return {
                 "action": "block",
                 "message": f"regula: project permissions could not be loaded ({exc})",
             }
-        verdict = rules = (
-            None  # like other non-path tools, a load error must not stop every MCP call
-        )
     action, text = verdict or (None, "")
     if action == "block":
         if not live and "cannot " in text:
