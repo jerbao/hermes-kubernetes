@@ -1382,3 +1382,11 @@ def test_commit_with_unbooked_marker_in_a_clone_ending_in_a_space_is_refused(box
     assert "could not evaluate" not in error
     assert "a shortcut needs a ledger line" in error
     assert box.out("git -C '../sp ' rev-parse HEAD") == head
+
+
+@pytest.mark.parametrize("folder", ["../b.git", "../b.git/refs"], ids=["at-root", "in-refs"])
+def test_pr_create_in_a_foreign_bare_names_its_root(box: Box, folder: str):
+    box.out(BARE_TO_SEND)
+    command = f"cd {folder} && gh pr create --title t --body b"
+    assert_foreign(box, command, box.work.parent / "b.git")
+    assert "Traceback" not in box.refused(command, **FOREIGN)

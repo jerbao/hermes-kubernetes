@@ -1841,3 +1841,136 @@ def test_patch_with_a_user_home_file_does_not_downgrade_to_approval(
     assert patched(hooks, "ask.txt")["action"] == "approve"
     got = patched(hooks, "~bob/x", "ask.txt")
     assert got["action"] == "block" and "cannot resolve" in got["message"]
+
+
+# ---- layouts of another user's repository: empty .git, bare, inside the git dir ----
+
+ENV_DENY = json.dumps({"permissions": {"deny": ["Read(.env)", "Bash(rm *)"]}})
+LAYOUT_FILES = {".claude/settings.json": ENV_DENY, ".env": "A=1", "sub/a.py": ""}
+
+
+def layout(tmp_path, kind):
+    """(repository, session folder) of one layout."""
+    root = make_repo(tmp_path, LAYOUT_FILES)
+    if kind in ("emptygit", "emptygit-deep"):
+        cwd = root / ("sub/x" if kind == "emptygit-deep" else "sub")
+        (root / "sub/.git").mkdir()
+        cwd.mkdir(exist_ok=True)
+        return root, cwd
+    if kind in ("corebare", "corebare-sub"):
+        git(root, "config", "core.bare", "true")
+        return root, root / "sub" if kind == "corebare-sub" else root
+    if kind in ("dotbare", "in-dotbare"):
+        shutil.rmtree(root / ".git")
+        subprocess.run(["git", "init", "-q", "--bare", str(root / ".bare")], check=True)
+        (root / ".git").write_text("gitdir: ./.bare\n")
+        return root, root / ".bare" if kind == "in-dotbare" else root
+    if kind == "purebare":
+        bare = tmp_path / "pure.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+        (bare / ".claude").mkdir()
+        (bare / ".claude/settings.json").write_text(ENV_DENY)
+        return bare, bare
+    if kind == "in-modgit":
+        module = root / ".git/modules/m"
+        subprocess.run(["git", "init", "-q", "--bare", str(module)], check=True)
+        git(module, "--git-dir=.", "config", "core.bare", "false")
+        git(module, "--git-dir=.", "config", "core.worktree", "../../../sub")
+        (root / "sub/.git").write_text("gitdir: ../.git/modules/m\n")
+        return root, module
+    if kind in ("linked", "in-wtgit"):
+        git(root, "add", "-f", "-A")
+        git(root, "commit", "-qm", "c")
+        tree = tmp_path / "wt"
+        git(root, "worktree", "add", "-q", str(tree))
+        return root, tree if kind == "linked" else root / ".git/worktrees/wt"
+    return root, root / {"in-dotgit": ".git", "in-objects": ".git/objects"}[kind]
+
+
+def owned_by(monkeypatch, owner):
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    if owner == "foreign":
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+
+
+BARE_LIKE = [
+    "corebare",
+    "corebare-sub",
+    "dotbare",
+    "in-dotbare",
+    "purebare",
+    "in-dotgit",
+    "in-objects",
+    "in-wtgit",
+]
+
+
+# folder the push refusal names, relative to the repository; .git when absent
+NAMED = {
+    "dotbare": ".bare",
+    "in-dotbare": ".bare",
+    "in-wtgit": ".git/worktrees/wt",
+    "purebare": ".",
+}
+
+
+@pytest.mark.parametrize("kind", ["emptygit", "emptygit-deep", "in-modgit", "linked"])
+def test_foreign_layout_keeps_the_rules(tmp_path, hooks, monkeypatch, kind):
+    root, cwd = layout(tmp_path, kind)
+    top = cwd if kind == "linked" else root
+    owned_by(monkeypatch, "foreign")
+    assert project.load(run, str(cwd)).root == str(top.resolve())
+    hooks.state.cwd = str(cwd)
+    for tool, args, rule in (
+        ("read_file", {"path": str(top / ".env")}, "Read(.env)"),
+        ("terminal", {"command": "rm x"}, "Bash(rm *)"),
+    ):
+        got = pre(hooks, tool, **args)
+        assert got and got["action"] == "block" and rule in got["message"], got
+    assert pre(hooks, "terminal", command="ls") is None
+
+
+@pytest.mark.parametrize("kind", BARE_LIKE)
+def test_foreign_bare_layout_blocks_at_load(tmp_path, hooks, monkeypatch, kind):
+    root, cwd = layout(tmp_path, kind)
+    owned_by(monkeypatch, "foreign")
+    with pytest.raises(project.ForeignBare):
+        project.load(run, str(cwd))
+    hooks.state.cwd = str(cwd)
+    got = pre(hooks, "read_file", path=str(root / ".env"))
+    assert got and got["action"] == "block", got
+    assert "bare repository of another user" in got["message"]
+    pushed = pre(hooks, "terminal", command="git push")
+    folder = shlex.split(pushed["message"].split("safe.directory ")[1])[0]
+    assert pushed == {"action": "block", "message": refusal(folder)}
+    assert Path(folder) == (root / NAMED.get(kind, ".git")).resolve()
+
+
+@pytest.mark.parametrize("kind", BARE_LIKE)
+def test_foreign_bare_refusal_command_lets_git_in(tmp_path, hooks, monkeypatch, kind):
+    _, cwd = layout(tmp_path, kind)
+    owned_by(monkeypatch, "foreign")
+    hooks.state.cwd = str(cwd)
+    message = pre(hooks, "terminal", command="git push")["message"]
+    folder = shlex.split(message.split("safe.directory ")[1])[0]
+    (tmp_path / ".gitconfig").write_text(f"[safe]\n\tdirectory = {folder}\n")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)  # HOME is tmp_path (hooks fixture)
+    git(cwd, "rev-parse", "--git-dir")
+
+
+@pytest.mark.parametrize(
+    "kind, top",
+    [
+        ("emptygit", "repo"),
+        ("emptygit-deep", "repo"),
+        ("in-modgit", "repo/sub"),
+        ("linked", "wt"),
+        *[(kind, None) for kind in BARE_LIKE],
+    ],
+)
+def test_own_layout_loads_as_before(tmp_path, hooks, monkeypatch, kind, top):
+    _, cwd = layout(tmp_path, kind)
+    owned_by(monkeypatch, "own")
+    found = project.load(run, str(cwd))
+    assert (found and found.root) == (top and str((tmp_path / top).resolve()))
