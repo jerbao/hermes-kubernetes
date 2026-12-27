@@ -6,9 +6,11 @@ import json
 import os
 import re
 import shlex
+import signal
 import subprocess
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 try:
@@ -54,6 +56,14 @@ class SourceUpdateError(ValueError):
     pass
 
 
+class Terminated(BaseException):
+    """Not an Exception, so no handler on the way can swallow a termination request."""
+
+
+def terminate(*_):
+    raise Terminated("The service stopped the update before it finished")
+
+
 def windows_processes(source):
     """Windows has no ps and hides other processes' cwd: match the source path in command lines."""
     result = subprocess.run(
@@ -89,6 +99,17 @@ def windows_processes(source):
     ]
 
 
+def is_inside(argument, source):
+    """Follow symlinked folders, but also keep the last name: venv/bin/python links outside."""
+    if not argument.startswith("/"):
+        return False
+    folder, name = os.path.split(argument)
+    return any(
+        Path(path).is_relative_to(source)
+        for path in (os.path.realpath(argument), os.path.join(os.path.realpath(folder), name))
+    )
+
+
 def running_processes(source):
     """Only inspect command paths; never read process environments or print arguments."""
     source = source.resolve()
@@ -118,9 +139,7 @@ def running_processes(source):
             arguments = shlex.split(command)
         except ValueError:
             arguments = command.split()
-        referenced = any(
-            arg == str(source) or arg.startswith(str(source) + "/") for arg in arguments
-        )
+        referenced = any(is_inside(arg, source) for arg in arguments)
         proc_cwd = Path(f"/proc/{pid}/cwd")
         try:
             referenced = referenced or proc_cwd.resolve(strict=True).is_relative_to(source)
@@ -228,28 +247,54 @@ def status(root, source=None):
     return report
 
 
+def has_local_git_state(source):
+    """Branches, stashes and linked worktrees live only in this repository's .git."""
+    if git(source, "for-each-ref", "refs/heads", "refs/stash").strip():
+        return True
+    entries = git(source, "worktree", "list", "--porcelain").splitlines()
+    return sum(line.startswith(b"worktree ") for line in entries) > 1
+
+
 def install_candidate(candidate, source, archive):
     if archive is None:
         candidate.rename(source)
         return
     # Keep the source directory inode: Kubernetes subPath mounts used by
     # Codegraph would otherwise remain attached to the archived directory.
-    archive.mkdir(mode=0o700)
     retained, installed = [], []
     try:
+        archive.mkdir(mode=0o700)
+        # Recorded before each rename: a signal can arrive between the two statements.
         for child in list(source.iterdir()):
-            child.rename(archive / child.name)
             retained.append(child.name)
+            child.rename(archive / child.name)
         for child in list(candidate.iterdir()):
-            child.rename(source / child.name)
             installed.append(child.name)
+            child.rename(source / child.name)
     except BaseException:
         for name in reversed(installed):
-            (source / name).rename(candidate / name)
+            if not os.path.lexists(candidate / name):
+                (source / name).rename(candidate / name)
         for name in reversed(retained):
-            (archive / name).rename(source / name)
-        archive.rmdir()
+            if os.path.lexists(archive / name):
+                (archive / name).rename(source / name)
+        if archive.is_dir():
+            archive.rmdir()
         raise
+
+
+@contextmanager
+def exclusive(folder):
+    """Serialize distributions that share one source; each has its own private lock file."""
+    if not fcntl:
+        yield
+        return
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
 
 
 def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=False):
@@ -261,7 +306,8 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
     if private.is_symlink():
         raise SourceUpdateError("Private source metadata must not be a symlink")
     private.mkdir(exist_ok=True, mode=0o700)
-    with (private / "source-update.lock").open("a") as guard:
+    source.parent.mkdir(parents=True, exist_ok=True)
+    with (private / "source-update.lock").open("a") as guard, exclusive(source.parent):
         os.chmod(guard.name, 0o600)
         lock(guard)
         before = status(root, source)
@@ -292,6 +338,7 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
             reproducible = (
                 before["managed"]
                 and not before["branch"]
+                and not has_local_git_state(source)
                 and before["actual_revision"] == before["recorded_revision"]
                 and before["actual_tree_sha256"] == before["recorded_tree_sha256"]
             )
@@ -301,7 +348,6 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
                     f"installed {before['actual_revision']}. Local work or an unmanaged checkout "
                     "is preserved. Use a separate --output, or explicitly --preserve-existing to archive it before switching."
                 )
-        source.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=".hermes-source-", dir=source.parent) as temporary:
             candidate = Path(temporary) / "checkout"
             checkout(root, candidate)
@@ -316,6 +362,7 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
                     or git(source, "rev-parse", "HEAD").decode().strip()
                     != before["actual_revision"]
                     or running_processes(source)
+                    or (has_local_git_state(source) and not preserve_existing)
                 ):
                     raise SourceUpdateError(
                         "Source changed or entered use during preparation; no source was switched"
@@ -353,17 +400,22 @@ def refresh(root, source, marker):
             return {"state": "unchanged"}
         if running_processes(source):
             return {"state": "in-use"}
-        if (
-            marker.exists()
-            and marker.read_text() == expected
-            and time.time() - marker.stat().st_mtime < RETRY_SECONDS
-        ):
-            return {"state": "retry-later"}
-        # Written before the attempt: a service timeout kills the process without raising.
+        if marker.exists():
+            attempted, _, reason = marker.read_text().partition("\n")
+            if attempted == expected and time.time() - marker.stat().st_mtime < RETRY_SECONDS:
+                return {"state": "retry-later", "error": reason or "The last attempt was killed"}
+        # Written before the attempt: SIGKILL ends the process without raising.
         marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         marker.write_text(expected)
-        after = ensure(root, source)
-        marker.unlink()
+        previous = signal.signal(signal.SIGTERM, terminate)
+        try:
+            after = ensure(root, source)
+        except (OSError, ValueError, subprocess.SubprocessError, Terminated) as error:
+            marker.write_text(f"{expected}\n{error}")
+            return {"state": "failed", "error": str(error)}
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        marker.unlink(missing_ok=True)
     except (AttributeError, OSError, ValueError, subprocess.SubprocessError) as error:
         return {"state": "failed", "error": str(error)}
     return {"state": after.get("action", "unchanged"), "release": after["expected_release"]}

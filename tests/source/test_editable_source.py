@@ -1,9 +1,12 @@
 import errno
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -442,7 +445,9 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(result["state"], "failed")
         self.assertIn("Local work", result["error"])
         self.assertEqual((self.source / "agent.py").read_text(), "print('unpublished')\n")
-        self.assertEqual(self.marker.read_text(), inputs_digest(self.project))
+        self.assertEqual(
+            self.marker.read_text(), f"{inputs_digest(self.project)}\n{result['error']}"
+        )
 
     def assert_fails_without_ensure(self, message):
         before = fingerprint(self.source)
@@ -485,15 +490,18 @@ class RefreshTests(unittest.TestCase):
             os.utime(self.marker, (then, then))
 
         self.edited_and_outdated()
-        self.assertEqual(self.refresh()["state"], "failed")
+        first = self.refresh()
+        self.assertEqual(first["state"], "failed")
+        self.assertIn("Local work", first["error"])
+        later = {"state": "retry-later", "error": first["error"]}
         with self.watched("ensure") as ensured:
             age(RETRY_SECONDS - 60)
-            self.assertEqual(self.refresh(), {"state": "retry-later"})
+            self.assertEqual(self.refresh(), later)
             ensured.assert_not_called()
             age(RETRY_SECONDS + 1)
             self.assertEqual(self.refresh()["state"], "failed")
             self.assertEqual(ensured.call_count, 1)
-            self.assertEqual(self.refresh(), {"state": "retry-later"})
+            self.assertEqual(self.refresh(), later)
             lock = self.project / "upstream.lock.json"
             lock.write_text(lock.read_text() + "\n")
             self.assertEqual(self.refresh()["state"], "failed")
@@ -512,7 +520,310 @@ class RefreshTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.refresh()
         self.assertEqual(seen, [inputs_digest(self.project)])
-        self.assertEqual(self.refresh(), {"state": "retry-later"})
+        self.assertEqual(
+            self.refresh(), {"state": "retry-later", "error": "The last attempt was killed"}
+        )
+
+    def assert_local_git_state_blocks_the_timer(self):
+        head = git(self.source, "rev-parse", "HEAD")
+        refs = git(self.source, "for-each-ref")
+        tree = fingerprint(self.source)
+        advance(self.upstream, self.project)
+        result = self.refresh()
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("Local work", result["error"])
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(self.source, "for-each-ref"), refs)
+        self.assertEqual(fingerprint(self.source), tree)
+        self.assertFalse((self.project / ".local/source-history").exists())
+
+    def assert_preserve_existing_still_switches(self):
+        refs = git(self.source, "for-each-ref", "refs/heads", "refs/stash")
+        result = ensure(self.project, preserve_existing=True)
+        self.assertEqual((result["state"], result["action"]), ("current", "updated"))
+        old = Path(result["previous_source"])
+        self.assertEqual(git(old, "for-each-ref", "refs/heads", "refs/stash"), refs)
+
+    def test_local_branch_is_not_archived_by_the_timer(self):
+        ensure(self.project)
+        git(self.source, "branch", "feature")
+        self.assert_local_git_state_blocks_the_timer()
+        self.assert_preserve_existing_still_switches()
+
+    def test_stash_is_not_archived_by_the_timer(self):
+        ensure(self.project)
+        git(self.source, "config", "user.name", "fixture")
+        git(self.source, "config", "user.email", "fixture@example.test")
+        (self.source / "agent.py").write_text("print('stashed')\n")
+        git(self.source, "stash")
+        self.assert_local_git_state_blocks_the_timer()
+        self.assert_preserve_existing_still_switches()
+
+    def test_linked_worktree_is_not_broken_by_the_timer(self):
+        ensure(self.project)
+        linked = self.project / "linked"
+        git(self.source, "worktree", "add", "-q", "--detach", str(linked))
+        self.assert_local_git_state_blocks_the_timer()
+        self.assertEqual(git(linked, "status", "--porcelain"), "")
+        self.assert_preserve_existing_still_switches()
+
+    def test_branch_created_during_preparation_aborts_the_switch(self):
+        ensure(self.project)
+        advance(self.upstream, self.project)
+
+        def checkout_then_branch(*args):
+            result = checkout(*args)
+            git(self.source, "branch", "late")
+            return result
+
+        with patch.object(editable, "checkout", side_effect=checkout_then_branch):
+            result = self.refresh()
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("changed or entered use", result["error"])
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), self.revision)
+        self.assertTrue(git(self.source, "rev-parse", "late"))
+        self.assertEqual(list((self.project / ".local").glob("source-history/*")), [])
+
+    def test_marker_removed_by_another_process_does_not_turn_success_into_failure(self):
+        ensure(self.project)
+        advance(self.upstream, self.project)
+
+        def ensure_then_lose_marker(*args):
+            result = ensure(*args)
+            self.marker.unlink()
+            return result
+
+        with patch.object(editable, "ensure", side_effect=ensure_then_lose_marker):
+            self.assertEqual(self.refresh()["state"], "updated")
+
+
+# Runs refresh in its own process and sends it a real SIGTERM at the requested point.
+INTERRUPTED_REFRESH = """
+import json, os, signal, sys
+from pathlib import Path
+from hermes_kubernetes.source import editable
+
+project, point = Path(sys.argv[1]), sys.argv[2]
+source = project / "hermes-agent"
+fired, renames = [], []
+
+def previous(*_):
+    raise AssertionError("the previous handler must not run during the update")
+
+def stop():
+    fired.append(True)
+    os.kill(os.getpid(), signal.SIGTERM)
+
+def download(root, candidate):
+    candidate.mkdir()
+    (candidate / "partial").write_text("half a download")
+    stop()
+
+rename = Path.rename
+
+def interrupted(path, target):
+    if path.parent != source and path.parent.name != "checkout":
+        return rename(path, target)
+    renames.append(path)
+    hit = not fired and point.endswith(f":{len(renames)}")
+    if hit and point.startswith("before"):
+        stop()
+    result = rename(path, target)
+    if hit and point.startswith("after"):
+        stop()
+    return result
+
+mkdir = Path.mkdir
+
+def interrupted_mkdir(path, *args, **kwargs):
+    mkdir(path, *args, **kwargs)
+    if not fired and path.parent.name == "source-history":
+        stop()
+
+if point == "download":
+    editable.checkout = download
+elif point == "mkdir":
+    Path.mkdir = interrupted_mkdir
+else:
+    Path.rename = interrupted
+signal.signal(signal.SIGTERM, previous)
+result = editable.refresh(project, source, project / ".local/source-refresh")
+restored = signal.getsignal(signal.SIGTERM) is previous
+print(json.dumps({"result": result, "fired": bool(fired), "restored": restored}))
+"""
+
+
+def contents(source):
+    """Every file except the Git index, which read-only commands may rewrite."""
+    return {
+        path.relative_to(source).as_posix(): path.read_bytes()
+        for path in source.rglob("*")
+        if path.is_file() and path != source / ".git/index"
+    }
+
+
+class TerminationTests(unittest.TestCase):
+    def interrupt(self, point):
+        with tempfile.TemporaryDirectory() as temporary:
+            upstream, project, _ = fixture(Path(temporary))
+            source = project / "hermes-agent"
+            marker = project / ".local/source-refresh"
+            ensure(project)
+            (source / "venv").mkdir()
+            (source / "venv/marker").write_text("dependencies")
+            before, inode = contents(source), source.stat().st_ino
+            revision = advance(upstream, project)
+            child = subprocess.run(
+                [sys.executable, "-B", "-c", INTERRUPTED_REFRESH, str(project), point],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            self.assertEqual(child.returncode, 0, child.stderr)
+            report = json.loads(child.stdout)
+            cause = "The service stopped the update before it finished"
+            self.assertEqual(
+                report,
+                {"result": {"state": "failed", "error": cause}, "fired": True, "restored": True},
+            )
+            self.assertEqual(contents(source), before)
+            self.assertEqual(source.stat().st_ino, inode)
+            self.assertEqual(list(project.glob(".hermes-source-*")), [])
+            self.assertEqual(list((project / ".local").glob("source-history/*")), [])
+            self.assertEqual(marker.read_text(), f"{inputs_digest(project)}\n{cause}")
+
+            then = time.time() - RETRY_SECONDS - 1
+            os.utime(marker, (then, then))
+            handler = signal.getsignal(signal.SIGTERM)
+            self.assertEqual(refresh(project, source, marker)["state"], "updated")
+            self.assertIs(signal.getsignal(signal.SIGTERM), handler)
+            self.assertEqual(git(source, "rev-parse", "HEAD"), revision)
+            self.assertFalse(marker.exists())
+
+    def test_sigterm_during_the_download_keeps_the_copy(self):
+        self.interrupt("download")
+
+    def test_sigterm_right_after_the_archive_folder_is_created_leaves_no_folder(self):
+        self.interrupt("mkdir")
+
+    def test_sigterm_around_every_rename_of_the_switch_restores_the_copy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, project, _ = fixture(Path(temporary))
+            ensure(project)
+            children = len(list((project / "hermes-agent").iterdir()))
+        # The fixture adds venv/ to the old copy only: n + 1 renames out, n renames in.
+        for number in range(1, 2 * children + 2):
+            for moment in ("before", "after"):
+                with self.subTest(moment=moment, rename=number):
+                    self.interrupt(f"{moment}:{number}")
+
+
+class RunningProcessTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.source = self.base / "hermes-agent"
+        self.source.mkdir()
+
+    def start(self, *command):
+        """Start outside the copy, so only the command line can reveal the process."""
+        process = subprocess.Popen(
+            [str(part) for part in command], cwd=self.base, stdin=subprocess.PIPE
+        )
+        self.addCleanup(process.communicate, timeout=30)
+        return process.pid
+
+    def script(self, folder):
+        path = folder / "wait.py"
+        path.write_text("import sys\nsys.stdin.read()\n")
+        return path
+
+    def test_script_reached_through_a_symlinked_folder_is_seen(self):
+        self.script(self.source)
+        (self.base / "alias").symlink_to(self.source)
+        pid = self.start(sys.executable, self.base / "alias/wait.py")
+        self.assertIn(pid, running_processes(self.source))
+
+    def test_link_outside_pointing_into_the_copy_is_seen(self):
+        (self.base / "shortcut.py").symlink_to(self.script(self.source))
+        pid = self.start(sys.executable, self.base / "shortcut.py")
+        self.assertIn(pid, running_processes(self.source))
+
+    def test_interpreter_linking_outside_the_copy_is_seen(self):
+        python = self.source / "venv/bin/python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(Path(sys.executable).resolve())
+        pid = self.start(python, "-c", "import sys; sys.stdin.read()")
+        self.assertIn(pid, running_processes(self.source))
+
+    def test_sibling_folder_sharing_the_prefix_is_ignored(self):
+        sibling = self.base / "hermes-agent-old"
+        sibling.mkdir()
+        pid = self.start(sys.executable, self.script(sibling))
+        self.assertNotIn(pid, running_processes(self.source))
+
+
+class SharedSourceTests(unittest.TestCase):
+    def test_second_distribution_waits_for_the_first_to_finish(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            upstream, project, _ = fixture(Path(temporary))
+            source = project / "hermes-agent"
+            ensure(project)
+            advance(upstream, project)
+            other = Path(temporary) / "other"
+            shutil.copytree(project, other, ignore=shutil.ignore_patterns("hermes-agent", ".local"))
+            downloading, release, progressed = (threading.Event() for _ in range(3))
+            blocked, results = [], {}
+            real = editable.fcntl
+
+            class Observed:
+                LOCK_EX = real.LOCK_EX
+
+                @staticmethod
+                def flock(handle, operation):
+                    try:
+                        real.flock(handle, operation | real.LOCK_NB)
+                    except BlockingIOError:
+                        blocked.append(threading.current_thread().name)
+                        progressed.set()
+                        real.flock(handle, operation)
+
+            def held_checkout(*args):
+                if threading.current_thread().name == "first":
+                    downloading.set()
+                    release.wait(60)
+                return checkout(*args)
+
+            def run(root):
+                name = threading.current_thread().name
+                try:
+                    results[name] = ensure(root, source)
+                finally:
+                    if name == "second":
+                        progressed.set()
+
+            first = threading.Thread(target=run, args=(project,), name="first")
+            second = threading.Thread(target=run, args=(other,), name="second")
+            with (
+                patch.object(editable, "fcntl", Observed),
+                patch.object(editable, "checkout", side_effect=held_checkout),
+            ):
+                first.start()
+                try:
+                    self.assertTrue(downloading.wait(60))
+                    second.start()
+                    self.assertTrue(progressed.wait(60))
+                    self.assertEqual((blocked, list(results)), (["second"], []))
+                finally:
+                    release.set()
+                    first.join(60)
+                    if second.ident:
+                        second.join(60)
+            self.assertEqual(results["first"]["action"], "updated")
+            self.assertEqual(results["second"]["state"], "current")
+            self.assertNotIn("action", results["second"])
 
 
 if __name__ == "__main__":
