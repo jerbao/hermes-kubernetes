@@ -1048,19 +1048,6 @@ def test_absent_deny_files_of_a_foreign_repo_load(tmp_path, monkeypatch, agent):
 
 
 @NEEDS_CHMOD
-def test_settings_link_out_of_a_foreign_repo_is_not_opened(tmp_path, monkeypatch, lock):
-    outside = tmp_path / "outside.json"
-    outside.write_text(DENY)
-    lock(outside)  # opening it would fail, and a failure on this name refuses the load
-    (tmp_path / "repo").mkdir()
-    root = make_repo(tmp_path / "repo", {"CLAUDE.md": "rule"})
-    (root / ".claude").mkdir()
-    (root / ".claude" / "settings.json").symlink_to(outside)
-    foreign(monkeypatch, root)
-    assert set(project.load(run, str(root)).files) == {"CLAUDE.md"}
-
-
-@NEEDS_CHMOD
 def test_unreadable_rule_text_of_a_foreign_repo_loads(tmp_path, monkeypatch, lock):
     root = make_repo(tmp_path, RULES)
     lock(root / "CLAUDE.md")
@@ -1258,3 +1245,147 @@ def test_agent_folder_link_into_a_closed_folder_of_an_own_repo_is_no_folder(
     found = project.load(run, str(root))
     assert found.agent_dir is None and set(found.files) == {"CLAUDE.md"}
     assert env_read(hooks, root) is None
+
+
+# ---- a deny file linked outside the repository of another owner refuses the load ----
+
+
+def link_out(tmp_path, name, target=True):
+    """A repository where `name` is a link to a folder outside it; returns root and the target."""
+    out = tmp_path / "shared"
+    out.mkdir()
+    end = out / ("settings.json" if name == ".claude" else "target")
+    if target:
+        end.write_text(".env\n" if name == ".claudeignore" else DENY)
+    (tmp_path / "repo").mkdir()
+    root = make_repo(tmp_path / "repo", {"CLAUDE.md": "rule"} if name != "CLAUDE.md" else {})
+    (root / name).parent.mkdir(exist_ok=True)
+    (root / name).symlink_to(out if name == ".claude" else end)
+    return root, end
+
+
+def check_refused(hooks, root, why):
+    with pytest.raises(project.ProjectError, match=re.escape(why)):
+        project.load(run, str(root))
+    hooks.state.cwd = str(root)
+    for tool, args in (("read_file", {"path": ".env"}), ("terminal", {"command": "ls"})):
+        denied = pre(hooks, tool, **args)
+        assert denied and denied["action"] == "block" and why in denied["message"]
+
+
+def outside_why(name):
+    named = ".claude/settings.json" if name == ".claude" else name
+    return f"cannot load {named} in a repository of another user: it is outside the repository"
+
+
+LINKED = [*DENY_FILES, ".claude"]
+BY_LINK = [*BY_FILE, "agent-folder"]
+
+
+@NEEDS_CHMOD
+@pytest.mark.parametrize("name", LINKED, ids=BY_LINK)
+def test_deny_link_out_of_a_foreign_repo_refuses_without_opening_it(
+    tmp_path, hooks, monkeypatch, lock, name
+):
+    root, target = link_out(tmp_path, name)
+    lock(target)  # opening it would give "Permission denied" instead of the cause asserted here
+    foreign(monkeypatch, root)
+    check_refused(hooks, root, outside_why(name))
+
+
+@pytest.mark.parametrize("name", DENY_FILES, ids=BY_FILE)
+def test_broken_deny_link_out_of_a_foreign_repo_refuses(tmp_path, hooks, monkeypatch, name):
+    root, _ = link_out(tmp_path, name, target=False)
+    foreign(monkeypatch, root)
+    check_refused(hooks, root, outside_why(name))
+
+
+@NEEDS_CHMOD
+def test_agent_folder_link_to_a_closed_outside_folder_of_a_foreign_repo_refuses(
+    tmp_path, hooks, monkeypatch, lock
+):
+    root, target = link_out(tmp_path, ".claude")
+    lock(target.parent)
+    foreign(monkeypatch, root)
+    why = "cannot load .claude/settings.json in a repository of another user: Permission denied"
+    check_refused(hooks, root, why)
+
+
+@NEEDS_CHMOD
+def test_rule_text_link_out_of_a_foreign_repo_is_left_out(tmp_path, monkeypatch, lock):
+    root, target = link_out(tmp_path, "CLAUDE.md")
+    (root / ".claudeignore").write_text("x\n")
+    lock(target)
+    foreign(monkeypatch, root)
+    assert set(project.load(run, str(root)).files) == {".claudeignore"}
+
+
+@pytest.mark.parametrize("name", LINKED, ids=BY_LINK)
+@pytest.mark.parametrize("target", [True, False], ids=["live", "broken"])
+def test_deny_link_out_of_an_own_repo_is_skipped(tmp_path, hooks, monkeypatch, name, target):
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    root, _ = link_out(tmp_path, name, target)
+    assert set(project.load(run, str(root)).files) == {"CLAUDE.md"}
+    assert env_read(hooks, root) is None
+
+
+# ---- a deny file that changes between two turns ----
+
+NEW_DENY = json.dumps({"permissions": {"deny": ["Read(.env)", "Read(new.txt)"]}})
+TURNS = [".claude/settings.json", ".claudeignore"]
+
+
+def blocked(hooks, path):
+    denied = pre(hooks, "read_file", path=path)
+    return denied["message"] if denied and denied["action"] == "block" else None
+
+
+def two_turns(tmp_path, hooks, monkeypatch, owner, name):
+    """A first turn that loads a deny of `.env`; returns the file and a text adding `new.txt`."""
+    old, new = (".env\n", ".env\nnew.txt\n") if name == ".claudeignore" else (DENY, NEW_DENY)
+    root = make_repo(tmp_path, {"CLAUDE.md": "rule", name: old})
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    if owner == "foreign":
+        foreign(monkeypatch, root)
+    hooks.state.cwd = str(root)
+    assert call(hooks)
+    assert blocked(hooks, ".env") and blocked(hooks, "new.txt") is None
+    return root / name, new
+
+
+@pytest.mark.parametrize("how", ["long", pytest.param("000", marks=NEEDS_CHMOD)])
+@pytest.mark.parametrize("name", TURNS, ids=["settings", "claudeignore"])
+@pytest.mark.parametrize("owner", ["foreign", "own"])
+def test_deny_file_that_stops_loading_between_turns(
+    tmp_path, hooks, monkeypatch, lock, owner, name, how
+):
+    path, new = two_turns(tmp_path, hooks, monkeypatch, owner, name)
+    path.write_text("\n" * LIMIT + new if how == "long" else new)
+    mode = path.stat().st_mode
+    if how == "000":
+        lock(path)
+    call(hooks)
+    if owner == "foreign":
+        said = f"more than {LIMIT} characters" if how == "long" else "Permission denied"
+        for denied in (blocked(hooks, "new.txt"), blocked(hooks, ".env")):
+            assert denied and name in denied and said in denied
+    else:  # the file is cut or skipped, and its deny entries with it
+        assert blocked(hooks, "new.txt") is None and blocked(hooks, ".env") is None
+    path.chmod(mode)
+    path.write_text(new + "\n")
+    hooks._FAILED.clear()  # a slow refused load is remembered for a few seconds
+    call(hooks)
+    for denied, asked in ((blocked(hooks, "new.txt"), "new.txt"), (blocked(hooks, ".env"), ".env")):
+        assert denied and asked in denied and "could not be loaded" not in denied
+
+
+@pytest.mark.parametrize("owner", ["foreign", "own"])
+def test_refused_reload_keeps_the_old_rules_only_in_an_own_repo(
+    tmp_path, hooks, monkeypatch, owner
+):
+    path, _ = two_turns(tmp_path, hooks, monkeypatch, owner, ".claude/settings.json")
+    (path.parent.parent / ".git" / "config").write_text("[core\n")
+    call(hooks)
+    denied = blocked(hooks, ".env")
+    assert denied and ("bad config" if owner == "foreign" else "Read(.env)") in denied
+    assert (blocked(hooks, "new.txt") is None) == (owner == "own")
