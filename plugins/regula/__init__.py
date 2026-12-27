@@ -647,7 +647,12 @@ def _rules(
 def _expander(task_id: str, deadline: float | None):
     def expand(pattern: str, wd: str) -> list[str]:
         run = _bounded(_runner(task_id, wd), deadline)
-        code, out = run(project.glob_command(wd, pattern), _GLOB_TIMEOUT)
+        try:
+            code, out = run(project.glob_command(wd, pattern), _GLOB_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            code, out = 124, ""  # what a remote terminal returns for a timeout
+        if code == 124:
+            raise TimeoutError(f"timed out expanding glob {pattern!r}")
         line = next((x for x in (out or "").splitlines() if x.startswith("REGULA-GLOB ")), None)
         if code != 0 or line is None:
             raise project.ProjectError(f"cannot expand glob {pattern!r} (exit {code})")
@@ -862,10 +867,21 @@ def pre_tool_call(
     tool_name: str = "", args: Any = None, task_id: str = "", session_id: str = "", **_: Any
 ) -> dict[str, str] | None:
     deadline = time.monotonic() + _DEADLINE
-    gated = tool_name in _GATED
     blocked = _gate(tool_name, args, task_id, deadline)
-    if blocked:
+    if blocked and not (blocked["message"].startswith(gate.INFRA) and mode() == "shadow"):
         return blocked
+    got = _judge(tool_name, args, task_id, session_id, deadline)
+    if blocked and got:
+        log.warning("regula: shadow would block %s: %s", tool_name, blocked["message"])
+    # shadow lifts the gate's own error, so that error must not hide what the rules say
+    return got or blocked
+
+
+def _judge(
+    tool_name: str, args: Any, task_id: str, session_id: str, deadline: float
+) -> dict[str, str] | None:
+    """What the project rules, the publication check and the hooks say about a call."""
+    gated = tool_name in _GATED
     mcp = tool_name.startswith("mcp__")
     if not gated and not mcp:
         return _hooks(tool_name, args, task_id, session_id, deadline)

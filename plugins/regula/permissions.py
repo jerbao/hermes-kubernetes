@@ -437,6 +437,7 @@ class Rules:
         ruled = False
         unresolved = None  # held back so a deny on a later piece still wins
         rule_files = _rule_files()  # compiled once: a long command has thousands of pieces
+        hung = False  # after one glob timeout the terminal is not asked again in this call
         for piece, wd, lost, glob in pieces:
             try:
                 if lost and deny and not posixpath.isabs(piece) and not piece.startswith("~"):
@@ -455,6 +456,8 @@ class Rules:
                     )
                     continue
                 if glob and deny:
+                    if hung:
+                        continue
                     if expand is None:
                         raise _Tilde(f"cannot expand glob {piece!r}")
                     found = expand(
@@ -474,6 +477,7 @@ class Rules:
                 unresolved = unresolved or ("block", f"regula: {e}: {cmd}")
             except Exception as e:
                 if glob:
+                    hung = hung or isinstance(e, TimeoutError)
                     failed = f"regula: glob expansion failed ({e}): {cmd}"
                     unresolved = unresolved or ("block", failed)
         return unresolved, ruled
@@ -596,7 +600,7 @@ class Rules:
             if rule := self._match(self.deny, kinds, r, f, home):
                 return "block", f"Blocked by project rule {rule}: {r[0] if r else f[0]}"
         if lost:
-            raise lost
+            return "block", f"regula: {lost}"
         for r, f in zip(rels, fulls):
             if rule := self._match(self.ask, (kind,), r, f, home):
                 return "approve", f"regula:{rule}"
