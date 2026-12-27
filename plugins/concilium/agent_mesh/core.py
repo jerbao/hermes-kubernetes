@@ -121,17 +121,23 @@ def _outdated(state: dict, message: dict) -> bool:
     return bool(message.get("failure") and stale)
 
 
-def _unclaim(state: dict) -> None:
-    """Put back the batch of an injection that was refused, or never answered because the process died."""
-    claim = state.pop("injecting", None)
-    if claim is None:
+def _unclaim(state: dict, at: float | None = None) -> None:
+    """Put back the batch of an injection that was refused, or never answered because the process died.
+    ``at`` limits it to the claim made at that time: another process may have replaced it."""
+    claim = state.get("injecting")
+    if claim is None or at not in (None, claim["at"]):
         return
+    del state["injecting"]
     unconfirmed = state.get("unconfirmed", [])
     # A turn that ran meanwhile took the failure notices: no rewind if they were the whole batch.
-    taken = set(claim["failures"]) - set(unconfirmed)
-    if state.get("parent_read_seq") == claim["last"] and len(taken) < claim["size"]:
+    left = [s for s in claim["batch"] if s not in claim["failures"] or s in unconfirmed]
+    if not left:
+        return
+    if state.get("parent_read_seq") == claim["last"]:
         state["parent_read_seq"] = claim["previous"]
-        state["unconfirmed"] = [s for s in unconfirmed if s not in claim["failures"]]
+        state["unconfirmed"] = [s for s in unconfirmed if s not in left]
+    else:  # that turn also read newer messages: a rewind would repeat them
+        state["unconfirmed"] = unconfirmed + [s for s in left if s not in unconfirmed]
 
 
 class Mesh:
@@ -857,7 +863,11 @@ class Mesh:
         messages = self._unseen(team, str(user_message))
         unread = team.take_unread(PARENT)
         state = team.read()
-        messages += [m for m in unread if not _outdated(state, m)]
+        messages += [
+            m
+            for m in unread
+            if not _outdated(state, m) and format_messages([m]) not in str(user_message)
+        ]
         if not messages:
             return None
         return {
@@ -916,23 +926,26 @@ class Mesh:
         )
 
     def _unseen(self, team: Team, user_message: str) -> list[dict]:
-        """Failure notices claimed for an injected turn, unless this turn is it: the gateway accepts an
-        injection before it dispatches it, so only the turn itself proves the delivery."""
+        """Messages claimed for an injected turn and not proven delivered, unless this turn is it: the
+        gateway accepts an injection before it dispatches it, so only the turn itself proves a notice."""
         # shortcut: a dispatch dropped after being accepted does not wake the chat, its next turn gets
         # the notice; retry it if the gateway logs "injection was not routed" for this plugin.
         # shortcut: a turn that runs before the scheduled one gets the notice and the scheduled text
         # repeats it; drop it there if the gateway ever lets a scheduled injection be cancelled.
-        if not team.read().get("unconfirmed"):
+        state = team.read()
+        if not state.get("unconfirmed") and "injecting" not in state:
             return []
         with team.update() as state:
+            if time.time() - state.get("injecting", {}).get("at", 0) >= INJECT_INTERVAL_S:
+                _unclaim(state)  # its process died: no watcher may be left to put the batch back
             pending = set(state.pop("unconfirmed", ()))
-            notices = [
+            claimed = [
                 m
                 for m in team.messages(to=PARENT)
                 if m["seq"] in pending and not _outdated(state, m)
             ]
-            self._mark_failures_seen(state, [m["from"] for m in notices])
-            return [m for m in notices if format_messages([m]) not in user_message]
+            self._mark_failures_seen(state, [m["from"] for m in claimed if m.get("failure")])
+            return [m for m in claimed if format_messages([m]) not in user_message]
 
     def deliver_urgent(self) -> int:
         """Push urgent parent messages into their conversation as a turn (needs gateway injection). The
@@ -966,9 +979,10 @@ class Mesh:
                 if claimed:
                     state["unconfirmed"] = state.get("unconfirmed", []) + claimed
                 state["injecting"] = {
+                    "at": now,
                     "previous": previous,
                     "last": last,
-                    "size": len(batch),
+                    "batch": [m["seq"] for m in batch],
                     "failures": claimed,
                 }
             text = (
@@ -981,11 +995,12 @@ class Mesh:
             with team.update() as state:
                 if ok:
                     sent += 1
-                    state.pop("injecting", None)
+                    if state.get("injecting", {}).get("at") == now:
+                        del state["injecting"]
                     state.pop("inject_failures", None)
                     continue
                 state["inject_failures"] = state.get("inject_failures", 0) + 1
-                _unclaim(state)
+                _unclaim(state, now)
         return sent
 
     def has_live_agents(self, *, or_unread_failure: bool = False) -> bool:

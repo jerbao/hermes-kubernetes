@@ -158,7 +158,12 @@ class Team:
         **extra: Any,
     ) -> dict[str, Any]:
         """Append one message; call inside ``update()`` so seq and file stay consistent."""
-        seq = state["next_seq"]
+        # the reader may have passed next_seq on the line of a post whose ``update()`` failed
+        if to == PARENT:
+            read = state.get("parent_read_seq", 0)
+        else:
+            read = state["agents"].get(to, {}).get("read_seq", 0)
+        seq = max(state["next_seq"], read + 1)
         state["next_seq"] = seq + 1
         message = {
             "seq": seq,
