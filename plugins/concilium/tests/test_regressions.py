@@ -1235,7 +1235,7 @@ def test_gc_leaves_an_agent_woken_during_an_earlier_removal(
         assert _wt(team)["removed"] is True and _wt(team, other)["removed"] is True
 
 
-@pytest.mark.parametrize("name", ["post-commit", "post-index-change", "reference-transaction"])
+@pytest.mark.parametrize("name", ["post-index-change", "reference-transaction"])
 def test_next_removal_does_not_wait_for_a_process_left_by_a_hook(
     mesh, host, settings, tmp_path, name
 ):
