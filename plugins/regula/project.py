@@ -218,6 +218,17 @@ must = [".claudeignore", f"{agent}/settings.json", f"{agent}/settings.local.json
 def read(n):
     p = os.path.join(home(n), n)
     if not os.path.realpath(p).startswith(os.path.realpath(home(n)) + os.sep):
+        if n in must:
+            # not lexists: it also says no when permission is denied
+            try:
+                os.lstat(p)
+                why = "it is outside the repository"
+            except (FileNotFoundError, NotADirectoryError):
+                return None
+            except OSError as e:
+                why = e.strerror
+            print(f"cannot load {n} in a repository of another user: {why}")
+            sys.exit(4)
         return None
     try:
         if not stat.S_ISREG(os.stat(p).st_mode):
@@ -312,7 +323,7 @@ for cmd in commands():
             # an unpinned helper could change without revoking the trust, so hooks.py refuses to run this hook
             hit["*"] = "too many helper files"
         scripts[cmd] = hit
-print("REGULA-PROJECT " + json.dumps({"root": root, "agent_dir": agent, "ignored": ignored, "files": files, "imports": imports, "truncated": truncated, "scripts": scripts, "shared": shared and os.path.join(shared, OWN)}))
+print("REGULA-PROJECT " + json.dumps({"root": root, "agent_dir": agent, "ignored": ignored, "files": files, "imports": imports, "truncated": truncated, "scripts": scripts, "shared": shared and os.path.join(shared, OWN), "foreign": foreign}))
 """
 
 _GLOB = r"""
@@ -363,6 +374,7 @@ class Project:
     scripts: dict[str, dict[str, str]] = field(default_factory=dict)
     # the main checkout's own folder, when this is a linked worktree and Git excludes it
     shared: str | None = None
+    foreign: bool = False
 
 
 def _command(cwd: str) -> str:
@@ -428,6 +440,7 @@ def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
             data.get("imports", {}),
             data.get("scripts", {}),
             data.get("shared"),
+            data.get("foreign", False),
         )
     except ProjectError:
         raise

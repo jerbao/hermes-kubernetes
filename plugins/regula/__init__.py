@@ -444,7 +444,14 @@ def _load(run: project.Runner, cwd: str) -> project.Project | None:
         hit = _CACHE.get(cwd)
     if hit and stamp and hit[0] == stamp:
         return hit[1]
-    found = project.load(run, cwd)
+    try:
+        found = project.load(run, cwd)
+    except project.ProjectError:
+        # old rules would miss what another owner added; the next call loads again or refuses
+        if hit and hit[1].foreign:
+            with _LOCK:
+                _CACHE.pop(cwd, None)
+        raise
     if found is None:
         return None
     with _LOCK:
