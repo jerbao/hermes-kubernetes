@@ -476,7 +476,6 @@ class Rules:
                 if glob:
                     failed = f"regula: glob expansion failed ({e}): {cmd}"
                     unresolved = unresolved or ("block", failed)
-                    expand = None  # one failed round trip is enough inside the hook deadline
         return unresolved, ruled
 
     def _terminal(self, args: dict, cwd: str | None, home: str | None = None, expand=None):
@@ -585,12 +584,19 @@ class Rules:
         if tool == "patch" and isinstance(args.get("patch"), str):
             paths += _v4a_paths(args["patch"])
         given = [p for p in paths if isinstance(p, str) and p.strip()]
-        rels = [self._rels(p, cwd, home) for p in given]
-        fulls = [self._fulls(p, cwd, home) for p in given]
+        rels, fulls, lost = [], [], None
+        for p in given:
+            try:
+                rels.append(self._rels(p, cwd, home))
+                fulls.append(self._fulls(p, cwd, home))
+            except _Tilde as e:
+                lost = lost or e  # held back so a deny on another file still wins
         kinds = ("Read", "Edit") if kind == "Edit" else ("Read",)
         for r, f in zip(rels, fulls):
             if rule := self._match(self.deny, kinds, r, f, home):
                 return "block", f"Blocked by project rule {rule}: {r[0] if r else f[0]}"
+        if lost:
+            raise lost
         for r, f in zip(rels, fulls):
             if rule := self._match(self.ask, (kind,), r, f, home):
                 return "approve", f"regula:{rule}"
