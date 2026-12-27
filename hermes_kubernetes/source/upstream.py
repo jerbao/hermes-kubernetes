@@ -103,7 +103,7 @@ def locked_tree(root, output):
 
         def indexed(*args):
             return subprocess.run(
-                ["git", "-C", str(output), *args],
+                ["git", "-c", "core.fsmonitor=false", "-C", str(output), *args],
                 env=env,
                 capture_output=True,
                 check=True,

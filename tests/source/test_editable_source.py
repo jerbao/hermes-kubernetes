@@ -537,6 +537,7 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(git(self.source, "for-each-ref"), refs)
         self.assertEqual(fingerprint(self.source), tree)
         self.assertFalse((self.project / ".local/source-history").exists())
+        return result["error"]
 
     def assert_preserve_existing_still_switches(self):
         refs = git(self.source, "for-each-ref", "refs/heads", "refs/stash")
@@ -565,7 +566,7 @@ class RefreshTests(unittest.TestCase):
         git(self.source, "config", "user.name", "fixture")
         git(self.source, "config", "user.email", "fixture@example.test")
         git(self.source, "notes", "add", "-m", "mine")
-        self.assert_local_git_state_blocks_the_timer()
+        self.assertIn("note", self.assert_local_git_state_blocks_the_timer())
         self.assert_preserve_existing_still_switches()
 
     def test_linked_worktree_is_not_broken_by_the_timer(self):
@@ -986,7 +987,8 @@ class HistoryTests(unittest.TestCase):
     def test_git_notes_are_kept(self):
         self.assert_kept(lambda old: git(old, "notes", "add", "-m", "mine"))
 
-    def test_fsmonitor_command_of_a_checkout_never_runs(self):
+    def arm_fsmonitor(self):
+        """Point the live copy at a command that leaves a trace, after proving Git runs it."""
         ran = self.base / "ran"
         hook = self.base / "hook.sh"
         hook.write_text(f"#!/bin/sh\necho ran >> '{ran}'\nexit 1\n")
@@ -995,12 +997,30 @@ class HistoryTests(unittest.TestCase):
         git(self.source, "status", "--porcelain")
         self.assertTrue(ran.exists(), "this Git ignores the hook, so the test proves nothing")
         ran.unlink()
-        advance(self.upstream, self.project)
-        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 0})
-        git(self.source, "config", "core.fsmonitor", str(hook))
-        advance(self.upstream, self.project, "third-release")
-        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 1})
-        self.assertFalse(ran.exists())
+        return ran
+
+    def test_fsmonitor_command_of_a_checkout_never_runs(self):
+        for release, discarded in (("second-release", 0), ("third-release", 1)):
+            ran = self.arm_fsmonitor()
+            advance(self.upstream, self.project, release)
+            self.assertEqual(
+                self.refresh(), {"state": "updated", "release": None, "discarded": discarded}
+            )
+            self.assertFalse(ran.exists())
+
+    def test_fsmonitor_command_never_runs_when_only_the_patches_change(self):
+        editor = self.base / "editor"
+        checkout(self.project, editor)
+        for text, discarded in (("print('one')\n", 0), ("print('two')\n", 1)):
+            (editor / "agent.py").write_text(text)
+            export(self.project, editor)
+            ran = self.arm_fsmonitor()
+            self.assertEqual(
+                self.refresh(), {"state": "updated", "release": None, "discarded": discarded}
+            )
+            self.assertFalse(ran.exists())
+            self.assertEqual((self.source / "agent.py").read_text(), text)
+            self.assertEqual(git(self.source, "rev-parse", "HEAD^"), self.revision)
 
     def assert_locks_are_free(self):
         locks = list(self.instance.glob(".local/platform/*/.local/source-update.lock"))

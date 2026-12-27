@@ -355,7 +355,7 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
                 raise SourceUpdateError(
                     f"Source {before['state']}: expected {before['expected_revision']}, "
                     f"installed {before['actual_revision']}. Local work or an unmanaged checkout "
-                    "is preserved; a branch, stash or linked worktree counts as local work, and "
+                    "is preserved; a branch, stash, note or linked worktree counts as local work, and "
                     "`git worktree prune` forgets deleted worktrees. Use a separate --output, or explicitly --preserve-existing to archive it before switching."
                 )
         with tempfile.TemporaryDirectory(prefix=".hermes-source-", dir=source.parent) as temporary:
