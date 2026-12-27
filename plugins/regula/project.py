@@ -156,7 +156,7 @@ def refs(text: str) -> list[str]:
 
 
 _REMOTE = r"""
-import hashlib, json, os, shlex, subprocess, sys
+import hashlib, json, os, shlex, stat, subprocess, sys
 cwd, cap, max_files, max_total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
 if not os.path.isdir(cwd):
     sys.exit(3)
@@ -203,14 +203,21 @@ if agent:
         dirs.sort()
         names += [os.path.relpath(os.path.join(base, f), root) for f in sorted(fs) if f.endswith(".md")]
 files, imports, total, truncated, real = {}, {}, 0, False, os.path.realpath(root) + os.sep
+# these hold the deny entries, and another owner can make them unreadable
+must = [".claudeignore", f"{agent}/settings.json", f"{agent}/settings.local.json"] if foreign else []
 def read(n):
     p = os.path.join(home(n), n)
-    if not (os.path.isfile(p) and os.path.realpath(p).startswith(os.path.realpath(home(n)) + os.sep)):
+    if not os.path.realpath(p).startswith(os.path.realpath(home(n)) + os.sep):
         return None
     try:
+        if not stat.S_ISREG(os.stat(p).st_mode):
+            return None
         with open(p, encoding="utf-8", errors="replace") as f:
             return f.read(cap)
-    except OSError:
+    except OSError as e:
+        if n in must and not isinstance(e, (FileNotFoundError, NotADirectoryError)):
+            print(f"cannot read {n} in a repository of another user: {e.strerror}")
+            sys.exit(4)
         return None
 for n in names:
     text = read(n)

@@ -345,8 +345,9 @@ def sh(*c):
 code, text = run("git", "rev-parse", "--git-dir")
 if code and "detected dubious ownership" in text:
     why = "this repository belongs to another user, so git refuses to read it"
-    # safe.directory reads a trailing /* as every repository under the folder
-    if not root.endswith("/*"):
+    # safe.directory reads a trailing /* as every repository under the folder; the name is the
+    # other owner's, and shlex.quote leaves \\r, \\n and ESC raw in the command to be copied
+    if root.isprintable() and not root.endswith("/*"):
         why += (". Only if the user trusts this repository, they can allow it with this command:\n"
                 "git config --global --add safe.directory " + shlex.quote(root) + "\n")
     raise SystemExit(out(error=why))
