@@ -67,6 +67,7 @@ def ownership(origin: str | None) -> str:
 def safe_git(cwd: str, *a: str):
     import os
     import subprocess
+    import sys
 
     # the folder may belong to another user, so nothing its config names may run: fsmonitor, hooks,
     # and the transport that a lazy fetch in a partial clone would start
@@ -91,8 +92,9 @@ def safe_git(cwd: str, *a: str):
             "GIT_ALLOW_PROTOCOL": "",
         },
     )
-    # not text=True: it turns a `\r` in a path into `\n`; strict decode, so a non-UTF-8 path still refuses
-    done.stdout, done.stderr = done.stdout.decode(), done.stderr.decode()
+    # not text=True: it turns a `\r` in a path into `\n`; strict, so bytes the encoding lacks still refuse
+    code = sys.getfilesystemencoding()
+    done.stdout, done.stderr = done.stdout.decode(code), done.stderr.decode(code)
     return done
 
 
@@ -252,7 +254,6 @@ def commands():
                     if isinstance(h, dict) and isinstance(h.get("command"), str):
                         yield h["command"]
 def pieces(cmd):
-    cmd = cmd.replace("${CLAUDE_PROJECT_DIR}", root).replace("$CLAUDE_PROJECT_DIR", root)
     try:
         lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
         lex.whitespace_split = True
@@ -260,7 +261,8 @@ def pieces(cmd):
     except ValueError:
         toks = cmd.split()
     for t in toks:
-        yield from {t, *t.split(), t.split("=", 1)[-1]}
+        for s in {t, *t.split(), t.split("=", 1)[-1]}:
+            yield s.replace("${CLAUDE_PROJECT_DIR}", root).replace("$CLAUDE_PROJECT_DIR", root)
 scripts = {}
 def pin(p, hit):
     # a newline or backslash would break the sha256sum -c line format, so such a script stays unpinned

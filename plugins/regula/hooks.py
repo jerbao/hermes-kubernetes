@@ -208,10 +208,15 @@ def _lookup(item_id: str) -> dict[str, Any]:
     return _KNOWN[item_id]
 
 
+def shown(path: str) -> str:
+    # a raw control character in a folder name would redraw the text the user approves
+    return path if path.isprintable() else repr(path)
+
+
 def describe(it: dict[str, Any]) -> str:
     if it.get("kind"):
         return it["text"]
-    pins = "".join(f" script={p}@{h[:12]}" for p, h in (it.get("scripts") or {}).items())
+    pins = "".join(f" script={shown(p)}@{h[:12]}" for p, h in (it.get("scripts") or {}).items())
     return (
         f"{it['id']} {it['event']} matcher={it['matcher'] or '*'!r} type={it['type']!r} "
         f"timeout={it['timeout']!r} file={it['file']!r} command={it['command']!r}{pins}"
@@ -248,7 +253,7 @@ def command(raw_args: str = "") -> str:
                 if it["supported"]
                 else "unsupported"
             )
-            rows.append(f"{state} {describe(it)} root={it['root']}")
+            rows.append(f"{state} {describe(it)} root={shown(it['root'])}")
         return "\n".join(rows + [_NOTE]) if rows else "No project hooks seen yet."
     if len(argv) == 2 and argv[0] in ("trust", "revoke"):
         try:
@@ -261,7 +266,7 @@ def command(raw_args: str = "") -> str:
             else ""
         )
         return (
-            f"{argv[0]}{'ed' if argv[0] == 'trust' else 'd'} {describe(it)} root={it['root']}\n{_NOTE}"
+            f"{argv[0]}{'ed' if argv[0] == 'trust' else 'd'} {describe(it)} root={shown(it['root'])}\n{_NOTE}"
             + (f"\n{extra}" if extra else "")
         )
     return "Usage: /regula list | trust <id> | revoke <id>"
