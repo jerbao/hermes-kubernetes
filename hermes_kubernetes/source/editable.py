@@ -401,8 +401,17 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
 
 def has_unpublished_commits(archive):
     # Tags do not tell: fetched ones also point outside the remote branches.
+    # The first entry of a complete reflog has no previous commit; Git expires old entries.
+    if not (archive / ".git/logs/HEAD").read_bytes().startswith(b"0" * 40):
+        return True
     visited = git(archive, "log", "--walk-reflogs", "--format=%H", "HEAD").decode().split()
     return bool(git(archive, "rev-list", *visited, "--not", "HEAD", "--remotes").strip())
+
+
+def has_environment_file(archive):
+    ignored = ("ls-files", "--others", "--ignored", "--exclude-standard", "--")
+    dependencies = [f":(exclude,glob)**/{name}/**" for name in ("node_modules", ".venv", "venv")]
+    return bool(git(archive, *ignored, ":(glob)**/.env", *dependencies).strip())
 
 
 def is_disposable(archive):
@@ -414,8 +423,8 @@ def is_disposable(archive):
             git(archive, "rev-parse", "HEAD").decode().strip() == revision
             and not has_local_git_state(archive)
             and not has_unpublished_commits(archive)
-            and not git(archive, "diff", "--cached", "--name-only", "HEAD").strip()
-            and not (archive / ".env").exists()
+            and not git(archive, "status", "--porcelain", "--untracked-files=all").strip()
+            and not has_environment_file(archive)
             and fingerprint(archive) == record["source_tree_sha256"]
             and not running_processes(archive)
         )
@@ -423,25 +432,34 @@ def is_disposable(archive):
         return False
 
 
-def prune_history(instance):
+def prune_history(instance, latest):
     """Keep the newest archived source; every distribution of the instance has its own history."""
+    platform = instance / ".local/platform"
     histories = [
         path
-        for path in (instance / ".local/platform").glob("*/.local/source-history")
-        if not path.is_symlink()
+        for path in platform.glob("*/.local/source-history")
+        if path.resolve() == platform.resolve() / path.relative_to(platform)
     ]
     entries = [path for history in histories for path in history.iterdir() if not path.is_symlink()]
-    archives = sorted(
-        (path for path in entries if ARCHIVE_NAME.fullmatch(path.name)), key=lambda path: path.name
-    )
-    discarded = [path for path in entries if path.name.startswith(DISCARDED)]
-    for archive in archives[:-1]:
-        if is_disposable(archive):
-            # Renamed first: an interrupted removal must not look like a copy with local edits.
-            discarded.append(archive.rename(archive.with_name(DISCARDED + archive.name)))
-    for path in discarded:
-        shutil.rmtree(path)
-    return len(discarded)
+    archives = sorted(path.name for path in entries if ARCHIVE_NAME.fullmatch(path.name))
+    # The clock can go back, and another distribution can switch before this cleanup.
+    kept = {latest, *archives[-1:]}
+    discarded, errors = 0, []
+    for path in entries:
+        leftover = path.name.startswith(DISCARDED)
+        if not leftover and (
+            path.name in kept or path.name not in archives or not is_disposable(path)
+        ):
+            continue
+        try:
+            if not leftover:
+                # Renamed first: an interrupted removal must not look like a copy with local edits.
+                path = path.rename(path.with_name(DISCARDED + path.name))
+            shutil.rmtree(path)
+            discarded += 1
+        except OSError as error:
+            errors.append(str(error))
+    return {"discarded": discarded, **({"history_error": "; ".join(errors)} if errors else {})}
 
 
 def refresh(root, source, marker):
@@ -477,7 +495,8 @@ def refresh(root, source, marker):
     if result["state"] == "updated":
         try:
             with exclusive(source.parent):
-                result["discarded"] = prune_history(source.parent)
+                latest = Path(after["previous_source"]).name
+                result.update(prune_history(source.parent, latest))
         except OSError as error:
             result["history_error"] = str(error)
     return result

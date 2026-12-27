@@ -927,8 +927,8 @@ class HistoryTests(unittest.TestCase):
         git(path, "config", "user.email", "fixture@example.test")
         return path
 
-    def prune(self):
-        return editable.prune_history(self.instance)
+    def prune(self, instance=None):
+        return editable.prune_history(instance or self.instance, self.NEWEST)
 
     def refresh(self):
         return refresh(self.project, self.source, self.marker)
@@ -938,7 +938,7 @@ class HistoryTests(unittest.TestCase):
         older = self.archive(self.OLDER, "rev-a")
         newest = self.archive(self.NEWEST, "rev-b")
         oldest = self.archive(self.OLDEST, "rev-c")
-        self.assertEqual(self.prune(), 2)
+        self.assertEqual(self.prune(), {"discarded": 2})
         self.assertEqual([oldest.exists(), older.exists(), newest.exists()], [False, False, True])
         self.assertEqual(list(self.history("rev-a").iterdir()), [])
         self.assertEqual(list(self.history("rev-c").iterdir()), [])
@@ -948,7 +948,7 @@ class HistoryTests(unittest.TestCase):
         self.archive(self.NEWEST)
         change(old)
         before = contents(old)
-        self.assertEqual(self.prune(), 0)
+        self.assertEqual(self.prune(), {"discarded": 0})
         self.assertEqual(contents(old), before)
         self.assertEqual(
             sorted(path.name for path in self.history().iterdir()), [self.OLDEST, self.NEWEST]
@@ -1002,7 +1002,7 @@ class HistoryTests(unittest.TestCase):
         self.archive(self.NEWEST)
         git(old, "fetch", "-q", "--depth", "1", "origin", "refs/tags/side:refs/tags/side")
         self.assertNotEqual(git(old, "rev-parse", "side"), self.revision)
-        self.assertEqual(self.prune(), 1)
+        self.assertEqual(self.prune(), {"discarded": 1})
         self.assertFalse(old.exists())
 
     def test_change_held_only_by_the_index_is_kept(self):
@@ -1024,11 +1024,160 @@ class HistoryTests(unittest.TestCase):
         old = self.archive(self.OLDEST)
         self.archive(self.NEWEST)
         self.assertNotEqual(git(old, "rev-parse", "HEAD"), self.revision)
-        self.assertEqual(self.prune(), 1)
+        self.assertEqual(self.prune(), {"discarded": 1})
         self.assertFalse(old.exists())
 
     def test_broken_git_repository_is_kept(self):
         self.assert_kept(lambda old: (old / ".git/HEAD").write_text("broken\n"))
+
+    def nested_repository(self, root):
+        folder = root / "plugins/mine"
+        folder.mkdir(parents=True)
+        git(folder, "init", "-q")
+        (folder / "work.py").write_text("mine\n")
+
+    def test_nested_repository_is_kept(self):
+        self.assert_kept(self.nested_repository)
+
+    def test_nested_repository_survives_two_timer_switches(self):
+        self.nested_repository(self.source)
+        advance(self.upstream, self.project)
+        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 0})
+        (first,) = self.history().iterdir()
+        advance(self.upstream, self.project, "third-release")
+        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 0})
+        self.assertEqual((first / "plugins/mine/work.py").read_text(), "mine\n")
+
+    def test_untracked_file_under_local_is_kept(self):
+        def note(old):
+            (old / ".local").mkdir()
+            (old / ".local/notes.md").write_text("mine\n")
+
+        self.assert_kept(note)
+
+    def test_edit_hidden_from_git_status_is_kept(self):
+        def hide(old):
+            git(old, "update-index", "--assume-unchanged", "agent.py")
+            (old / "agent.py").write_text("print('mine')\n")
+
+        self.assert_kept(hide)
+
+    def ignored_environment(self, root, name):
+        with (root / ".git/info/exclude").open("a") as stream:
+            stream.write(".env\nnode_modules/\n.venv/\n")
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("TOKEN=fixture\n")
+        self.assertEqual(git(root, "status", "--porcelain"), "")
+
+    def test_ignored_environment_file_is_kept(self):
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        for name in (".env", "docker/.env"):
+            with self.subTest(name=name):
+                self.ignored_environment(old, name)
+                self.assertEqual(self.prune(), {"discarded": 0})
+                self.assertEqual((old / name).read_text(), "TOKEN=fixture\n")
+                (old / name).unlink()
+
+    def test_environment_file_of_a_dependency_does_not_keep_the_copy(self):
+        self.archive(self.NEWEST)
+        for name in ("apps/node_modules/pkg/.env", "tools/.venv/.env", "tools/venv/.env"):
+            with self.subTest(name=name):
+                old = self.archive(self.OLDEST)
+                self.ignored_environment(old, name)
+                self.assertEqual(self.prune(), {"discarded": 1})
+                self.assertFalse(old.exists())
+
+    def tagged_commit(self, old):
+        git(old, "commit", "-q", "--allow-empty", "-m", "mine")
+        git(old, "tag", "mine")
+        git(old, "checkout", "-q", "--detach", self.revision)
+
+    def test_tagged_commit_without_a_head_reflog_is_kept(self):
+        def missing(old):
+            self.tagged_commit(old)
+            (old / ".git/logs/HEAD").unlink()
+
+        self.assert_kept(missing)
+
+    def test_tagged_commit_made_with_reflogs_disabled_is_kept(self):
+        def disabled(old):
+            git(old, "config", "core.logAllRefUpdates", "false")
+            shutil.rmtree(old / ".git/logs")
+            self.tagged_commit(old)
+            self.assertFalse((old / ".git/logs/HEAD").exists())
+
+        self.assert_kept(disabled)
+
+    def test_tagged_commit_with_a_fully_expired_reflog_is_kept(self):
+        def expired(old):
+            self.tagged_commit(old)
+            git(old, "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+            self.assertEqual((old / ".git/logs/HEAD").read_bytes(), b"")
+
+        self.assert_kept(expired)
+
+    def test_tagged_commit_with_a_partly_expired_reflog_is_kept(self):
+        def expired(old):
+            self.tagged_commit(old)
+            log = old / ".git/logs/HEAD"
+            log.write_bytes(log.read_bytes().splitlines(True)[-1])
+
+        self.assert_kept(expired)
+
+    def test_copy_just_archived_survives_a_clock_that_went_back(self):
+        future = self.archive("20990101T000000.000000Z-cccccccccccc", "rev-b")
+        advance(self.upstream, self.project)
+        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 0})
+        (archived,) = self.history().iterdir()
+        self.assertEqual(git(archived, "rev-parse", "HEAD"), self.revision)
+        self.assertTrue(future.is_dir())
+
+    def test_alias_of_a_distribution_does_not_count_its_folders_twice(self):
+        only = self.archive(self.NEWEST)
+        (self.history() / ".discarded-old").mkdir()
+        (self.instance / ".local/platform/current").symlink_to("rev-a")
+        self.assertEqual(self.prune(), {"discarded": 1})
+        self.assertEqual(list(self.history().iterdir()), [only])
+
+    def test_linked_distribution_or_private_folder_is_not_cleaned(self):
+        self.archive(self.NEWEST)
+        outside = self.base / "outside"
+        platform = self.instance / ".local/platform"
+        for name in ("distribution", "private"):
+            history = outside / name / ".local/source-history"
+            shutil.copytree(self.source, history / self.OLDEST)
+            (history / ".discarded-old").mkdir()
+        (platform / "rev-b").symlink_to(outside / "distribution")
+        (platform / "rev-c").mkdir()
+        (platform / "rev-c/.local").symlink_to(outside / "private/.local")
+        before = contents(outside)
+        self.assertEqual(self.prune(), {"discarded": 0})
+        self.assertEqual(contents(outside), before)
+        self.assertEqual(len(list(outside.glob("*/.local/source-history/.discarded-old"))), 2)
+
+    def test_instance_reached_through_a_symlink_is_still_cleaned(self):
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        alias = self.base / "alias"
+        alias.symlink_to(self.instance)
+        self.assertEqual(self.prune(alias), {"discarded": 1})
+        self.assertFalse(old.exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_folder_that_cannot_be_removed_does_not_stop_the_others(self):
+        old = self.archive(self.OLDEST, "rev-b")
+        stuck = self.history("rev-b") / ".discarded-stuck"
+        (stuck / "locked").mkdir(parents=True)
+        (stuck / "locked/file").write_text("x")
+        (stuck / "locked").chmod(0o500)
+        self.addCleanup((stuck / "locked").chmod, 0o700)
+        advance(self.upstream, self.project)
+        result = self.refresh()
+        self.assertIn("Permission denied", result.pop("history_error", ""))
+        self.assertEqual(result, {"state": "updated", "release": None, "discarded": 1})
+        self.assertFalse(old.exists())
+        self.assertTrue(stuck.is_dir())
 
     def test_environment_file_is_kept(self):
         self.assert_kept(lambda old: (old / ".env").write_text("TOKEN=fixture\n"))
@@ -1042,7 +1191,7 @@ class HistoryTests(unittest.TestCase):
         for text in ("{not json", "[]", "{}", "null"):
             with self.subTest(record=text):
                 (old / ".git/hermes-personal-source.json").write_text(text)
-                self.assertEqual(self.prune(), 0)
+                self.assertEqual(self.prune(), {"discarded": 0})
                 self.assertTrue(old.is_dir())
 
     def test_copy_with_a_running_process_is_kept(self):
@@ -1055,11 +1204,11 @@ class HistoryTests(unittest.TestCase):
             [sys.executable, str(script), str(old)], cwd=self.base, stdin=subprocess.PIPE
         )
         try:
-            self.assertEqual(self.prune(), 0)
+            self.assertEqual(self.prune(), {"discarded": 0})
             self.assertTrue(old.is_dir())
         finally:
             process.communicate(timeout=30)
-        self.assertEqual(self.prune(), 1)
+        self.assertEqual(self.prune(), {"discarded": 1})
 
     def test_other_names_and_symlinks_are_not_touched(self):
         self.archive(self.NEWEST)
@@ -1077,7 +1226,7 @@ class HistoryTests(unittest.TestCase):
         linked_history.parent.mkdir(parents=True)
         linked_history.symlink_to(outside / "history")
         before = contents(outside)
-        self.assertEqual(self.prune(), 0)
+        self.assertEqual(self.prune(), {"discarded": 0})
         self.assertEqual(contents(outside), before)
         self.assertTrue((outside / "history/.discarded-old").is_dir())
         for path in (link, leftover, linked_history):
@@ -1101,7 +1250,12 @@ class HistoryTests(unittest.TestCase):
             result = self.refresh()
         self.assertEqual(
             result,
-            {"state": "updated", "release": None, "history_error": "fixture removal failure"},
+            {
+                "state": "updated",
+                "release": None,
+                "discarded": 0,
+                "history_error": "fixture removal failure",
+            },
         )
         self.assertFalse(self.marker.exists())
         self.assertTrue(leftover.is_dir())

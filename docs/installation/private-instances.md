@@ -17,7 +17,9 @@ Use `python3 hermes.py runtime info` to inspect the live runtime and
 later synchronizations update it when the pinned release or its patches change.
 Each of those updates keeps the newest replaced checkout in `source-history` and
 deletes older ones, except those with local edits, commits, branches, stashes,
-linked worktrees or a `.env`. Other files ignored by Git are deleted with them.
+linked worktrees or a `.env` outside dependency folders, and those whose commit
+history cannot be checked because the HEAD reflog is incomplete. Other files
+ignored by Git are deleted with them.
 The ignored cache is replaceable; personal state is not.
 
 `python3 hermes.py update` writes a candidate version lock and Kubernetes image
