@@ -181,23 +181,25 @@ class Team:
         self, *, to: str | None = None, after: int = 0, involving: str | None = None
     ) -> list[dict]:
         try:
-            lines = self.mailbox_file.read_text(encoding="utf-8").splitlines()
+            # bytes: a line another process is still writing may end inside a character
+            lines = self.mailbox_file.read_bytes().splitlines()
         except FileNotFoundError:
             return []
-        out = []
+        by_seq = {}
         for line in lines:
             try:
                 message = json.loads(line)
             except ValueError:
                 continue
-            if message["seq"] <= after:
-                continue
-            if to is not None and message["to"] != to:
-                continue
-            if involving is not None and involving not in (message["to"], message["from"]):
-                continue
-            out.append(message)
-        return out
+            # a post whose ``update()`` failed leaves its line behind and its seq to the next post
+            by_seq[message["seq"]] = message
+        return [
+            m
+            for m in by_seq.values()
+            if m["seq"] > after
+            and (to is None or m["to"] == to)
+            and (involving is None or involving in (m["to"], m["from"]))
+        ]
 
     def take_unread(self, reader: str) -> list[dict]:
         """Messages addressed to ``reader`` past its cursor; advances the cursor."""
