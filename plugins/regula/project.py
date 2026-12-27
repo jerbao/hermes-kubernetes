@@ -321,6 +321,10 @@ print("REGULA-FOREIGN " + json.dumps(found.stdout.removesuffix("\n")))
 """
 
 
+# -E also drops PYTHONUTF8, so only the UTF-8 mode is handed back
+PYTHON = 'python3 -E ${PYTHONUTF8:+"-Xutf8=$PYTHONUTF8"}'
+
+
 class ProjectError(Exception):
     pass
 
@@ -346,7 +350,7 @@ def _command(cwd: str) -> str:
     )
     program = base64.b64encode((prelude + _REMOTE).encode()).decode()
     return (
-        f"python3 -E -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
+        f"{PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(cwd)} {MAX_CHARS} {MAX_FILES} {MAX_TOTAL}"
     )
 
@@ -354,7 +358,7 @@ def _command(cwd: str) -> str:
 def glob_command(wd: str, pattern: str) -> str:
     program = base64.b64encode((f"MAX_GLOB = {MAX_GLOB}\n" + _GLOB).encode()).decode()
     return (
-        f"python3 -E -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
+        f"{PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(wd)} {shlex.quote(pattern)}"
     )
 
@@ -366,7 +370,7 @@ def foreign(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
     """
     program = base64.b64encode((remote_prelude() + _FOREIGN).encode()).decode()
     code, out = run(
-        f"python3 -E -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
+        f"{PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(cwd)}",
         timeout,
     )
