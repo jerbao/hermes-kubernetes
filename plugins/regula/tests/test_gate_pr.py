@@ -32,20 +32,6 @@ while "-R" in a or "--repo" in a:
 if a[:2] == ["pr", "view"]:
     print(json.dumps(f["pr"].get(repo + "#" + a[2]) or f["pr"][a[2]]))
     sys.exit(0)
-if a[:2] == ["api", "graphql"] and any("repositoryOwner(" in t for t in a):
-    # fork lookup: the login travels only in the raw variable `w`; a null parent is an empty @tsv field
-    q = next(t for t in a if t.startswith("query="))
-    w = [t[2:] for i, t in enumerate(a) if t.startswith("w=") and a[i - 1] == "-f"]
-    jq = a[a.index("--jq") + 1] if "--jq" in a else ""
-    wanted = ("$w:String!", "repositoryOwner(login:$w)", "isFork:true", "ownerAffiliations:OWNER")
-    if "--paginate" in a and len(w) == 1 and all(s in q for s in wanted):
-        if "[.parent.nameWithOwner, .nameWithOwner] | @tsv" in jq:
-            default = {{u: [["Up/repo", u + "/repo"]] for u in ("mallory", "jerbao")}}
-            for parent, full in f.get("forks", default).get(w[0].lower(), []):
-                print((parent or "") + "\\t" + full)
-            sys.exit(0)
-    sys.stderr.write("unexpected fork lookup: %r" % (a,))
-    sys.exit(1)
 if a[:2] == ["api", "graphql"]:
     if f.get("graphql_reply"):
         print(json.dumps(f["graphql_reply"]))
@@ -59,9 +45,6 @@ if a[:2] == ["api", "graphql"]:
             ctxs = [{{"context": s["context"], "state": s["state"].upper()}} for s in f["statuses"].get(oid, [])]
             repo["c%d" % i] = {{"status": {{"contexts": ctxs}} if ctxs else None}}
     print(json.dumps({{"data": {{"repository": repo}}}}))
-    sys.exit(0)
-if a[:1] == ["api"] and a[2:] == ["--jq", ".full_name"]:
-    print(a[1].removeprefix("repos/"))
     sys.exit(0)
 sys.stderr.write("unexpected gh call: %r" % (a,))
 sys.exit(1)
@@ -181,37 +164,56 @@ def pr(root, command="gh pr create --fill", **kw):
 CODE = {"internal/x.go": "package x\n"}
 
 
+def merge(root):
+    """`gh pr merge 5` of a PR whose head is the local HEAD."""
+    head = {"headRefOid": git(root, "rev-parse", "HEAD"), "baseRefName": "main"}
+    _fixture(Path(root).parent, pr={"5": head})
+    return pr(root, "gh pr merge 5")
+
+
+def test_unsigned_commit_opens_the_pr_but_does_not_merge_it(tmp_path):
+    root, sha = feature(tmp_path, CODE)
+    assert pr(root) is None
+    assert pr(root, "gh pr create -R Up/repo --head jerbao:x --fill") is None
+    assert not (tmp_path / "gh.log").exists()
+    msg = merge(root)
+    missing = "lacks regula/review (missing), regula/acceptance (missing)"
+    assert msg and f"commit {sha[:7]} {missing}" in msg, msg
+    statuses(root, sha, reviewer="success", acceptor="success")
+    assert merge(root) is None
+
+
 def test_tip_with_reviewer_and_acceptor_success_allows(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_no_reviewer_blocks_citing_status_and_short_sha(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, acceptor="success")
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review" in msg and sha[:7] in msg and not msg.startswith(INFRA)
 
 
 def test_reviewer_failure_blocks(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="failure", acceptor="success")
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review" in msg and sha[:7] in msg
 
 
 def test_no_acceptor_blocks_and_does_not_cite_reviewer_ok(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success")
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/acceptance" in msg and sha[:7] in msg
 
 
 def test_acceptor_failure_blocks(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="failure")
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/acceptance" in msg
 
 
@@ -219,35 +221,35 @@ def test_status_only_on_previous_commit_blocks(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
     new = commit(root, {"internal/y.go": "package y\n"})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review" in msg and new[:7] in msg
 
 
 def test_docs_only_diff_allows_without_status(tmp_path):
     root, _ = feature(tmp_path, {"README.md": "y\n", "notes.rst": "n\n", "docs/guia.md": "g\n"})
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_requirements_txt_only_diff_requires_reviewer(tmp_path):
     root, _ = feature(tmp_path, {"requirements.txt": "x==1\n"})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review" in msg
 
 
 def test_code_only_diff_inside_docs_requires_reviewer(tmp_path):
     root, _ = feature(tmp_path, {"docs/x.py": "x = 1\n"})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review" in msg
 
 
 def test_markdown_and_rst_only_diff_allows_without_status(tmp_path):
     root, _ = feature(tmp_path, {"README.md": "y\n", "docs/guia.md": "g\n", "docs/ref.rst": "r\n"})
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_docs_plus_code_requires_status(tmp_path):
     root, _ = feature(tmp_path, {"README.md": "y\n", "internal/x.go": "package x\n"})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review" in msg
 
 
@@ -258,9 +260,9 @@ def test_gate_glob_without_match_waives_acceptor_but_requires_reviewer(tmp_path)
     git(root, "commit", "-qm", "h")
     sha = git(root, "rev-parse", "HEAD")
     statuses(root, sha, reviewer="success")
-    assert pr(root) is None
+    assert merge(root) is None
     statuses(root, sha)
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review" in msg
 
 
@@ -271,7 +273,7 @@ def test_gate_glob_with_match_requires_acceptor(tmp_path):
     )
     sha = git(root, "rev-parse", "HEAD")
     statuses(root, sha, reviewer="success")
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/acceptance" in msg and "regula/review" not in msg
 
 
@@ -279,14 +281,14 @@ def test_no_gate_line_with_code_requires_acceptor(tmp_path):
     root, _ = feature(tmp_path, {**CODE, ".nyra/homologacao.md": "# so notas\n"})
     sha = git(root, "rev-parse", "HEAD")
     statuses(root, sha, reviewer="success")
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/acceptance" in msg
 
 
 def test_no_acceptance_file_with_code_requires_acceptor(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success")
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/acceptance" in msg
 
 
@@ -458,31 +460,9 @@ def test_kinds_finds_the_command_behind_wrappers():
         assert "push" in gate.kinds(cmd), cmd
 
 
-def _api_graphql(tmp_path, forks):
-    calls = [json.loads(l) for l in (tmp_path / "gh.log").read_text().splitlines()]
-    return [
-        c
-        for c in calls
-        if c[:2] == ["api", "graphql"] and any("repositoryOwner(" in t for t in c) == forks
-    ]
-
-
 def _graphql_calls(tmp_path):
-    """Status queries only."""
-    return _api_graphql(tmp_path, forks=False)
-
-
-def _looked_up_owners(tmp_path):
-    """Logins of the fork lookups, each passed as `-f w=` and absent from the query and jq text."""
-    owners = []
-    for c in _api_graphql(tmp_path, forks=True):
-        i = next(i for i, t in enumerate(c) if t.startswith("w="))
-        who = c[i][2:]
-        assert c[i - 1] == "-f"
-        assert who not in next(t for t in c if t.startswith("query="))
-        assert who not in c[c.index("--jq") + 1]
-        owners.append(who)
-    return owners
+    calls = [json.loads(l) for l in (tmp_path / "gh.log").read_text().splitlines()]
+    return [c for c in calls if c[:2] == ["api", "graphql"]]
 
 
 def _queried_repos(tmp_path):
@@ -499,97 +479,6 @@ def _fixture(tmp_path, **kv):
     f.write_text(json.dumps(d))
 
 
-def test_pr_create_with_fork_head_queries_status_in_the_fork_repo(tmp_path):
-    for i, head in enumerate(("--head jerbao:x", "--head=jerbao:x")):
-        d = tmp_path / str(i)
-        d.mkdir()
-        root, sha = feature(d, CODE)
-        cmd = f"gh pr create -R Up/repo {head} --fill"
-        assert "missing" in pr(root, cmd)
-        statuses(root, sha, reviewer="success", acceptor="success")
-        assert pr(root, cmd) is None
-        assert _queried_repos(d) == {("jerbao", "repo")}
-        assert _looked_up_owners(d) == ["jerbao", "jerbao"]
-
-
-def test_pr_create_head_cannot_inject_into_the_fork_lookup(tmp_path):
-    root, sha = feature(tmp_path, CODE)
-    statuses(root, sha, reviewer="success", acceptor="success")
-    res = pr(root, "gh pr create -R Up/repo --head '\\(.owner.login):x' --fill")
-    assert "no fork of this repo owned by" in res
-    assert ("mallory", "repo") not in _queried_repos(tmp_path)
-    assert not _graphql_calls(tmp_path)
-    assert _looked_up_owners(tmp_path) == ["\\(.owner.login)"]
-
-
-def test_pr_create_fork_owner_matches_case_insensitively(tmp_path):
-    root, sha = feature(tmp_path, CODE)
-    statuses(root, sha, reviewer="success", acceptor="success")
-    assert pr(root, "gh pr create -R Up/repo --head JERBAO:x --fill") is None
-    assert _queried_repos(tmp_path) == {("jerbao", "repo")}
-
-
-def test_pr_create_fork_owner_must_match_whole_login(tmp_path):
-    root, sha = feature(tmp_path, CODE)
-    statuses(root, sha, reviewer="success", acceptor="success")
-    assert "no fork of this repo owned by jerba" in pr(
-        root, "gh pr create -R Up/repo --head jerba:x --fill"
-    )
-    assert not _graphql_calls(tmp_path)
-
-
-def test_pr_create_with_head_owned_by_the_base_owner_reads_the_base_repo_and_skips_forks(tmp_path):
-    root, sha = feature(tmp_path, CODE)
-    statuses(root, sha, reviewer="success", acceptor="success")
-    assert pr(root, "gh pr create -R Up/repo --head UP:x --fill") is None
-    assert _queried_repos(tmp_path) == {("Up", "repo")}
-    calls = [json.loads(line) for line in (tmp_path / "gh.log").read_text().splitlines()]
-    assert not any("--paginate" in c for c in calls)
-
-
-def pr_from_forks(tmp_path, *forks):
-    """`gh pr create --head jerbao:x` on Up/repo, jerbao owning `forks` as (parent, name) pairs."""
-    root, sha = feature(tmp_path, CODE)
-    statuses(root, sha, reviewer="success", acceptor="success")
-    _fixture(tmp_path, forks={"jerbao": forks})
-    return pr(root, "gh pr create -R Up/repo --head jerbao:x --fill")
-
-
-def test_pr_create_fork_of_another_repo_with_the_same_name_is_refused(tmp_path):
-    res = pr_from_forks(tmp_path, ("Other/repo", "jerbao/repo"))
-    assert "no fork of this repo owned by jerbao" in res
-    assert not _graphql_calls(tmp_path)
-
-
-def test_pr_create_picks_the_owned_fork_whose_parent_is_this_repo(tmp_path):
-    forks = [("Other/repo", "jerbao/repo"), ("Up/tool", "jerbao/tool"), ("Up/repo", "jerbao/new")]
-    assert pr_from_forks(tmp_path, *forks) is None
-    assert _queried_repos(tmp_path) == {("jerbao", "new")}
-
-
-def test_pr_create_fork_parent_matches_case_insensitively(tmp_path):
-    assert pr_from_forks(tmp_path, ("uP/REPO", "jerbao/repo")) is None
-    assert _queried_repos(tmp_path) == {("jerbao", "repo")}
-
-
-def test_pr_create_fork_with_null_parent_is_skipped(tmp_path):
-    assert pr_from_forks(tmp_path, (None, "jerbao/orphan"), ("Up/repo", "jerbao/repo")) is None
-    assert _queried_repos(tmp_path) == {("jerbao", "repo")}
-
-
-def test_pr_create_only_fork_with_null_parent_is_refused(tmp_path):
-    res = pr_from_forks(tmp_path, (None, "jerbao/orphan"))
-    assert "no fork of this repo owned by jerbao" in res
-    assert not _graphql_calls(tmp_path)
-
-
-def test_pr_create_with_head_without_owner_stays_in_upstream_repos(tmp_path):
-    root, sha = feature(tmp_path, CODE)
-    statuses(root, sha, reviewer="success", acceptor="success")
-    assert pr(root, "gh pr create -R Up/repo --head x --fill") is None
-    assert _queried_repos(tmp_path) == {("Up", "repo")}
-
-
 def inherited(tmp_path, before, after, tip=None, **ancestor):
     """Ancestor with verdicts (default: both success) and a tip that only has `after`."""
     root, old = feature(tmp_path, before)
@@ -602,12 +491,12 @@ def inherited(tmp_path, before, after, tip=None, **ancestor):
 
 def test_py_formatting_only_inherits(tmp_path):
     root, *_ = inherited(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [\n    1,\n    2,\n]\n"})
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_py_with_different_logic_blocks(tmp_path):
     root, old, tip = inherited(tmp_path, {"a.py": "x = 1\n"}, {"a.py": "x = 2\n"})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "do not carry over" in msg and old[:7] in msg and tip[:7] in msg
 
 
@@ -615,13 +504,13 @@ def test_new_shortcut_comment_blocks(tmp_path):
     root, *_ = inherited(
         tmp_path, {"a.py": "x = 1\n"}, {"a.py": "x = 1  # " + "shortcut: no cache, measure first\n"}
     )
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "shortcut" in msg and "do not carry over" not in msg
 
 
 def test_yaml_true_turning_into_on_blocks(tmp_path):
     root, *_ = inherited(tmp_path, {"c.yaml": "k: true\n"}, {"c.yaml": "k: on\n"})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "do not carry over" in msg
 
 
@@ -629,12 +518,12 @@ def test_yaml_only_reformatted_inherits(tmp_path):
     root, *_ = inherited(
         tmp_path, {"c.yaml": "k: [1, 2]\nz: a\n"}, {"c.yaml": "k:\n  - 1\n  - 2\nz:   a\n"}
     )
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_host_python3_without_pyyaml_blocks_inherited_in_yaml(tmp_path):
     root, *_ = inherited(tmp_path, {"c.yaml": "k: [1, 2]\n"}, {"c.yaml": "k:\n  - 1\n  - 2\n"})
-    assert pr(root) is None  # with yaml the same pair inherits: only python3 changes below
+    assert merge(root) is None  # with yaml the same pair inherits: only python3 changes below
     py = tmp_path / "bin" / "python3"
     py.write_text(
         f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -S "$@"\n'
@@ -646,7 +535,7 @@ def test_host_python3_without_pyyaml_blocks_inherited_in_yaml(tmp_path):
         ).returncode
         != 0
     )
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "do not carry over" in msg and "c.yaml (ModuleNotFoundError)" in msg, msg
 
 
@@ -665,7 +554,7 @@ def test_wrapper_quotes_interpreter_path_containing_space(tmp_path):
 
 def test_json_1_turning_into_1_point_0_blocks(tmp_path):
     root, *_ = inherited(tmp_path, {"c.json": '{"n": 1}\n'}, {"c.json": '{"n": 1.0}\n'})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "do not carry over" in msg
 
 
@@ -675,12 +564,12 @@ def test_json_reindented_inherits(tmp_path):
         {"c.json": '{"a":1,"b":[1,2]}\n'},
         {"c.json": '{\n  "a": 1,\n  "b": [\n    1,\n    2\n  ]\n}\n'},
     )
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_js_without_reader_blocks_even_without_changing_meaning(tmp_path):
     root, *_ = inherited(tmp_path, {"a.js": "var x = 1;\n"}, {"a.js": "var x = 1;  \n"})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "do not carry over" in msg
 
 
@@ -688,7 +577,7 @@ def test_failure_on_tip_with_green_ancestor_blocks(tmp_path):
     root, _, tip = inherited(
         tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, tip={"reviewer": "failure"}
     )
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review (failure)" in msg and tip[:7] in msg
 
 
@@ -696,7 +585,7 @@ def test_ancestor_with_review_only_does_not_cover_acceptance(tmp_path):
     root, *_ = inherited(
         tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, reviewer="success"
     )
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/acceptance" in msg
 
 
@@ -704,7 +593,7 @@ def test_ancestor_more_than_20_commits_back_is_not_found(tmp_path):
     root, _, _ = inherited(tmp_path, {"a.py": "x = 1\n"}, {"n0.md": "0\n"})
     for i in range(1, 22):
         commit(root, {f"n{i}.md": f"{i}\n"})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review (missing)" in msg and "do not carry over" not in msg
 
 
@@ -712,7 +601,7 @@ def test_md_only_together_with_formatted_py_inherits(tmp_path):
     root, *_ = inherited(
         tmp_path, {"a.py": "x = [1,2]\n", "R.md": "a\n"}, {"a.py": "x = [1, 2]\n", "R.md": "b\n"}
     )
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_go_and_rs_formatting_only_inherit(tmp_path):
@@ -732,12 +621,12 @@ def test_go_and_rs_formatting_only_inherit(tmp_path):
         d = tmp_path / str(i)
         d.mkdir()
         root, *_ = inherited(d, {name: a}, {name: b})
-        assert pr(root) is None, name
+        assert merge(root) is None, name
 
 
 def blocks(tmp_path, before, after, *reasons):
     root, *_ = inherited(tmp_path, before, after)
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "do not carry over" in msg and all(m in msg for m in reasons), msg
 
 
@@ -754,7 +643,7 @@ def test_yaml_anchor_and_flow_to_block_inherits(tmp_path):
     root, *_ = inherited(
         tmp_path, {"c.yaml": "a: &x [1, 2]\nb: *x\n"}, {"c.yaml": "a: &x\n  - 1\n  - 2\nb: *x\n"}
     )
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_chmod_x_without_content_change_blocks(tmp_path):
@@ -762,7 +651,7 @@ def test_chmod_x_without_content_change_blocks(tmp_path):
     statuses(root, old, reviewer="success", acceptor="success")
     git(root, "update-index", "--chmod=+x", "a.py")
     git(root, "commit", "-qm", "chmod")
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "a.py (mode or file type)" in msg
 
 
@@ -780,7 +669,7 @@ def test_py_new_comments_and_swapped_shebang_block(tmp_path):
 
 def test_py_only_space_before_the_comment_inherits(tmp_path):
     root, *_ = inherited(tmp_path, {"a.py": "x = 1 #c\n"}, {"a.py": "x = 1  # c\n"})
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_xml_text_with_spaces_blocks_and_indentation_inherits(tmp_path):
@@ -788,7 +677,7 @@ def test_xml_text_with_spaces_blocks_and_indentation_inherits(tmp_path):
     d = tmp_path / "ok"
     d.mkdir()
     root, *_ = inherited(d, {"a.xml": "<a><b/></a>\n"}, {"a.xml": "<a>\n  <b/>\n</a>\n"})
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_message_cites_file_and_reason_without_reader(tmp_path):
@@ -806,7 +695,7 @@ def test_two_ancestors_inherits_from_the_most_recent(tmp_path):
     mid = commit(root, {"a.py": "x = 2\n"})
     statuses(root, mid, reviewer="success", acceptor="success")
     commit(root, {"a.py": "x   =   2\n"})
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_toml_ini_pyi_format_inherits_and_change_blocks(tmp_path):
@@ -824,7 +713,7 @@ def test_toml_ini_pyi_format_inherits_and_change_blocks(tmp_path):
         d = tmp_path / f"i{i}"
         d.mkdir()
         root, *_ = inherited(d, {name: a}, {name: igual})
-        assert pr(root) is None, name
+        assert merge(root) is None, name
         d = tmp_path / f"b{i}"
         d.mkdir()
         blocks(d, {name: a}, {name: other}, f"{name} (content)")
@@ -834,18 +723,19 @@ def test_a_single_graphql_call_even_with_20_ancestors(tmp_path):
     root, _, _ = inherited(tmp_path, {"a.py": "x = 1\n"}, {"n0.md": "0\n"})
     for i in range(1, 25):
         commit(root, {f"n{i}.md": f"{i}\n"})
-    pr(root)
+    merge(root)
     calls = _graphql_calls(tmp_path)
     assert len(calls) == 1
     q = next(t for t in calls[0] if t.startswith("query="))
     assert q.count("object(oid:") == 20 and "c19:object" in q and "c20:object" not in q
-    assert len((tmp_path / "gh.log").read_text().splitlines()) == 1
+    log = (tmp_path / "gh.log").read_text().splitlines()
+    assert [json.loads(line)[:2] for line in log] == [["pr", "view"], ["api", "graphql"]]
 
 
 def test_without_placeholder_repo_goes_with_F_and_with_R_goes_with_f(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
-    assert pr(root) is None
+    assert merge(root) is None
     c = _graphql_calls(tmp_path)[0]
     assert ["-F", "o={owner}", "-F", "n={repo}"] == [
         c[i]
@@ -866,14 +756,14 @@ def test_response_with_errors_is_infra(tmp_path):
         graphql_reply={"data": {"repository": None}, "errors": [{"message": "Could not resolve"}]},
         graphql_exit=1,
     )
-    msg = pr(root)
+    msg = merge(root)
     assert msg and msg.startswith(INFRA)
 
 
 def test_repository_null_without_errors_is_infra(tmp_path):
     root, sha = feature(tmp_path, CODE)
     _fixture(tmp_path, graphql_reply={"data": {"repository": None}})
-    msg = pr(root)
+    msg = merge(root)
     assert msg and msg.startswith(INFRA)
 
 
@@ -891,7 +781,7 @@ def test_errors_with_repository_filled_is_still_infra(tmp_path):
         tmp_path,
         graphql_reply={"data": {"repository": {"c0": ok}}, "errors": [{"message": "partial"}]},
     )
-    msg = pr(root)
+    msg = merge(root)
     assert msg and msg.startswith(INFRA)
 
 
@@ -899,14 +789,14 @@ def test_tip_missing_in_repo_c0_null_is_infra(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
     _fixture(tmp_path, absent=[sha])
-    msg = pr(root)
+    msg = merge(root)
     assert msg and msg.startswith(INFRA)
 
 
 def test_uppercase_api_state_allows(tmp_path):
     root, sha = feature(tmp_path, CODE)
     statuses(root, sha, reviewer="success", acceptor="success")
-    assert pr(root) is None
+    assert merge(root) is None
     ok = {
         "status": {
             "contexts": [
@@ -916,21 +806,21 @@ def test_uppercase_api_state_allows(tmp_path):
         }
     }
     _fixture(tmp_path, graphql_reply={"data": {"repository": {"c0": ok}}})
-    assert pr(root) is None
+    assert merge(root) is None
 
 
 def test_pending_state_on_tip_does_not_inherit(tmp_path):
     root, _, tip = inherited(
         tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"}, tip={"reviewer": "pending"}
     )
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review (pending)" in msg and tip[:7] in msg
 
 
 def test_null_ancestor_and_no_status_do_not_crash_and_block(tmp_path):
     root, old, tip = inherited(tmp_path, {"a.py": "x = [1,2]\n"}, {"a.py": "x = [1, 2]\n"})
     _fixture(tmp_path, absent=[old])
-    msg = pr(root)
+    msg = merge(root)
     assert msg and "regula/review (missing)" in msg and "do not carry over" not in msg
 
 

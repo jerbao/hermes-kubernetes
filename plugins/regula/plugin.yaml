@@ -15,7 +15,7 @@ optional_env:
     description: "host/owner prefixes of repos you own (github.com/you gitlab.work.com). github.com match = personal, other host = work, no match = third-party (docs go to the agent folder, excluded from git). Empty: every repo counts as owned."
     default: ""
   - name: REGULA_REVIEW_STATUS
-    description: "Commit status context the reviewer sets; gh pr create/merge needs it green on the head commit."
+    description: "Commit status context the reviewer sets; gh pr merge needs it green on the head commit."
     default: "regula/review"
   - name: REGULA_ACCEPTANCE_STATUS
     description: "Commit status context the acceptance tester sets; required unless the agent folder's homologacao.md gate: globs exclude every changed file."
