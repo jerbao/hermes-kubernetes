@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import datetime
 import json
 import os
@@ -451,6 +452,30 @@ class Compaction(Env):
         later, mine = str(self.dir / "later" / "m.py"), str(self.dir / "mine" / "m.py")
         self.assertFalse(evidence.covers(evidence.seen("child"), "codegraph", later))
         self.assertFalse(evidence.covers(evidence.seen("parent"), "codegraph", mine))
+
+    def explore_as(self, origin, session):
+        try:
+            from tools import skill_provenance
+        except ImportError as e:
+            self.skipTest(f"tools.skill_provenance is not importable (no Hermes checkout): {e}")
+
+        def run():
+            skill_provenance.set_current_write_origin(origin)
+            self.explore(session)
+
+        contextvars.copy_context().run(run)  # the origin does not leak into other tests
+
+    def test_what_a_detached_fork_reads_does_not_release_the_parent(self):
+        for origin in ("background_review", "side_question", "plugin_fork:x"):
+            with self.subTest(origin=origin):
+                self.explore_as(origin, origin)
+                self.assertBlocked(origin)
+
+    def test_what_a_regular_agent_reads_releases_its_edit(self):
+        for origin in ("assistant_tool", "foreground"):
+            with self.subTest(origin=origin):
+                self.explore_as(origin, origin)
+                self.assertAllowed(origin)
 
 
 class GateStall(Env):

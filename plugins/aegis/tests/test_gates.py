@@ -195,10 +195,51 @@ class Evidence(Tmp):
     def test_bad_input_is_ignored_and_the_store_is_bounded(self):
         evidence.record("", "t", "codegraph", "/x")
         evidence.link_child("a", "a", "t")
-        for i in range(evidence._MAX_TURNS + 50):
-            evidence.record("s", str(i), "codegraph", "/x")
         self.assertEqual(evidence.seen(""), set())
-        self.assertLessEqual(len(evidence._SEEN), evidence._MAX_TURNS)
+        self.assertEqual(len(evidence._SEEN), 0)
+        for i in range(evidence._MAX_SESSIONS + 50):
+            evidence.record(f"s{i}", "t", "codegraph", "/x")
+        self.assertEqual(len(evidence._SEEN), evidence._MAX_SESSIONS)
+
+    def test_the_first_exploration_survives_more_than_512_turns(self):
+        evidence.record("s", "t0", "codegraph", "/first")
+        for i in range(1, 600):
+            evidence.record("s", f"t{i}", "codegraph", f"/other{i}")
+        self.assertIn("codegraph:/first", evidence.seen("s"))
+
+    def test_the_least_recently_used_session_is_evicted(self):
+        for session in ("parent", "asked", "recorded", "linked", "idle"):
+            evidence.record(session, "t", "codegraph", f"/{session}")
+        for i in range(512 - 5):
+            evidence.record(f"filler{i}", "t", "codegraph", "/x")
+        # used again, so no longer older than "idle"
+        self.assertTrue(evidence.seen("asked"))
+        evidence.record("recorded", "t2", "codegraph", "/y")
+        evidence.link_child("linked", "parent", "t")
+        for session in ("new1", "new2"):  # push out "parent", then "idle"
+            evidence.record(session, "t", "codegraph", "/x")
+        self.assertEqual(evidence.seen("idle"), set())
+        for session in ("asked", "recorded", "linked"):
+            with self.subTest(session=session):
+                self.assertIn(f"codegraph:/{session}", evidence.seen(session))
+
+    def test_asking_about_an_unknown_session_takes_no_room(self):
+        for i in range(evidence._MAX_SESSIONS):
+            evidence.record(f"s{i}", "t", "codegraph", "/x")
+        before = list(evidence._SEEN)
+        self.assertEqual(evidence.seen("unknown"), set())
+        self.assertEqual(list(evidence._SEEN), before)
+
+    def test_a_child_gets_a_copy_of_the_spawning_turn_only_and_keeps_its_own(self):
+        evidence.record("parent", "t0", "codegraph", "/earlier")
+        evidence.record("parent", "t1", "codegraph", "/spawning")
+        evidence.record("child", "c0", "codegraph", "/mine")
+        evidence.link_child("child", "parent", "t1")
+        expected = {"codegraph:/mine", "codegraph:/spawning"}
+        self.assertEqual(evidence.seen("child"), expected)
+        evidence.forget("parent")
+        self.assertEqual(evidence.seen("parent"), set())
+        self.assertEqual(evidence.seen("child"), expected)
 
 
 class Gate(Tmp):
