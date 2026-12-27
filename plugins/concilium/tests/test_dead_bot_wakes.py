@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import ROOT, wait_status
 
+from agent_mesh.core import INJECT_INTERVAL_S, Mesh
 from agent_mesh.store import PARENT, Team, iter_teams
 
 NAME = "concilium_dead_bot_under_test"
@@ -82,8 +83,8 @@ def _spawn(mesh, task, session_id="s1"):
     assert "error" not in result, result
 
 
-def _kill_runner(host, team):
-    record = wait_status(team, "lima", {"running"})
+def _kill_runner(host, team, agent_id="lima"):
+    record = wait_status(team, agent_id, {"running"})
     process = host.processes[record["process_id"]]
     process.kill()
     process.wait()
@@ -550,3 +551,163 @@ def test_unseen_failure_still_wakes_when_the_newest_message_is_for_a_bot(mesh, h
     _tell_the_bot(mesh)
 
     assert mesh.has_live_agents(or_unread_failure=True) is True
+
+
+def _die_inside_inject(mesh, host, arrange=_dead_bot):
+    """The process dies after claiming the batch; returns its team and the restarted mesh."""
+    team = arrange(mesh, host)
+
+    def die(text, session_key):
+        raise _Stop
+
+    restarted = Mesh(host=host, settings=mesh.settings, inject=mesh.inject)
+    mesh.inject = die
+    with pytest.raises(_Stop):
+        mesh.deliver_urgent()
+    assert team.read()["parent_read_seq"] == team.messages(to=PARENT)[-1]["seq"]
+    return team, restarted
+
+
+def _let_the_injection_interval_pass(team):
+    with team.update() as state:
+        state["last_injection"] = time.time() - INJECT_INTERVAL_S - 1
+
+
+def test_crash_inside_inject_is_injected_once_by_the_restarted_process(mesh, host):
+    team, restarted = _die_inside_inject(mesh, host)
+
+    assert restarted.has_live_agents(or_unread_failure=True) is True
+    _let_the_injection_interval_pass(team)
+    assert restarted.deliver_urgent() == 1
+    _let_the_injection_interval_pass(team)
+    assert restarted.deliver_urgent() == 0
+
+    ((_, text),) = mesh.injected
+    assert text.count("lima failed") == 1
+
+
+def test_turn_after_a_crash_inside_inject_takes_the_notice_for_good(mesh, host):
+    team, restarted = _die_inside_inject(mesh, host)
+
+    assert _turn(restarted).count("lima failed") == 1
+    _let_the_injection_interval_pass(team)
+    assert restarted.deliver_urgent() == 0
+    assert mesh.injected == []
+    assert _turn(restarted) == ""
+
+
+def test_bot_that_dies_again_after_a_resume_reports_only_the_last_death(mesh, host):
+    team = _dead_bot(mesh, host)
+    result = json.loads(
+        mesh.send({"to": "lima", "message": "@work 300", "wake": True}, session_id="s1")
+    )
+    assert "error" not in result, result
+    _kill_runner(host, team)
+    mesh.reconcile(team)
+
+    assert mesh.deliver_urgent() == 1
+
+    ((_, text),) = mesh.injected
+    assert text.count("lima failed") == 1, text
+    assert _turn(mesh, text) == ""
+
+
+def test_reconcile_interrupted_by_a_failed_post_leaves_one_notice_per_bot(mesh, host, monkeypatch):
+    _spawn(mesh, "@work 300")
+    mesh.spawn({"bot": "pesquisa", "task": "@work 300"}, task_id="t1", session_id="s1")
+    team = _only_team(mesh)
+    for agent_id in ("lima", "pesquisa"):
+        _kill_runner(host, team, agent_id)
+    post, calls = Team.post, []
+
+    def fail_second(self, state, **kw):
+        calls.append(kw["sender"])
+        if len(calls) == 2:
+            raise OSError("disk full")
+        return post(self, state, **kw)
+
+    monkeypatch.setattr(Team, "post", fail_second)
+    with pytest.raises(OSError, match="disk full"):
+        mesh.reconcile(team)
+    mesh.reconcile(team)
+
+    notices = _notices(team)
+    assert sorted(m["from"] for m in notices) == ["lima", "pesquisa"], notices
+    assert len({m["seq"] for m in notices}) == 2, notices
+
+
+def _mixed_batch(mesh, host):
+    """A failure notice and another bot's urgent message, both waiting for the same injection."""
+    team = _dead_bot(mesh, host)
+    with team.update() as state:
+        team.post(state, sender="pesquisa", to=PARENT, urgent=True, body="found the cause")
+    return team
+
+
+def _assert_each_once(delivered):
+    everything = "".join(delivered)
+    assert everything.count("lima failed") == 1, delivered
+    assert everything.count("found the cause") == 1, delivered
+
+
+def _crash_then_turn_then_injection(mesh, host):
+    """Returns the team, the restarted mesh, what the user's turn got and the injected text."""
+    team, restarted = _die_inside_inject(mesh, host, _mixed_batch)
+    turn = _turn(restarted)
+    _let_the_injection_interval_pass(team)
+    assert restarted.deliver_urgent() == 1
+    ((_, text),) = mesh.injected
+    return team, restarted, turn, text
+
+
+def test_mixed_batch_after_a_crash_and_a_turn_delivers_each_message_once(mesh, host):
+    _, restarted, turn, text = _crash_then_turn_then_injection(mesh, host)
+
+    _assert_each_once([turn, text])
+    assert _turn(restarted, text) == ""
+    assert _turn(restarted) == ""
+
+
+def test_mixed_batch_refused_while_a_turn_runs_delivers_each_message_once(mesh, host):
+    _mixed_batch(mesh, host)
+    turns = []
+
+    def inject(text, session_key):
+        turns.append(_turn(mesh))
+        return False
+
+    mesh.inject = inject
+    assert mesh.deliver_urgent() == 0
+    turns.append(_turn(mesh))
+
+    _assert_each_once(turns)
+    assert _turn(mesh) == ""
+
+
+def test_accepted_mixed_batch_is_not_repeated_by_its_turn(mesh, host):
+    _mixed_batch(mesh, host)
+    assert mesh.deliver_urgent() == 1
+    ((_, text),) = mesh.injected
+    _assert_each_once([text])
+
+    assert _turn(mesh, text) == ""
+    assert _turn(mesh) == ""
+
+
+def test_bot_that_dies_again_after_a_crashed_mixed_batch_reports_the_new_death(mesh, host):
+    team, restarted, _, first = _crash_then_turn_then_injection(mesh, host)
+    assert _turn(restarted, first) == ""
+    result = json.loads(
+        restarted.send({"to": "lima", "message": "@work 300", "wake": True}, session_id="s1")
+    )
+    assert "error" not in result, result
+    _kill_runner(host, team)
+    restarted.reconcile(team)
+    _let_the_injection_interval_pass(team)
+
+    assert restarted.deliver_urgent() == 1
+
+    _, (_, text) = mesh.injected
+    assert text.count("lima failed") == 1 and "found the cause" not in text, text
+    assert _turn(restarted, text) == ""
+    assert _turn(restarted) == ""
