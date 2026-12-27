@@ -1,5 +1,5 @@
 diff --git a/agent/skill_utils.py b/agent/skill_utils.py
-index bc2e47c8..30e23e93 100644
+index 84571863..6bd07a56 100644
 --- a/agent/skill_utils.py
 +++ b/agent/skill_utils.py
 @@ -3,11 +3,13 @@ Import-light by design: no tool registry or provider resolution at import time;
@@ -22,9 +22,9 @@ index bc2e47c8..30e23e93 100644
      get_subprocess_home,
 +    project_dir,
  )
- from utils.files import content_digest
- 
-@@ -94,6 +97,27 @@ def may_declare_name(content: str, name: str) -> bool:
+ # Stale-module bridge: a pre-handoff updater re-imports this file with the old root ``utils``
+ # still cached, and ``utils.files`` cannot load from it. See hermes_cli.stale_modules.
+@@ -109,6 +112,27 @@ def may_declare_name(content: str, name: str) -> bool:
      return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
  
  
@@ -52,7 +52,7 @@ index bc2e47c8..30e23e93 100644
  def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
      """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
      Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
-@@ -106,7 +130,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
+@@ -121,7 +145,7 @@ def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
      body = content[end_match.end() + 3 :]
      frontmatter: dict[str, Any] = {}
      try:
@@ -61,7 +61,7 @@ index bc2e47c8..30e23e93 100644
          if isinstance(parsed, dict):
              frontmatter = parsed
      except Exception:
-@@ -507,13 +531,14 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
+@@ -522,13 +546,14 @@ def resolve_skill_catalog(entries: list[dict[str, Any]]) -> list[dict[str, Any]]
      return out
  
  
@@ -78,7 +78,7 @@ index bc2e47c8..30e23e93 100644
  
  _PROJECT_ROOT_MAX_DEPTH = 64  # walk-up bound for pathological cwds
  
-@@ -576,7 +601,7 @@ def _candidate_project_skills_dirs(root: Path) -> list[Path]:
+@@ -591,7 +616,7 @@ def _candidate_project_skills_dirs(root: Path) -> list[Path]:
      (HERMES_HOME itself may live inside a git checkout)."""
      local_skills = get_skills_dir().resolve()
      dirs: list[Path] = []

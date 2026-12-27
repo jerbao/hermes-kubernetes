@@ -63,10 +63,10 @@ index 00000000..20848f01
 +    assert skills._skill_catalog()[0]["name"] == "one"
 +    assert len(reads) == 1
 diff --git a/tools/skills_tool.py b/tools/skills_tool.py
-index 3713eca2..e30998d1 100644
+index 02caf66c..e02c1b9a 100644
 --- a/tools/skills_tool.py
 +++ b/tools/skills_tool.py
-@@ -413,6 +413,9 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
+@@ -497,6 +497,9 @@ def _skill_catalog(
      disabled = set() if skip_disabled else _get_disabled_skill_names()
      roots, _ = skill_search_dirs()
      signature = _skills_scan_signature([d for _t, d in roots], disabled)
@@ -76,8 +76,8 @@ index 3713eca2..e30998d1 100644
      now = time.monotonic()
      cached = _SKILLS_CACHE.get(cache_key)
      # ``environments:`` verdicts (e.g. kanban) change without any file changing: the cached view
-@@ -481,7 +484,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
-                       for s, notice in revoked if s.pop("visible") or include_hidden]
+@@ -565,7 +568,7 @@ def _skill_catalog(
+                       for s, notice in revoked if s.pop("visible") or include_hidden or include_hidden_revoked]
      # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
      # signature, so the next call re-scans instead of serving a torn result.
 -    _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))

@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "repository": "https://github.com/NousResearch/hermes-agent",
-  "revision": "064c0c9df2d1df27a813b5978bcd11fd757dcb2d",
+  "revision": "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec",
   "release": {
-    "tag": "v1.1.0",
-    "commit": "064c0c9df2d1df27a813b5978bcd11fd757dcb2d",
-    "id": 495104602,
-    "published_at": "2026-12-23T20:36:48Z",
-    "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0"
+    "tag": "v1.1.1",
+    "commit": "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec",
+    "id": 496539876,
+    "published_at": "2026-12-24T20:49:16Z",
+    "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.1"
   },
   "patches": [
     {
@@ -110,7 +110,7 @@
     },
     {
       "path": "patches/0016-skill-catalog-cache-scopes.patch",
-      "sha256": "119b6c5bb43962f033ba18224957e1cbf7fbffe94f53ffa55b5c1fa159dfcac0",
+      "sha256": "c8e4c23af6f090ba41fa456be2555277081727dbbab134f8b4dd1e2a7bb464b9",
       "description": "Reuse separate skill catalogs across profile switches and start TTL after discovery",
       "native_tests": [
         "tests/tools/test_skill_catalog_cache_scopes.py"
@@ -126,7 +126,7 @@
     },
     {
       "path": "patches/0018-skill-frontmatter-cache.patch",
-      "sha256": "6008eeab78005b8c0ab4dba3d3aa5bad5b9047e5c384d3309928a65be57aa57c",
+      "sha256": "8a1ab10f75ff7c489d64c013fd075d5a4af74aafac3734f83db52f44e92f71d0",
       "description": "Parse each distinct skill frontmatter once per process",
       "native_tests": [
         "tests/agent/test_skill_frontmatter_cache.py"
