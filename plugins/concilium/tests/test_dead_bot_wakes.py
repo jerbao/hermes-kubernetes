@@ -1154,3 +1154,92 @@ def test_outdated_returned_notice_neither_ends_a_wait_nor_shows_in_it(mesh, host
 
     assert time.monotonic() - started >= 1
     assert result["running"] == ["pesquisa"] and _bodies(result) == []
+
+
+def _claim_left_by_a_dead_process(mesh, host, arrange, at=0):
+    """An abandoned (or ``at``-dated) claim next to a live bot to wait on."""
+    team, restarted = _die_inside_inject(mesh, host, arrange)
+    restarted.spawn({"bot": "pesquisa", "task": "@work 300"}, task_id="t1", session_id="s1")
+    wait_status(team, "pesquisa", {"running"})
+    with team.update() as state:
+        state["injecting"]["at"] = at
+    return team, restarted
+
+
+@pytest.mark.parametrize("mode", ["any", "all"])
+@pytest.mark.parametrize(
+    "arrange, needle",
+    [(_plain_urgent_only, "lone urgent"), (_dead_bot, "lima failed")],
+    ids=["urgent", "failure_notice"],
+)
+def test_wait_recovers_an_abandoned_claim_once(mesh, host, arrange, needle, mode):
+    team, restarted = _claim_left_by_a_dead_process(mesh, host, arrange)
+
+    started = time.monotonic()
+    result = _wait(restarted, ids=["pesquisa"], mode=mode, timeout_s=2)
+
+    assert time.monotonic() - started < 2
+    assert result["running"] == ["pesquisa"]
+    (body,) = _bodies(result)
+    assert needle in body
+    assert _turn(restarted) == ""
+    assert _retry(restarted, team) == 0 and mesh.injected == []
+
+
+def test_wait_leaves_a_recent_claim_alone(mesh, host):
+    team, restarted = _claim_left_by_a_dead_process(mesh, host, _plain_urgent_only, at=time.time())
+    claim = team.read()["injecting"]
+
+    started = time.monotonic()
+    result = _wait(restarted, ids=["pesquisa"])
+
+    assert time.monotonic() - started >= 1
+    assert _bodies(result) == []
+    assert team.read()["injecting"] == claim
+
+
+def test_delegated_child_wait_leaves_an_abandoned_claim_for_the_main_agent(mesh, host):
+    team, restarted = _claim_left_by_a_dead_process(mesh, host, _plain_urgent_only)
+    before = team.read()
+
+    host.delegated = True
+    assert _bodies(_wait(restarted, ids=["pesquisa"])) == []
+    host.delegated = False
+
+    after = team.read()
+    for key in ("injecting", "parent_read_seq", "returned", "unconfirmed"):
+        assert after.get(key) == before.get(key), key
+    assert _turn(restarted).count("lone urgent") == 1
+    assert _turn(restarted) == "" and _retry(restarted, team) == 0
+
+
+def test_list_counts_a_returned_message_without_consuming_it(mesh, host):
+    team = _returned_urgent(mesh, host)
+    returned = team.read()["returned"]
+
+    for _ in range(2):
+        assert json.loads(mesh.list_agents(session_id="s1"))["unread_messages"] == 1
+
+    assert team.read()["returned"] == returned
+    assert _turn(mesh).count("lone urgent") == 1
+
+
+def test_claim_that_goes_stale_during_a_wait_is_recovered_by_it(mesh, host, monkeypatch):
+    team, restarted = _claim_left_by_a_dead_process(mesh, host, _plain_urgent_only, at=time.time())
+    looks = []
+
+    def interrupted():
+        # asked only after a pass that found nothing: from here on the claim is old enough
+        looks.append(team.read()["injecting"])
+        monkeypatch.setattr("agent_mesh.core.INJECT_INTERVAL_S", 0)
+        return False
+
+    monkeypatch.setattr(host, "interrupted", interrupted)
+
+    started = time.monotonic()
+    result = _wait(restarted, ids=["pesquisa"], timeout_s=2)
+
+    assert time.monotonic() - started < 2
+    assert len(looks) == 1
+    assert _bodies(result) == ["lone urgent"]
+    assert _turn(restarted) == ""
