@@ -435,14 +435,16 @@ class Rules:
         # returns (verdict, rule-file hit) for the path pieces of a command or code
         deny = [d for d in self.deny if d[1] != "Bash" and d[2] is not None]
         ruled = False
+        unresolved = None  # held back so a deny on a later piece still wins
         rule_files = _rule_files()  # compiled once: a long command has thousands of pieces
         for piece, wd, lost, glob in pieces:
             try:
                 if lost and deny and not posixpath.isabs(piece) and not piece.startswith("~"):
-                    return (
+                    unresolved = unresolved or (
                         "block",
                         f"regula: cannot resolve {piece!r} after an untrackable cd: {cmd}",
-                    ), ruled
+                    )
+                    continue
                 found = [piece]
                 if glob and not deny:
                     # without a deny the glob is not expanded, so match the pattern against the rule files instead
@@ -469,11 +471,13 @@ class Rules:
                         rule_files and any(rule_files.match_file(x) for x in rels)
                     )
             except _Tilde as e:
-                return ("block", f"regula: {e}: {cmd}"), ruled
+                unresolved = unresolved or ("block", f"regula: {e}: {cmd}")
             except Exception as e:
                 if glob:
-                    return ("block", f"regula: glob expansion failed ({e}): {cmd}"), ruled
-        return None, ruled
+                    failed = f"regula: glob expansion failed ({e}): {cmd}"
+                    unresolved = unresolved or ("block", failed)
+                    expand = None  # one failed round trip is enough inside the hook deadline
+        return unresolved, ruled
 
     def _terminal(self, args: dict, cwd: str | None, home: str | None = None, expand=None):
         cmd = args.get("command")
