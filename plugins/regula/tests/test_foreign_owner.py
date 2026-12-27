@@ -1749,3 +1749,95 @@ def test_own_repo_in_shadow_passes_when_the_home_lookup_fails(
     assert shell(hooks, command) is None
     assert failed
     assert f"project rule {MCP}" in pre(hooks, MCP)["message"]
+
+
+# ---- a glob that fails and a ~user file do not hide a denied file ----
+
+ASK_DENY = json.dumps({"permissions": {"deny": ["Read(.env)"], "ask": ["Edit(ask.txt)"]}})
+
+
+def in_mode(tmp_path, hooks, monkeypatch, owner, mode, files):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    files = {"CLAUDE.md": "rule", ".claude/settings.json": ASK_DENY, **files}
+    root = start(tmp_path, hooks, monkeypatch, owner, files)
+    if mode == "shadow":
+        hooks._set_mode("shadow")
+    assert call(hooks)
+    return root
+
+
+def refuse(hooks, root):
+    (root / ".claude" / "settings.json").write_text("\n" * LIMIT + ASK_DENY)
+    call(hooks)
+
+
+def patched(hooks, *paths):
+    headers = [f"*** Update File: {p}" for p in paths]
+    body = "\n".join(["*** Begin Patch", *headers, "*** End Patch"])
+    return pre(hooks, "patch", mode="patch", patch=body)
+
+
+def by_env_rule(got):
+    return bool(got) and got["action"] == "block" and "rule Read(.env)" in got["message"]
+
+
+@pytest.mark.parametrize("state", ["shadow-refused", "on-healthy"])
+def test_a_glob_over_the_match_limit_does_not_hide_a_later_piece(
+    tmp_path, hooks, monkeypatch, state
+):
+    mode = state.split("-")[0]
+    many = {".env": "A=1", **{f"many/{i}.py": "" for i in range(1001)}}
+    root = in_mode(tmp_path, hooks, monkeypatch, "foreign", mode, many)
+    if state == "shadow-refused":
+        refuse(hooks, root)
+    for command in ("cat many/*.py .e*", "cat many/*.py .env"):
+        got = pre(hooks, "terminal", command=command)
+        assert by_env_rule(got), (command, got)
+    alone = pre(hooks, "terminal", command="cat many/*.py")
+    if state == "shadow-refused":
+        assert alone is None
+        return
+    assert alone and alone["action"] == "block"
+    assert "glob expansion failed" in alone["message"]
+
+
+ORDERS = [("~bob/x", ".env"), (".env", "~bob/x")]
+
+
+@pytest.mark.parametrize("paths", ORDERS, ids=["tilde-first", "env-first"])
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+@pytest.mark.parametrize("owner", OWNERS)
+def test_patch_deny_wins_over_a_user_home_file(tmp_path, hooks, monkeypatch, owner, mode, paths):
+    in_mode(tmp_path, hooks, monkeypatch, owner, mode, {})
+    got = patched(hooks, *paths)
+    assert by_env_rule(got), got
+
+
+@pytest.mark.parametrize("paths", ORDERS, ids=["tilde-first", "env-first"])
+def test_patch_deny_wins_over_a_user_home_file_after_a_refused_reload(
+    tmp_path, hooks, monkeypatch, paths
+):
+    refuse(hooks, in_mode(tmp_path, hooks, monkeypatch, "foreign", "shadow", {}))
+    got = patched(hooks, *paths)
+    assert by_env_rule(got), got
+
+
+@pytest.mark.parametrize("mode", ["on", "shadow"])
+@pytest.mark.parametrize("owner", OWNERS)
+def test_patch_with_a_user_home_file_and_no_deny(tmp_path, hooks, monkeypatch, owner, mode):
+    in_mode(tmp_path, hooks, monkeypatch, owner, mode, {})
+    got = patched(hooks, "~bob/x", "a.py")
+    if mode == "shadow":
+        assert got is None
+        return
+    assert got and got["action"] == "block" and "cannot resolve" in got["message"]
+
+
+@pytest.mark.parametrize("owner", OWNERS)
+def test_patch_with_a_user_home_file_does_not_downgrade_to_approval(
+    tmp_path, hooks, monkeypatch, owner
+):
+    in_mode(tmp_path, hooks, monkeypatch, owner, "on", {})
+    assert patched(hooks, "ask.txt")["action"] == "approve"
+    got = patched(hooks, "~bob/x", "ask.txt")
+    assert got["action"] == "block" and "cannot resolve" in got["message"]
