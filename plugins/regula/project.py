@@ -338,8 +338,8 @@ print("REGULA-GLOB " + json.dumps(sorted(os.path.normpath(os.path.join(wd, p)) f
 """
 MAX_GLOB = 1000
 
-# prints the git folder only when git refuses the folder for its owner; inside a bare repository
-# that is the path safe.directory wants, not the current folder
+# prints a folder only when git refuses the current one for its owner: the one safe.directory wants,
+# which holds the .git, or is the git folder itself when the current folder is inside it
 _FOREIGN = r"""
 import json, os, subprocess, sys
 cwd = sys.argv[1]
@@ -353,7 +353,14 @@ found = safe_git(cwd, "rev-parse", "--absolute-git-dir")
 if found.returncode:
     print(found.stderr.strip()[:300])
     sys.exit(4)
-print("REGULA-FOREIGN " + json.dumps(found.stdout.removesuffix("\n")))
+gitdir = found.stdout.removesuffix("\n")
+root = os.path.realpath(cwd)
+while root != gitdir and safe_git(cwd, "rev-parse", "--resolve-git-dir", os.path.join(root, ".git")).returncode:
+    if root == os.path.dirname(root):
+        root = gitdir
+        break
+    root = os.path.dirname(root)
+print("REGULA-FOREIGN " + json.dumps(root))
 """
 
 
