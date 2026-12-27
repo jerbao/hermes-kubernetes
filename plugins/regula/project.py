@@ -180,7 +180,11 @@ root = top.stdout.removesuffix("\n")
 if foreign:
     gitdir = git("rev-parse", "--absolute-git-dir").stdout.removesuffix("\n")
     root = os.path.realpath(cwd)
-    while (root != gitdir or ".git" in root.split(os.sep)) and git("rev-parse", "--resolve-git-dir", os.path.join(root, ".git")).returncode:
+    # core.worktree gives a git folder a work tree, but neither its rules nor its history are the ones judged here
+    if (root + os.sep).startswith(os.path.realpath(gitdir) + os.sep):
+        print("inside the git folder")
+        sys.exit(5)
+    while git("rev-parse", "--resolve-git-dir", os.path.join(root, ".git")).returncode:
         if root == os.path.dirname(root):
             root = os.path.realpath(cwd)
             break
