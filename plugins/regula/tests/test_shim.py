@@ -1390,3 +1390,20 @@ def test_pr_create_in_a_foreign_bare_names_its_root(box: Box, folder: str):
     command = f"cd {folder} && gh pr create --title t --body b"
     assert_foreign(box, command, box.work.parent / "b.git")
     assert "Traceback" not in box.refused(command, **FOREIGN)
+
+
+BARE_LAYOUTS = {
+    "corebare": "git config core.bare true",
+    "dotbare": "mv .git .bare && echo 'gitdir: ./.bare' > .git && git config core.bare true",
+}
+
+
+@pytest.mark.parametrize(
+    "command", ["git push", "gh pr create --title t --body b"], ids=["push", "pr"]
+)
+@pytest.mark.parametrize("kind", BARE_LAYOUTS)
+def test_foreign_bare_layout_names_the_repository(box: Box, kind: str, command: str):
+    box.out(f"{TO_SEND} && {BARE_LAYOUTS[kind]}")
+    box.out(assert_foreign(box, command, box.work))
+    allowed = box.sh("git rev-parse --git-dir", **FOREIGN)
+    assert allowed.returncode == 0, allowed.stderr

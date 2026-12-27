@@ -1908,7 +1908,9 @@ BARE_LIKE = [
 
 # folder the push refusal names, relative to the repository; .git when absent
 NAMED = {
-    "dotbare": ".bare",
+    "corebare": ".",
+    "corebare-sub": ".",
+    "dotbare": ".",
     "in-dotbare": ".bare",
     "in-wtgit": ".git/worktrees/wt",
     "purebare": ".",
@@ -1957,6 +1959,18 @@ def test_foreign_bare_refusal_command_lets_git_in(tmp_path, hooks, monkeypatch, 
     (tmp_path / ".gitconfig").write_text(f"[safe]\n\tdirectory = {folder}\n")
     monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)  # HOME is tmp_path (hooks fixture)
     git(cwd, "rev-parse", "--git-dir")
+
+
+def test_foreign_corebare_with_an_empty_sub_git_names_the_repository(tmp_path, hooks, monkeypatch):
+    root, _ = layout(tmp_path, "corebare")
+    (root / "sub" / ".git").mkdir()
+    owned_by(monkeypatch, "foreign")
+    hooks.state.cwd = str(root / "sub")
+    pushed = pre(hooks, "terminal", command="git push")
+    assert pushed == {"action": "block", "message": refusal(root.resolve())}
+    (tmp_path / ".gitconfig").write_text(f"[safe]\n\tdirectory = {root.resolve()}\n")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)  # HOME is tmp_path (hooks fixture)
+    git(root / "sub", "rev-parse", "--git-dir")
 
 
 @pytest.mark.parametrize(
