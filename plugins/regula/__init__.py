@@ -33,7 +33,7 @@ _TOUCHED: dict[tuple[str, str], set[str]] = {}
 _SENT: dict[str, str] = {}
 _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
-# cwds whose last reload was refused: old rules may only add a block or an ask
+# cwds whose last reload was refused: old rules may only add a block or an ask; trusted hooks of the loaded version still run
 _STALE: set[str] = set()
 _FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
@@ -491,7 +491,10 @@ def _fire(
     ):  # a pinned script changed: reload so the new hashes show up as untrusted
         hooks.STALE.discard(hit[1].root)
         with _LOCK:
-            _CACHE.pop(cwd, None)
+            if hit[1].foreign:
+                _STALE.add(cwd)
+            else:
+                _CACHE.pop(cwd, None)
     return got
 
 
@@ -888,11 +891,21 @@ def pre_tool_call(
         try:
             if old := _rules(task_id, False):
                 verdict = old[0].decide(
-                    tool_name, args if isinstance(args, dict) else {}, cwd=old[1], home=None
+                    tool_name,
+                    args if isinstance(args, dict) else {},
+                    cwd=old[1],
+                    home=_abs(task_id, "~", False),
+                    expand=_expander(task_id, deadline) if live else None,
                 )
         except Exception as again:
             log.warning("regula: earlier rules failed: %s", again)
         # like other non-path tools, a load error must not stop every MCP call
+        if (
+            verdict
+            and verdict[0] == "block"
+            and not verdict[1].startswith("Blocked by project rule")
+        ):
+            verdict = None  # an unresolved path or glob here is part of the load failure
         if verdict and verdict[0] == "block":
             verdict = ("block", f"{verdict[1]} (project permissions could not be loaded: {exc})")
         elif not mcp:
