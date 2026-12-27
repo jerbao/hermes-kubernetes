@@ -142,6 +142,12 @@ def _unclaim(state: dict, at: float | None = None) -> None:
         state["returned"] = left
 
 
+def _abandoned(state: dict) -> bool:
+    """The process that claimed the batch died inside ``inject``: no watcher may be left to put it back."""
+    claim = state.get("injecting")
+    return claim is not None and time.time() - claim["at"] >= INJECT_INTERVAL_S
+
+
 def _pending(team: Team, state: dict) -> list[dict]:
     """Messages for the main agent past its cursor, or returned behind it by a failed injection."""
     read, back = state.get("parent_read_seq", 0), state.get("returned", ())
@@ -559,6 +565,10 @@ class Mesh:
         try:
             while True:
                 state = team.read()
+                if not child and _abandoned(state):
+                    with team.update() as state:
+                        if _abandoned(state):
+                            _unclaim(state)
                 targets = ids or [
                     a
                     for a, r in state["agents"].items()
@@ -724,7 +734,7 @@ class Mesh:
         return _ok(
             agents=rows,
             team_cost_usd=round(total, 4),
-            unread_messages=len(team.peek_unread(PARENT)),
+            unread_messages=len(_pending(team, state)),
         )
 
     @staticmethod
@@ -950,8 +960,8 @@ class Mesh:
         if not any(state.get(k) for k in ("unconfirmed", "returned", "injecting")):
             return []
         with team.update() as state:
-            if time.time() - state.get("injecting", {}).get("at", 0) >= INJECT_INTERVAL_S:
-                _unclaim(state)  # its process died: no watcher may be left to put the batch back
+            if _abandoned(state):
+                _unclaim(state)
             pending = {*state.pop("unconfirmed", ()), *state.pop("returned", ())}
             claimed = [
                 m
