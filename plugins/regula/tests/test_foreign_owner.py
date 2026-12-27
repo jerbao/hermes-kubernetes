@@ -11,6 +11,8 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -805,3 +807,63 @@ def test_a_git_dir_path_outside_utf8_refuses_the_load(tmp_path, hooks, monkeypat
         foreign(monkeypatch, root)
     with pytest.raises(project.ProjectError):
         project.load(run, str(root))
+
+
+# ---- a locale that is not UTF-8 ----
+
+
+def latin1_env(tmp_path):
+    """The environment of a host in ISO-8859-1. No skip: a host that cannot do it fails."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # -X: the load runs `python3 -E`, and 3.15 turns UTF-8 mode on by default
+    (bin_dir / "python3").write_text(
+        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -X utf8=0 "$@"\n'
+    )
+    (bin_dir / "python3").chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "LC_ALL": "pt_BR.ISO-8859-1",
+    }
+
+    def encoding():
+        probe = "python3 -E -c 'import sys; print(sys.getfilesystemencoding())'"
+        return subprocess.run(probe, shell=True, env=env, capture_output=True, text=True).stdout
+
+    if encoding() != "iso8859-1\n":  # not installed here: compile it
+        env["LOCPATH"] = str(tmp_path / "locales")
+        os.mkdir(env["LOCPATH"])
+        target = f"{env['LOCPATH']}/pt_BR.ISO-8859-1"
+        subprocess.run(["localedef", "-i", "pt_BR", "-f", "ISO-8859-1", target], check=True)
+        warnings.warn("pt_BR.ISO-8859-1 compiled with localedef", stacklevel=1)
+    assert encoding() == "iso8859-1\n"
+    return env
+
+
+def test_own_repo_with_an_accent_under_an_iso_8859_1_locale(request, tmp_path):
+    if sys.getfilesystemencoding() != "iso8859-1":
+        # the hook process shares the locale of what it runs, so the whole test runs again in it
+        inner = subprocess.run(
+            [sys.executable, "-X", "utf8=0", "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            + [f"--basetemp={tmp_path / 'inner'}", f"{__file__}::{request.node.name}"],
+            cwd=Path(__file__).parent,
+            env=latin1_env(tmp_path),
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+        assert inner.returncode == 0 and "1 passed" in inner.stdout, inner.stdout + inner.stderr
+        return
+    hooks = request.getfixturevalue("hooks")
+    root = shortcut_repo(tmp_path / "p", "commit")
+    root = root.rename(root.parent / os.fsdecode(b"p\xc3\xa9"))
+    (root / ".claude").mkdir()
+    deny = {"permissions": {"deny": ["Bash(rm *)"]}}
+    (root / ".claude" / "settings.json").write_text(json.dumps(deny))
+    gh.write(root, {"a.py": "x = 1\n"})
+    gh.git(root, "add", "-A")
+    hooks.state.cwd = str(root)
+    denied = pre(hooks, "terminal", command="rm -rf x")
+    assert denied and denied["action"] == "block" and "Bash(rm *)" in denied["message"]
+    assert pre(hooks, "terminal", command="git commit -m c") is None
