@@ -567,6 +567,44 @@ class RefreshTests(unittest.TestCase):
         self.assertEqual(git(linked, "status", "--porcelain"), "")
         self.assert_preserve_existing_still_switches()
 
+    def test_process_run_through_a_venv_linked_outside_the_copy_blocks_the_switch(self):
+        ensure(self.project)
+        advance(self.upstream, self.project)
+        outside = self.project.parent.resolve() / "venv"
+        (outside / "bin").mkdir(parents=True)
+        (outside / "bin/python").symlink_to(Path(sys.executable).resolve())
+        (self.source / "venv").symlink_to(outside)
+        process = subprocess.Popen(
+            [
+                str(self.source.resolve() / "venv/bin/python"),
+                "-c",
+                "import sys; sys.stdin.read()",
+            ],
+            cwd=outside,
+            stdin=subprocess.PIPE,
+        )
+        try:
+            self.assertEqual(self.refresh(), {"state": "in-use"})
+            self.assertEqual(git(self.source, "rev-parse", "HEAD"), self.revision)
+        finally:
+            process.communicate(timeout=30)
+
+    def test_deleted_linked_worktree_blocks_the_switch_until_pruned(self):
+        ensure(self.project)
+        linked = self.project / "linked"
+        git(self.source, "worktree", "add", "-q", "--detach", str(linked))
+        shutil.rmtree(linked)
+        revision = advance(self.upstream, self.project)
+        result = self.refresh()
+        self.assertEqual(result["state"], "failed")
+        self.assertIn("`git worktree prune`", result["error"])
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), self.revision)
+        git(self.source, "worktree", "prune")
+        then = time.time() - RETRY_SECONDS - 1
+        os.utime(self.marker, (then, then))
+        self.assertEqual(self.refresh()["state"], "updated")
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), revision)
+
     def test_branch_created_during_preparation_aborts_the_switch(self):
         ensure(self.project)
         advance(self.upstream, self.project)
@@ -599,13 +637,14 @@ class RefreshTests(unittest.TestCase):
 
 # Runs refresh in its own process and sends it a real SIGTERM at the requested point.
 INTERRUPTED_REFRESH = """
-import json, os, signal, sys
+import json, os, shutil, signal, sys
 from pathlib import Path
 from hermes_kubernetes.source import editable
 
 project, point = Path(sys.argv[1]), sys.argv[2]
 source = project / "hermes-agent"
-fired, renames = [], []
+point, _, again = point.partition("+")
+fired, renames, repeated = [], [], []
 
 def previous(*_):
     raise AssertionError("the previous handler must not run during the update")
@@ -613,6 +652,18 @@ def previous(*_):
 def stop():
     fired.append(True)
     os.kill(os.getpid(), signal.SIGTERM)
+
+def stop_again():
+    if again and fired and not repeated:
+        repeated.append(True)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+rmtree = shutil.rmtree
+
+def interrupted_cleanup(path, *args, **kwargs):
+    if Path(path).name.startswith(".hermes-source-"):
+        stop_again()
+    return rmtree(path, *args, **kwargs)
 
 def download(root, candidate):
     candidate.mkdir()
@@ -622,6 +673,8 @@ def download(root, candidate):
 rename = Path.rename
 
 def interrupted(path, target):
+    # The first rename after the signal belongs to the rollback.
+    stop_again()
     if path.parent != source and path.parent.name != "checkout":
         return rename(path, target)
     renames.append(path)
@@ -642,6 +695,7 @@ def interrupted_mkdir(path, *args, **kwargs):
 
 if point == "download":
     editable.checkout = download
+    shutil.rmtree = interrupted_cleanup
 elif point == "mkdir":
     Path.mkdir = interrupted_mkdir
 else:
@@ -649,7 +703,8 @@ else:
 signal.signal(signal.SIGTERM, previous)
 result = editable.refresh(project, source, project / ".local/source-refresh")
 restored = signal.getsignal(signal.SIGTERM) is previous
-print(json.dumps({"result": result, "fired": bool(fired), "restored": restored}))
+report = {"result": result, "fired": bool(fired), "restored": restored}
+print(json.dumps({**report, "repeated": bool(repeated)}))
 """
 
 
@@ -685,7 +740,12 @@ class TerminationTests(unittest.TestCase):
             cause = "The service stopped the update before it finished"
             self.assertEqual(
                 report,
-                {"result": {"state": "failed", "error": cause}, "fired": True, "restored": True},
+                {
+                    "result": {"state": "failed", "error": cause},
+                    "fired": True,
+                    "restored": True,
+                    "repeated": point.endswith("+again"),
+                },
             )
             self.assertEqual(contents(source), before)
             self.assertEqual(source.stat().st_ino, inode)
@@ -706,6 +766,17 @@ class TerminationTests(unittest.TestCase):
 
     def test_sigterm_right_after_the_archive_folder_is_created_leaves_no_folder(self):
         self.interrupt("mkdir")
+
+    def test_second_sigterm_during_the_download_cleanup_leaves_nothing_behind(self):
+        self.interrupt("download+again")
+
+    def test_second_sigterm_during_the_rollback_restores_the_copy(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, project, _ = fixture(Path(temporary))
+            ensure(project)
+            children = len(list((project / "hermes-agent").iterdir()))
+        # The first install rename: the rollback has both directions left to undo.
+        self.interrupt(f"after:{children + 2}+again")
 
     def test_sigterm_around_every_rename_of_the_switch_restores_the_copy(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -61,6 +61,8 @@ class Terminated(BaseException):
 
 
 def terminate(*_):
+    # systemd can signal the group again while the rollback is still running.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise Terminated("The service stopped the update before it finished")
 
 
@@ -100,13 +102,17 @@ def windows_processes(source):
 
 
 def is_inside(argument, source):
-    """Follow symlinked folders, but also keep the last name: venv/bin/python links outside."""
+    """Compare the path as written and resolved: venv or venv/bin/python can link outside."""
     if not argument.startswith("/"):
         return False
     folder, name = os.path.split(argument)
     return any(
         Path(path).is_relative_to(source)
-        for path in (os.path.realpath(argument), os.path.join(os.path.realpath(folder), name))
+        for path in (
+            os.path.normpath(argument),
+            os.path.realpath(argument),
+            os.path.join(os.path.realpath(folder), name),
+        )
     )
 
 
@@ -346,7 +352,8 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
                 raise SourceUpdateError(
                     f"Source {before['state']}: expected {before['expected_revision']}, "
                     f"installed {before['actual_revision']}. Local work or an unmanaged checkout "
-                    "is preserved. Use a separate --output, or explicitly --preserve-existing to archive it before switching."
+                    "is preserved; a branch, stash or linked worktree counts as local work, and "
+                    "`git worktree prune` forgets deleted worktrees. Use a separate --output, or explicitly --preserve-existing to archive it before switching."
                 )
         with tempfile.TemporaryDirectory(prefix=".hermes-source-", dir=source.parent) as temporary:
             candidate = Path(temporary) / "checkout"
