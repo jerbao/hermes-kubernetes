@@ -133,11 +133,13 @@ def _unclaim(state: dict, at: float | None = None) -> None:
     left = [s for s in claim["batch"] if s not in claim["failures"] or s in unconfirmed]
     if not left:
         return
+    state["unconfirmed"] = [s for s in unconfirmed if s not in left]
     if state.get("parent_read_seq") == claim["last"]:
         state["parent_read_seq"] = claim["previous"]
-        state["unconfirmed"] = [s for s in unconfirmed if s not in left]
-    else:  # that turn also read newer messages: a rewind would repeat them
-        state["unconfirmed"] = unconfirmed + [s for s in left if s not in unconfirmed]
+        left = [s for s in left if s <= claim["previous"]]
+    # behind the cursor, where a rewind would repeat newer messages that turn already read
+    if left:
+        state["returned"] = left
 
 
 class Mesh:
@@ -933,12 +935,12 @@ class Mesh:
         # shortcut: a turn that runs before the scheduled one gets the notice and the scheduled text
         # repeats it; drop it there if the gateway ever lets a scheduled injection be cancelled.
         state = team.read()
-        if not state.get("unconfirmed") and "injecting" not in state:
+        if not any(state.get(k) for k in ("unconfirmed", "returned", "injecting")):
             return []
         with team.update() as state:
             if time.time() - state.get("injecting", {}).get("at", 0) >= INJECT_INTERVAL_S:
                 _unclaim(state)  # its process died: no watcher may be left to put the batch back
-            pending = set(state.pop("unconfirmed", ()))
+            pending = {*state.pop("unconfirmed", ()), *state.pop("returned", ())}
             claimed = [
                 m
                 for m in team.messages(to=PARENT)
@@ -967,12 +969,18 @@ class Mesh:
                     continue
                 _unclaim(state)
                 previous = state.get("parent_read_seq", 0)
-                unread = team.messages(to=PARENT, after=previous)
-                current = [m for m in unread if not _outdated(state, m)]
+                back = state.get("returned", ())
+                current = [
+                    m
+                    for m in team.messages(to=PARENT)
+                    if (m["seq"] > previous or m["seq"] in back) and not _outdated(state, m)
+                ]
                 last = max((m["seq"] for m in current if m.get("urgent")), default=0)
                 if not last:
                     continue
-                batch = [m for m in current if m["seq"] <= last]
+                batch = [m for m in current if m["seq"] <= last or m["seq"] in back]
+                state.pop("returned", None)
+                last = max(last, previous)
                 state["parent_read_seq"] = last
                 state["last_injection"] = now
                 claimed = [m["seq"] for m in batch if m.get("failure")]
@@ -1023,7 +1031,8 @@ class Mesh:
 
     def _unread_failure(self, team: Team, state: dict) -> bool:
         read = state.get("injecting", {}).get("previous", state.get("parent_read_seq", 0))
-        if not self._injectable(state) or state.get("next_seq", 1) - 1 <= read:
+        back = state.get("returned", ())
+        if not self._injectable(state) or (not back and state.get("next_seq", 1) - 1 <= read):
             return False
         # no unseen failure makes every notice outdated: spare the mailbox read on each tick
         if not any(
@@ -1031,8 +1040,8 @@ class Mesh:
         ):
             return False
         return any(
-            m.get("failure") and not _outdated(state, m)
-            for m in team.messages(to=PARENT, after=read)
+            m.get("failure") and (m["seq"] > read or m["seq"] in back) and not _outdated(state, m)
+            for m in team.messages(to=PARENT)
         )
 
     # ------------------------------------------------------------------ /agents
