@@ -29,8 +29,8 @@ from hermes_kubernetes.source.upstream import checkout, git as source_git, input
 from tests.source.test_upstream_source import fixture, git
 
 
-def advance(upstream, project):
-    (upstream / "extra.py").write_text("print('new-release')\n")
+def advance(upstream, project, release="new-release"):
+    (upstream / "extra.py").write_text(f"print('{release}')\n")
     git(upstream, "commit", "-qam", "new upstream release")
     lock = json.loads((project / "upstream.lock.json").read_text())
     lock["revision"] = git(upstream, "rev-parse", "HEAD")
@@ -406,7 +406,7 @@ class RefreshTests(unittest.TestCase):
         release("v2.0.0")
         self.marker.parent.mkdir(exist_ok=True)
         self.marker.write_text("digest of an earlier failed attempt")
-        self.assertEqual(self.refresh(), {"state": "updated", "release": "v2.0.0"})
+        self.assertEqual(self.refresh(), {"state": "updated", "release": "v2.0.0", "discarded": 0})
         self.assertEqual(git(self.source, "rev-parse", "HEAD"), revision)
         (old,) = (self.project / ".local/source-history").iterdir()
         self.assertEqual(git(old, "rev-parse", "HEAD"), self.revision)
@@ -895,6 +895,253 @@ class SharedSourceTests(unittest.TestCase):
             self.assertEqual(results["first"]["action"], "updated")
             self.assertEqual(results["second"]["state"], "current")
             self.assertNotIn("action", results["second"])
+
+
+class HistoryTests(unittest.TestCase):
+    """Instance layout: one hermes-agent shared by the .local/platform/<revision> roots."""
+
+    OLDEST = "20000101T000000.000000Z-aaaaaaaaaaaa"
+    OLDER = "20010101T000000.000000Z-bbbbbbbbbbbb"
+    NEWEST = "20020101T000000.000000Z-cccccccccccc"
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.base = Path(temporary.name).resolve()
+        self.upstream, project, self.revision = fixture(self.base)
+        self.instance = self.base / "instance"
+        self.project = self.instance / ".local/platform/rev-a"
+        self.project.parent.mkdir(parents=True)
+        project.rename(self.project)
+        self.source = self.instance / "hermes-agent"
+        self.marker = self.project / ".local/source-refresh"
+        ensure(self.project, self.source)
+
+    def history(self, distribution="rev-a"):
+        return self.instance / ".local/platform" / distribution / ".local/source-history"
+
+    def archive(self, name, distribution="rev-a"):
+        path = self.history(distribution) / name
+        shutil.copytree(self.source, path)
+        git(path, "config", "user.name", "fixture")
+        git(path, "config", "user.email", "fixture@example.test")
+        return path
+
+    def prune(self):
+        return editable.prune_history(self.instance)
+
+    def refresh(self):
+        return refresh(self.project, self.source, self.marker)
+
+    def test_only_the_newest_copy_of_all_distributions_remains(self):
+        # The newest sits between the others by path, so only the date can pick it.
+        older = self.archive(self.OLDER, "rev-a")
+        newest = self.archive(self.NEWEST, "rev-b")
+        oldest = self.archive(self.OLDEST, "rev-c")
+        self.assertEqual(self.prune(), 2)
+        self.assertEqual([oldest.exists(), older.exists(), newest.exists()], [False, False, True])
+        self.assertEqual(list(self.history("rev-a").iterdir()), [])
+        self.assertEqual(list(self.history("rev-c").iterdir()), [])
+
+    def assert_kept(self, change):
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        change(old)
+        before = contents(old)
+        self.assertEqual(self.prune(), 0)
+        self.assertEqual(contents(old), before)
+        self.assertEqual(
+            sorted(path.name for path in self.history().iterdir()), [self.OLDEST, self.NEWEST]
+        )
+
+    def test_edited_tracked_file_is_kept(self):
+        self.assert_kept(lambda old: (old / "agent.py").write_text("print('mine')\n"))
+
+    def test_untracked_file_is_kept(self):
+        self.assert_kept(lambda old: (old / "notes.py").write_text("mine\n"))
+
+    def test_commit_on_detached_head_is_kept(self):
+        # Empty, so the tree still matches the record and only HEAD tells.
+        self.assert_kept(lambda old: git(old, "commit", "-q", "--allow-empty", "-m", "mine"))
+
+    def test_branch_is_kept(self):
+        self.assert_kept(lambda old: git(old, "branch", "mine"))
+
+    def test_stash_is_kept(self):
+        def stash(old):
+            (old / "agent.py").write_text("print('stashed')\n")
+            git(old, "stash", "-q")
+
+        self.assert_kept(stash)
+
+    def test_linked_worktree_is_kept(self):
+        linked = str(self.base / "linked")
+        self.assert_kept(lambda old: git(old, "worktree", "add", "-q", "--detach", linked))
+
+    def test_local_commit_held_only_by_a_tag_is_kept(self):
+        def tag(old):
+            git(old, "commit", "-q", "--allow-empty", "-m", "mine")
+            git(old, "tag", "mine")
+            git(old, "checkout", "-q", "--detach", self.revision)
+
+        self.assert_kept(tag)
+
+    def test_local_commit_held_only_by_the_head_reflog_is_kept(self):
+        def commit_and_leave(old):
+            git(old, "commit", "-q", "--allow-empty", "-m", "mine")
+            git(old, "checkout", "-q", "--detach", self.revision)
+
+        self.assert_kept(commit_and_leave)
+
+    def test_clean_copy_with_a_fetched_tag_outside_its_history_is_discarded(self):
+        git(self.upstream, "checkout", "-q", "--detach")
+        git(self.upstream, "commit", "-q", "--allow-empty", "-m", "side release")
+        git(self.upstream, "tag", "side")
+        git(self.upstream, "checkout", "-q", "main")
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        git(old, "fetch", "-q", "--depth", "1", "origin", "refs/tags/side:refs/tags/side")
+        self.assertNotEqual(git(old, "rev-parse", "side"), self.revision)
+        self.assertEqual(self.prune(), 1)
+        self.assertFalse(old.exists())
+
+    def test_change_held_only_by_the_index_is_kept(self):
+        def stage(old):
+            original = (old / "agent.py").read_text()
+            (old / "agent.py").write_text("print('staged')\n")
+            git(old, "add", "agent.py")
+            (old / "agent.py").write_text(original)
+
+        self.assert_kept(stage)
+
+    def test_clean_copy_with_locked_patches_is_discarded(self):
+        editor = self.base / "editor"
+        checkout(self.project, editor)
+        (editor / "agent.py").write_text("print('patched')\n")
+        export(self.project, editor)
+        ensure(self.project, self.source)
+        shutil.rmtree(self.history())
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        self.assertNotEqual(git(old, "rev-parse", "HEAD"), self.revision)
+        self.assertEqual(self.prune(), 1)
+        self.assertFalse(old.exists())
+
+    def test_broken_git_repository_is_kept(self):
+        self.assert_kept(lambda old: (old / ".git/HEAD").write_text("broken\n"))
+
+    def test_environment_file_is_kept(self):
+        self.assert_kept(lambda old: (old / ".env").write_text("TOKEN=fixture\n"))
+
+    def test_missing_record_is_kept(self):
+        self.assert_kept(lambda old: (old / ".git/hermes-personal-source.json").unlink())
+
+    def test_unusable_record_is_kept(self):
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        for text in ("{not json", "[]", "{}", "null"):
+            with self.subTest(record=text):
+                (old / ".git/hermes-personal-source.json").write_text(text)
+                self.assertEqual(self.prune(), 0)
+                self.assertTrue(old.is_dir())
+
+    def test_copy_with_a_running_process_is_kept(self):
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        script = self.base / "wait.py"
+        script.write_text("import sys\nsys.stdin.read()\n")
+        # The path on the command line also works where /proc is unavailable.
+        process = subprocess.Popen(
+            [sys.executable, str(script), str(old)], cwd=self.base, stdin=subprocess.PIPE
+        )
+        try:
+            self.assertEqual(self.prune(), 0)
+            self.assertTrue(old.is_dir())
+        finally:
+            process.communicate(timeout=30)
+        self.assertEqual(self.prune(), 1)
+
+    def test_other_names_and_symlinks_are_not_touched(self):
+        self.archive(self.NEWEST)
+        other = self.archive("manual-backup")
+        suffixed = self.archive(self.OLDEST + ".bak")
+        outside = self.base / "outside"
+        shutil.copytree(self.source, outside / "copy")
+        shutil.copytree(self.source, outside / "history" / self.OLDEST)
+        (outside / "history/.discarded-old").mkdir()
+        link = self.history() / self.OLDER
+        link.symlink_to(outside / "copy")
+        leftover = self.history() / ".discarded-link"
+        leftover.symlink_to(outside / "copy")
+        linked_history = self.history("rev-b")
+        linked_history.parent.mkdir(parents=True)
+        linked_history.symlink_to(outside / "history")
+        before = contents(outside)
+        self.assertEqual(self.prune(), 0)
+        self.assertEqual(contents(outside), before)
+        self.assertTrue((outside / "history/.discarded-old").is_dir())
+        for path in (link, leftover, linked_history):
+            self.assertTrue(path.is_symlink(), path)
+        self.assertTrue(other.is_dir() and suffixed.is_dir())
+
+    def test_removal_failure_is_reported_and_finished_by_the_next_switch(self):
+        old = self.archive(self.OLDEST, "rev-b")
+        leftover = old.with_name(".discarded-" + self.OLDEST)
+        remove = shutil.rmtree
+
+        def interrupted(path, *args, **kwargs):
+            if Path(path) != leftover:
+                return remove(path, *args, **kwargs)
+            # Half removed: the record is already gone.
+            (leftover / ".git/hermes-personal-source.json").unlink()
+            raise OSError("fixture removal failure")
+
+        advance(self.upstream, self.project)
+        with patch.object(editable.shutil, "rmtree", interrupted):
+            result = self.refresh()
+        self.assertEqual(
+            result,
+            {"state": "updated", "release": None, "history_error": "fixture removal failure"},
+        )
+        self.assertFalse(self.marker.exists())
+        self.assertTrue(leftover.is_dir())
+        self.assertFalse(old.exists())
+        advance(self.upstream, self.project, "third-release")
+        # The leftover and the copy archived by the first switch.
+        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 2})
+        self.assertFalse(leftover.exists())
+        self.assertEqual(len(list(self.history().iterdir())), 1)
+
+    def test_nothing_is_discarded_unless_the_timer_switched(self):
+        kept = [self.archive(self.OLDEST, "rev-b"), self.archive(self.OLDER, "rev-b")]
+        kept.append(self.history("rev-b") / ".discarded-old")
+        kept[-1].mkdir()
+
+        def assert_untouched(state):
+            self.assertEqual(self.refresh()["state"], state)
+            self.assertTrue(all(path.is_dir() for path in kept), state)
+
+        assert_untouched("unchanged")
+        lock = self.project / "upstream.lock.json"
+        lock.write_text(lock.read_text() + "\n")
+        assert_untouched("unchanged")  # new digest: ensure runs without switching
+        advance(self.upstream, self.project)
+        with patch.object(editable, "running_processes", return_value=[12345]):
+            assert_untouched("in-use")
+        (self.source / "agent.py").write_text("print('unpublished')\n")
+        assert_untouched("failed")
+        assert_untouched("retry-later")
+        result = ensure(self.project, self.source, preserve_existing=True)
+        self.assertEqual(result["action"], "updated")
+        self.assertTrue(all(path.is_dir() for path in kept))
+
+    def test_timer_switch_discards_an_old_copy_of_another_distribution(self):
+        old = self.archive(self.OLDEST, "rev-b")
+        advance(self.upstream, self.project)
+        self.assertEqual(self.refresh(), {"state": "updated", "release": None, "discarded": 1})
+        self.assertFalse(old.exists())
+        (archived,) = self.history().iterdir()
+        self.assertEqual(git(archived, "rev-parse", "HEAD"), self.revision)
 
 
 if __name__ == "__main__":

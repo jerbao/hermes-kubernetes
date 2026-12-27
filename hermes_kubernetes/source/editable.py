@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -50,6 +51,8 @@ def lock(handle):
 
 
 RETRY_SECONDS = 3600
+ARCHIVE_NAME = re.compile(r"\d{8}T\d{6}\.\d{6}Z-[0-9a-f]{12}")
+DISCARDED = ".discarded-"
 
 
 class SourceUpdateError(ValueError):
@@ -396,6 +399,51 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
         return after
 
 
+def has_unpublished_commits(archive):
+    # Tags do not tell: fetched ones also point outside the remote branches.
+    visited = git(archive, "log", "--walk-reflogs", "--format=%H", "HEAD").decode().split()
+    return bool(git(archive, "rev-list", *visited, "--not", "HEAD", "--remotes").strip())
+
+
+def is_disposable(archive):
+    """Only a copy that the lock can rebuild; anything unreadable or edited is kept."""
+    try:
+        record = json.loads((archive / ".git/hermes-personal-source.json").read_text())
+        revision = record.get("derived_revision") or record["upstream_revision"]
+        return (
+            git(archive, "rev-parse", "HEAD").decode().strip() == revision
+            and not has_local_git_state(archive)
+            and not has_unpublished_commits(archive)
+            and not git(archive, "diff", "--cached", "--name-only", "HEAD").strip()
+            and not (archive / ".env").exists()
+            and fingerprint(archive) == record["source_tree_sha256"]
+            and not running_processes(archive)
+        )
+    except (AttributeError, KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def prune_history(instance):
+    """Keep the newest archived source; every distribution of the instance has its own history."""
+    histories = [
+        path
+        for path in (instance / ".local/platform").glob("*/.local/source-history")
+        if not path.is_symlink()
+    ]
+    entries = [path for history in histories for path in history.iterdir() if not path.is_symlink()]
+    archives = sorted(
+        (path for path in entries if ARCHIVE_NAME.fullmatch(path.name)), key=lambda path: path.name
+    )
+    discarded = [path for path in entries if path.name.startswith(DISCARDED)]
+    for archive in archives[:-1]:
+        if is_disposable(archive):
+            # Renamed first: an interrupted removal must not look like a copy with local edits.
+            discarded.append(archive.rename(archive.with_name(DISCARDED + archive.name)))
+    for path in discarded:
+        shutil.rmtree(path)
+    return len(discarded)
+
+
 def refresh(root, source, marker):
     """Follow a changed lock from the timer without scanning the whole tree on every run."""
     record = source / ".git/hermes-personal-source.json"
@@ -425,4 +473,11 @@ def refresh(root, source, marker):
         marker.unlink(missing_ok=True)
     except (AttributeError, OSError, ValueError, subprocess.SubprocessError) as error:
         return {"state": "failed", "error": str(error)}
-    return {"state": after.get("action", "unchanged"), "release": after["expected_release"]}
+    result = {"state": after.get("action", "unchanged"), "release": after["expected_release"]}
+    if result["state"] == "updated":
+        try:
+            with exclusive(source.parent):
+                result["discarded"] = prune_history(source.parent)
+        except OSError as error:
+            result["history_error"] = str(error)
+    return result
