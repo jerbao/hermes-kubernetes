@@ -142,6 +142,16 @@ def _unclaim(state: dict, at: float | None = None) -> None:
         state["returned"] = left
 
 
+def _pending(team: Team, state: dict) -> list[dict]:
+    """Messages for the main agent past its cursor, or returned behind it by a failed injection."""
+    read, back = state.get("parent_read_seq", 0), state.get("returned", ())
+    return [
+        m
+        for m in team.messages(to=PARENT)
+        if m["seq"] > read or (m["seq"] in back and not _outdated(state, m))
+    ]
+
+
 class Mesh:
     """``settings`` returns the main profile's plugin settings; ``host`` wraps Hermes internals."""
 
@@ -561,7 +571,7 @@ class Mesh:
                     for a in targets
                     if state["agents"][a]["status"] in TERMINAL_STATUSES | {"paused"}
                 ]
-                messages = [] if child else team.peek_unread(PARENT)
+                messages = [] if child else _pending(team, state)
                 # An urgent request ends even an "all" wait: deliver_urgent is held off until this wait returns.
                 ready = (
                     (len(finished) == len(targets) or any(m.get("urgent") for m in messages))
@@ -593,9 +603,11 @@ class Mesh:
                     state.pop("parent_waiting_until", None)
                     if drained:
                         self._mark_failures_seen(state, finished)
-                        unread = team.messages(to=PARENT, after=state.get("parent_read_seq", 0))
+                        unread = _pending(team, state)
+                        state.pop("returned", None)
                         if unread:
-                            state["parent_read_seq"] = unread[-1]["seq"]
+                            read = state.get("parent_read_seq", 0)
+                            state["parent_read_seq"] = max(read, unread[-1]["seq"])
         # A mailbox result (Desktop delivery) of an agent already in ``finished`` is a duplicate; any other
         # one is delivered here, inside ``messages``.
         messages = [m for m in unread if not (m.get("kind") == "result" and m["from"] in finished)]
@@ -970,11 +982,7 @@ class Mesh:
                 _unclaim(state)
                 previous = state.get("parent_read_seq", 0)
                 back = state.get("returned", ())
-                current = [
-                    m
-                    for m in team.messages(to=PARENT)
-                    if (m["seq"] > previous or m["seq"] in back) and not _outdated(state, m)
-                ]
+                current = [m for m in _pending(team, state) if not _outdated(state, m)]
                 last = max((m["seq"] for m in current if m.get("urgent")), default=0)
                 if not last:
                     continue
@@ -1030,8 +1038,10 @@ class Mesh:
         return found
 
     def _unread_failure(self, team: Team, state: dict) -> bool:
-        read = state.get("injecting", {}).get("previous", state.get("parent_read_seq", 0))
-        back = state.get("returned", ())
+        claim = state.get("injecting", {})
+        read = claim.get("previous", state.get("parent_read_seq", 0))
+        # a claimed batch may hold returned notices, behind ``previous``
+        back = {*state.get("returned", ()), *claim.get("batch", ())}
         if not self._injectable(state) or (not back and state.get("next_seq", 1) - 1 <= read):
             return False
         # no unseen failure makes every notice outdated: spare the mailbox read on each tick
