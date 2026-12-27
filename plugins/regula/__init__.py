@@ -802,7 +802,10 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                 run = _bounded(_runner(task_id, where), deadline)
                 # the local runner cannot start in a missing folder
                 gone = where != base and _local() and not os.path.isdir(where)
-                found = None if gone else project.load(run, where, _COLD_TIMEOUT)
+                try:
+                    found = None if gone else project.load(run, where, _COLD_TIMEOUT)
+                except project.ForeignBare:
+                    found = None  # project.foreign names the folder below
                 if found is None:
                     # over ssh a missing folder also reads as one without a project: `cd wor*`, a `cd` that fails
                     code = gone or (

@@ -162,23 +162,25 @@ if not os.path.isdir(cwd):
     sys.exit(3)
 def git(*a, cwd=cwd):
     return safe_git(cwd, *a)
-top = git("rev-parse", "--show-toplevel")
-if top.returncode != 0:
-    # git exits 128 "fatal: not a git repository" outside a repo and "must be run in a work tree" inside a bare repo; dubious ownership and other failures use different fatal texts (git-rev-parse(1), setup.c)
-    if "not a git repository" in top.stderr or "must be run in a work tree" in top.stderr:
-        sys.exit(3)
-    print(top.stderr.strip()[:300])
-    sys.exit(4)
-root = top.stdout.removesuffix("\n")
 # paths prove nothing about the owner, so git itself is asked, without safe.directory: in a folder it
 # refuses, core.worktree and commondir may name anybody's, and only the folder holding .git is read
 def refused(folder):
     return subprocess.run(["git", "-C", folder, "rev-parse", "--git-dir"], capture_output=True).returncode != 0
 foreign = refused(cwd)
+top = git("rev-parse", "--show-toplevel")
+if top.returncode != 0:
+    # git exits 128 "fatal: not a git repository" outside a repo and "must be run in a work tree" inside a bare repo; dubious ownership and other failures use different fatal texts (git-rev-parse(1), setup.c)
+    # a bare repository of another user is refused: the folder holding its .git may carry deny rules
+    bare = "must be run in a work tree" in top.stderr
+    if "not a git repository" in top.stderr or (bare and not foreign):
+        sys.exit(3)
+    print(top.stderr.strip()[:300])
+    sys.exit(5 if bare else 4)
+root = top.stdout.removesuffix("\n")
 if foreign:
     gitdir = git("rev-parse", "--absolute-git-dir").stdout.removesuffix("\n")
     root = os.path.realpath(cwd)
-    while not (os.path.lexists(os.path.join(root, ".git")) or root == gitdir):
+    while (root != gitdir or ".git" in root.split(os.sep)) and git("rev-parse", "--resolve-git-dir", os.path.join(root, ".git")).returncode:
         if root == os.path.dirname(root):
             root = os.path.realpath(cwd)
             break
@@ -363,6 +365,10 @@ class ProjectError(Exception):
     pass
 
 
+class ForeignBare(ProjectError):
+    """A bare repository of another user: ``foreign`` names its folder."""
+
+
 @dataclass
 class Project:
     root: str
@@ -401,7 +407,7 @@ def glob_command(wd: str, pattern: str) -> str:
 def foreign(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
     """The repository of a folder that git refuses for its owner, else None.
 
-    ``load`` returns None inside a bare repository; a gate still has to refuse there.
+    ``load`` refuses a bare repository of another user; a gate still has to name its folder.
     """
     program = base64.b64encode((remote_prelude() + _FOREIGN).encode()).decode()
     code, out = run(
@@ -415,7 +421,11 @@ def foreign(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
     line = next((l for l in (out or "").splitlines() if l.startswith(marker)), None)
     if code != 0 or line is None:
         raise ProjectError(f"exit code {code}: {(out or '').strip()[-300:]}")
-    return load(run, cwd, timeout) or Project(json.loads(line[len(marker) :]), None, {}, False)
+    try:
+        found = load(run, cwd, timeout)
+    except ForeignBare:
+        found = None
+    return found or Project(json.loads(line[len(marker) :]), None, {}, False)
 
 
 def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
@@ -423,6 +433,8 @@ def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
         code, out = run(_command(cwd), timeout)
         if code == 3:
             return None
+        if code == 5:
+            raise ForeignBare(f"bare repository of another user: {(out or '').strip()[-300:]}")
         if code != 0:
             raise ProjectError(f"exit code {code}: {(out or '').strip()[-300:]}")
         line = next((l for l in (out or "").splitlines() if l.startswith(MARKER)), None)

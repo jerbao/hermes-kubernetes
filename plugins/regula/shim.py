@@ -270,7 +270,10 @@ def check(real: str, name: str, args: list[str]) -> str | None:
         if kind == "commit" and own and top:
             # top may have no .git, or belong to another clone
             os.environ.update(GIT_DIR=own, GIT_WORK_TREE=top)  # process env
-        found = project.load(_run, where) if where else None
+        try:
+            found = project.load(_run, where) if where else None
+        except project.ForeignBare:
+            found = None  # project.foreign names the folder below
         if not found:
             # git may refuse the folder for its owner; this wrapper has to say so itself, because
             # a shell alias with `safe.directory=*` would not come back here
