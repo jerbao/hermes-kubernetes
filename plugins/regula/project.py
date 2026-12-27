@@ -219,6 +219,8 @@ def read(n):
             print(f"cannot read {n} in a repository of another user: {e.strerror}")
             sys.exit(4)
         return None
+# read first, so the size limit never drops them
+names.sort(key=lambda n: n not in must)
 for n in names:
     text = read(n)
     if text is None:
