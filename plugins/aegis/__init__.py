@@ -134,7 +134,7 @@ def _gate_call(
 ) -> Optional[Dict[str, str]]:
     space = _space(task_id)
     if mode != "off":
-        verdict = gate.check(tool_name, args, session_id, turn_id, workspace=space)
+        verdict = gate.check(tool_name, args, session_id, turn_id, workspace=space, fork=_in_fork())
         if not verdict.allow:
             refusals.refusal(
                 "aegis",
@@ -287,6 +287,16 @@ def _unindexed(result: Any) -> bool:
     return bool(match) and match.start() < 120
 
 
+def _in_fork() -> bool:
+    """True in a detached fork (review, side question, plugin): it runs under its parent's session id,
+    but what it reads never reaches the parent's context."""
+    try:
+        from tools.skill_provenance import get_current_write_origin
+    except ImportError:  # outside Hermes
+        return False
+    return get_current_write_origin() not in ("foreground", "assistant_tool")
+
+
 def _record_evidence(
     tool_name: str, args: Any, session_id: str, turn_id: str, task_id: str, result: Any = None
 ) -> None:
@@ -313,7 +323,7 @@ def _record_evidence(
             info.get("real") if info.get("exists") and not info.get("dir") else None
         )  # the file read, only
     if root:
-        evidence.record(session_id, turn_id, "codegraph", root)
+        evidence.record(session_id, turn_id, "codegraph", root, fork=_in_fork())
 
 
 def post_tool_call(
@@ -354,11 +364,8 @@ def post_tool_call(
             before["shot"],
             verify.snapshot(before["cwd"], workspace=before["host"], track=before["shot"]),
         )
-        unseen = [
-            p
-            for p in moved
-            if not evidence.covers(evidence.seen(session_id, turn_id), "codegraph", p)
-        ]
+        entries = evidence.seen(session_id, turn_id if _in_fork() else "")
+        unseen = [p for p in moved if not evidence.covers(entries, "codegraph", p)]
         if unseen:
             audit.write(
                 "verify",
@@ -442,6 +449,13 @@ def subagent_start(
     parent_session_id: str = "", child_session_id: str = "", parent_turn_id: str = "", **_: Any
 ) -> None:
     evidence.link_child(child_session_id, parent_session_id, parent_turn_id)
+
+
+def post_compaction(session_id: str = "", old_session_id: str = "", **_: Any) -> None:
+    # no _in_fork() check: the core never fires this for a fork that shares its parent's session,
+    # and outside a turn the origin may be a leftover from one that ran on the same thread
+    # the hook does not say which tool results went, so any committed compaction counts as a loss
+    evidence.forget(session_id, old_session_id)
 
 
 # -- pre_llm_call: remind to look facts up (advice only, never blocks) ------------------------
@@ -764,6 +778,7 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
     """execute_code: every process the script starts goes through the shell gate with its final argv."""
     session, turn, mode = kw.get("session_id") or "", kw.get("turn_id") or "", _mode("gates")
     space = _space(kw.get("task_id") or "")
+    fork = _in_fork()  # read here: check() may run in a thread without this context
 
     def check(command: str, cwd: str, refuse: bool = False) -> Dict[str, Any]:
         if refuse:  # ctypes reaching a libc spawn: there is no argv to judge
@@ -773,7 +788,12 @@ def _spawn_gate(kw: Dict[str, Any]) -> Any:
             )
         else:
             verdict = gate.check(
-                "terminal", {"command": command, "workdir": cwd}, session, turn, workspace=space
+                "terminal",
+                {"command": command, "workdir": cwd},
+                session,
+                turn,
+                workspace=space,
+                fork=fork,
             )
             if verdict.allow:
                 return {"allow": True}
@@ -881,6 +901,7 @@ def register(ctx: Any) -> None:
     ctx.register_hook("pre_tool_call", _timed)
     ctx.register_hook("post_tool_call", post_tool_call)
     ctx.register_hook("subagent_start", subagent_start)
+    ctx.register_hook("post_compaction", post_compaction)
     ctx.register_hook("transform_llm_output", transform_llm_output)
     ctx.register_hook("pre_verify", pre_verify)
     if hasattr(ctx, "register_tool"):
