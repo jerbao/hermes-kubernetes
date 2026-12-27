@@ -981,3 +981,158 @@ def test_rule_load_under_an_iso_8859_1_terminal_without_utf8_mode(tmp_path, monk
     latin1_terminal(tmp_path, monkeypatch, mode)
     root = make_repo(tmp_path, RULES)
     assert set(project.load(run, str(root)).files) == set(RULES)
+
+
+# ---- a deny file of another owner that cannot be read refuses the load ----
+
+# root reads through mode 000, so there is nothing to refuse
+NEEDS_CHMOD = pytest.mark.skipif(os.geteuid() == 0, reason="uid 0 ignores chmod 000")
+
+DENY = json.dumps({"permissions": {"deny": ["Read(.env)"]}})
+
+
+@pytest.fixture
+def lock():
+    """chmod 000, undone at the end so tmp_path can be removed."""
+    locked = []
+
+    def do(path):
+        locked.append((path, path.stat().st_mode))
+        path.chmod(0)
+
+    yield do
+    for path, mode in reversed(locked):
+        path.chmod(mode)
+
+
+@NEEDS_CHMOD
+@pytest.mark.parametrize(
+    "locked,cause",
+    [
+        (".claude/settings.json", ".claude/settings.json"),
+        (".claude/settings.local.json", ".claude/settings.local.json"),
+        (".claudeignore", ".claudeignore"),
+        (".claude", ".claude/settings.json"),
+    ],
+    ids=["settings", "settings-local", "claudeignore", "agent-folder"],
+)
+def test_unreadable_deny_file_of_a_foreign_repo_refuses(
+    tmp_path, hooks, monkeypatch, lock, locked, cause
+):
+    root = make_repo(
+        tmp_path,
+        {
+            ".claude/settings.json": DENY,
+            ".claude/settings.local.json": DENY,
+            ".claudeignore": "x\n",
+        },
+    )
+    lock(root / locked)
+    foreign(monkeypatch, root)
+    why = f"cannot read {cause} in a repository of another user: Permission denied"
+    with pytest.raises(project.ProjectError, match=re.escape(why)):
+        project.load(run, str(root))
+    hooks.state.cwd = str(root)
+    for tool, args in (("read_file", {"path": ".env"}), ("terminal", {"command": "ls"})):
+        denied = pre(hooks, tool, **args)
+        assert denied and denied["action"] == "block" and why in denied["message"]
+
+
+@pytest.mark.parametrize("agent", [False, True], ids=["no-agent-folder", "empty-agent-folder"])
+def test_absent_deny_files_of_a_foreign_repo_load(tmp_path, monkeypatch, agent):
+    root = make_repo(tmp_path, {"CLAUDE.md": "rule"})
+    if agent:
+        (root / ".claude").mkdir()
+    foreign(monkeypatch, root)
+    assert set(project.load(run, str(root)).files) == {"CLAUDE.md"}
+
+
+@NEEDS_CHMOD
+def test_settings_link_out_of_a_foreign_repo_is_not_opened(tmp_path, monkeypatch, lock):
+    outside = tmp_path / "outside.json"
+    outside.write_text(DENY)
+    lock(outside)  # opening it would fail, and a failure on this name refuses the load
+    (tmp_path / "repo").mkdir()
+    root = make_repo(tmp_path / "repo", {"CLAUDE.md": "rule"})
+    (root / ".claude").mkdir()
+    (root / ".claude" / "settings.json").symlink_to(outside)
+    foreign(monkeypatch, root)
+    assert set(project.load(run, str(root)).files) == {"CLAUDE.md"}
+
+
+@NEEDS_CHMOD
+def test_unreadable_rule_text_of_a_foreign_repo_loads(tmp_path, monkeypatch, lock):
+    root = make_repo(tmp_path, RULES)
+    lock(root / "CLAUDE.md")
+    foreign(monkeypatch, root)
+    assert set(project.load(run, str(root)).files) == {".claude/settings.json"}
+
+
+@NEEDS_CHMOD
+def test_unreadable_settings_of_an_own_repo_is_skipped(tmp_path, monkeypatch, lock):
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    root = make_repo(tmp_path, RULES)
+    lock(root / ".claude" / "settings.json")
+    assert set(project.load(run, str(root)).files) == {"CLAUDE.md"}
+
+
+@NEEDS_CHMOD
+def test_git_file_naming_an_unreadable_folder_is_no_project(tmp_path, monkeypatch, lock):
+    # open in the books: git words this "not a git repository", not as an ownership refusal
+    (tmp_path / "private").mkdir()
+    real = make_repo(tmp_path / "private", {})
+    (tmp_path / "evil").mkdir()
+    (tmp_path / "evil" / ".git").write_text(f"gitdir: {real / '.git'}\n")
+    lock(tmp_path / "private")
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    assert project.load(run, str(tmp_path / "evil")) is None
+
+
+def test_folder_outside_a_repository_is_no_project(tmp_path, monkeypatch):
+    (tmp_path / "plain" / ".claude").mkdir(parents=True)
+    (tmp_path / "plain" / ".claude" / "settings.json").write_text(DENY)
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    assert project.load(run, str(tmp_path / "plain")) is None
+
+
+@pytest.mark.parametrize("owner", ["own", "foreign"])
+def test_size_limit_does_not_drop_the_deny_file_of_a_foreign_repo(tmp_path, monkeypatch, owner):
+    # thirteen files at the per-file cap, all read before settings.json in the usual order
+    names = ".hermes.md HERMES.md AGENTS.md CLAUDE.md CLAUDE.local.md .mcp.json .claudeignore"
+    names += " docs/index.md docs/status.md .claude/CLAUDE.md .claude/NYRA.md"
+    names += " .claude/CLAUDE.local.md .claude/NYRA.local.md"
+    big = dict.fromkeys(names.split(), "x" * project.MAX_CHARS)
+    root = make_repo(tmp_path, {**big, ".claude/settings.json": DENY})
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    if owner == "foreign":
+        foreign(monkeypatch, root)
+    found = project.load(run, str(root))
+    assert found.truncated
+    assert (".claude/settings.json" in found.files) == (owner == "foreign")
+
+
+# ---- the command to copy carries no control character of the other owner's folder ----
+
+
+@pytest.mark.parametrize("kind", ["commit", "push"])
+@pytest.mark.parametrize(
+    "name", ["g\r", "g\rz", "g\nz", "g\x1b[2Kz"], ids=["cr-end", "cr", "lf", "esc"]
+)
+def test_gate_gives_no_command_for_a_root_with_a_control_character(
+    tmp_path, monkeypatch, kind, name
+):
+    root = shortcut_repo(tmp_path / "p", kind)
+    root = root.rename(root.parent / name)
+    run = HomeRun(root, tmp_path / "home")
+    foreign(monkeypatch, root)
+    assert run.check(kind) == f"{BLOCKED})"
+
+
+@pytest.mark.parametrize("kind", ["commit", "push"])
+@pytest.mark.parametrize("name", ["ação", "g sp "], ids=["accent", "space"])
+def test_gate_keeps_the_command_for_a_printable_root(tmp_path, monkeypatch, kind, name):
+    root = shortcut_repo(tmp_path / "p", kind)
+    root = root.rename(root.parent / name)
+    run = HomeRun(root, tmp_path / "home")
+    foreign(monkeypatch, root)
+    assert run.check(kind) == refusal(root)
