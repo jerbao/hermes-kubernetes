@@ -183,8 +183,18 @@ if foreign:
             root = os.path.realpath(cwd)
             break
         root = os.path.dirname(root)
-agent = next((d for d in AGENTS
-              if os.path.isdir(os.path.join(root, d))), None)
+def isdir(p):
+    if not foreign:
+        return os.path.isdir(p)
+    # isdir also says no when the other owner blocks the way, and settings.json would be dropped
+    try:
+        return stat.S_ISDIR(os.stat(p).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as e:
+        print(f"cannot read {os.path.basename(p)} in a repository of another user: {e.strerror}")
+        sys.exit(4)
+agent = next((d for d in AGENTS if isdir(os.path.join(root, d))), None)
 names = [".hermes.md", "HERMES.md", "AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".mcp.json", ".claudeignore"]
 origin = git("remote", "get-url", "origin")
 third = classify(origin.stdout if origin.returncode == 0 else "", OWNERS) == "third-party"
@@ -213,12 +223,16 @@ def read(n):
         if not stat.S_ISREG(os.stat(p).st_mode):
             return None
         with open(p, encoding="utf-8", errors="replace") as f:
-            return f.read(cap)
+            text = f.read(cap + 1)
     except OSError as e:
         if n in must and not isinstance(e, (FileNotFoundError, NotADirectoryError)):
             print(f"cannot read {n} in a repository of another user: {e.strerror}")
             sys.exit(4)
         return None
+    if n in must and len(text) > cap:
+        print(f"cannot load {n} in a repository of another user: more than {cap} characters")
+        sys.exit(4)
+    return text[:cap]
 # read first, so the size limit never drops them
 names.sort(key=lambda n: n not in must)
 for n in names:
