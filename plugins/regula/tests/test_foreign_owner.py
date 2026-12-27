@@ -1148,3 +1148,113 @@ def test_gate_keeps_the_command_for_a_printable_root(tmp_path, monkeypatch, kind
     run = HomeRun(root, tmp_path / "home")
     foreign(monkeypatch, root)
     assert run.check(kind) == refusal(root)
+
+
+# ---- a deny file over the size limit, and an agent folder the other owner keeps closed ----
+
+LIMIT = project.MAX_CHARS
+DENY_FILES = [".claude/settings.json", ".claude/settings.local.json", ".claudeignore"]
+BY_FILE = ["settings", "settings-local", "claudeignore"]
+
+
+def deny_of(name, size):
+    """A deny of `.env` of exactly `size` characters, at the very end: a cut file loses it."""
+    text = "\n.env\n" if name == ".claudeignore" else DENY
+    fill = "#" if name == ".claudeignore" else " "
+    return fill * (size - len(text)) + text
+
+
+def env_read(hooks, root):
+    hooks.state.cwd = str(root)
+    return pre(hooks, "read_file", path=".env")
+
+
+@pytest.mark.parametrize("name", DENY_FILES, ids=BY_FILE)
+def test_deny_file_over_the_limit_of_a_foreign_repo_refuses(tmp_path, hooks, monkeypatch, name):
+    root = make_repo(tmp_path, {name: deny_of(name, LIMIT + 1)})
+    foreign(monkeypatch, root)
+    why = f"cannot load {name} in a repository of another user: more than {LIMIT} characters"
+    with pytest.raises(project.ProjectError, match=re.escape(why)):
+        project.load(run, str(root))
+    hooks.state.cwd = str(root)
+    for tool, args in (("read_file", {"path": ".env"}), ("terminal", {"command": "ls"})):
+        denied = pre(hooks, tool, **args)
+        assert denied and denied["action"] == "block" and why in denied["message"]
+
+
+@pytest.mark.parametrize("name", DENY_FILES, ids=BY_FILE)
+def test_deny_file_at_the_limit_of_a_foreign_repo_applies(tmp_path, hooks, monkeypatch, name):
+    text = deny_of(name, LIMIT)
+    root = make_repo(tmp_path, {name: text})
+    foreign(monkeypatch, root)
+    assert len(text) == LIMIT and project.load(run, str(root)).files[name] == text
+    denied = env_read(hooks, root)
+    assert denied and denied["action"] == "block" and ".env" in denied["message"]
+
+
+def test_rule_text_over_the_limit_of_a_foreign_repo_loads_cut(tmp_path, monkeypatch):
+    root = make_repo(tmp_path, {"CLAUDE.md": "x" * (LIMIT + 1)})
+    foreign(monkeypatch, root)
+    assert project.load(run, str(root)).files == {"CLAUDE.md": "x" * LIMIT}
+
+
+def linked_agent_folder(tmp_path):
+    """`.claude` as a link to a folder of the repository, one level below `priv`."""
+    root = make_repo(tmp_path, {"CLAUDE.md": "rule", "priv/cfg/settings.json": DENY})
+    (root / ".claude").symlink_to(Path("priv") / "cfg")
+    return root
+
+
+@NEEDS_CHMOD
+def test_agent_folder_link_into_a_closed_folder_of_a_foreign_repo_refuses(
+    tmp_path, hooks, monkeypatch, lock
+):
+    root = linked_agent_folder(tmp_path)
+    lock(root / "priv")
+    foreign(monkeypatch, root)
+    why = "cannot read .claude in a repository of another user: Permission denied"
+    with pytest.raises(project.ProjectError, match=re.escape(why)):
+        project.load(run, str(root))
+    denied = env_read(hooks, root)
+    assert denied and denied["action"] == "block" and why in denied["message"]
+
+
+def test_agent_folder_link_of_a_foreign_repo_applies_its_settings(tmp_path, hooks, monkeypatch):
+    root = linked_agent_folder(tmp_path)
+    foreign(monkeypatch, root)
+    found = project.load(run, str(root))
+    assert found.agent_dir == ".claude" and found.files[".claude/settings.json"] == DENY
+    denied = env_read(hooks, root)
+    assert denied and denied["action"] == "block" and "Read(.env)" in denied["message"]
+
+
+@pytest.mark.parametrize("entry", ["absent", "broken-link", "file"])
+def test_no_agent_folder_in_a_foreign_repo_goes_on_to_the_next(tmp_path, hooks, monkeypatch, entry):
+    root = make_repo(tmp_path, {".agents/settings.json": DENY})
+    if entry == "broken-link":
+        (root / ".claude").symlink_to("nowhere")
+    elif entry == "file":
+        (root / ".claude").write_text("x")
+    foreign(monkeypatch, root)
+    assert project.load(run, str(root)).agent_dir == ".agents"
+    assert env_read(hooks, root)["action"] == "block"
+
+
+def test_deny_file_over_the_limit_of_an_own_repo_loads_cut(tmp_path, hooks, monkeypatch):
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    text = deny_of(".claudeignore", LIMIT + 6)
+    root = make_repo(tmp_path, {".claudeignore": text})
+    assert project.load(run, str(root)).files == {".claudeignore": text[:LIMIT]}
+    assert env_read(hooks, root) is None
+
+
+@NEEDS_CHMOD
+def test_agent_folder_link_into_a_closed_folder_of_an_own_repo_is_no_folder(
+    tmp_path, hooks, monkeypatch, lock
+):
+    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", raising=False)
+    root = linked_agent_folder(tmp_path)
+    lock(root / "priv")
+    found = project.load(run, str(root))
+    assert found.agent_dir is None and set(found.files) == {"CLAUDE.md"}
+    assert env_read(hooks, root) is None
