@@ -166,7 +166,22 @@ def included_hooks_path(root):
     git(root, "config", "include.path", "extra")
 
 
+def worktree_hooks_path(root):
+    git(root, "config", "extensions.worktreeConfig", "true")
+    git(root, "config", "--worktree", "core.hooksPath", ".git/mine")
+
+
+def conditional_include(root):
+    """A hooks folder that only applies while the repository stays at this path."""
+    (root / ".git/mine").mkdir()
+    (root / ".git/mine/pre-commit").write_text("#!/bin/sh\nexit 0\n")
+    (root / ".git/extra").write_text("[core]\n\thooksPath = .git/mine\n")
+    git(root, "config", f"includeIf.gitdir:{root.resolve()}/.git.path", "extra")
+
+
 HOOK_WORK = {
+    "worktree core.hooksPath": worktree_hooks_path,
+    "conditional include of the copy in use": conditional_include,
     "own hook": own_hook,
     "hook that only mentions lefthook": lambda root: write_hook(
         root, "#!/bin/sh\ncall_lefthook run pre-commit\n"
@@ -307,29 +322,71 @@ class TimerLocalWorkTests(unittest.TestCase):
         result = self.refresh()
         self.assertEqual((result["state"], result.get("release")), ("updated", "v1.1.0"), result)
 
-    def test_new_release_of_the_same_revision_replaces_the_recorded_tag(self):
-        for name, own in (("release tags only", []), ("with an own tag", ["mine"])):
+    def test_documented_limit_previous_release_tag_stays_and_stops_the_timer(self):
+        cases = {
+            "untouched": (lambda: None, True),
+            "rewritten as annotated": (
+                lambda: git(
+                    self.source,
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.test",
+                    "tag",
+                    "-f",
+                    "-a",
+                    "v1.0.0",
+                    "-m",
+                    "mine",
+                ),
+                True,
+            ),
+            "moved to an own commit": (
+                lambda: commit_outside_head(self.source, "refs/tags/v1.0.0"),
+                False,
+            ),
+        }
+        for number, (name, (change, on_head)) in enumerate(cases.items()):
             with self.subTest(name):
-                self.checkout_in_use(name.replace(" ", "-"))
+                self.checkout_in_use(f"tag{number}")
                 advance(self.upstream, self.project)
                 release(self.upstream, self.project, "v1.0.0")
                 ensure(self.project)
-                for tag in own:
-                    git(self.source, "tag", tag)
+                change()
+                tag = git(self.source, "rev-parse", "refs/tags/v1.0.0")
                 release(self.upstream, self.project, "v1.1.0")
 
                 self.assertEqual(self.refresh()["state"], "unchanged")
 
-                tags = git(self.source, "tag", "--points-at", "HEAD").split()
-                self.assertEqual(tags, [*own, "v1.1.0"])
+                self.assertEqual(git(self.source, "rev-parse", "refs/tags/v1.0.0"), tag)
                 advance(self.upstream, self.project, "third-release")
                 release(self.upstream, self.project, "v1.2.0")
                 result = self.refresh()
-                if own:
+                if on_head:
                     self.assertEqual(result["state"], "failed", result)
                     self.assertIn(TIMER_REFUSAL, result["error"])
+                    switched = ensure(self.project)
+                    self.assertEqual(switched["action"], "updated")
+                    archived = Path(switched["previous_source"])
                 else:
                     self.assertEqual(result["state"], "updated", result)
+                    archived = max(self.history.iterdir())
+                self.assertEqual(git(archived, "rev-parse", "refs/tags/v1.0.0"), tag)
+
+    def test_global_hooks_path_and_conditional_include_are_not_local_work(self):
+        config = self.base / "gitconfig"
+        config.write_text(
+            f"[core]\n\thooksPath = {self.base}/hooks\n"
+            f'[includeIf "gitdir:{self.base}/"]\n\tpath = {self.base}/extra\n'
+        )
+        (self.base / "extra").write_text(f"[core]\n\thooksPath = {self.base}/other\n")
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            self.checkout_in_use("global")
+            self.assertEqual(git(self.source, "config", "core.hooksPath"), f"{self.base}/other")
+            self.assertFalse(editable.has_local_work(self.source))
+            advance(self.upstream, self.project)
+            result = self.refresh()
+        self.assertEqual(result["state"], "updated", result)
 
     def test_user_git_template_and_reflog_setting_do_not_become_local_work(self):
         template = self.base / "template"
@@ -1274,6 +1331,17 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(
             sorted(path.name for path in self.history().iterdir()), [self.OLDEST, self.NEWEST]
         )
+
+    def test_archive_with_a_conditional_include_survives_the_next_timer_switch(self):
+        conditional_include(self.source)
+        advance(self.upstream, self.project)
+        first = Path(ensure(self.project, self.source)["previous_source"])
+        advance(self.upstream, self.project, "third-release")
+
+        result = self.refresh()
+
+        self.assertEqual(result, {"state": "updated", "release": None, "discarded": 0})
+        self.assertTrue((first / ".git/mine/pre-commit").is_file())
 
     def test_edited_tracked_file_is_kept(self):
         self.assert_kept(lambda old: (old / "agent.py").write_text("print('mine')\n"))

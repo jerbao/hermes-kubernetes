@@ -187,10 +187,6 @@ def record_checkout(root, output, tree_sha256=None, *, derived_revision=None):
         derived_revision = head
     if derived_revision:
         record["derived_revision"] = derived_revision
-    replaced = previous.get("upstream_release")
-    if replaced and replaced != record["upstream_release"]:
-        # Left behind, it would look like a tag of the user's own.
-        git(output, "update-ref", "-d", "refs/tags/" + replaced)
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
         json.dump(record, stream)
         stream.write("\n")
