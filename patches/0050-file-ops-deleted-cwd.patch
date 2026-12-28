@@ -1,5 +1,5 @@
 diff --git a/tests/tools/test_file_ops_dead_cwd.py b/tests/tools/test_file_ops_dead_cwd.py
-index bacf1b2d..fddaa95c 100644
+index bacf1b2d..078bfa54 100644
 --- a/tests/tools/test_file_ops_dead_cwd.py
 +++ b/tests/tools/test_file_ops_dead_cwd.py
 @@ -6,6 +6,7 @@ read the ancestor's ``README.md`` while read tracking records the original path.
@@ -10,7 +10,7 @@ index bacf1b2d..fddaa95c 100644
  import json
  import shutil
  import subprocess
-@@ -139,3 +140,167 @@ def test_sandbox_execute_code_per_call_leaves_the_session_cwd_alive(tmp_path, at
+@@ -139,3 +140,354 @@ def test_sandbox_execute_code_per_call_leaves_the_session_cwd_alive(tmp_path, at
      read = ShellFileOperations(env).read_file(str(project / "notes.txt"))
      assert "NOTES" in (read.content or ""), read
      assert env.cwd == session_cwd
@@ -178,8 +178,195 @@ index bacf1b2d..fddaa95c 100644
 +    assert ops.patch_v4a(_v4a("*** Add File: v.txt\n+new")).error is None
 +    assert ops.delete_file("v.txt").error is None
 +    assert _snapshot(live) == {"a.txt": _NEW.encode(), "m.txt": _NEW.encode()}
++
++
++# --- Through the file tools, which resolve a relative path before calling ShellFileOperations ------
++
++
++@pytest.fixture
++def make_tools(tmp_path, monkeypatch):
++    """``make(state)``: an ssh-marked sandbox wired into the file tools, session dir ``gone`` or ``live``."""
++    from tools import terminal_tool
++    from tools.builtin.files import tool
++
++    monkeypatch.setenv("TERMINAL_ENV", "ssh")
++    monkeypatch.setenv("TERMINAL_SSH_HOST", "invalid.invalid")
++    monkeypatch.setenv("TERMINAL_SSH_USER", "x")
++    monkeypatch.delenv("HERMES_WRITE_SAFE_ROOT", raising=False)
++    root = tmp_path.resolve() / "root"
++    home, session = root / "home", root / "session"
++    home.mkdir(parents=True)
++    session.mkdir()
++    monkeypatch.setenv("HOME", str(home))
++    for name in ("a.txt", "b.txt", "home/h.txt", "session/s.txt"):
++        (root / name).write_text(_OLD)
++    task = f"dead-cwd-tool-{tmp_path.name}"
++    key = terminal_tool._resolve_container_task_id(task)
++
++    def make(state):
++        env = _BashSandbox(cwd=str(session), timeout=30)
++        env.env_type = "ssh"
++        monkeypatch.setitem(terminal_tool._active_environments, key, env)
++        terminal_tool.record_session_cwd(task, str(session))
++        if state == "gone":
++            shutil.rmtree(session)
++
++        def call(tool_name, **kwargs):
++            return json.loads(getattr(tool, f"{tool_name}_tool")(task_id=task, **kwargs))
++
++        return root, call
++
++    yield make
++    tool.clear_file_ops_cache(task)
++
++
++@pytest.mark.parametrize("base", ["{root}", "~"], ids=["absolute", "tilde"])
++def test_tool_write_read_patch_on_anchored_path_in_deleted_cwd(make_tools, base):
++    root, call = make_tools("gone")
++    real = root if base == "{root}" else root / "home"
++    path = base.format(root=root) + "/w.txt"
++    expected = _snapshot(root)
++
++    written = call("write_file", path=path, content=_OLD)
++    assert not written.get("error"), written
++    read = call("read_file", path=path)
++    assert not read.get("error") and "old" in read["content"], read
++    patched = call("patch", path=path, old_string="old", new_string="new")
++    assert not patched.get("error"), patched
++
++    expected[str((real / "w.txt").relative_to(root))] = _NEW.encode()
++    assert _snapshot(root) == expected
++    assert not (root / "session").exists()
++
++
++# (sections over the base dir and an existing file name, {file under the base: new text or None})
++_TOOL_V4A = {
++    "update": (lambda b, f: _update(f"{b}/{f}"), {"{f}": _NEW}),
++    "add": (lambda b, f: f"*** Add File: {b}/c.txt\n+new", {"c.txt": "new"}),
++    "delete": (lambda b, f: f"*** Delete File: {b}/{f}", {"{f}": None}),
++    "move": (lambda b, f: f"*** Move File: {b}/{f} -> {b}/c.txt", {"{f}": None, "c.txt": _OLD}),
++}
++
++
++@pytest.mark.parametrize("base", ["{root}", "~"], ids=["absolute", "tilde"])
++@pytest.mark.parametrize("op", _TOOL_V4A)
++def test_tool_v4a_on_anchored_path_in_deleted_cwd(make_tools, op, base):
++    root, call = make_tools("gone")
++    prefix, name = ("", "a.txt") if base == "{root}" else ("home/", "h.txt")
++    section, changed = _TOOL_V4A[op]
++    expected = _snapshot(root)
++    for rel, text in changed.items():
++        rel = prefix + rel.format(f=name)
++        if text is None:
++            del expected[rel]
++        else:
++            expected[rel] = text.encode()
++
++    result = call("patch", patch=_v4a(section(base.format(root=root), name)))
++
++    assert not result.get("error"), result
++    assert _snapshot(root) == expected
++    assert not (root / "session").exists()
++
++
++def test_tool_writes_new_db_file_by_absolute_path_in_deleted_cwd(make_tools):
++    root, call = make_tools("gone")
++
++    result = call("write_file", path=f"{root}/new.db", content=_NEW)
++
++    assert not result.get("error"), result
++    assert (root / "new.db").read_text() == _NEW
++    assert not (root / "session").exists()
++
++
++# The session dir is ``root/session``, so ``../a.txt`` names the real ``root/a.txt``.
++_TOOL_RELATIVE = {
++    "write": ("write_file", {"path": "w.txt", "content": _NEW}),
++    "write_parent": ("write_file", {"path": "../new.txt", "content": _NEW}),
++    "read": ("read_file", {"path": "s.txt"}),
++    "read_parent": ("read_file", {"path": "../a.txt"}),
++    "patch_replace": ("patch", {"path": "s.txt", "old_string": "old", "new_string": "new"}),
++    "patch_replace_parent": ("patch", {"path": "../a.txt", "old_string": "old", "new_string": "new"}),
++    "v4a_update": ("patch", {"patch": _v4a(_update("s.txt"))}),
++    "v4a_add": ("patch", {"patch": _v4a("*** Add File: c.txt\n+new")}),
++    "v4a_delete": ("patch", {"patch": _v4a("*** Delete File: s.txt")}),
++    "v4a_move": ("patch", {"patch": _v4a("*** Move File: s.txt -> c.txt")}),
++}
++
++
++@pytest.mark.parametrize("name", _TOOL_RELATIVE)
++def test_tool_relative_path_in_deleted_cwd_fails_and_touches_nothing(make_tools, name):
++    root, call = make_tools("gone")
++    before = _snapshot(root)
++    tool_name, kwargs = _TOOL_RELATIVE[name]
++
++    result = call(tool_name, **kwargs)
++
++    assert not (root / "session").exists(), result
++    assert _snapshot(root) == before, result
++    assert result.get("error") and "does not exist" in result["error"], result
++
++
++_TOOL_MIXED = {
++    "update_update": lambda r: (_update(f"{r}/a.txt"), _update("s.txt")),
++    "add_update": lambda r: (f"*** Add File: {r}/c.txt\n+new", _update("s.txt")),
++    "delete_add": lambda r: (f"*** Delete File: {r}/a.txt", "*** Add File: c.txt\n+new"),
++    "move_absolute_to_relative": lambda r: (f"*** Move File: {r}/a.txt -> c.txt",),
++    "move_relative_to_absolute": lambda r: (f"*** Move File: s.txt -> {r}/c.txt",),
++}
++
++
++@pytest.mark.parametrize("name", _TOOL_MIXED)
++def test_tool_v4a_mixing_absolute_and_relative_headers_changes_nothing(make_tools, name):
++    root, call = make_tools("gone")
++    before = _snapshot(root)
++
++    result = call("patch", patch=_v4a(*_TOOL_MIXED[name](root)))
++
++    assert not (root / "session").exists(), result
++    assert _snapshot(root) == before, result
++    assert result.get("error") and "does not exist" in result["error"], result
++
++
++def test_tool_relative_and_absolute_calls_do_not_affect_each_other(make_tools):
++    root, call = make_tools("gone")
++
++    for attempt in (1, 2):
++        relative = call("write_file", path=f"r{attempt}.txt", content=_NEW)
++        assert relative.get("error"), relative
++        absolute = call("write_file", path=f"{root}/w{attempt}.txt", content=_NEW)
++        assert not absolute.get("error"), absolute
++    relative = call("patch", path="../b.txt", old_string="old", new_string="new")
++    assert relative.get("error"), relative
++    absolute = call("patch", path=f"{root}/a.txt", old_string="old", new_string="new")
++    assert not absolute.get("error"), absolute
++
++    assert (root / "a.txt").read_text() == (root / "w2.txt").read_text() == _NEW
++    assert (root / "b.txt").read_text() == _OLD
++    assert not (root / "session").exists()
++
++
++@pytest.mark.parametrize("base", ["", "{root}/session/"], ids=["relative", "absolute"])
++def test_tool_paths_work_in_a_live_session_cwd(make_tools, base):
++    root, call = make_tools("live")
++    base = base.format(root=root)
++
++    steps = [
++        ("write_file", {"path": f"{base}w.txt", "content": _OLD}),
++        ("read_file", {"path": f"{base}w.txt"}),
++        ("patch", {"path": f"{base}w.txt", "old_string": "old", "new_string": "new"}),
++        ("patch", {"patch": _v4a(_update(f"{base}s.txt"))}),
++        ("patch", {"patch": _v4a(f"*** Add File: {base}c.txt\n+new")}),
++        ("patch", {"patch": _v4a(f"*** Move File: {base}c.txt -> {base}m.txt")}),
++        ("patch", {"patch": _v4a(f"*** Delete File: {base}m.txt")}),
++    ]
++    for tool_name, kwargs in steps:
++        result = call(tool_name, **kwargs)
++        assert not result.get("error"), (tool_name, kwargs, result)
++
++    assert _snapshot(root / "session") == {"s.txt": _NEW.encode(), "w.txt": _NEW.encode()}
 diff --git a/tools/builtin/files/operations.py b/tools/builtin/files/operations.py
-index d3e58021..6d156cdb 100644
+index d3e58021..58e0e143 100644
 --- a/tools/builtin/files/operations.py
 +++ b/tools/builtin/files/operations.py
 @@ -8,6 +8,9 @@ implementation serves every environment (local, docker, ssh, modal, ...). Compan
@@ -192,7 +379,7 @@ index d3e58021..6d156cdb 100644
  import os
  import re
  import sys
-@@ -41,6 +44,32 @@ from tools.builtin.files import native as _native_io
+@@ -41,6 +44,48 @@ from tools.builtin.files import native as _native_io
  
  logger = logging.getLogger(__name__)
  
@@ -201,13 +388,29 @@ index d3e58021..6d156cdb 100644
 +_absolute_paths_only: contextvars.ContextVar[bool] = contextvars.ContextVar("absolute_paths_only", default=False)
 +
 +
++# Set by the file tools, which resolve a relative path before calling an operation: the caller
++# still asked for a relative one.
++_relative_request: contextvars.ContextVar[bool] = contextvars.ContextVar("relative_request", default=False)
++
++
 +@contextlib.contextmanager
 +def _absolute_scope(*paths: str):
-+    token = _absolute_paths_only.set(all(p.startswith("/") for p in paths))
++    token = _absolute_paths_only.set(
++        not _relative_request.get() and all(p.startswith("/") for p in paths))
 +    try:
 +        yield
 +    finally:
 +        _absolute_paths_only.reset(token)
++
++
++@contextlib.contextmanager
++def requested_paths(*paths: str):
++    """Run operations on behalf of ``paths`` as the caller wrote them, before resolution."""
++    token = _relative_request.set(not all(p.strip().startswith(("/", "~/")) for p in paths))
++    try:
++        yield
++    finally:
++        _relative_request.reset(token)
 +
 +
 +def _survives_deleted_cwd(method):
@@ -225,7 +428,7 @@ index d3e58021..6d156cdb 100644
  # --- Binary-content identification -------------------------------------------
  
  _MAGIC_SIGNATURES: tuple = (
-@@ -337,6 +366,9 @@ class Shell:
+@@ -337,6 +382,9 @@ class Shell:
                  f"working directory {effective_cwd!r} does not exist on the active terminal "
                  f"backend (check terminal.cwd or the session cwd{hint}). {output.strip()}"
              )
@@ -235,7 +438,7 @@ index d3e58021..6d156cdb 100644
          # A stdin write failure with a clean child exit is still a failure: the
          # child never received the input.
          if result.get("stdin_error") and exit_code == 0:
-@@ -461,7 +493,8 @@ class Shell:
+@@ -461,7 +509,8 @@ class Shell:
              return translated
          if not path or not path.startswith("~"):
              return path
@@ -245,7 +448,7 @@ index d3e58021..6d156cdb 100644
          if result.exit_code == 0 and result.stdout.strip():
              home = result.stdout.strip()
              if path == "~":
-@@ -473,8 +506,10 @@ class Shell:
+@@ -473,8 +522,10 @@ class Shell:
              rest = path[1:]
              slash_idx = rest.find("/")
              username = rest[:slash_idx] if slash_idx >= 0 else rest
@@ -258,7 +461,15 @@ index d3e58021..6d156cdb 100644
                  if expand_result.exit_code == 0 and expand_result.stdout.strip():
                      return expand_result.stdout.strip() + path[1 + len(username):]
          return path
-@@ -1042,6 +1077,7 @@ class ShellFileOperations(FileOperations):
+@@ -872,6 +923,7 @@ class ShellFileOperations(FileOperations):
+             f"Cannot read '{path}': not a regular file (directory, dangling symlink, "
+             "FIFO, socket, or device). Reading it could block indefinitely."))
+ 
++    @_survives_deleted_cwd
+     def _probe_regular_file(self, path: str) -> tuple[int, str]:
+         """Byte size of a REGULAR file: ``(file_size, status)`` with status ``"ok"``,
+         ``"missing"``, ``"not_regular"``, ``"bad_size"`` (unparseable ``wc``),
+@@ -1042,6 +1094,7 @@ class ShellFileOperations(FileOperations):
              file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
              truncated_lines=True if truncated_lines else None)
  
@@ -266,7 +477,7 @@ index d3e58021..6d156cdb 100644
      def read_file(self, path: str, offset: int = 1, limit: int = 2000) -> ReadResult:
          """Read a file with pagination, binary detection, and line numbers.
  
-@@ -1151,6 +1187,7 @@ class ShellFileOperations(FileOperations):
+@@ -1151,6 +1204,7 @@ class ShellFileOperations(FileOperations):
              return ReadResult(is_binary=True)
          return self._read_binary_file(path, offset, limit, file_size, sample)
  
@@ -274,7 +485,7 @@ index d3e58021..6d156cdb 100644
      def read_tail(self, path: str, lines: int, limit: int) -> tuple[int, ReadResult]:
          """Read a bounded native tail when possible, otherwise count and settle as on remote shells."""
          if self._native_read_enabled():
-@@ -1480,6 +1517,7 @@ class ShellFileOperations(FileOperations):
+@@ -1480,6 +1534,7 @@ class ShellFileOperations(FileOperations):
          return ReadResult(error=f"File not found: {path}", not_found=True,
                            similar_files=[fp for _, fp in scored[:5]])
  
@@ -282,7 +493,7 @@ index d3e58021..6d156cdb 100644
      def read_file_raw(self, path: str) -> ReadResult:
          """Whole file as a plain string (no pagination/line numbers/clamping)."""
          path = self._expand_path(path)
-@@ -1514,6 +1552,7 @@ class ShellFileOperations(FileOperations):
+@@ -1514,6 +1569,7 @@ class ShellFileOperations(FileOperations):
          return ReadResult(content=raw_content, file_size=file_size,
                            _content_sha256=hashlib.sha256(data).hexdigest())
  
@@ -290,7 +501,7 @@ index d3e58021..6d156cdb 100644
      def read_file_bytes(self, path: str, max_bytes: Optional[int] = None) -> ReadResult:
          """Read binary-safe bytes (as base64) from any shell-backed environment."""
          path = self._expand_path(path)
-@@ -1546,6 +1585,7 @@ class ShellFileOperations(FileOperations):
+@@ -1546,6 +1602,7 @@ class ShellFileOperations(FileOperations):
          resolves to. V4A validation calls this too, so a refused entry fails the patch before anything applies."""
          return get_write_denied_error(self._expand_path(path), verb=verb, entry=True)
  
@@ -298,7 +509,7 @@ index d3e58021..6d156cdb 100644
      def delete_file(self, path: str) -> WriteResult:
          """Delete a single file (directories rejected) via the backend's ``python -c``
          so one code path works on local/docker/ssh AND Windows shells (no ``rm``)."""
-@@ -1591,7 +1631,8 @@ class ShellFileOperations(FileOperations):
+@@ -1591,7 +1648,8 @@ class ShellFileOperations(FileOperations):
                  return WriteResult(error=denied)
          src = self._expand_path(src)
          dst = self._expand_path(dst)
@@ -308,7 +519,7 @@ index d3e58021..6d156cdb 100644
          if result.exit_code != 0:
              return WriteResult(error=f"Failed to move {src} -> {dst}: {result.stdout}")
          return WriteResult()
-@@ -1755,6 +1796,7 @@ class ShellFileOperations(FileOperations):
+@@ -1755,6 +1813,7 @@ class ShellFileOperations(FileOperations):
              pass
          return None, None
  
@@ -316,7 +527,7 @@ index d3e58021..6d156cdb 100644
      def write_file(self, path: str, content: str, pre_content: Optional[str] = None) -> WriteResult:
          """Write content atomically, creating parent directories as needed.
  
-@@ -1870,6 +1912,7 @@ class ShellFileOperations(FileOperations):
+@@ -1870,6 +1929,7 @@ class ShellFileOperations(FileOperations):
                  "The patch did not persist. Re-read the file and try again."))
          return None
  

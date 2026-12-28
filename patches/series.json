@@ -249,7 +249,7 @@
     },
     {
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
-      "description": "Name the continuation offset when a refused read_file re-read follows a truncated read",
+      "description": "Name the continuation offset when a refused read_file re-read follows a truncated read; tool.py also tells 0050 which paths the caller wrote as relative",
       "files": [
         "tools/builtin/files/tool.py",
         "tools/builtin/files/tracking.py",
@@ -771,7 +771,7 @@
     },
     {
       "path": "patches/0050-file-ops-deleted-cwd.patch",
-      "description": "File tools keep working on absolute paths after the session directory is deleted: the command is repeated from / only when every path of the operation is absolute, and a relative path still fails",
+      "description": "read_file, write_file and patch keep working on absolute paths after the session directory is deleted: the command is repeated from / only when every path of the operation is absolute, and a relative path still fails (search_files is not covered)",
       "files": [
         "tools/builtin/files/operations.py",
         "tools/builtin/files/v4a.py",

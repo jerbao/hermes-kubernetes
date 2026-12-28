@@ -206,9 +206,18 @@ index 00000000..2cb15710
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/tools/builtin/files/tool.py b/tools/builtin/files/tool.py
-index 7463d768..e3aec6fb 100644
+index 7463d768..da81ccc4 100644
 --- a/tools/builtin/files/tool.py
 +++ b/tools/builtin/files/tool.py
+@@ -26,7 +26,7 @@ from tools.user_device.routes import current_machine_shell
+ from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+ from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
+ from tools.skill_provenance import is_background_review
+-from tools.builtin.files.operations import ShellFileOperations
++from tools.builtin.files.operations import ShellFileOperations, requested_paths
+ from tools.builtin.files.models import (
+     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
+     normalize_read_pagination, normalize_search_pagination,
 @@ -574,6 +574,12 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
      return json.dumps(result_dict, ensure_ascii=False)
  
@@ -266,6 +275,22 @@ index 7463d768..e3aec6fb 100644
                  path=path,
                  already_read=count,
                  **{GUARDRAIL_REFUSAL_KEY: True})
+@@ -1037,6 +1049,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
+         _resolved = _resolve_or_none(path, task_id)
+         path_to_resolved = {path: _resolved}
+         with ExitStack() as _lock:
++            _lock.enter_context(requested_paths(path))
+             if _resolved:
+                 _lock.enter_context(file_state.lock_path(_resolved))
+             file_ops = _get_file_ops(task_id)
+@@ -1150,6 +1163,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
+         _path_to_resolved: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id) for _p in _paths_to_check}
+         _path_to_entry: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id, entry=True) for _p in _entry_paths}
+         with ExitStack() as _locks:
++            _locks.enter_context(requested_paths(*_paths_to_check))
+             for _r in sorted({_r for _r in (*_path_to_resolved.values(), *_path_to_entry.values()) if _r}):
+                 _locks.enter_context(file_state.lock_path(_r))
+             file_ops = _get_file_ops(task_id)
 diff --git a/tools/builtin/files/tracking.py b/tools/builtin/files/tracking.py
 index 6329015c..e43a98c4 100644
 --- a/tools/builtin/files/tracking.py

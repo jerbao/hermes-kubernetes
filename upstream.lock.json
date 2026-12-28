@@ -163,8 +163,8 @@
     },
     {
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
-      "sha256": "c6654f6ad4fb89a10d82ec6d37de2d4ba160b1280b5e17c4f14a4dea3fdc6392",
-      "description": "Name the continuation offset when a refused read_file re-read follows a truncated read",
+      "sha256": "69c376f7962a81b2fa724532d71e47bfc407670b2d95dbb326c017528d5c397d",
+      "description": "Name the continuation offset when a refused read_file re-read follows a truncated read; tool.py also tells 0050 which paths the caller wrote as relative",
       "native_tests": [
         "tests/tools/test_file_read_continue_hint.py"
       ]
@@ -414,8 +414,8 @@
     },
     {
       "path": "patches/0050-file-ops-deleted-cwd.patch",
-      "sha256": "001edf9fa1ea869322dfe0c92110b8d81248ccaeb917b6cf5b7e85a4e310a4fc",
-      "description": "File tools keep working on absolute paths after the session directory is deleted: the command is repeated from / only when every path of the operation is absolute, and a relative path still fails",
+      "sha256": "0b590d95c77afa908df664fbe57c076756dca952ea041bf09e8fd7b670f12b47",
+      "description": "read_file, write_file and patch keep working on absolute paths after the session directory is deleted: the command is repeated from / only when every path of the operation is absolute, and a relative path still fails (search_files is not covered)",
       "native_tests": [
         "tests/tools/test_file_ops_dead_cwd.py"
       ]
