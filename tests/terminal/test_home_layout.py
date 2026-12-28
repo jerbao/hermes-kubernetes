@@ -298,13 +298,13 @@ class HomeLayoutTests(unittest.TestCase):
             source, home = Path(temporary) / "source", Path(temporary) / "home"
             project(source)
             (source / "docs").mkdir()
-            (source / "docs/antigo relatório.md").write_text("versioned")
+            (source / "docs/former naïve.md").write_text("versioned")
             git(source, "add", "docs")
             git(source, "commit", "-qm", "versioned doc")
             subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
-            git(home, "mv", "docs/antigo relatório.md", "docs/novo relatório.md")
+            git(home, "mv", "docs/former naïve.md", "docs/new naïve.md")
             self.assert_direct_review_refuses(
-                source, home, "docs/antigo relatório.md, docs/novo relatório.md"
+                source, home, "docs/former naïve.md, docs/new naïve.md"
             )
 
     def test_direct_review_names_a_path_that_is_not_utf8(self):
