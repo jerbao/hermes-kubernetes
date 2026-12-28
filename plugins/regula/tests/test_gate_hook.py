@@ -1,4 +1,4 @@
-"""regula: gate.code_kinds e o hook _gate (terminal fechado, process_manage)."""
+"""regula: gate.code_kinds and the _gate hook (closed terminal, process_manage)."""
 
 import ast
 import itertools

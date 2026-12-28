@@ -76,7 +76,7 @@ def test_ssh_without_active_terminal_hooks_with_populated_cache_do_not_touch_ter
     hooks, monkeypatch, name
 ):
     backend(monkeypatch, "ssh", None)
-    setup(hooks, Fake((0, "")))  # _CACHE populado
+    setup(hooks, Fake((0, "")))  # _CACHE is populated
     seen = spy_file_ops(hooks, monkeypatch)
     ran = []
     monkeypatch.setattr(hooks, "_cwd", lambda t: pytest.fail("_cwd called"))

@@ -945,7 +945,7 @@ class Register(unittest.TestCase):
         self.assertIn("skills_model:", block)
         field = []
         for ln in block.split("skills_model:", 1)[1].splitlines():
-            if ln.strip() and not ln.startswith("    "):  # outro campo do config_schema
+            if ln.strip() and not ln.startswith("    "):  # another field of config_schema
                 break
             field.append(ln.strip())
         self.assertIn("type: str", field)
