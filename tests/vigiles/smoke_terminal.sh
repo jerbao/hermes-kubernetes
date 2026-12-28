@@ -1,5 +1,5 @@
 #!/bin/bash
-# vigiles smoke on the terminal PC: real v.sh/reap/cell-end/docker shim, modes on and shadow.
+# vigiles smoke on the terminal PC: real v.sh/reap/cell-end/docker shim and reap timer, modes on and shadow.
 # Runs against a rootless dockerd of its own (never the PC's docker): the reaper and its mutants run `docker rm -f`.
 # Needs a systemd user bus, dockerd-rootless.sh and pasta; skips (exit 0) with a message when any is missing.
 here=$(cd "$(dirname "$0")" && pwd -P)
@@ -11,7 +11,17 @@ mkdir -p "$S/run" && chmod 700 "$S/run"
 export DOCKER_HOST=unix://$S/docker.sock
 pc_has_image() { env -u DOCKER_HOST docker image inspect "$1" >/dev/null 2>&1; }
 
+# the smoke's reap timers must die before DOCKER_HOST is unset: left alive they would reap the PC's docker
+stop_timers() {
+  local u
+  for u in $(systemctl --user list-units --all --plain --no-legend 'vigiles-reap-*.timer' | awk '{print $1}'); do
+    u=${u%.timer}
+    systemctl --user show -p ExecStart "$u.service" | grep -qF "$S/state/" && systemctl --user stop "$u.timer" "$u.service"
+  done
+}
+
 cleanup() {
+  stop_timers
   docker rm -f $(docker ps -aq) >/dev/null 2>&1   # only this isolated daemon: a mutant may leak containers
   systemctl --user unset-environment DOCKER_HOST
   [ -n "$daemon" ] && kill "$daemon" 2>/dev/null && wait "$daemon" 2>/dev/null
@@ -34,9 +44,11 @@ docker image inspect busybox:1.37 >/dev/null 2>&1 || { pc_has_image busybox:1.37
 docker rm -f $(docker ps -aq) >/dev/null 2>&1   # leftovers of an earlier run
 # the reaper (systemd-run ExecStop) starts from the user manager, whose environment is not this shell's
 systemctl --user set-environment DOCKER_HOST="$DOCKER_HOST"
+export XDG_STATE_HOME=$S/state   # own install, project marks and reap timers
 rc=0
 for mode in on shadow; do
   docker rm -f $(docker ps -aq) >/dev/null 2>&1   # a mutant of the shim leaks into the next mode
+  stop_timers; rm -rf "$S/state"; docker volume prune -af >/dev/null 2>&1
   python3 "$here/smoke_terminal.py" "$mode" || rc=1
 done
 exit $rc

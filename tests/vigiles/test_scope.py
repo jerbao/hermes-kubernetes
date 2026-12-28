@@ -4,10 +4,12 @@ import base64
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -289,21 +291,34 @@ class BundleTest(unittest.TestCase):
 
 
 class InstallCommandTest(unittest.TestCase):
+    def install(self, env):
+        return subprocess.run(
+            ["sh", "-c", scope.install_command("t1")],
+            input=scope.bundle(),
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+    def env(self, root):
+        return {
+            **os.environ,
+            "HOME": f"{root}/home",
+            "XDG_STATE_HOME": f"{root}/state",
+            "XDG_RUNTIME_DIR": f"{root}/run",
+        }
+
     def test_unpacks_bundle_from_stdin_and_prints_home(self):
         with self.subTest("real shell"):
-            import tempfile
-
-            with tempfile.TemporaryDirectory() as run:
-                env = {**os.environ, "XDG_RUNTIME_DIR": run}
-                cmd = scope.install_command("t1")
-                done = subprocess.run(
-                    ["sh", "-c", cmd], input=scope.bundle(), capture_output=True, text=True, env=env
-                )
-                home = Path(run, "vigiles", "t1")
+            with tempfile.TemporaryDirectory() as root:
+                env = self.env(root)
+                done = self.install(env)
+                home = Path(root, "state", "vigiles", "t1")
                 for name in ("v.sh", "reap", "cell-end", "bin/docker"):
                     self.assertTrue((home / name).is_file(), name)
                 self.assertTrue((home / "cells").is_dir())
                 self.assertTrue(os.access(home / "cell-end", os.X_OK))
+                self.assertFalse(Path(root, "run", "vigiles").exists())
                 # same env as the command: without DBUS_SESSION_BUS_ADDRESS the bus is looked up under the tmp XDG_RUNTIME_DIR
                 has_bus = (
                     subprocess.run(
@@ -314,13 +329,340 @@ class InstallCommandTest(unittest.TestCase):
                 self.assertEqual(done.stdout.strip(), f"VIGILES-HOME {home}" if has_bus else "")
                 # second run: already installed, stdin is drained and nothing is rewritten
                 stamp = (home / "cell-end").stat().st_mtime_ns
-                subprocess.run(
-                    ["sh", "-c", cmd], input=scope.bundle(), capture_output=True, text=True, env=env
-                )
+                self.install(env)
                 self.assertEqual((home / "cell-end").stat().st_mtime_ns, stamp)
+
+    def test_without_xdg_state_home_it_goes_under_home_local_state(self):
+        for unset in (True, False):
+            with self.subTest(unset=unset), tempfile.TemporaryDirectory() as root:
+                env = self.env(root)
+                env["XDG_STATE_HOME"] = ""
+                if unset:
+                    del env["XDG_STATE_HOME"]
+                self.install(env)
+                self.assertTrue(Path(root, "home/.local/state/vigiles/t1/cell-end").is_file())
 
     def test_tag_is_part_of_the_path(self):
         self.assertIn("/vigiles/abc123", scope.install_command("abc123"))
+
+
+FAKE_DOCKER = """
+import json, os, sys
+from pathlib import Path
+
+d = Path(os.environ["FAKE_DIR"])
+a = sys.argv[1:]
+with open(d / "docker.log", "a") as f:
+    f.write(json.dumps(a) + "\\n")
+s = json.loads((d / "state.json").read_text())
+key = "label=com.docker.compose.project="
+project = next((x[len(key):] for x in a if x.startswith(key)), None)
+if "config" in a:
+    print(json.dumps({"name": "proj"}))
+elif a[:1] == ["ps"]:
+    if s.get("ps_fail") in (True, "project" if project else "rows"):
+        sys.exit(1)
+    for c in s.get("containers", []):
+        if "-aq" in a:
+            if c.get("project") == project:
+                print(c["id"])
+        else:
+            print(c["id"], c.get("until", ""))
+elif a[:1] == ["inspect"]:
+    made = {c["id"]: c.get("created") for c in s["containers"]}
+    for i in a[3:]:
+        print(made[i])
+elif a[:2] == ["network", "ls"]:
+    for n in s.get("networks", {}).get(project, []):
+        print(n)
+"""
+FAKE_SYSTEMCTL = """
+import os, sys
+sys.exit(0 if os.environ.get("FAKE_TIMER") == "active" else 3)
+"""
+FAKE_SYSTEMD_RUN = """
+import json, os, sys
+with open(os.environ["FAKE_DIR"] + "/systemd-run.log", "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+"""
+
+
+class FakeHost(unittest.TestCase):
+    """docker, systemctl and systemd-run are fakes first in PATH: nothing here reaches a real daemon."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.fake = self.tmp / "fake"
+        self.dir = self.tmp / "vigiles" / "tag1"
+        self.projects = self.tmp / "vigiles" / "projects"
+        self.fake.mkdir()
+        self.dir.mkdir(parents=True)
+        for name, body in (
+            ("docker", FAKE_DOCKER),
+            ("systemctl", FAKE_SYSTEMCTL),
+            ("systemd-run", FAKE_SYSTEMD_RUN),
+        ):
+            (self.fake / name).write_text(f"#!{sys.executable}\n{body}")
+            (self.fake / name).chmod(0o755)
+        self.state()
+
+    def state(self, **kw):
+        (self.fake / "state.json").write_text(json.dumps(kw))
+
+    def env(self, path, **extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("VIGILES_", "DOCKER_"))}
+        env.update(
+            PATH=f"{path}:/usr/bin:/bin",
+            FAKE_DIR=str(self.fake),
+            DOCKER_HOST="unix:///nonexistent",
+        )
+        env.update(extra)
+        return env
+
+    def log(self, name="docker"):
+        path = self.fake / f"{name}.log"
+        lines = path.read_text().splitlines() if path.exists() else []
+        path.unlink(missing_ok=True)
+        return [json.loads(line) for line in lines]
+
+
+class ShimTest(FakeHost):
+    def setUp(self):
+        super().setUp()
+        # the shim only acts when its own cgroup ends in the unit: use the one this test runs in
+        self.unit = Path("/proc/self/cgroup").read_text().strip().rsplit("/", 1)[-1]
+        if not self.unit:
+            self.skipTest("the test process is in the root cgroup")
+
+    def shim(self, *args, mode="on", keep=None, **extra):
+        env = self.env(
+            f"{scope.HOST / 'bin'}:{self.fake}",
+            VIGILES_UNIT=self.unit,
+            VIGILES_MODE=mode,
+            VIGILES_DIR=str(self.dir),
+            **extra,
+        )
+        if keep is not None:
+            env["VIGILES_KEEP_SEC"] = keep
+        done = subprocess.run(
+            [str(scope.HOST / "bin" / "docker"), *args], capture_output=True, text=True, env=env
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stderr
+
+    def check_run(self, keep, seconds):
+        before = int(time.time())
+        err = self.shim("run", "-d", "img", keep=keep)
+        after = int(time.time())
+        [argv] = self.log()
+        self.assertEqual(argv[:4], ["run", "--label", f"vigiles.unit={self.unit}", "--label"])
+        self.assertEqual(argv[5:], ["-d", "img"])
+        key, until = argv[4].split("=")
+        self.assertEqual(key, "vigiles.until")
+        self.assertTrue(before + seconds <= int(until) <= after + seconds, (keep, until))
+        self.assertIn(f"will be removed after {seconds} s", err)
+
+    def test_default_deadline_is_three_days(self):
+        self.check_run(None, 259200)
+
+    def test_keep_sec_sets_the_deadline_and_reads_leading_zeros_as_decimal(self):
+        for keep, seconds in (("60", 60), ("0900", 900), ("08", 8), ("999999999", 999999999)):
+            with self.subTest(keep):
+                self.check_run(keep, seconds)
+
+    def test_invalid_keep_sec_falls_back_to_the_default(self):
+        for keep in ("", "abc", "-1", "1.5", " 5", "5s", "1000000000", "1+1"):
+            with self.subTest(keep):
+                self.check_run(keep, 259200)
+
+    def test_keep_sec_zero_adds_no_label_and_no_timer(self):
+        for keep in ("0", "000"):
+            with self.subTest(keep):
+                self.assertEqual(self.shim("run", "img", keep=keep), "")
+                self.assertEqual(self.log(), [["run", "img"]])
+                self.assertEqual(self.log("systemd-run"), [])
+
+    def test_user_arguments_are_preserved(self):
+        tail = ["--name", "a b", "-e", "X=", "", "img", "sh", "-c", "echo 'q' *", "run"]
+        for head in (
+            ["run"],
+            ["create"],
+            ["container", "run"],
+            ["container", "create"],
+            ["-H", "unix:///x", "--debug", "run"],
+            ["--context", "run", "container", "create"],
+        ):
+            with self.subTest(head):
+                self.shim(*head, *tail)
+                [argv] = self.log()
+                n = len(head)
+                self.assertEqual(argv[:n], head)
+                self.assertEqual(argv[n : n + 4 : 2], ["--label", "--label"])
+                self.assertEqual(argv[n + 4 :], tail)
+
+    def test_other_subcommands_pass_through(self):
+        for args in (["ps", "-a"], ["exec", "c", "run"], ["container", "ls"], ["image", "create"]):
+            with self.subTest(args):
+                self.assertEqual(self.shim(*args), "")
+                self.assertEqual(self.log(), [args])
+
+    def test_shadow_has_no_deadline_no_timer_and_no_mark(self):
+        err = self.shim("run", "img", mode="shadow")
+        self.assertEqual(self.log(), [["run", "--label", f"vigiles.unit={self.unit}", "img"]])
+        self.assertIn("would remove the container after 259200 s", err)
+        err = self.shim("compose", "up", "-d", mode="shadow")
+        self.assertIn("would remove compose project proj", err)
+        self.assertEqual(self.log("systemd-run"), [])
+        self.assertFalse(self.projects.exists())
+
+    def test_first_container_starts_the_hourly_timer_and_an_active_one_is_reused(self):
+        self.shim("run", "img")
+        [argv] = self.log("systemd-run")
+        for want in ("--unit=vigiles-reap-tag1", "--on-active=1h", "--on-unit-active=1h"):
+            self.assertIn(want, argv)
+        self.assertEqual(argv[-1], str(self.dir / "reap"))
+        self.shim("run", "img", FAKE_TIMER="active")
+        self.assertEqual(self.log("systemd-run"), [])
+
+    def test_new_compose_project_is_marked_with_its_deadline(self):
+        for args, keep, want in (
+            (["compose", "up", "-d"], None, "259200\n"),
+            (["compose", "-f", "x.yaml", "create"], "0070", "70\n"),
+        ):
+            with self.subTest(args):
+                (self.projects / "proj").unlink(missing_ok=True)
+                self.shim(*args, keep=keep)
+                self.assertEqual((self.projects / "proj").read_text(), want)
+                self.assertEqual(self.log()[-1], args)
+
+    def test_marked_project_brought_up_again_takes_the_new_period(self):
+        self.shim("compose", "up", keep="70")
+        self.state(containers=[{"id": "c1", "project": "proj"}])
+        self.shim("compose", "up", keep="90")
+        self.assertEqual((self.projects / "proj").read_text(), "90\n")
+        # the reaper reads the mtime as the last `up`: the same period must renew it too
+        os.utime(self.projects / "proj", (0, 0))
+        self.shim("compose", "up", keep="90")
+        self.assertGreater((self.projects / "proj").stat().st_mtime, 0)
+
+    def test_existing_project_is_never_marked(self):
+        self.state(containers=[{"id": "c1", "project": "proj"}])
+        self.assertEqual(self.shim("compose", "up", "-d"), "")
+        self.assertFalse((self.projects / "proj").exists())
+        self.assertEqual(self.log()[-1], ["compose", "up", "-d"])
+
+    def test_project_docker_could_not_list_is_not_marked(self):
+        self.state(ps_fail=True)
+        self.shim("compose", "up", "-d")
+        self.assertFalse((self.projects / "proj").exists())
+
+    def test_keep_sec_zero_unmarks_a_marked_project_and_marks_no_new_one(self):
+        self.shim("compose", "up", keep="0")
+        self.assertFalse((self.projects / "proj").exists())
+        self.shim("compose", "up")
+        self.assertTrue((self.projects / "proj").exists())
+        self.state(containers=[{"id": "c1", "project": "proj"}])
+        self.shim("compose", "up", keep="0")
+        self.assertFalse((self.projects / "proj").exists())
+
+
+class ReapTest(FakeHost):
+    def setUp(self):
+        super().setUp()
+        shutil.copy(scope.HOST / "reap", self.dir / "reap")
+        self.now = int(time.time())
+
+    def reap(self, code=0):
+        done = subprocess.run(
+            [str(self.dir / "reap")], capture_output=True, text=True, env=self.env(self.fake)
+        )
+        self.assertEqual(done.returncode, code, done.stderr)
+        self.calls = self.log()
+        self.assertFalse([c for c in self.calls if {"volume", "--volumes", "-v"} & set(c)])
+        return [c for c in self.calls if c[:1] == ["rm"] or c[:2] == ["network", "rm"]]
+
+    def mark(self, name, keep, age=0):
+        self.projects.mkdir(exist_ok=True)
+        path = self.projects / name
+        path.write_text(f"{keep}\n")
+        os.utime(path, (self.now - age, self.now - age))
+        return path
+
+    def member(self, cid, age, project="proj"):
+        made = time.strftime("%Y-%m-%dT%H:%M:%S.123456789Z", time.gmtime(self.now - age))
+        return {"id": cid, "project": project, "created": made}
+
+    def test_removes_only_the_expired_container(self):
+        self.state(
+            containers=[
+                {"id": "old", "until": str(self.now - 1)},
+                {"id": "new", "until": str(self.now + 3600)},
+            ]
+        )
+        self.assertEqual(self.reap(), [["rm", "-f", "old"]])
+        self.assertEqual(self.calls[0][:4], ["ps", "-a", "--filter", "label=vigiles.until"])
+
+    def test_missing_or_malformed_deadline_keeps_the_container(self):
+        bad = ["", "abc", "12abc", "-5", "1.5", "1 2", "a[$(id)]"]
+        self.state(containers=[{"id": f"c{i}", "until": u} for i, u in enumerate(bad)])
+        self.assertEqual(self.reap(), [])
+
+    def test_docker_ps_error_removes_nothing(self):
+        for fail in ("rows", "project"):
+            with self.subTest(fail):
+                mark = self.mark("proj", 1, age=100)
+                self.state(
+                    ps_fail=fail,
+                    containers=[self.member("c1", 100)],
+                    networks={"proj": ["n1"]},
+                )
+                self.assertEqual(self.reap(code=1), [])
+                self.assertTrue(mark.exists())
+
+    def test_compose_period_counts_from_the_newest_container(self):
+        # the `up` that made c2 also renewed the mark
+        mark = self.mark("proj", 1000, age=100)
+        members = [self.member("c1", 5000), self.member("c2", 100)]
+        self.state(containers=members, networks={"proj": ["n1"]})
+        self.assertEqual(self.reap(), [])
+        self.assertTrue(mark.exists())
+        self.mark("proj", 1000, age=2000)
+        self.state(containers=[members[0], self.member("c2", 2000)], networks={"proj": ["n1"]})
+        self.assertEqual(self.reap(), [["rm", "-f", "c1", "c2"], ["network", "rm", "n1"]])
+        self.assertFalse(mark.exists())
+
+    def test_project_recreated_outside_the_shim_is_unmarked_and_left_alone(self):
+        mark = self.mark("proj", 1000, age=5000)
+        self.state(containers=[self.member("c1", 1399)], networks={"proj": ["n1"]})  # 3601 s later
+        self.assertEqual(self.reap(), [])
+        self.assertFalse(mark.exists())
+        self.assertEqual(self.reap(), [])
+
+    def test_container_made_within_the_slack_keeps_the_mark_and_expires_on_time(self):
+        self.state(containers=[self.member("c1", 1400)], networks={"proj": ["n1"]})  # 3600 s later
+        mark = self.mark("proj", 2000, age=5000)
+        self.assertEqual(self.reap(), [])
+        self.assertTrue(mark.exists())
+        self.mark("proj", 1000, age=5000)
+        self.assertEqual(self.reap(), [["rm", "-f", "c1"], ["network", "rm", "n1"]])
+        self.assertFalse(mark.exists())
+
+    def test_marked_project_without_containers_waits_for_its_deadline(self):
+        mark = self.mark("proj", 1000, age=10)
+        self.state(networks={"proj": ["n1"]})
+        self.assertEqual(self.reap(), [])
+        self.assertTrue(mark.exists())
+        self.mark("proj", 1000, age=1001)
+        self.assertEqual(self.reap(), [["network", "rm", "n1"]])
+        self.assertFalse(mark.exists())
+
+    def test_unmarked_project_and_malformed_mark_are_left_alone(self):
+        mark = self.mark("bad", "soon", age=10**6)
+        self.state(containers=[self.member("c1", 10**6, "bad"), self.member("c2", 10**6, "other")])
+        self.assertEqual(self.reap(), [])
+        self.assertTrue(mark.exists())
 
 
 class NamesTest(unittest.TestCase):

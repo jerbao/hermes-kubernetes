@@ -172,6 +172,40 @@ def unlabelled():
 
 
 guard()
+# set by smoke_terminal.sh: the install, the project marks and the reap timers live there, never in ~/.local/state
+STATE = os.environ.get("XDG_STATE_HOME", "")
+sock_dir = os.path.dirname(os.environ["DOCKER_HOST"][len("unix://") :])
+if not STATE.startswith(sock_dir + "/"):
+    refuse("XDG_STATE_HOME must be the smoke's own (run tests/vigiles/smoke_terminal.sh)")
+VDIR = Path(STATE, "vigiles", vigiles._TAG)
+TIMER = f"vigiles-reap-{vigiles._TAG}"
+
+
+def stop_timer():
+    subprocess.run(
+        ["systemctl", "--user", "stop", TIMER + ".timer", TIMER + ".service"], capture_output=True
+    )
+
+
+def timer_state():
+    return sh("systemctl", "--user", "is-active", TIMER + ".timer")
+
+
+def reap():
+    """The timer's job, run now: DOCKER_HOST is the isolated daemon guard() checked."""
+    done = subprocess.run([str(VDIR / "reap")], capture_output=True, text=True, timeout=60)
+    print(f"-- reap rc={done.returncode} {done.stdout.strip()} {done.stderr.strip()}", flush=True)
+    return done.returncode
+
+
+def until_of(cid):
+    out = sh("docker", "inspect", "-f", '{{index .Config.Labels "vigiles.until"}}', cid)
+    return int(out[0]) if out else 0
+
+
+def period(cid):
+    made = sh("docker", "inspect", "-f", "{{.Created}}", cid)
+    return until_of(cid) - int(sh("date", "-d", made[0], "+%s")[0]) if made else 0
 
 
 def project(name):
@@ -187,8 +221,10 @@ def scope_state(unit):
 work = tempfile.mkdtemp(prefix="vigiles-smoke-")
 (Path(work) / "compose.yaml").write_text(
     "services:\n  s:\n    image: busybox:1.37\n    command: sleep 316\n"
+    "    volumes: [data:/data]\nvolumes:\n  data: {}\n"
 )
-old, new = "vgsmoke-old", "vgsmoke-new"
+old, new, short = "vgsmoke-old", "vgsmoke-new", "vgsmoke-short"
+KEEP = 20
 compose = f"docker compose -f {work}/compose.yaml"
 subprocess.run(f"{compose} -p {old} up -d", shell=True, capture_output=True)
 for n in ("vgsmoke-ctl-a", "vgsmoke-ctl-b"):
@@ -257,62 +293,93 @@ try:
             r.get("vigiles"),
         )
 
-    # 3. docker run -d from the terminal and from a cell
-    # the shim must label the container while the command still runs; then it must leave by ID, not by "no label found"
-    r = call(
-        "terminal",
-        {
-            "command": "id=$(docker run -d busybox:1.37 sleep 313); echo unit=$VIGILES_UNIT id=$id; "
-            "echo label=$(docker inspect -f '{{index .Config.Labels \"vigiles.unit\"}}' $id)"
-        },
-    )
+    # 3. docker run -d from the terminal and from a cell: outlives the command, leaves at its deadline
+    def fields(r):
+        return dict(x.split("=", 1) for x in r["output"].split() if "=" in x)
+
+    def run_in_terminal(prefix):
+        return call(
+            "terminal",
+            {
+                "command": f"id=$({prefix}docker run -d busybox:1.37 sleep 313); echo unit=$VIGILES_UNIT id=$id; "
+                "echo label=$(docker inspect -f '{{index .Config.Labels \"vigiles.unit\"}}' $id)"
+            },
+        )
+
+    def run_in_cell(env):
+        return call(
+            "execute_code",
+            {
+                "code": "import os, subprocess\n"
+                f"i = subprocess.run(['docker','run','-d','busybox:1.37','sleep','314'], capture_output=True, text=True, env=dict(os.environ, **{env!r})).stdout.strip()\n"
+                "l = subprocess.run(['docker','inspect','-f','{{index .Config.Labels \"vigiles.unit\"}}',i], capture_output=True, text=True).stdout.strip()\n"
+                "print('id=' + i, 'label=' + l)"
+            },
+        )
+
+    r = run_in_terminal("")
+    f = fields(r)
+    cid = f.get("id", "")
+    cell_f = fields(run_in_cell({}))
+    cell_cid = cell_f.get("id", "")
     time.sleep(3)
-    fields = dict(x.split("=", 1) for x in r["output"].split() if "=" in x)
-    cid = fields.get("id", "")
     check(
         "docker run: the container carried vigiles.unit=<its unit> during the command",
-        bool(cid) and bool(fields.get("unit")) and fields.get("label") == fields.get("unit"),
+        bool(cid) and bool(f.get("unit")) and f.get("label") == f.get("unit"),
         r["output"].strip().replace("\n", " | "),
     )
-    if ON:
-        check(
-            "docker run: that container (by id) is gone",
-            bool(cid) and state(cid) == "gone",
-            state(cid),
-        )
-    else:
-        check(
-            "docker run (shadow): that container is kept, says would remove",
-            state(cid) == "running" and "would remove the container" in r["output"],
-            f"{state(cid)} {r['output'].strip()}",
-        )
-        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
-    r = call(
-        "execute_code",
-        {
-            "code": "import subprocess\n"
-            "i = subprocess.run(['docker','run','-d','busybox:1.37','sleep','314'], capture_output=True, text=True).stdout.strip()\n"
-            "l = subprocess.run(['docker','inspect','-f','{{index .Config.Labels \"vigiles.unit\"}}',i], capture_output=True, text=True).stdout.strip()\n"
-            "print('id=' + i, 'label=' + l)"
-        },
-    )
-    time.sleep(1)
-    fields = dict(x.split("=", 1) for x in r["output"].split() if "=" in x)
-    cid = fields.get("id", "")
     check(
         "cell docker run: the container carried a vigiles.unit label during the cell",
-        bool(cid) and bool(fields.get("label")),
-        r["output"].strip(),
+        bool(cell_cid) and bool(cell_f.get("label")),
+        str(cell_f),
+    )
+    check("docker run: that container outlives the command", state(cid) == "running", state(cid))
+    check(
+        "cell docker run: that container outlives the cell",
+        state(cell_cid) == "running",
+        state(cell_cid),
     )
     if ON:
+        for name, c in (("docker run", cid), ("cell docker run", cell_cid)):
+            check(f"{name}: vigiles.until is 3 days out", abs(period(c) - 259200) <= 5, str(period(c)))
         check(
-            "cell docker run: that container (by id) is gone",
-            bool(cid) and state(cid) == "gone",
-            state(cid),
+            "reap timer: active, running the smoke's own reap",
+            timer_state() == ["active"]
+            and str(VDIR / "reap")
+            in " ".join(sh("systemctl", "--user", "show", "-p", "ExecStart", TIMER + ".service")),
+            str(timer_state()),
+        )
+        shorts = [
+            fields(run_in_terminal(f"VIGILES_KEEP_SEC={KEEP} ")).get("id", ""),
+            fields(run_in_cell({"VIGILES_KEEP_SEC": str(KEEP)})).get("id", ""),
+        ]
+        check("reap before the deadline: rc 0", reap() == 0)
+        check(
+            "reap before the deadline: short-lived containers still running",
+            all(state(c) == "running" for c in shorts),
+            str([state(c) for c in shorts]),
+        )
+        time.sleep(max(0, max(until_of(c) for c in shorts) - time.time()) + 1.5)
+        check("reap after the deadline: rc 0", reap() == 0)
+        check(
+            "reap after the deadline: terminal and cell containers gone",
+            all(state(c) == "gone" for c in shorts),
+            str([state(c) for c in shorts]),
+        )
+        check(
+            "reap: containers inside their period stay",
+            state(cid) == "running" and state(cell_cid) == "running",
         )
     else:
-        check("cell docker run (shadow): kept", state(cid) == "running", state(cid))
-        subprocess.run(["docker", "rm", "-f", cid], capture_output=True)
+        check(
+            "docker run (shadow): says would remove, no vigiles.until",
+            "would remove the container" in r["output"]
+            and until_of(cid) == 0
+            and until_of(cell_cid) == 0,
+            r["output"].strip().replace("\n", " | "),
+        )
+        check("shadow: no reap timer", timer_state() != ["active"], str(timer_state()))
+    subprocess.run(["docker", "rm", "-f", cid, cell_cid], capture_output=True)
     check("unlabelled containers intact", intact(), str([state(c) for c in others]))
 
     # 4. background command with a deadline
@@ -325,15 +392,40 @@ try:
     else:
         check("bg (shadow): nothing stopped at the deadline", bool(left(r"^sleep 315$")))
 
-    # 5. compose projects
-    r = call("terminal", {"command": f"{compose} -p {old} up -d; {compose} -p {new} up -d"})
+    # 5. compose: a foreground `up -d` outlives the command; only a new project gets a deadline
+    r = call(
+        "terminal",
+        {
+            "command": f"{compose} -p {new} up -d; VIGILES_KEEP_SEC={KEEP} {compose} -p {short} up -d; "
+            f"VIGILES_KEEP_SEC={KEEP} {compose} -p {old} up -d"
+        },
+    )
     time.sleep(4)
+    marks = Path(STATE, "vigiles", "projects")
+    for name in (old, new, short):
+        check(f"compose: {name} is up after the command", len(project(name)) == 1, str(project(name)))
     if ON:
-        check("compose: the new project is removed", not project(new), str(project(new)))
+        check(
+            "compose: only the new projects are marked, each with its period",
+            {p.name: p.read_text() for p in marks.glob("*")}
+            == {new: "259200\n", short: f"{KEEP}\n"},
+            str(sorted(p.name for p in marks.glob("*"))),
+        )
+        time.sleep(KEEP)
+        check("compose reap: rc 0", reap() == 0)
+        check("compose reap: the expired project is removed", not project(short), str(project(short)))
+        check(
+            "compose reap: its network is removed",
+            not sh(
+                "docker", "network", "ls", "-q", "--filter", f"label=com.docker.compose.project={short}"
+            ),
+        )
+        check("compose reap: its volume stays", f"{short}_data" in sh("docker", "volume", "ls", "-q"))
+        check("compose reap: the project inside its period stays", len(project(new)) == 1)
     else:
         check(
-            "compose (shadow): new project kept, says would remove",
-            bool(project(new)) and f"would remove compose project {new}" in r["output"],
+            "compose (shadow): says would remove, marks nothing",
+            f"would remove compose project {new}" in r["output"] and not marks.exists(),
             r["output"].strip().replace("\n", " | ")[-200:],
         )
     check(
@@ -352,10 +444,11 @@ try:
         "unlabelled containers intact after compose run", intact(), str([state(c) for c in others])
     )
 finally:
+    stop_timer()
     KERNEL.stdin.close()
     KERNEL.wait()
     subprocess.run(
-        f"{compose} -p {old} down -t 0; {compose} -p {new} down -t 0; {compose} -p vgsmoke-run down -t 0",
+        "; ".join(f"{compose} -p {p} down -v -t 0" for p in (old, new, short, "vgsmoke-run")),
         shell=True,
         capture_output=True,
     )
