@@ -7,6 +7,39 @@ from pathlib import Path
 import tempfile
 
 
+def _select(record, current):
+    # The core's lock pins the image's tools, so a selection kept from another release fails its check.
+    if not isinstance(current, dict):
+        return record
+    if all(
+        current.get(key) == record.get(key) for key in ("entry", "version", "target", "artifacts")
+    ):
+        return current
+    # Same rules as PM's _with_history: "previous" holds the entries that other installs still pin.
+    ours = list(record.get("owners") or ())
+    owners = list(ours)
+    history = {}
+    previous = current.get("previous")
+    for row in (current, *(previous if isinstance(previous, list) else ())):
+        if not isinstance(row, dict) or not isinstance(row.get("entry"), str):
+            continue
+        claims = row.get("owners")
+        others = (
+            [owner for owner in claims if owner not in ours] if isinstance(claims, list) else []
+        )
+        if not others:
+            continue
+        if row["entry"] == record["entry"]:
+            owners += [owner for owner in others if owner not in owners]
+            continue
+        kept = {key: value for key, value in row.items() if key != "previous"}
+        history.setdefault(row["entry"], {**kept, "owners": others})
+    selected = {**record, "owners": owners} if owners else dict(record)
+    if history:
+        selected["previous"] = list(history.values())
+    return selected
+
+
 def prepare_store(home, packaged=Path("/opt/hermes/tools")):
     store = home / "tools"
     store.mkdir(mode=0o700, exist_ok=True)
@@ -50,10 +83,15 @@ def prepare_store(home, packaged=Path("/opt/hermes/tools")):
             if not entry or Path(entry).name != entry or not (packaged / entry).is_dir():
                 raise ValueError("Invalid packaged tool record")
             destination = store / entry
+            current = facts["packages"].get(name)
+            chosen = _select(record, current)
+            if chosen is not current and destination.is_dir() and not destination.is_symlink():
+                # The new record must not describe older files; PM's gc collects ".staging-*".
+                aside = Path(tempfile.mkdtemp(prefix=".staging-", dir=store))
+                destination.rename(aside / entry)
             if not destination.exists() and not destination.is_symlink():
                 destination.symlink_to(packaged / entry, target_is_directory=True)
-            # Existing PM selections belong to PM, including upgrades and repairs.
-            facts["packages"].setdefault(name, record)
+            facts["packages"][name] = chosen
         with tempfile.NamedTemporaryFile(mode="w", dir=store, delete=False) as handle:
             json.dump(facts, handle)
             temporary = Path(handle.name)
