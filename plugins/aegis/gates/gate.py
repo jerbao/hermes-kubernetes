@@ -114,9 +114,7 @@ RECIPE = (
 class Verdict:
     allow: bool
     message: str = ""
-    reason: str = (
-        "ok"  # ok | not_source | scratch | covered | uncovered | unresolved | bad_input | error
-    )
+    reason: str = "ok"  # ok | not_source | scratch | covered | uncovered | unresolved | cwd_gone | bad_input | error
 
     def as_hook(self) -> Optional[Dict[str, str]]:
         return None if self.allow else {"action": "block", "message": self.message}
@@ -243,21 +241,21 @@ def _uncovered(
 
 def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verdict:
     paths = [args.get("path")]
-    if tool == "patch" and args.get("mode") == "patch":
+    if tool == "patch" and args.get("patch"):
         import re
 
-        ops = re.findall(
-            r"(?m)^\*\*\*[ \t]*(Update|Add|Delete|Move)[ \t]+File:[ \t]*(.+)$",
-            str(args.get("patch", "")),
-        )
-        paths = [p for op, arg in ops for p in (arg.split("->", 1) if op == "Move" else [arg])]
+        # Hermes picks V4A from the body, not from mode, and reads its headers line by line
+        for line in str(args["patch"]).split("\n"):
+            op = re.match(r"\*\*\*\s*(Update|Add|Delete|Move)\s+File:\s*(.+)", line)
+            if op:
+                paths += op[2].split("->", 1) if op[1] == "Move" else [op[2]]
     paths = [p.strip() for p in paths if isinstance(p, str) and p.strip()]
     if any("\0" in p for p in paths):
         return Verdict(False, "Aegis gates: invalid path; call blocked.", "bad_input")
     if not paths:
         return ALLOW
     facts = space.get().inspect(request(paths=paths))
-    if facts.get("cwd_gone") and not all(p.startswith(("/", "~")) for p in paths):
+    if facts.get("cwd_gone") and not all(p.startswith(("/", "~/")) for p in paths):
         return Verdict(False, CWD_GONE, "cwd_gone")
     infos = [facts["paths"].get(p) or {} for p in paths]
     existing = [i["real"] for i in infos if i.get("exists") and not i.get("dir") and i.get("real")]
@@ -296,7 +294,7 @@ def _check_shell(
         if isinstance(args.get("workdir"), str) and args.get("workdir")
         else None
     )
-    explicit = bool(workdir and posixpath.isabs(workdir))
+    explicit = bool(workdir and (workdir == "~" or workdir.startswith(("/", "~/"))))
     draft = parse(command, workdir if explicit else _SOMEWHERE)
     if draft.empty():
         return ALLOW  # writes nothing: no need to ask the terminal anything
@@ -307,8 +305,9 @@ def _check_shell(
     folder = cwd if explicit else space.get().cwd  # a relative workdir may exist when this does not
     facts = space.get().inspect(request(cwd=folder, repos=[cwd, *plan.roots], **plan.request()))
     # Hermes runs the command in the nearest parent left, so a target that moves with the cwd is not the one checked
+    # (a cd that fails or never runs leaves the rest of the command in that parent too)
     moves = plan.unresolved or _targets(plan) != _targets(draft)
-    if facts.get("cwd_gone") and not explicit and moves:
+    if facts.get("cwd_gone") and not explicit and (moves or plan.moves_cwd):
         return Verdict(False, CWD_GONE, "cwd_gone")
     writes = shell.resolve(plan, facts)
     verdict = _uncovered(

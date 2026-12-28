@@ -134,14 +134,17 @@ def for_task(task_id: str) -> Workspace:
     if (_get_env_config().get("env_type") or "local") == "local":
         return LocalWorkspace(cwd)
 
+    where: Dict[str, str] = {}
+
     def run(command: str, timeout: int, stdin: Optional[str] = None) -> Tuple[int, str]:
         # No cwd argument: the environment adopts the cwd a command ends in, and this must not move it.
         # The probe reads only the repo, never the synced data folder tree, so it skips the pre-command sync.
         with _without_file_sync():
-            result = ops._exec(command, timeout=timeout, stdin_data=stdin)
-            if getattr(result, "cwd_error", ""):
+            result = ops._exec(command, timeout=timeout, stdin_data=stdin, **where)
+            if getattr(result, "cwd_error", "") and not where:
                 # the session's folder is gone; the request carries its own cwd, so any folder will do
-                result = ops._exec(command, cwd="/", timeout=timeout, stdin_data=stdin)
+                where["cwd"] = "/"
+                result = ops._exec(command, timeout=timeout, stdin_data=stdin, **where)
         return result.exit_code, result.stdout
 
     return RemoteWorkspace(cwd, run)

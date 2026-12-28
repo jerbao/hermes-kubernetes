@@ -263,6 +263,7 @@ class Plan:
     pending: List[str] = field(default_factory=list)  # the pieces that made it unresolved
     blind: bool = False  # a recursive delete whose target path is unknown: it may land anywhere
     runs: List[Run] = field(default_factory=list)  # every command it runs, cd followed
+    moves_cwd: bool = False  # it holds a cd, pushd or popd, which may fail or never run
     roots: List[str] = field(default_factory=list)  # literal folders a find/rsync deletes under
 
     def empty(self) -> bool:
@@ -317,6 +318,7 @@ class Plan:
         self.trees += [t for t in other.trees if t not in self.trees]
         self.unresolved = self.unresolved or other.unresolved
         self.blind = self.blind or other.blind
+        self.moves_cwd = self.moves_cwd or other.moves_cwd
         self.roots += [r for r in other.roots if r not in self.roots]
         self.pending += [p for p in other.pending if p not in self.pending]
         self.runs += other.runs
@@ -690,6 +692,8 @@ def _command(words: List[str], cwd: Optional[str], plan: Plan, depth: int) -> Op
     if not words:
         return cwd
     cmd, args = _name(words[0]), words[1:]
+    if cmd in ("cd", "pushd", "popd"):
+        plan.moves_cwd = True
     if cmd in ("cd", "pushd"):
         plain = [a for a in args if not a.startswith("-") or a == "-"]
         if not plain:
@@ -924,6 +928,13 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
                 if d not in remote:
                     plan.blind = plan.blind or _blind(d, cwd)
                     plan.delete_root(d, cwd)
+        if (
+            "--remove-source-files" in opts or "--remove-sent-files" in opts
+        ):  # a move, to a host too
+            sources = [a for a in plain[:-1] if a not in remote]
+            plan.tool(sources, cwd, recursive=True, required=False)
+            if any(_blind(s, cwd) for s in sources):
+                plan.unresolved = plan.blind = True
         plain = [a for a in plain if a not in remote]
     target = (opts.get("-t") or opts.get("--target-directory") or [None])[-1]
     if target is not None:
@@ -942,10 +953,6 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
         plan.tree(dest, cwd)  # a file or a folder: cannot tell
     if cmd == "mv":  # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
-    if cmd == "rsync" and "--remove-source-files" in opts:  # a move: the sources go away
-        plan.tool(sources, cwd, recursive=True, required=False)
-        if any(_blind(s, cwd) for s in sources):
-            plan.unresolved = plan.blind = True
 
 
 def _tar(args: List[str], cwd: Optional[str], plan: Plan) -> None:

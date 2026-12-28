@@ -135,8 +135,7 @@ def _parents(path):
 
 def inspect(request):
     home = os.path.expanduser("~")
-    cwd = request.get("cwd") or os.getcwd()
-    folder = os.path.expanduser(cwd)
+    cwd = os.path.expanduser(request.get("cwd") or os.getcwd())
     suffixes = set(request.get("suffixes") or ())
     names = set(request.get("names") or ())
     scratch = [os.path.realpath(os.path.expanduser(d)) for d in request.get("scratch") or ()]
@@ -171,7 +170,7 @@ def inspect(request):
     return {
         "home": home,
         "cwd": os.path.realpath(cwd),
-        "cwd_gone": not (os.path.isdir(folder) and os.access(folder, os.X_OK)),
+        "cwd_gone": not (os.path.isdir(cwd) and os.access(cwd, os.X_OK)),
         "paths": paths,
         "globs": globs,
         "repos": {d: _toplevel(absolute(d)) for d in request.get("repos") or ()},
