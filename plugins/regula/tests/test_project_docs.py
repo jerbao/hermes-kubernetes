@@ -332,6 +332,34 @@ def test_versioned_own_folder_stays_the_worktrees_copy(home, monkeypatch):
     assert found.files[".nyra/status.md"] == "TREE STATUS\n" and found.shared is None
 
 
+@pytest.mark.parametrize(
+    "ignore,shared", [("/.claude/*\n!/.claude/*.md\n", False), ("/.claude/\n", True)]
+)
+def test_partly_ignored_agent_folder_counts_as_versioned(home, monkeypatch, ignore, shared):
+    monkeypatch.setenv("REGULA_AGENT_DIR", ".claude")
+    main = repo(home, "main checkout")
+    put(main / ".gitignore", ignore)
+    put(main / ".claude" / "status.md", "AGENT STATUS\n")
+    commit_all(main)
+    tree = home / "tree"
+    git(main, "worktree", "add", "-q", str(tree))
+    found = project.main_checkout(str(tree), project.own_dir())
+    assert found == (real(main) if shared else None)
+
+
+@pytest.mark.parametrize("name", ["g\rz", "g\r"], ids=["cr-inside", "cr-at-end"])
+def test_main_checkout_with_a_carriage_return_in_its_path_is_found(home, name):
+    main = repo(home, "main")
+    put(main / ".git" / "info" / "exclude", f"{project.own_dir()}/\n")
+    put(main / "a.txt")
+    commit_all(main)
+    # renamed after the commit: a git wrapper with a commit gate may not handle `\r` in the path
+    main = main.rename(main.with_name(name))
+    tree = home / "tree"
+    git(main, "worktree", "add", "-q", str(tree))
+    assert project.main_checkout(str(tree), project.own_dir()) == real(main)
+
+
 def test_cache_stamp_watches_the_main_checkouts_status(home, hooks):  # noqa: F811
     main, tree = checkout(home, THEIRS)
     first = hooks._load(run_in(tree), str(tree))

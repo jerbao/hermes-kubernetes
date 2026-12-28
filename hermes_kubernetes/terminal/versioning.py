@@ -25,12 +25,13 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 from hermes_kubernetes.operations.protocol import Client, OperationError
-from hermes_kubernetes.project.files import allowed, layout
+from hermes_kubernetes.project.files import allowed, layout, project_edits
 from hermes_kubernetes.state.versioning import (
     atomic,
     capture,
     apply,
     check_content,
+    check_settings,
     digest,
     dump,
     environment_secrets,
@@ -731,6 +732,7 @@ def merge_usage(root, name):
 
 
 def publish(root, *, quiet_seconds=120, now=None, code_only=False):
+    root = root.resolve()
     if git(root, "branch", "--show-current") != "main":
         return {"status": "development-branch"}
     if git(root, "ls-files", "--unmerged"):
@@ -740,13 +742,15 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
         }
     value = layout(root)
     # Include tracked edits/deletions and eligible new source; never Git-add the home wholesale.
-    names = set(git(root, "diff", "--name-only", "HEAD", "-z").split("\0"))
-    names.update(git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"))
-    names.discard("")
+    names = project_edits(
+        root,
+        git(root, "diff", "--name-only", "HEAD", "-z").split("\0"),
+        git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"),
+    )
     if code_only and any(name.startswith("customizations/") for name in names):
         return {"status": "waiting-for-runtime", "files": len(names)}
-    if any(not allowed(n, value) for n in names):
-        raise ValueError("Unclassified project change")
+    if refused := sorted(n for n in names if not allowed(n, value)):
+        raise ValueError("Unclassified project change: " + ", ".join(refused))
     # Usage counters change on every skill load, so they ride along with real work
     # instead of filling main with telemetry-only commits. Fetch and merge still run,
     # so a dirty counter never delays what arrives from origin.
@@ -756,11 +760,17 @@ def publish(root, *, quiet_seconds=120, now=None, code_only=False):
 
     def read_source(name):
         path = root / name
-        if path.is_symlink():
-            raise ValueError("Source symlink cannot be published")
+        link = next(
+            (p for p in (path, *path.parents) if root in p.parents and p.is_symlink()), None
+        )
+        if link:
+            raise ValueError(
+                "Source symlink cannot be published: " + link.relative_to(root).as_posix()
+            )
         if path.is_file():
             data = path.read_bytes()
             check_content(data, secrets)
+            check_settings(name, data)
             return name, digest(data)
         return name, None
 

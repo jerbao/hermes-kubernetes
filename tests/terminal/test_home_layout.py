@@ -61,7 +61,183 @@ def project(root):
     return value
 
 
+def reserved_directory_target(root):
+    """A clone and a target commit whose contract lists a reserved directory."""
+    source, home = root / "source", root / "home"
+    value = project(source)
+    subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+    value = {**value, "directories": [".ssh"]}
+    (source / "project-files.json").write_text(json.dumps(value))
+    # The matching ignore policy leaves validation as the only possible refusal.
+    (source / ".gitignore").write_text(ignore_text(value))
+    (source / "README.md").write_text("incoming")
+    git(source, "commit", "-qam", "reserved directory")
+    git(home, "fetch", "origin")
+    return home, git(source, "rev-parse", "HEAD")
+
+
+def incoming_readme(source, home):
+    """Commit a README change in the source, fetch it into the clone and return the commit."""
+    (source / "README.md").write_text("incoming")
+    git(source, "commit", "-qam", "incoming")
+    git(home, "fetch", "origin")
+    return git(source, "rev-parse", "HEAD")
+
+
 class HomeLayoutTests(unittest.TestCase):
+    def assert_reserved_directory_refused(self, operation, local_edit=None):
+        with tempfile.TemporaryDirectory() as temporary:
+            home, target = reserved_directory_target(Path(temporary))
+            if local_edit:
+                (home / "README.md").write_text(local_edit)
+            head = git(home, "rev-parse", "HEAD")
+            status = git(home, "status", "--porcelain")
+            names = ("project-files.json", ".gitignore", "README.md")
+            before = {name: (home / name).read_bytes() for name in names}
+            with self.assertRaisesRegex(ValueError, "Project directory overlaps a reserved name"):
+                operation(home, target)
+            self.assertEqual(git(home, "rev-parse", "HEAD"), head)
+            self.assertEqual({name: (home / name).read_bytes() for name in names}, before)
+            self.assertEqual(git(home, "status", "--porcelain"), status)
+
+    def test_review_validates_the_target_contract(self):
+        self.assert_reserved_directory_refused(reviewer.review)
+
+    def test_controller_upgrade_validates_the_target_contract(self):
+        # A conflicting local edit makes upgrade() return before it reaches review().
+        self.assert_reserved_directory_refused(
+            workspace_reviewer.upgrade, local_edit="conflicting local edit"
+        )
+
+    def test_upgrade_names_a_tracked_file_outside_the_list_until_it_is_untracked(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, home = Path(temporary) / "source", Path(temporary) / "home"
+            project(source)
+            name = ".codex/config.toml"
+            (source / name).parent.mkdir()
+            (source / name).write_text("original")
+            git(source, "add", "-f", name)
+            git(source, "commit", "-qm", "tracked config")
+            subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+            git(home, "config", "user.name", "fixture")
+            git(home, "config", "user.email", "fixture@example.test")
+            (home / name).write_text("edited")
+            with self.assertRaises(ValueError) as refused:
+                workspace_reviewer.upgrade(home, "HEAD")
+            self.assertEqual(str(refused.exception), "Unclassified local project edit: " + name)
+            git(home, "rm", "-q", "--cached", name)
+            git(home, "commit", "-qm", "untrack config")
+            # The source takes that commit, so the next revision descends from it.
+            git(source, "fetch", "-q", str(home), "main")
+            git(source, "reset", "-q", "--keep", "FETCH_HEAD")
+            target = incoming_readme(source, home)
+            self.assertEqual(workspace_reviewer.upgrade(home, target)["status"], "upgraded")
+            self.assertEqual(git(home, "rev-parse", "HEAD"), target)
+            self.assertEqual((home / name).read_text(), "edited")
+
+    def test_upgrade_refuses_a_token_in_the_env_of_agent_settings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, home = Path(temporary) / "source", Path(temporary) / "home"
+            project(source)
+            subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+            target = incoming_readme(source, home)
+            token = "fake-value-for-tests-only"
+            settings = home / ".claude/settings.json"
+            settings.parent.mkdir()
+            settings.write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": token}}))
+            head = git(home, "rev-parse", "HEAD")
+            with self.assertRaises(ValueError) as refused:
+                workspace_reviewer.upgrade(home, target)
+            self.assertEqual(
+                str(refused.exception), "Credential in versioned content: .claude/settings.json"
+            )
+            self.assertNotIn(token, str(refused.exception))
+            self.assertEqual(git(home, "rev-parse", "HEAD"), head)
+            self.assertEqual((home / "README.md").read_text(), "original")
+
+    def test_upgrade_ignores_an_untracked_link_in_an_agent_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, home = Path(temporary) / "source", Path(temporary) / "home"
+            outside = Path(temporary) / "outside"
+            project(source)
+            outside.mkdir()
+            subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+            target = incoming_readme(source, home)
+            link = home / ".claude/skills/y"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(outside)
+            (home / "config/hermes.yaml").write_text("model: {default: local}\n")
+            report = workspace_reviewer.upgrade(home, target)
+            self.assertEqual(report["status"], "upgraded")
+            self.assertEqual(report["preserved_local_files"], 1)
+            self.assertEqual((home / "README.md").read_text(), "incoming")
+            self.assertEqual((home / "config/hermes.yaml").read_text(), "model: {default: local}\n")
+            self.assertTrue(link.is_symlink())
+
+    def test_direct_review_ignores_an_untracked_link_in_an_agent_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, home = Path(temporary) / "source", Path(temporary) / "home"
+            project(source)
+            subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+            target = incoming_readme(source, home)
+            link = home / ".claude/skills/y"
+            link.parent.mkdir(parents=True)
+            link.symlink_to(temporary)
+            reviewer.review(home, target)
+            self.assertEqual(git(home, "rev-parse", "HEAD"), target)
+            self.assertEqual((home / "README.md").read_text(), "incoming")
+            self.assertTrue(link.is_symlink())
+
+    def test_direct_review_still_refuses_local_project_edits(self):
+        def untracked_file(home):
+            (home / "docs").mkdir()
+            (home / "docs/new.md").write_text("new")
+
+        def untracked_agent_file(home):
+            (home / ".claude/notes.md").write_text("new")
+
+        def edited_file(home):
+            (home / "config/hermes.yaml").write_text("model: {default: local}\n")
+
+        def staged_change(home):
+            edited_file(home)
+            git(home, "add", "config/hermes.yaml")
+
+        def skill_folder_replaced_by_link(home):
+            folder = home / ".claude/skills/x"
+            (folder / "SKILL.md").unlink()
+            folder.rmdir()
+            folder.symlink_to(home.parent)
+
+        for edit in (
+            untracked_file,
+            untracked_agent_file,
+            edited_file,
+            staged_change,
+            skill_folder_replaced_by_link,
+        ):
+            with self.subTest(edit=edit.__name__), tempfile.TemporaryDirectory() as temporary:
+                source, home = Path(temporary) / "source", Path(temporary) / "home"
+                project(source)
+                skill = source / ".claude/skills/x/SKILL.md"
+                skill.parent.mkdir(parents=True)
+                skill.write_text("versioned")
+                git(source, "add", ".claude")
+                git(source, "commit", "-qm", "versioned skill")
+                subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+                target = incoming_readme(source, home)
+                edit(home)
+                head = git(home, "rev-parse", "HEAD")
+                status = git(home, "status", "--porcelain")
+                with self.assertRaises(ValueError) as refused:
+                    reviewer.review(home, target)
+                self.assertEqual(
+                    str(refused.exception),
+                    "Commit or preserve local project edits before reviewing the layout",
+                )
+                self.assertEqual(git(home, "rev-parse", "HEAD"), head)
+                self.assertEqual(git(home, "status", "--porcelain"), status)
+
     def test_controller_upgrade_preserves_unpublished_edits_and_adopts_known_published_copies(
         self,
     ):

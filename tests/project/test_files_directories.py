@@ -25,9 +25,68 @@ def git_repo(root, value):
     (Path(root) / ".gitignore").write_text(ignore_text(value))
 
 
+CLI = (".agents", ".claude", ".codex", ".cursor", ".gemini")
+CLI_PRIVATE = (
+    "oauth_creds.json",
+    "google_accounts.json",
+    "auth.json",
+    ".credentials.json",
+    "mcp.json",
+    "projects/x/session.jsonl",
+    "settings.local.json",
+)
+CLI_TRACKED = (
+    "notes.md",
+    "settings.json",
+    "rules/a.md",
+    "skills/x/SKILL.md",
+    "hooks/x.py",
+    "commands/x.md",
+    "agents/x.md",
+)
+NYRA_TRACKED = (".nyra/pending.md", ".nyra/environment.json", ".nyra/plugins/x/plugin.yaml")
+STYLE = ".claude/output-styles/a.md"
+WHOLE = {**BASE, "directories": [".claude"]}
+CASES = [(f"{folder}/{name}", False) for folder in CLI for name in CLI_PRIVATE]
+CASES += [(f"{folder}/{name}", True) for folder in CLI for name in CLI_TRACKED]
+CASES += [(name, True) for name in NYRA_TRACKED] + [(STYLE, False)]
+
+
 class ProjectDirectoriesTests(unittest.TestCase):
+    def test_cli_folders_track_only_instructions_and_known_subfolders(self):
+        for name, expected in CASES:
+            with self.subTest(name=name):
+                self.assertEqual(allowed(name, BASE), expected)
+
+    def test_listed_cli_folder_is_tracked_whole(self):
+        self.assertTrue(allowed(STYLE, WHOLE))
+
+    def test_git_ignore_agrees_with_allowed_in_agent_folders(self):
+        for value, cases in ((BASE, CASES), (WHOLE, [(STYLE, True)])):
+            with tempfile.TemporaryDirectory() as root:
+                git_repo(root, value)
+                for name, expected in cases:
+                    with self.subTest(name=name, directories=value.get("directories")):
+                        self.assertEqual(not ignored(root, name), expected)
+
+    def test_credential_files_are_private_at_any_depth_of_an_agent_folder(self):
+        names = [
+            f"{folder}/{path}{file}"
+            for folder in AGENT
+            for path in ("", "skills/x/", "skills/x/deep/er/")
+            for file in (".credentials.json", "oauth_creds.json")
+        ]
+        # A folder listed in "directories" is tracked whole, so only the name can refuse it.
+        for value in (BASE, {**BASE, "directories": list(AGENT)}):
+            with tempfile.TemporaryDirectory() as root:
+                git_repo(root, value)
+                for name in names:
+                    with self.subTest(name=name, directories=value.get("directories")):
+                        self.assertFalse(allowed(name, value))
+                        self.assertTrue(ignored(root, name))
+
     def test_extra_directory_is_allowed_and_unignored(self):
-        self.assertTrue(allowed(".nyra/PENDENCIAS.md", WITH))
+        self.assertTrue(allowed(".nyra/pending.md", WITH))
         self.assertIn("!/.nyra/", ignore_text(WITH).splitlines())
 
     def test_contract_without_directories_already_frees_agent_directories(self):
@@ -47,7 +106,7 @@ class ProjectDirectoriesTests(unittest.TestCase):
         self.assertEqual(extra, {"!/.foo/"})
 
     def test_agent_directories_allowed_without_the_key(self):
-        self.assertTrue(allowed(".nyra/PENDENCIAS.md", BASE))
+        self.assertTrue(allowed(".nyra/pending.md", BASE))
         self.assertTrue(allowed(".claude/settings.json", BASE))
         for name in AGENT:
             self.assertTrue(allowed(name + "/x.md", BASE), name)
@@ -98,7 +157,7 @@ class ProjectDirectoriesTests(unittest.TestCase):
                 tempfile.TemporaryDirectory() as root,
             ):
                 git_repo(root, value)
-                self.assertFalse(ignored(root, ".nyra/PENDENCIAS.md"))
+                self.assertFalse(ignored(root, ".nyra/pending.md"))
                 self.assertFalse(ignored(root, ".claude/settings.json"))
 
     def test_git_ignores_local_files_and_unlisted_directories(self):

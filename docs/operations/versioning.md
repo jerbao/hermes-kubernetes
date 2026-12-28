@@ -28,6 +28,16 @@ from a private PVC vault. Git and images do not replace durable-state backups.
 A plugin installation uses the native package manager on the pod through the
 interface or operations bridge, and does not require rebuilding the image.
 
+A coding CLI also writes credentials and transcripts into its own folder. In
+`.claude`, `.agents`, `.gemini`, `.codex` and `.cursor` only top-level `*.md`,
+`settings.json` and the `agents`, `commands`, `hooks`, `rules` and `skills`
+subfolders are versioned. If another file there is already tracked, publication
+stops with `Unclassified project change: <file>`. Run `git rm --cached <file>` and
+commit: the file stays on disk. To version the whole folder instead, list it in
+`directories` in `project-files.json`; that includes whatever the CLI writes there.
+A `settings.json` with a token in `env` is refused too: keep the token in
+`settings.local.json`, which is never versioned.
+
 At boot the pod exports `HERMES_ENVIRONMENT_HINT`, built from this installation's
 `instance.json` by `hermes_kubernetes/runtime/environment_hint.py`, so the agent knows it
 runs in a pod, where its terminal and MCP executors are, and that the safe root is a

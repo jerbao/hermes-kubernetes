@@ -7,13 +7,14 @@ import json
 from pathlib import Path
 import subprocess
 
-from hermes_kubernetes.project.files import allowed, assert_paths
+from hermes_kubernetes.project.files import allowed, assert_paths, project_edits, validated
 from hermes_kubernetes.terminal.layout import review
 from hermes_kubernetes.state.skills import merge
 from hermes_kubernetes.state.versioning import (
     CREDENTIAL,
     atomic,
     check_content,
+    check_settings,
     dump,
     environment_secrets,
 )
@@ -40,17 +41,14 @@ def upgrade(root, revision):
     old = git(root, "rev-parse", "HEAD").decode().strip()
     target = git(root, "rev-parse", revision).decode().strip()
     git(root, "merge-base", "--is-ancestor", old, target)
-    contract = json.loads(git(root, "show", target + ":project-files.json"))
-    names = set(
-        (
-            git(root, "diff", "--name-only", "-z", "HEAD")
-            + git(root, "ls-files", "--others", "--exclude-standard", "-z")
-        )
-        .decode()
-        .split("\0")
-    ) - {""}
-    if any(not allowed(name, contract) for name in names):
-        raise ValueError("Unclassified local project edit")
+    contract = validated(json.loads(git(root, "show", target + ":project-files.json")))
+    names = project_edits(
+        root,
+        git(root, "diff", "--name-only", "-z", "HEAD").decode().split("\0"),
+        git(root, "ls-files", "--others", "--exclude-standard", "-z").decode().split("\0"),
+    )
+    if refused := sorted(name for name in names if not allowed(name, contract)):
+        raise ValueError("Unclassified local project edit: " + ", ".join(refused))
     assert_paths(root, names, contract)
     objects = (
         git(root, "rev-list", "--objects", target, "--", *sorted(names)).decode().splitlines()
@@ -127,6 +125,7 @@ def upgrade(root, revision):
                 conflicts.append(name)
         if results.get(name) is not None:
             check_content(results[name], secrets)
+            check_settings(name, results[name])
     if conflicts:
         return {"status": "conflict", "paths": conflicts, "written_files": 0}
     # Private history contains only unpublished Git edits, never the native home or databases.
