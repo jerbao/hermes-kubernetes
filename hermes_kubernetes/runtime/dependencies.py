@@ -44,17 +44,30 @@ def prepare_store(home, packaged=Path("/opt/hermes/tools")):
                     or any(not isinstance(extra, str) for extra in extras)
                 ):
                     raise ValueError("Invalid packaged state record")
-                facts["packages"].setdefault(name, record)
+                if facts["packages"].get(name) is None:
+                    facts["packages"][name] = record
                 continue
             entry = record["entry"]
             if not entry or Path(entry).name != entry or not (packaged / entry).is_dir():
                 raise ValueError("Invalid packaged tool record")
-            destination = store / entry
-            if not destination.exists() and not destination.is_symlink():
-                destination.symlink_to(packaged / entry, target_is_directory=True)
+            image, destination = packaged / entry, store / entry
+            current = facts["packages"].get(name) or {}
             # PM only accepts the exact pin of the image's lock, so any other selection reads as missing.
-            current = facts["packages"].get(name, {})
-            if any(current.get(key) != record.get(key) for key in ("version", "target", "artifacts")):
+            differs = any(
+                current.get(k) != record.get(k) for k in ("version", "target", "artifacts")
+            )
+            if differs and destination.resolve() != image.resolve():
+                if destination.is_symlink():
+                    destination.unlink()
+                elif destination.exists():
+                    destination.rename(Path(tempfile.mkdtemp(prefix=".aside-", dir=store)) / entry)
+            if not destination.exists() and not destination.is_symlink():
+                destination.symlink_to(image, target_is_directory=True)
+            if differs:
+                if current:
+                    older = [{k: v for k, v in current.items() if k != "previous"}]
+                    older += current.get("previous", [])
+                    record = {**record, "previous": [o for o in older if o.get("entry") != entry]}
                 facts["packages"][name] = record
         with tempfile.NamedTemporaryFile(mode="w", dir=store, delete=False) as handle:
             json.dump(facts, handle)
