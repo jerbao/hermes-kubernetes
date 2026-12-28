@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "1f8fc5efe94377925d0314db4106c72618663197160c6ef0796b1ede08db85b3",
+      "sha256": "6a9b4c5496b64e886fad4ec8fb920290c96e6b3b16c68bf902b6f7f916102071",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
         "tests/terminal_backends/test_sync_back_backends.py",
@@ -134,7 +134,7 @@
     },
     {
       "path": "patches/0019-cwd-marker-xtrace.patch",
-      "sha256": "80336beb872d10125b3f3e6e1b3f7ef0edde2aafb61151501cbe6df6ac07a8e9",
+      "sha256": "034db3e028f058bfcf6f65524bc9ad88a883a5dabb3c2362217d4605541ffeb7",
       "description": "Keep shell xtrace out of internal CWD markers",
       "native_tests": [
         "tests/terminal_backends/test_base_environment.py"
@@ -142,8 +142,8 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "ce9da81b91c4f6316d4ea39e4e197d5c817291449221a7dc3982aa5033696728",
-      "description": "Send only output_config.effort for MiniMax M3.1 and M4 on the Anthropic wire, never budget_tokens; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
+      "sha256": "5620a9e0e936d95d0368102f4f9059e17a2b44ece6b0cdc30e975c3c8b195c10",
+      "description": "Send MiniMax M3.1 and M4 the chosen effort on both wires (output_config.effort on the Anthropic one, never budget_tokens; reasoning_effort on api.minimax.io/v1 and api-us.minimax.io/v1) and the lowest level when reasoning is off; recognize api-us.minimax.io/anthropic as a MiniMax host; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
       "native_tests": [
         "tests/agent/test_minimax_effort_thinking.py",
         "tests/agent/test_anthropic_thinking_disable.py",
@@ -163,7 +163,7 @@
     },
     {
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
-      "sha256": "c6654f6ad4fb89a10d82ec6d37de2d4ba160b1280b5e17c4f14a4dea3fdc6392",
+      "sha256": "345164020a41d2ab2f63456e027c43b0c6348b9ead4c719f8b22abf331c04109",
       "description": "Name the continuation offset when a refused read_file re-read follows a truncated read",
       "native_tests": [
         "tests/tools/test_file_read_continue_hint.py"
@@ -171,10 +171,12 @@
     },
     {
       "path": "patches/0023-whatsapp-bridge-cluster-bind.patch",
-      "sha256": "0392e38154b6740cabe5ffc5377b13216e763d559c1eb1812ee9272bddcd0804",
-      "description": "Let the WhatsApp bridge listen beyond loopback and accept named cluster hosts, opt-in by env",
+      "sha256": "543283c28eeb1cbda51d0ea62531cc23fea565a0657b795eb25d3cd5d5e21cd1",
+      "description": "Let the WhatsApp bridge listen beyond loopback and accept named cluster hosts, opt-in by env; refuse a bind address the local gateway cannot reach and log a bridge copy that could not be refreshed",
       "native_tests": [
-        "tests/gateway/test_whatsapp_bridge_host_env.py"
+        "tests/gateway/test_whatsapp_bridge_copy_warning.py",
+        "tests/gateway/test_whatsapp_bridge_host_env.py",
+        "scripts/whatsapp-bridge/bridge.host.test.mjs"
       ]
     },
     {
@@ -193,7 +195,7 @@
     },
     {
       "path": "patches/0026-tool-search-keep-list.patch",
-      "sha256": "3f5994b99a70fa21c2ae3ed3030e1123f5f7da8ddad3d72dbcb65992c99aa288",
+      "sha256": "d6d54a116535e570b89748c3aeea052b9f330ec64c6886953a9ec03ba3dd5eec",
       "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array (requires 0004: shared files live in the first group)",
       "native_tests": [
         "tests/tools/test_tool_search.py"
@@ -201,7 +203,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "8ad557e7ebf10a8d89e227474a5c5faebc31810ddf9a4b2aa29843762c59beff",
+      "sha256": "a7b1e497cb082f4a9fa74d8cb8eaa788d9147736e71f8cc52d134cb015dfdea3",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
@@ -220,12 +222,18 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "bf787f3219c46cd3883eca261a41b1ad8dff268c765b11fbbda4f43498446c82",
-      "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
+      "sha256": "5f42f5569f5139d0753ff5a6be04cf1e44a5efe3b457624db23e97985fb2eafd",
+      "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically, expire snapshots older than checkpoints.retention_days and refuse with the reason when the host does not answer",
       "native_tests": [
+        "tests/agent/checkpoints/test_checkpoint_manager.py",
+        "tests/agent/checkpoints/test_checkpoint_undo_hint.py",
+        "tests/agent/test_tool_executor_checkpoint_paths.py",
+        "tests/gateway/test_session_tui_ops_rollback_host.py",
+        "tests/hermes_cli/test_gateway_rollback.py",
         "tests/tools/test_checkpoint_inheritance.py",
         "tests/tools/test_checkpoint_remote.py",
-        "tests/tools/test_checkpoint_strict_restore.py"
+        "tests/tools/test_checkpoint_strict_restore.py",
+        "tests/tools/test_rollback_host_failures.py"
       ]
     },
     {
@@ -299,7 +307,7 @@
     },
     {
       "path": "patches/0039-fallback-compaction-hook.patch",
-      "sha256": "7ea8ebdd95044bd466398834261822163e0d95cb0b4629de9e536bea34f1d7f0",
+      "sha256": "e6f43f2bfcc7e8bd81f9f5dc242a5538e5a6bbe7030bb13812611dadd6d4aa55",
       "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch, dropped when the primary is restored first",
       "native_tests": [
         "tests/agent/test_engine_preflight_wire.py",
@@ -309,7 +317,7 @@
     },
     {
       "path": "patches/0040-desktop-remote-plugins.patch",
-      "sha256": "526702f0574f9744ac118fb8046a01d27be30e5c4c68391c645abfff797f306a",
+      "sha256": "2010d768a079ec01fd07dd22b21e39684db144209c654a79edaef33166f2d86b",
       "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
       "native_tests": [
         "tests/hermes_cli/test_web_server_surface.py",
@@ -443,7 +451,9 @@
     "tests/agent/test_anthropic_adapter.py",
     "tests/agent/test_prompt_cache_boundary.py",
     "tests/tools/test_file_read_continue_hint.py",
+    "tests/gateway/test_whatsapp_bridge_copy_warning.py",
     "tests/gateway/test_whatsapp_bridge_host_env.py",
+    "scripts/whatsapp-bridge/bridge.host.test.mjs",
     "tests/gateway/test_background_process_notifications.py",
     "tests/gateway/test_internal_event_bypass_pairing.py",
     "tests/gateway/test_session_queue_batch.py",
@@ -457,9 +467,15 @@
     "tests/gateway/test_cron_delivery_housekeeping.py",
     "tests/gateway/test_attachment_cleanup.py",
     "tests/agent/test_runtime_cwd.py",
+    "tests/agent/checkpoints/test_checkpoint_manager.py",
+    "tests/agent/checkpoints/test_checkpoint_undo_hint.py",
+    "tests/agent/test_tool_executor_checkpoint_paths.py",
+    "tests/gateway/test_session_tui_ops_rollback_host.py",
+    "tests/hermes_cli/test_gateway_rollback.py",
     "tests/tools/test_checkpoint_inheritance.py",
     "tests/tools/test_checkpoint_remote.py",
     "tests/tools/test_checkpoint_strict_restore.py",
+    "tests/tools/test_rollback_host_failures.py",
     "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py",
     "tests/gateway/test_session_policy_ssh_host_cwd.py",
     "tests/gateway/test_session_resume_config_refresh.py",

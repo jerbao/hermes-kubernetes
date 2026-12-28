@@ -1,5 +1,5 @@
 diff --git a/agent/anthropic_adapter.py b/agent/anthropic_adapter.py
-index 43d400d5..1f0b9be5 100644
+index 43d400d5..dba97aa3 100644
 --- a/agent/anthropic_adapter.py
 +++ b/agent/anthropic_adapter.py
 @@ -112,6 +112,8 @@ _MANDATORY_THINKING_CLAUDE_SUBSTRINGS = (
@@ -11,7 +11,7 @@ index 43d400d5..1f0b9be5 100644
  
  
  def _is_claude_model(model: str | None) -> bool:
-@@ -754,8 +756,9 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
+@@ -754,11 +756,17 @@ def _apply_claude_code_identity(system, anthropic_tools, anthropic_messages, to_
  
  def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max_tokens: int) -> dict[str, Any]:
      """Map ``reasoning_config`` to Anthropic thinking kwargs. Adaptive models (Claude 4.6+,
@@ -22,17 +22,135 @@ index 43d400d5..1f0b9be5 100644
 +    get budget_tokens. Haiku through 4.5 gets none. On
      4.7+ ``thinking.display`` defaults to "omitted", hiding the reasoning Hermes shows in its CLI,
      so "summarized" is requested to keep the activity feed populated."""
-     if reasoning_config.get("enabled") is False:
-@@ -768,6 +771,9 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
+-    if reasoning_config.get("enabled") is False:
++    effort = str(reasoning_config.get("effort") or "medium").lower()
++    off = reasoning_config.get("enabled") is False or effort == "none"
++    if _model_matches(model, _MINIMAX_EFFORT_SUBSTRINGS):
++        # Thinking is always on and takes only output_config.effort (max when omitted), so off is the lowest level.
++        return {"output_config": {"effort": ADAPTIVE_EFFORT_MAP.get("low" if off else effort, "medium")}}
++    if off:
+         # Adaptive models think by DEFAULT, so omitting the parameter is not a disable — the user
+         # silently keeps paying. Mandatory-thinking models 400 on the disable, so they keep the
+         # omission: a silently-ignored disable beats a dead turn.
+@@ -767,7 +775,6 @@ def _thinking_kwargs(reasoning_config: dict[str, Any], model: str, effective_max
+         return {"thinking": {"type": "disabled"}} if _accepts_thinking_disable(model) else {}
      if _is_pre_thinking_haiku(model):
          return {}
-     effort = str(reasoning_config.get("effort", "medium")).lower()
-+    if _model_matches(model, _MINIMAX_EFFORT_SUBSTRINGS):
-+        # Thinking is always on and takes only output_config.effort; budget_tokens is ignored.
-+        return {"output_config": {"effort": ADAPTIVE_EFFORT_MAP.get(effort, "medium")}}
+-    effort = str(reasoning_config.get("effort", "medium")).lower()
      if _supports_adaptive_thinking(model):
          adaptive_effort = ADAPTIVE_EFFORT_MAP.get(effort, "medium")
          if adaptive_effort == "xhigh" and not _supports_xhigh_effort(model):
+diff --git a/agent/anthropic_endpoints.py b/agent/anthropic_endpoints.py
+index d8a7152f..b9f32002 100644
+--- a/agent/anthropic_endpoints.py
++++ b/agent/anthropic_endpoints.py
+@@ -12,7 +12,8 @@ from urllib.parse import urlparse
+ 
+ from utils import base_url_host_matches, base_url_hostname
+ 
+-_MINIMAX_ANTHROPIC_PREFIXES = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
++_MINIMAX_ANTHROPIC_PREFIXES = ("https://api.minimax.io/anthropic", "https://api-us.minimax.io/anthropic",
++                               "https://api.minimaxi.com/anthropic")
+ 
+ 
+ def _normalize_base_url_text(base_url) -> str:
+diff --git a/agent/model_metadata.py b/agent/model_metadata.py
+index fa1cdcca..a28f02b7 100644
+--- a/agent/model_metadata.py
++++ b/agent/model_metadata.py
+@@ -455,7 +455,8 @@ _URL_TO_PROVIDER: dict[str, str] = {
+     "api.z.ai": "zai", "open.bigmodel.cn": "zai",
+     "api.moonshot.ai": "kimi-coding", "api.moonshot.cn": "kimi-coding-cn", "api.kimi.com": "kimi-coding",
+     "api.stepfun.ai": "stepfun", "api.stepfun.com": "stepfun", "api.arcee.ai": "arcee",
+-    "api.minimax.io": "minimax", "api.minimaxi.com": "minimax", "api.minimax.chat": "minimax",
++    "api.minimax.io": "minimax", "api-us.minimax.io": "minimax", "api.minimaxi.com": "minimax",
++    "api.minimax.chat": "minimax",
+     "dashscope.aliyuncs.com": "alibaba", "dashscope-intl.aliyuncs.com": "alibaba", "portal.qwen.ai": "qwen-oauth",
+     "openrouter.ai": "openrouter", "generativelanguage.googleapis.com": "gemini",
+     "inference-api.nousresearch.com": "nous", "api.deepseek.com": "deepseek",
+diff --git a/agent/turn_overflow.py b/agent/turn_overflow.py
+index 73767bf6..97dfdf72 100644
+--- a/agent/turn_overflow.py
++++ b/agent/turn_overflow.py
+@@ -55,7 +55,8 @@ _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str]] = {
+ # overflow (request ≈ window) never lands below half.
+ _UNEXPLAINED_REJECTION_FRACTION = 0.5
+ 
+-_MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
++_MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api-us.minimax.io/anthropic",
++                           "https://api.minimaxi.com/anthropic")
+ 
+ 
+ def _pass_proved_nothing(agent: Any) -> bool:
+diff --git a/plugins/model-providers/custom/__init__.py b/plugins/model-providers/custom/__init__.py
+index 8a0366f6..f100ce77 100644
+--- a/plugins/model-providers/custom/__init__.py
++++ b/plugins/model-providers/custom/__init__.py
+@@ -29,7 +29,7 @@ def _looks_like_ollama_endpoint(base_url: str | None) -> bool:
+ 
+ def _always_thinks(model: str | None) -> bool:
+     """Models that reject ``reasoning_effort: "none"`` (MiniMax-M4 / M3.1-Flash via any OpenAI-compatible host)."""
+-    return str(model or "").strip().lower().rsplit("/", 1)[-1] in {"minimax-m4", "minimax-m3.1-flash"}
++    return str(model or "").strip().lower().rsplit("/", 1)[-1] in {"minimax-m4", "minimax-m4-highspeed", "minimax-m3.1-flash"}
+ 
+ 
+ class CustomProfile(ProviderProfile):
+diff --git a/plugins/model-providers/minimax/__init__.py b/plugins/model-providers/minimax/__init__.py
+index 0000cc13..2008e159 100644
+--- a/plugins/model-providers/minimax/__init__.py
++++ b/plugins/model-providers/minimax/__init__.py
+@@ -8,13 +8,19 @@ which needs MiniMax-specific reasoning controls in extra_body.
+ from typing import Any
+ from urllib.parse import urlparse
+ 
++from agent.reasoning_effort import clamp_effort
+ from providers import register_provider
+ from providers.base import ProviderProfile
+ 
++# Always think: ``disabled`` / ``none`` is a 400, and an omitted effort means the provider's ``max``.
++_EFFORT_MODELS = {"minimax-m4", "minimax-m4-highspeed", "minimax-m3.1-flash"}
++_EFFORTS = ("low", "medium", "high", "xhigh", "max")
++
+ 
+ def _is_minimax_global_openai_base_url(base_url: str | None) -> bool:
+     parsed = urlparse(str(base_url or "").strip())
+-    return (parsed.hostname or "").lower() == "api.minimax.io" and parsed.path.rstrip("/").lower() == "/v1"
++    hosts = {"api.minimax.io", "api-us.minimax.io"}
++    return (parsed.hostname or "").lower() in hosts and parsed.path.rstrip("/").lower() == "/v1"
+ 
+ 
+ class MiniMaxProfile(ProviderProfile):
+@@ -24,18 +30,21 @@ class MiniMaxProfile(ProviderProfile):
+         self, *, reasoning_config: dict | None = None, model: str | None = None,
+         base_url: str | None = None, **context: Any,
+     ) -> tuple[dict[str, Any], dict[str, Any]]:
+-        """M3 on api.minimax.io/v1 keeps thinking inline unless ``reasoning_split``
+-        is sent; effort levels only select adaptive vs disabled ``thinking``."""
++        """api.minimax.io/v1 keeps thinking inline unless ``reasoning_split`` is sent. M3 only
++        switches ``thinking`` on and off; the other models take the level as ``reasoning_effort``."""
+         name = str(model or "").strip().lower().removeprefix("minimax/")
+-        if not _is_minimax_global_openai_base_url(base_url) or name not in {"minimax-m3", "minimax-m4", "minimax-m3.1-flash"}:
++        if not _is_minimax_global_openai_base_url(base_url) or name not in {"minimax-m3", *_EFFORT_MODELS}:
+             return {}, {}
+         extra_body: dict[str, Any] = {"reasoning_split": True}
+-        # M4 and M3.1-Flash always think and 400 on ``disabled``.
+-        if name == "minimax-m3" and isinstance(reasoning_config, dict) and reasoning_config.get("enabled") is False:
+-            extra_body["thinking"] = {"type": "disabled"}
+-        elif reasoning_config is not None:
+-            extra_body["thinking"] = {"type": "adaptive"}
+-        return extra_body, {}
++        if not isinstance(reasoning_config, dict):
++            return extra_body, {}
++        off = reasoning_config.get("enabled") is False
++        if name not in _EFFORT_MODELS:
++            extra_body["thinking"] = {"type": "disabled" if off else "adaptive"}
++            return extra_body, {}
++        extra_body["thinking"] = {"type": "adaptive"}
++        effort = "low" if off else reasoning_config.get("effort") or "medium"
++        return extra_body, {"reasoning_effort": clamp_effort(effort, _EFFORTS)}
+ 
+ 
+ minimax = MiniMaxProfile(
 diff --git a/tests/agent/test_anthropic_thinking_disable.py b/tests/agent/test_anthropic_thinking_disable.py
 index d98a4341..7b690860 100644
 --- a/tests/agent/test_anthropic_thinking_disable.py
@@ -53,19 +171,28 @@ index d98a4341..7b690860 100644
      """``_accepts_thinking_disable`` is the single source of the verdict."""
 diff --git a/tests/agent/test_minimax_effort_thinking.py b/tests/agent/test_minimax_effort_thinking.py
 new file mode 100644
-index 00000000..2d3edf8e
+index 00000000..19e3595c
 --- /dev/null
 +++ b/tests/agent/test_minimax_effort_thinking.py
-@@ -0,0 +1,48 @@
-+"""_thinking_kwargs for MiniMax-M3.1-Flash / M4: effort only, never budget_tokens."""
+@@ -0,0 +1,176 @@
++"""MiniMax-M3.1-Flash / M4 take the reasoning level only as an effort, on every route."""
 +
 +from __future__ import annotations
 +
++from types import SimpleNamespace
++
 +import pytest
 +
++from agent.agent_runtime_helpers import anthropic_prompt_cache_policy
 +from agent.anthropic_adapter import _thinking_kwargs
++from agent.anthropic_endpoints import _is_minimax_anthropic_endpoint, _requires_bearer_auth
++from agent.model_metadata import _infer_provider_from_url
++from agent.turn_overflow import _adopt_provider_context_limit
++from providers import get_provider_profile
 +
-+EFFORT_MODELS = ["MiniMax-M3.1-Flash", "MiniMax-M4"]
++EFFORT_MODELS = ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M4-highspeed"]
++OPENAI_URL = "https://api.minimax.io/v1"
++OPENAI_URLS = [OPENAI_URL, "https://api-us.minimax.io/v1"]
 +
 +
 +@pytest.mark.parametrize("model", EFFORT_MODELS)
@@ -93,9 +220,10 @@ index 00000000..2d3edf8e
 +
 +
 +@pytest.mark.parametrize("model", EFFORT_MODELS)
-+def test_disabled_never_sends_thinking_disabled(model):
-+    out = _thinking_kwargs({"enabled": False}, model, 4096)
-+    assert "thinking" not in out or out["thinking"].get("type") != "disabled"
++@pytest.mark.parametrize("config", [{"enabled": False}, {"enabled": True, "effort": "none"}])
++def test_disabled_asks_for_the_lowest_effort(model, config):
++    # An omitted effort means "max" on the API, so sending nothing is not "off".
++    assert _thinking_kwargs(config, model, 4096) == {"output_config": {"effort": "low"}}
 +
 +
 +@pytest.mark.parametrize("model", ["MiniMax-M3", "MiniMax-M2.7"])
@@ -105,6 +233,124 @@ index 00000000..2d3edf8e
 +    assert out["temperature"] == 1
 +    assert out["max_tokens"] == 16000 + 4096
 +    assert "output_config" not in out
++
++
++def test_m3_effort_none_turns_thinking_off_like_disabled():
++    off = _thinking_kwargs({"enabled": False}, "MiniMax-M3", 4096)
++    assert "budget_tokens" not in off.get("thinking", {})
++    assert _thinking_kwargs({"enabled": True, "effort": "none"}, "MiniMax-M3", 4096) == off
++
++
++@pytest.mark.parametrize("model", [*EFFORT_MODELS, "MiniMax-M3"])
++def test_explicit_none_effort_counts_as_medium(model):
++    medium = _thinking_kwargs({"enabled": True, "effort": "medium"}, model, 4096)
++    assert _thinking_kwargs({"enabled": True, "effort": None}, model, 4096) == medium
++
++
++def _openai_route(reasoning_config, model, base_url=OPENAI_URL):
++    return get_provider_profile("minimax").build_api_kwargs_extras(
++        reasoning_config=reasoning_config, model=model, base_url=base_url)
++
++
++@pytest.mark.parametrize("base_url", OPENAI_URLS)
++@pytest.mark.parametrize("model", EFFORT_MODELS)
++@pytest.mark.parametrize(
++    "config,expected",
++    [
++        ({"enabled": True, "effort": "low"}, "low"),
++        ({"enabled": True, "effort": "medium"}, "medium"),
++        ({"enabled": True, "effort": "high"}, "high"),
++        ({"enabled": True, "effort": "xhigh"}, "xhigh"),
++        ({"enabled": True, "effort": "max"}, "max"),
++        ({"enabled": True, "effort": "minimal"}, "low"),
++        ({"enabled": True, "effort": "ultra"}, "max"),
++        ({"enabled": True}, "medium"),
++        ({"enabled": False}, "low"),
++        ({"enabled": False, "effort": "high"}, "low"),
++    ],
++)
++def test_openai_route_sends_the_level_as_reasoning_effort(base_url, model, config, expected):
++    assert _openai_route(config, model, base_url) == (
++        {"reasoning_split": True, "thinking": {"type": "adaptive"}},
++        {"reasoning_effort": expected},
++    )
++
++
++@pytest.mark.parametrize("base_url", OPENAI_URLS)
++@pytest.mark.parametrize("model", [*EFFORT_MODELS, "MiniMax-M3"])
++def test_openai_route_without_reasoning_config_only_splits(base_url, model):
++    assert _openai_route(None, model, base_url) == ({"reasoning_split": True}, {})
++
++
++@pytest.mark.parametrize(
++    "config,thinking",
++    [({"enabled": False}, "disabled"), ({"enabled": True}, "adaptive"), ({"enabled": True, "effort": "max"}, "adaptive")],
++)
++def test_openai_route_m3_only_switches_thinking(config, thinking):
++    assert _openai_route(config, "MiniMax-M3") == ({"reasoning_split": True, "thinking": {"type": thinking}}, {})
++
++
++@pytest.mark.parametrize("model", [*EFFORT_MODELS, "MiniMax-M3"])
++@pytest.mark.parametrize(
++    "base_url",
++    [
++        "https://api.minimax.io/anthropic",
++        "https://api-us.minimax.io/anthropic",
++        "https://api-us.minimax.io.example.com/v1",
++        "https://api.minimaxi.com/v1",
++        "https://example.com/v1",
++        None,
++    ],
++)
++def test_openai_controls_stay_on_the_global_v1_urls(model, base_url):
++    assert _openai_route({"enabled": True, "effort": "high"}, model, base_url) == ({}, {})
++
++
++@pytest.mark.parametrize("model", ["minimax-m4", "minimax-m4-highspeed"])
++@pytest.mark.parametrize("config", [{"enabled": False}, {"enabled": True, "effort": "none"}])
++def test_custom_endpoint_never_sends_none_to_always_thinking_models(model, config):
++    out = get_provider_profile("custom").build_api_kwargs_extras(reasoning_config=config, model=model)
++    assert out == ({}, {"reasoning_effort": "low"})
++
++
++ANTHROPIC_HOSTS = [
++    ("api.minimax.io", True),
++    ("api-us.minimax.io", True),
++    ("api-us.minimax.io.example.com", False),
++    ("notapi-us.minimax.io", False),
++]
++
++
++@pytest.mark.parametrize("host,is_minimax", ANTHROPIC_HOSTS)
++def test_anthropic_endpoint_checks_know_the_us_host(host, is_minimax):
++    url = f"https://{host}/anthropic"
++    assert _is_minimax_anthropic_endpoint(url) is is_minimax
++    assert _requires_bearer_auth(url) is is_minimax
++
++
++@pytest.mark.parametrize("host,is_minimax", ANTHROPIC_HOSTS)
++def test_overflow_recovery_knows_the_us_host(host, is_minimax):
++    printed = []
++    agent = SimpleNamespace(provider="custom", base_url=f"https://{host}/anthropic",
++                            context_compressor=SimpleNamespace(), _buffer_vprint=printed.append)
++
++    limit = _adopt_provider_context_limit(SimpleNamespace(agent=agent), "context window exceeds limit (2013)", 1000)
++
++    assert limit is None
++    assert printed[0].startswith("Provider reported overflow amount only") is is_minimax
++
++
++@pytest.mark.parametrize("host,is_minimax", ANTHROPIC_HOSTS)
++def test_prompt_cache_policy_knows_the_us_host(host, is_minimax):
++    agent = SimpleNamespace(provider="custom", base_url=f"https://{host}/anthropic", api_mode="anthropic_messages",
++                            model="MiniMax-M2.7", _custom_providers=[])
++
++    assert (anthropic_prompt_cache_policy(agent) == (True, True)) is is_minimax
++
++
++@pytest.mark.parametrize("host,is_minimax", ANTHROPIC_HOSTS)
++def test_provider_inference_from_url_knows_the_us_host(host, is_minimax):
++    assert (_infer_provider_from_url(f"https://{host}/anthropic") == "minimax") is is_minimax
 diff --git a/tests/agent/test_voice_turn_route.py b/tests/agent/test_voice_turn_route.py
 index 84dcfdf9..74d48795 100644
 --- a/tests/agent/test_voice_turn_route.py

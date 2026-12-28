@@ -162,7 +162,7 @@ index a2e1d0b0..f2f47bf2 100644
      return entries
  
 diff --git a/terminal_backends/file_sync.py b/terminal_backends/file_sync.py
-index d44f650b..68405567 100644
+index d44f650b..a5f63d3c 100644
 --- a/terminal_backends/file_sync.py
 +++ b/terminal_backends/file_sync.py
 @@ -5,7 +5,10 @@ remote environments transactionally.  Used by SSH, Modal, and Daytona.
@@ -316,15 +316,16 @@ index d44f650b..68405567 100644
          self._delete_fn = delete_fn
          # The owning profile's home, recorded now because sync_back usually runs from the
          # inactive-env reaper thread, which has no profile scope: unbound, get_hermes_home()
-@@ -265,24 +354,39 @@ class FileSyncManager:
+@@ -265,24 +354,40 @@ class FileSyncManager:
          self._skip_warned = False  # one WARNING per outage, not one per rate-limited call
          self._synced_files: dict[str, tuple[int, int, int, int]] = {}  # remote_path -> file_signature
          self._pushed_hashes: dict[str, str] = {}  # remote_path -> sha256 hex digest
-+        self._remote_stats: dict[str, tuple[int, int]] = {}  # remote_path -> (size, mtime) as synced
++        self._remote_stats: dict[str, tuple[int, int, float | None]] = {}  # remote_path -> (size, mtime, ctime)
 +        self._digest_manifest = digest_manifest
 +        self._manifest_scope = manifest_scope  # remote host identity: another host never reuses a record
 +        self._digests: dict[str, tuple[str, tuple[int, ...]]] = {}  # remote_path -> (digest, host signature)
 +        self._manifest_dirty = False
++        self._unconfirmed: set[str] = set()  # remote paths whose last upload did not finish
          self._upload_only_host_paths: set[str] = set()
          self._last_sync_time: float = 0.0  # monotonic; 0 ensures first sync runs
 +        self._last_success_started: float = -1.0  # monotonic start of the newest complete cycle
@@ -367,7 +368,7 @@ index d44f650b..68405567 100644
  
      def _current_files(self) -> list[SyncEntry]:
          """Snapshot of *get_files_fn*. A bare ``(host, remote)`` pair is refused: it cannot say whether
-@@ -306,45 +410,124 @@ class FileSyncManager:
+@@ -306,45 +411,129 @@ class FileSyncManager:
              and _monotonic() - self._last_sync_time < self._sync_interval):
              return
  
@@ -420,6 +421,7 @@ index d44f650b..68405567 100644
 +                    self._pushed_hashes.pop(p, None)
 +                    self._remote_stats.pop(p, None)
 +                    self._digests.pop(p, None)
++                    self._unconfirmed.discard(p)
 +                    self._manifest_dirty = True
 +            self._save_manifest()
              self._last_sync_time = _monotonic()
@@ -451,9 +453,11 @@ index d44f650b..68405567 100644
 +                    signatures[remote_path] = before
 +                pushed_hashes[remote_path] = _sha256_file(staged_path)
 +                info = os.stat(staged_path)
-+                staged_stats[remote_path] = (info.st_size, int(info.st_mtime))
++                staged_stats[remote_path] = (info.st_size, int(info.st_mtime), None)
 +                staged_files.append((staged_path, remote_path))
++            self._unconfirmed.update(pushed_hashes)
 +            self._push(staged_files, [])
++        self._unconfirmed.difference_update(pushed_hashes)
 +        self._pushed_hashes.update(pushed_hashes)
 +        self._remote_stats.update(staged_stats)
 +        for remote_path, signature in signatures.items():
@@ -483,8 +487,9 @@ index d44f650b..68405567 100644
 +                pending.append((host_path, remote_path))
 +                continue
 +            self._synced_files[remote_path] = new_files[remote_path]
++            self._unconfirmed.discard(remote_path)
 +            self._pushed_hashes[remote_path] = digest
-+            self._remote_stats[remote_path] = seen[:2]
++            self._remote_stats[remote_path] = seen
 +            if not mtime_is_racy(key[0]):
 +                self._digests[remote_path] = (digest, key)
 +                self._manifest_dirty = True
@@ -507,14 +512,25 @@ index d44f650b..68405567 100644
 +        except OSError as exc:
 +            logger.debug("file_sync: digest manifest not saved: %s", exc)
 +
-+    def remote_file_state(self) -> dict[str, list[int]]:
-+        """``remote_path -> [size, mtime]`` as last synced, so a return transfer can leave out
-+        files that have not changed on the remote."""
-+        return {path: list(state) for path, state in self._remote_stats.items()}
++    def remote_file_state(self) -> dict[str, list]:
++        """``remote_path -> [size, mtime, ctime, sha256]`` as last synced, so a return transfer can
++        leave out files that have not changed on the remote. ctime is None for a file this manager
++        uploaded: only the remote clock knows it, so the return compares the content instead."""
++        return {path: [*state, self._pushed_hashes[path]] for path, state in self._remote_stats.items()}
  
      def _plan_sync(
          self, current_files: list[SyncEntry]
-@@ -412,19 +595,19 @@ class FileSyncManager:
+@@ -363,7 +552,8 @@ class FileSyncManager:
+             recorded_key = _RACY_SYNC_KEY if mtime_is_racy(file_key[0]) else file_key
+             new_files[remote_path] = recorded_key
+             pushed_hash = self._pushed_hashes.get(remote_path)
+-            if pushed_hash is not None and _sha256_file(host_path) == pushed_hash:
++            if (pushed_hash is not None and remote_path not in self._unconfirmed
++                    and _sha256_file(host_path) == pushed_hash):
+                 continue  # the remote already holds these bytes
+             to_upload.append((host_path, remote_path))
+         current_remote_paths = {entry.remote_path for entry in current_files}
+@@ -412,19 +602,19 @@ class FileSyncManager:
          lock_path = (hermes_home or get_hermes_home()) / ".sync.lock"
          lock_path.parent.mkdir(parents=True, exist_ok=True)
  
@@ -537,7 +553,7 @@ index d44f650b..68405567 100644
  
      def _sync_back_once(self, lock_path: Path) -> None:
          """Single sync-back attempt with SIGINT protection and file lock."""
-@@ -470,11 +653,36 @@ class FileSyncManager:
+@@ -470,11 +660,36 @@ class FileSyncManager:
                  pass
              lock_fd.close()
  
@@ -574,7 +590,7 @@ index d44f650b..68405567 100644
          # Cache file mapping once to avoid O(n*m) from repeated iteration
          try:
              file_mapping = self._current_files()
-@@ -490,7 +698,11 @@ class FileSyncManager:
+@@ -490,7 +705,11 @@ class FileSyncManager:
          fd, tar_path = tempfile.mkstemp(prefix=_sync_back_temp_prefix(), suffix=".tar")
          os.close(fd)
          try:
@@ -587,7 +603,7 @@ index d44f650b..68405567 100644
  
              # A misbehaving sandbox could produce an arbitrarily large tar.
              try:
-@@ -523,7 +735,7 @@ class FileSyncManager:
+@@ -523,7 +742,7 @@ class FileSyncManager:
                          # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
                          remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
                          applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only,
@@ -596,7 +612,7 @@ index d44f650b..68405567 100644
  
                  if applied:
                      logger.info("sync_back: applied %d changed file(s)", applied)
-@@ -538,6 +750,7 @@ class FileSyncManager:
+@@ -538,6 +757,7 @@ class FileSyncManager:
      def _apply_staged_file(
          self, staged_file: str, remote_path: str, file_mapping: list[SyncEntry], upload_only_host_paths: set[str],
          mapped_dirs: frozenset[Path],
@@ -604,7 +620,18 @@ index d44f650b..68405567 100644
      ) -> int:
          """Copy one extracted remote file onto the host if it changed since push. Returns 1 if
          applied, 0 if skipped (unchanged, unmapped, or an upload-only credential). A host file
-@@ -569,6 +782,9 @@ class FileSyncManager:
+@@ -545,6 +765,10 @@ class FileSyncManager:
+         pushed_hash = self._pushed_hashes.get(remote_path)
+         if pushed_hash is not None and _sha256_file(staged_file) == pushed_hash:
+             return 0  # unchanged from push
++        if remote_path in self._unconfirmed:
++            # An upload cut short leaves a truncated copy there; the host file is the whole one.
++            logger.warning("sync_back: skipping %s (its last upload did not finish)", remote_path)
++            return 0
+ 
+         destination = (self._resolve_host_path(remote_path, file_mapping)
+                        or self._infer_host_path(remote_path, file_mapping, upload_only_host_paths=upload_only_host_paths))
+@@ -569,6 +793,9 @@ class FileSyncManager:
              logger.warning("sync_back: skipping %s (host path %s is a directory)", remote_path, host_path)
              return 0
  
@@ -615,7 +642,7 @@ index d44f650b..68405567 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index 27c8a06d..57411a38 100644
+index 27c8a06d..02e876b9 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,6 +2,7 @@
@@ -643,7 +670,7 @@ index 27c8a06d..57411a38 100644
  from utils.spill_safety import ensure_owned_private_dir
  
  logger = logging.getLogger(__name__)
-@@ -30,6 +32,164 @@ logger = logging.getLogger(__name__)
+@@ -30,6 +32,200 @@ logger = logging.getLogger(__name__)
  # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
  # Skip multiplexing there; each command pays a fresh connection but the backend works. See #73927.
  _SSH_MULTIPLEX = os.name != "nt"
@@ -655,17 +682,18 @@ index 27c8a06d..57411a38 100644
 +# aliases already represented as files in a host snapshot. Names remain under
 +# the remote home; file links are checked by the unchanged extraction filter.
 +_MAPPED_RETURN_SCRIPT = r"""
-+import json, os, stat, sys, tarfile
++import hashlib, json, os, stat, sys, tarfile
 +from concurrent.futures import ThreadPoolExecutor
 +
 +request = json.load(sys.stdin)
 +root = os.path.abspath(request["root"])
 +pending = [(path, path, False, (), False) for path in request["prefixes"]]
 +mapped = set(request["mapped_files"])
-+known = request.get("known") or {}
++known = request.get("known") or {}  # path -> [size, mtime, ctime, sha256], see remote_file_state
 +excluded = set(request.get("excluded_directories") or ())
 +skill_roots = request.get("skill_roots") or []
 +members = {}
++touched = {}  # member name -> path, when size and mtime are the synced ones but ctime is not
 +infos = {}  # path -> lstat result, None when missing
 +listings = {}  # directory -> child paths in scandir order
 +
@@ -674,11 +702,17 @@ index 27c8a06d..57411a38 100644
 +    return (stat.S_ISDIR(info.st_mode) and os.path.basename(name) in excluded
 +            and any(name.startswith(r + "/") for r in skill_roots))
 +
++def not_returned(name):
++    sys.stderr.write("not returned (gone or unreadable): " + name + "\n")
++
 +def lstat(path):
 +    if path not in infos:
 +        try:
 +            infos[path] = os.lstat(path)
 +        except FileNotFoundError:
++            infos[path] = None
++        except PermissionError:
++            not_returned(path)
 +            infos[path] = None
 +    return infos[path]
 +
@@ -691,8 +725,12 @@ index 27c8a06d..57411a38 100644
 +
 +def listing(path):
 +    if path not in listings:
-+        with os.scandir(path) as entries:
-+            listings[path] = [entry.path for entry in entries]
++        try:
++            with os.scandir(path) as entries:
++                listings[path] = [entry.path for entry in entries]
++        except (FileNotFoundError, PermissionError):
++            not_returned(path)
++            listings[path] = []
 +    return listings[path]
 +
 +def read_directory(path):
@@ -764,8 +802,12 @@ index 27c8a06d..57411a38 100644
 +            path = os.path.realpath(path)
 +            info = os.stat(path)
 +            materialized = True
-+    if not dependency and stat.S_ISREG(info.st_mode) and known.get(name) == [info.st_size, int(info.st_mtime)]:
-+        continue  # unchanged since the host synced it
++    if not dependency and stat.S_ISREG(info.st_mode):
++        size, mtime, ctime, _ = known.get(name) or (None, None, None, None)
++        if (size, mtime) == (info.st_size, int(info.st_mtime)):
++            if ctime != info.st_ctime:
++                touched[name] = path
++            continue  # unchanged since the host synced it, unless its content says otherwise below
 +    members[name] = path
 +    if stat.S_ISLNK(info.st_mode):
 +        target = os.readlink(path)
@@ -781,11 +823,32 @@ index 27c8a06d..57411a38 100644
 +        pending.extend((child, os.path.join(name, os.path.basename(child)), dependency,
 +                        (*ancestry, identity), materialized) for child in listing(path))
 +
++def rewritten(item):
++    name, path = item
++    digest = hashlib.sha256()
++    try:
++        with open(path, "rb") as file:
++            for block in iter(lambda: file.read(1 << 20), b""):
++                digest.update(block)
++    except OSError:
++        not_returned(name)
++        return False
++    return digest.hexdigest() != known[name][3]
++
++# An edit can keep both the size and the whole-second mtime, while a chmod alone moves ctime.
++with ThreadPoolExecutor(16) as pool:
++    for (name, path), changed in zip(touched.items(), pool.map(rewritten, touched.items())):
++        if changed:
++            members.setdefault(name, path)
++
 +# Virtual member names stay in .hermes even when a mapped relative alias resolves
 +# elsewhere on the VM. File symlinks retain their type for the native data filter.
 +with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", format=tarfile.PAX_FORMAT) as archive:
 +    for name, path in sorted(members.items()):
-+        archive.add(path, arcname=name.lstrip("/"), recursive=False)
++        try:
++            archive.add(path, arcname=name.lstrip("/"), recursive=False)
++        except (FileNotFoundError, PermissionError):  # raised before the header, so the archive stays valid
++            not_returned(name)
 +"""
 +
 +# Answers which mapped files the remote already holds. Each stat on a network filesystem waits
@@ -808,7 +871,7 @@ index 27c8a06d..57411a38 100644
  
  
  def _ensure_ssh_available() -> None:
-@@ -144,6 +304,8 @@ class SSHEnvironment(BaseEnvironment):
+@@ -144,6 +340,8 @@ class SSHEnvironment(BaseEnvironment):
              self._profile_scoped_passthrough = False
          self.host, self.user, self.port, self.key_path = host, user, port, key_path
          self.control_dir, self._owns_control_dir = _open_control_dir()
@@ -817,7 +880,7 @@ index 27c8a06d..57411a38 100644
          # Short, deterministic socket name: the path must stay under macOS's 104-byte sun_path
          # limit (raw user@host:port + SSH's 16-byte suffix under a deep $TMPDIR exceeds it), and
          # stability across reconnects keeps ControlMaster reuse working. A probe gets its own
-@@ -171,12 +333,22 @@ class SSHEnvironment(BaseEnvironment):
+@@ -171,12 +369,22 @@ class SSHEnvironment(BaseEnvironment):
              return
          self._remote_home_detected = False
          self._remote_home = self._detect_remote_home()
@@ -842,7 +905,7 @@ index 27c8a06d..57411a38 100644
              self._sync_manager.sync(force=True)
          self.init_session()
  
-@@ -235,6 +407,20 @@ class SSHEnvironment(BaseEnvironment):
+@@ -235,6 +443,20 @@ class SSHEnvironment(BaseEnvironment):
          if result.returncode != 0:
              raise _sync_error(f"{reason}: {result.stderr.strip()}", subject)
  
@@ -863,7 +926,7 @@ index 27c8a06d..57411a38 100644
      def _establish_connection(self):
          try:
              result = self._run_ssh("echo 'SSH connection established'", timeout=15)
-@@ -263,9 +449,28 @@ class SSHEnvironment(BaseEnvironment):
+@@ -263,9 +485,28 @@ class SSHEnvironment(BaseEnvironment):
              return "/root"
          return f"/home/{self.user}" if self.user else "~"
  
@@ -893,7 +956,7 @@ index 27c8a06d..57411a38 100644
          self._run_ssh(quoted_mkdir_command([base, f"{base}/skills", f"{base}/credentials", f"{base}/cache"]),
                        timeout=10)
  
-@@ -283,11 +488,11 @@ class SSHEnvironment(BaseEnvironment):
+@@ -283,11 +524,11 @@ class SSHEnvironment(BaseEnvironment):
          connection to remote ``tar x``, after a single batched ``mkdir -p``."""
          if not files:
              return
@@ -908,7 +971,7 @@ index 27c8a06d..57411a38 100644
  
          # Symlink staging avoids fragile GNU tar --transform rules. On Windows
          # without Developer Mode symlink creation raises OSError winerror 1314;
-@@ -350,14 +555,35 @@ class SSHEnvironment(BaseEnvironment):
+@@ -350,14 +591,37 @@ class SSHEnvironment(BaseEnvironment):
          """Download remote .hermes/ as a tar archive."""
          # Tar from / with the full path so archive entries keep absolute paths
          # (home/user/.hermes/skills/f.py), matching _pushed_hashes keys.
@@ -925,7 +988,9 @@ index 27c8a06d..57411a38 100644
 +            scope = ((load_config_readonly() or {}).get("terminal") or {}).get("sync_back_scope", "full")
 +        if scope not in ("full", "mapped"):
 +            raise ValueError("terminal.sync_back_scope must be full or mapped")
-+        command = f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}"
++        # The checkpoint store is the host's own history, up to checkpoints.max_total_size_mb of git objects.
++        store = shlex.quote(f"{rel_base}/checkpoints")
++        command = f"tar cf - --exclude='*.sock' --exclude={store} -C / {shlex.quote(rel_base)}"
 +        transfer = {"stdin": subprocess.DEVNULL}
 +        if scope == "mapped":
 +            if self._sync_manager is None:
@@ -948,10 +1013,14 @@ index 27c8a06d..57411a38 100644
          if result.returncode != 0:
              stderr = result.stderr.decode(errors="replace").strip()
              # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
-@@ -370,13 +596,43 @@ class SSHEnvironment(BaseEnvironment):
+@@ -369,14 +633,47 @@ class SSHEnvironment(BaseEnvironment):
+             if not tolerated:
                  raise _sync_error(f"SSH bulk download failed: {stderr}",
                                    f"File sync from {self.host}")
- 
++        for line in (result.stderr or b"").decode(errors="replace").splitlines():
++            if line.startswith("not returned "):
++                logger.warning("file sync from %s: %s", self.host, line)
++
 +    def _ssh_remote_state(self, remote_paths: list[str]) -> dict[str, tuple[int, int, float]]:
 +        """``remote_path -> (size, mtime, ctime)`` for the given paths that exist as regular files."""
 +        command = self._build_ssh_command() + ["python3 -c " + shlex.quote(_REMOTE_STATE_SCRIPT)]
@@ -962,7 +1031,7 @@ index 27c8a06d..57411a38 100644
 +                              f"File state on {self.host}")
 +        return {path: (int(size), int(mtime), float(ctime))
 +                for path, (size, mtime, ctime) in json.loads(result.stdout).items()}
-+
+ 
      def _ssh_delete(self, remote_paths: list[str]) -> None:
 -        self._run_ssh_checked(quoted_rm_command(remote_paths), 10, "remote rm failed",
 -                              f"Remote file cleanup on {self.host}")
@@ -996,7 +1065,7 @@ index 27c8a06d..57411a38 100644
  
      def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                    stdin_data: str | None = None) -> subprocess.Popen:
-@@ -391,10 +647,21 @@ class SSHEnvironment(BaseEnvironment):
+@@ -391,10 +688,21 @@ class SSHEnvironment(BaseEnvironment):
          )
          pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
          script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
@@ -1019,7 +1088,7 @@ index 27c8a06d..57411a38 100644
          return proc
  
      def _kill_process(self, proc):
-@@ -421,24 +688,32 @@ class SSHEnvironment(BaseEnvironment):
+@@ -421,24 +729,32 @@ class SSHEnvironment(BaseEnvironment):
  
      def cleanup(self):
          self.stop_all_processes()
@@ -1368,11 +1437,14 @@ index 00000000..91019298
 +        finally:
 +            locked.chmod(0o755)
 diff --git a/tests/terminal_backends/test_file_sync.py b/tests/terminal_backends/test_file_sync.py
-index 2f9338e0..873366c1 100644
+index 2f9338e0..1126657a 100644
 --- a/tests/terminal_backends/test_file_sync.py
 +++ b/tests/terminal_backends/test_file_sync.py
-@@ -5,12 +5,15 @@ import io
+@@ -3,14 +3,18 @@
+ import concurrent.futures
+ import io
  import os
++import shutil
  import tarfile
  import threading
 +import time
@@ -1388,7 +1460,7 @@ index 2f9338e0..873366c1 100644
  
  
  @pytest.fixture
-@@ -443,3 +446,236 @@ class TestBulkUpload:
+@@ -443,3 +447,406 @@ class TestBulkUpload:
          mgr.sync(force=True)
          bulk_upload.assert_called_once()
          assert len(bulk_upload.call_args[0][0]) == 3
@@ -1625,6 +1697,176 @@ index 2f9338e0..873366c1 100644
 +    current[:] = files[:1]
 +    mgr.sync(force=True)
 +    delete.assert_called_once_with(["/remote/b.txt"])
++
++
++# --- an upload cut halfway: the truncated remote copy must not come back over the host file ---
++
++def _cut_setup(tmp_path):
++    """Manager over a directory standing in for the host; while ``cut`` is non-empty an upload
++    writes half of the file and fails."""
++    local, remote = tmp_path / "local", tmp_path / "remote"
++    local.mkdir()
++    remote.mkdir()
++    (local / "other.txt").write_text("other")
++    cut = []
++
++    def upload(host_path, remote_path):
++        data = Path(host_path).read_bytes()
++        Path(remote_path).write_bytes(data[:len(data) // 2] if cut else data)
++        if cut:
++            raise OSError("connection lost mid-upload")
++
++    def download(dest):
++        with tarfile.open(dest, "w") as tar:
++            tar.add(remote, arcname=str(remote).lstrip("/"))
++
++    mgr = FileSyncManager(
++        get_files_fn=lambda: [SyncEntry(str(p), str(remote / p.name)) for p in sorted(local.iterdir())],
++        upload_fn=upload, delete_fn=MagicMock(), bulk_download_fn=download)
++    mgr.sync(force=True)  # one committed file, or sync_back returns before looking at anything
++    return mgr, local, remote, cut
++
++
++@pytest.mark.platforms("linux", "macos")
++@pytest.mark.parametrize("pushed_before", [False, True], ids=["never-pushed", "pushed-then-changed"])
++def test_sync_back_skips_only_the_file_whose_upload_was_cut(tmp_path, caplog, pushed_before):
++    mgr, local, remote, cut = _cut_setup(tmp_path)
++    data = local / "data.bin"
++    if pushed_before:
++        data.write_bytes(b"a" * 1000)
++        mgr.sync(force=True)
++    data.write_bytes(b"b" * 2000)
++    cut.append(True)
++    mgr.sync(force=True)
++    assert (remote / "data.bin").read_bytes() == b"b" * 1000
++    (remote / "other.txt").write_text("edited on the remote")
++
++    mgr.sync_back(hermes_home=tmp_path)
++
++    assert data.read_bytes() == b"b" * 2000
++    assert f"sync_back: skipping {remote / 'data.bin'} (its last upload did not finish)" in caplog.messages
++    assert (local / "other.txt").read_text() == "edited on the remote"
++
++
++@pytest.mark.platforms("linux", "macos")
++def test_sync_back_returns_a_file_again_after_the_cut_upload_is_retried(tmp_path):
++    mgr, local, remote, cut = _cut_setup(tmp_path)
++    data = local / "data.bin"
++    data.write_bytes(b"b" * 2000)
++    cut.append(True)
++    mgr.sync(force=True)
++    cut.clear()
++    mgr.sync(force=True)
++    assert (remote / "data.bin").read_bytes() == b"b" * 2000
++    (remote / "data.bin").write_bytes(b"edited on the remote")
++
++    mgr.sync_back(hermes_home=tmp_path)
++
++    assert data.read_bytes() == b"edited on the remote"
++
++
++@pytest.mark.platforms("linux", "macos")
++def test_cut_upload_is_retried_when_the_host_file_returns_to_the_last_pushed_bytes(tmp_path):
++    mgr, local, remote, cut = _cut_setup(tmp_path)
++    data = local / "data.bin"
++    data.write_bytes(b"a" * 1000)
++    mgr.sync(force=True)
++    data.write_bytes(b"b" * 2000)
++    cut.append(True)
++    mgr.sync(force=True)
++    cut.clear()
++    data.write_bytes(b"a" * 1000)
++    mgr.sync(force=True)
++    assert (remote / "data.bin").read_bytes() == b"a" * 1000
++    (remote / "data.bin").write_bytes(b"edited on the remote")
++
++    mgr.sync_back(hermes_home=tmp_path)
++
++    assert data.read_bytes() == b"edited on the remote"
++
++
++@pytest.mark.platforms("linux", "macos")
++@pytest.mark.parametrize("recreated_by", ["host", "remote"])
++def test_deleting_a_file_after_a_cut_upload_clears_its_mark(tmp_path, recreated_by):
++    mgr, local, remote, cut = _cut_setup(tmp_path)
++    mgr._delete_fn = lambda paths: [os.unlink(p) for p in paths]
++    data = local / "data.bin"
++    data.write_bytes(b"a" * 1000)
++    mgr.sync(force=True)
++    data.write_bytes(b"b" * 2000)
++    cut.append(True)
++    mgr.sync(force=True)
++    cut.clear()
++    data.unlink()
++    mgr.sync(force=True)
++    assert not (remote / "data.bin").exists()
++    if recreated_by == "host":
++        data.write_bytes(b"c" * 500)
++        mgr.sync(force=True)
++        assert (remote / "data.bin").read_bytes() == b"c" * 500
++    (remote / "data.bin").write_bytes(b"written on the remote")
++
++    mgr.sync_back(hermes_home=tmp_path)
++
++    assert data.read_bytes() == b"written on the remote"
++
++
++def _new_session_after_failed_first_sync(tmp_path, on_failure):
++    """A new manager over _cut_setup's trees whose first sync gets no remote state and a failing bulk
++    upload (*on_failure* says what reached the remote); its second sync has both working."""
++    earlier, local, remote, _ = _cut_setup(tmp_path)
++    (local / "data.bin").write_bytes(b"a" * 1000)
++    failing, sent = [True], []
++
++    def bulk_upload(files):
++        sent.extend(Path(r).name for _, r in files)
++        for host_path, remote_path in files:
++            if not failing or on_failure == "all-written":
++                shutil.copy2(host_path, remote_path)
++            elif on_failure == "truncated":
++                data = Path(host_path).read_bytes()
++                Path(remote_path).write_bytes(data[:len(data) // 2])
++        if failing:
++            raise OSError("connection lost")
++
++    def remote_state(paths):
++        if failing:
++            raise OSError("connection lost")
++        # ctime pushed ahead: the copy must look written after the host file, beyond the clock margin
++        return {p: (s.st_size, int(s.st_mtime), s.st_ctime + 60)
++                for p in paths if os.path.exists(p) for s in [os.stat(p)]}
++
++    mgr = FileSyncManager(
++        get_files_fn=earlier._get_files_fn, upload_fn=MagicMock(), delete_fn=MagicMock(),
++        bulk_upload_fn=bulk_upload, bulk_download_fn=earlier._bulk_download_fn, remote_state_fn=remote_state)
++    if on_failure == "nothing-written":  # whole copies left by an earlier session
++        for path in local.iterdir():
++            shutil.copy2(path, remote / path.name)
++    mgr.sync(force=True)
++    assert sorted(sent) == ["data.bin", "other.txt"]
++    failing.clear()
++    sent.clear()
++    mgr.sync(force=True)
++    return mgr, local, remote, sent
++
++
++@pytest.mark.platforms("linux", "macos")
++@pytest.mark.parametrize("on_failure", ["nothing-written", "all-written"])
++def test_adopted_copy_after_a_failed_upload_returns_remote_edits(tmp_path, on_failure):
++    mgr, local, remote, sent = _new_session_after_failed_first_sync(tmp_path, on_failure)
++    assert sent == []  # adopted, not uploaded again
++    (remote / "data.bin").write_bytes(b"edited on the remote")
++
++    mgr.sync_back(hermes_home=tmp_path)
++
++    assert (local / "data.bin").read_bytes() == b"edited on the remote"
++
++
++@pytest.mark.platforms("linux", "macos")
++def test_truncated_copy_is_not_adopted_and_is_uploaded_again(tmp_path):
++    _, _, remote, sent = _new_session_after_failed_first_sync(tmp_path, "truncated")
++    assert sorted(sent) == ["data.bin", "other.txt"]
++    assert (remote / "data.bin").read_bytes() == b"a" * 1000
 diff --git a/tests/terminal_backends/test_file_sync_back.py b/tests/terminal_backends/test_file_sync_back.py
 index a3b9dcad..1a283187 100644
 --- a/tests/terminal_backends/test_file_sync_back.py
@@ -1688,7 +1930,7 @@ index a3b9dcad..1a283187 100644
 +        assert (home_a / "cache" / "web" / "old.txt").read_bytes() == b"old"
 diff --git a/tests/terminal_backends/test_ssh_command_batches.py b/tests/terminal_backends/test_ssh_command_batches.py
 new file mode 100644
-index 00000000..ccec69c6
+index 00000000..5bbd67a3
 --- /dev/null
 +++ b/tests/terminal_backends/test_ssh_command_batches.py
 @@ -0,0 +1,57 @@
@@ -1723,7 +1965,7 @@ index 00000000..ccec69c6
 +
 +def paths(environment):
 +    base = Path(environment._remote_home) / '.hermes' / 'skills'
-+    return [str(base / (f"skill {i:04d} ' ação " + 'x' * 90) / 'SKILL.md')
++    return [str(base / (f"skill {i:04d} ' naïve " + 'x' * 90) / 'SKILL.md')
 +            for i in range(1800)]
 +
 +
@@ -2234,13 +2476,17 @@ index 00000000..04789434
 +    assert (root / 'skills/owned/SKILL.md').read_text() == 'returned-root'
 diff --git a/tests/terminal_backends/test_ssh_return_scope.py b/tests/terminal_backends/test_ssh_return_scope.py
 new file mode 100644
-index 00000000..55d2eb90
+index 00000000..3288e5df
 --- /dev/null
 +++ b/tests/terminal_backends/test_ssh_return_scope.py
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,402 @@
 +"""SSH return archives preserve the native mapping without copying installations."""
++import hashlib
 +import os
++import subprocess
 +import tarfile
++import time
++from pathlib import Path
 +
 +import pytest
 +
@@ -2402,6 +2648,240 @@ index 00000000..55d2eb90
 +    assert (home / "skills/directory/index.md").read_text() == "mapped external skill"
 +    assert (home / "skills/directory/private.txt").read_text() == "external fixture must not be copied"
 +    assert (remote / "skills/directory").is_symlink()
++
++
++@pytest.mark.platforms("linux")
++def test_full_return_leaves_out_only_the_checkpoint_store_of_the_hermes_home(tmp_path, monkeypatch):
++    from hermes_cli import config
++
++    remote = tmp_path / "remote/.hermes"
++    kept = ["skills/checkpoints/SKILL.md", "cache/deep/checkpoints/data", "checkpoints-notes.txt", "index.md"]
++    for name in kept + ["checkpoints/store/objects/blob", "checkpoints/.last_prune"]:
++        (remote / name).parent.mkdir(parents=True, exist_ok=True)
++        (remote / name).write_text(name)
++    monkeypatch.setattr(config, "load_config_readonly", lambda: {"terminal": {"sync_back_scope": "full"}})
++    archive = tmp_path / "full.tar"
++    environment(remote, None)._ssh_bulk_download(archive)
++    base = str(remote).lstrip("/")
++    with tarfile.open(archive) as tar:
++        files = sorted(m.name for m in tar if m.isfile())
++        names = tar.getnames()
++    assert files == sorted(f"{base}/{name}" for name in kept)
++    assert f"{base}/checkpoints" not in names
++
++
++def synced_pair(tmp_path, monkeypatch, origin):
++    """One skill file on both sides, either uploaded by the manager or adopted from the remote."""
++    from hermes_cli import config
++
++    monkeypatch.setattr(config, "load_config_readonly", lambda: {"terminal": {"sync_back_scope": "mapped"}})
++    monkeypatch.setattr(file_sync, "_ADOPT_CLOCK_MARGIN_S", 0.0)
++    monkeypatch.setattr(file_sync, "_credential_host_paths", set)
++    host = tmp_path / "host/skills/index.md"
++    remote = tmp_path / "remote/.hermes/skills/index.md"
++    host.parent.mkdir(parents=True)
++    remote.parent.mkdir(parents=True)
++    host.write_text("host index")
++    os.utime(host, (1_700_000_000, 1_700_000_000))
++    backend = environment(tmp_path / "remote/.hermes", None)
++    backend._run_ssh = lambda command, timeout: subprocess.run(
++        ["bash", "-c", command], timeout=timeout, capture_output=True, text=True)
++    if origin == "adopted":
++        time.sleep(0.05)  # file timestamps are coarse, and adoption needs a strictly later remote ctime
++        remote.write_text("host index")
++        os.utime(remote, (1_700_000_000, 1_700_000_000))
++    uploaded = []
++
++    def upload(batch):
++        uploaded.extend(batch)
++        backend._ssh_bulk_upload(batch)
++
++    manager = FileSyncManager(lambda: [SyncEntry(str(host), str(remote))], lambda *args: None, lambda *args: None,
++                              bulk_upload_fn=upload, bulk_download_fn=backend._ssh_bulk_download,
++                              remote_state_fn=backend._ssh_remote_state)
++    backend._sync_manager = manager
++    manager.sync(force=True)
++    assert len(uploaded) == (origin == "uploaded")
++    return host, remote, manager, backend
++
++
++def change_keeping_mtime(path, change):
++    before = path.stat()
++    time.sleep(0.05)
++    change(path)
++    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
++    after = path.stat()
++    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
++    assert after.st_ctime_ns != before.st_ctime_ns
++
++
++def returned_files(backend, archive):
++    backend._ssh_bulk_download(archive)
++    with tarfile.open(archive) as tar:
++        return [Path(member.name).name for member in tar if member.isfile()]
++
++
++@pytest.mark.platforms("linux")
++@pytest.mark.parametrize("origin", ["uploaded", "adopted"])
++def test_mapped_return_brings_back_an_edit_that_keeps_size_and_mtime(tmp_path, monkeypatch, origin):
++    host, remote, manager, backend = synced_pair(tmp_path, monkeypatch, origin)
++    change_keeping_mtime(remote, lambda path: path.write_text("edit index"))
++
++    assert returned_files(backend, tmp_path / "return.tar") == ["index.md"]
++    manager.sync_back()
++    assert host.read_text() == "edit index"
++
++
++@pytest.mark.platforms("linux")
++@pytest.mark.parametrize("origin", ["uploaded", "adopted"])
++@pytest.mark.parametrize("change", [lambda path: path.chmod(0o600), lambda path: path.write_text("host index")],
++                         ids=["chmod", "same-bytes"])
++def test_mapped_return_leaves_out_a_file_when_only_its_ctime_moved(tmp_path, monkeypatch, origin, change):
++    _, remote, _, backend = synced_pair(tmp_path, monkeypatch, origin)
++    change_keeping_mtime(remote, change)
++
++    assert returned_files(backend, tmp_path / "return.tar") == []
++
++
++@pytest.mark.platforms("linux")
++@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads mode-0 files")
++@pytest.mark.parametrize("origin", ["uploaded", "adopted"])
++def test_mapped_return_leaves_out_only_the_synced_file_it_cannot_read(tmp_path, monkeypatch, origin):
++    host, remote, manager, backend = synced_pair(tmp_path, monkeypatch, origin)
++    other_host, other_remote = host.with_name("other.md"), remote.with_name("other.md")
++    other_host.write_text("host other")
++    mapping = [*manager._get_files_fn(), SyncEntry(str(other_host), str(other_remote))]
++    manager._get_files_fn = lambda: mapping
++    manager.sync(force=True)
++    change_keeping_mtime(remote, lambda path: path.chmod(0))
++    other_remote.write_text("edited on the remote")
++
++    assert returned_files(backend, tmp_path / "return.tar") == ["other.md"]
++    manager.sync_back()
++    assert other_host.read_text() == "edited on the remote"
++    assert host.read_text() == "host index"
++
++
++@pytest.mark.platforms("linux")
++def test_mapped_return_does_not_read_a_file_whose_ctime_is_the_recorded_one(tmp_path, monkeypatch):
++    _, remote, manager, backend = synced_pair(tmp_path, monkeypatch, "adopted")
++    # A digest that cannot match: reading the file would return it.
++    manager._pushed_hashes[str(remote)] = "0" * 64
++
++    assert returned_files(backend, tmp_path / "return.tar") == []
++
++
++@pytest.mark.platforms("linux")
++@pytest.mark.parametrize("origin", ["uploaded", "adopted"])
++def test_remote_file_state_records_ctime_only_for_adopted_files(tmp_path, monkeypatch, origin):
++    _, remote, manager, _ = synced_pair(tmp_path, monkeypatch, origin)
++    info = remote.stat()
++    ctime = info.st_ctime if origin == "adopted" else None
++
++    assert manager.remote_file_state() == {
++        str(remote): [10, 1_700_000_000, ctime, hashlib.sha256(b"host index").hexdigest()]}
++
++
++def download_capturing_stderr(backend, archive, monkeypatch):
++    """Run the real return script; give back its stderr and every archived file's content."""
++    results, run = [], subprocess.run
++
++    def spy(*args, **kwargs):
++        results.append(run(*args, **kwargs))
++        return results[-1]
++
++    with monkeypatch.context() as patch:
++        patch.setattr(ssh.subprocess, "run", spy)
++        backend._ssh_bulk_download(archive)
++    with tarfile.open(archive) as tar:
++        files = {Path(m.name).name: tar.extractfile(m).read() for m in tar if m.isfile()}
++    return results[-1].stderr.decode(), files
++
++
++def unreadable_after_resize(path):
++    path.write_text("an edit with another size")
++    path.chmod(0)
++
++
++@pytest.mark.platforms("linux")
++@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads mode-0 files")
++@pytest.mark.parametrize("make_unreadable", [
++    unreadable_after_resize, lambda path: change_keeping_mtime(path, lambda p: p.chmod(0))],
++    ids=["other-size", "other-ctime-only"])
++def test_mapped_return_reports_an_unreadable_file_and_still_archives_the_rest(tmp_path, monkeypatch, make_unreadable):
++    _, remote, _, backend = synced_pair(tmp_path, monkeypatch, "adopted")
++    make_unreadable(remote)
++    remote.with_name("other.md").write_text("edited on the remote")  # sorts after the unreadable one
++
++    stderr, files = download_capturing_stderr(backend, tmp_path / "return.tar", monkeypatch)
++
++    assert stderr == f"not returned (gone or unreadable): {remote}\n"
++    assert files == {"other.md": b"edited on the remote"}
++
++
++@pytest.mark.platforms("linux")
++def test_mapped_return_skips_a_file_that_disappears_before_it_is_archived(tmp_path, monkeypatch):
++    _, remote, _, backend = synced_pair(tmp_path, monkeypatch, "adopted")
++    remote.write_text("an edit with another size")
++    remote.with_name("other.md").write_text("edited on the remote")
++    # Deletes the victim inside TarFile.add: after the script's stat, before tar reads it.
++    vanish = f"""
++import os, tarfile
++real_add = tarfile.TarFile.add
++def add(self, name, *args, **kwargs):
++    if name == {str(remote)!r}:
++        os.unlink(name)
++    return real_add(self, name, *args, **kwargs)
++tarfile.TarFile.add = add
++"""
++    monkeypatch.setattr(ssh, "_MAPPED_RETURN_SCRIPT", vanish + ssh._MAPPED_RETURN_SCRIPT)
++
++    stderr, files = download_capturing_stderr(backend, tmp_path / "return.tar", monkeypatch)
++
++    assert not remote.exists()
++    assert stderr == f"not returned (gone or unreadable): {remote}\n"
++    assert files == {"other.md": b"edited on the remote"}
++
++
++@pytest.mark.parametrize("stderr,warned", [
++    (b"not returned (gone or unreadable): /r/a.md\nunrelated notice\n"
++     b"not returned (gone or unreadable): /r/b c.md\n", ["/r/a.md", "/r/b c.md"]),
++    (b"", []),
++    (None, []),
++], ids=["two-files", "empty", "none"])
++def test_bulk_download_warns_once_per_file_not_returned(tmp_path, monkeypatch, caplog, stderr, warned):
++    from hermes_cli import config
++
++    monkeypatch.setattr(config, "load_config_readonly", lambda: {"terminal": {"sync_back_scope": "full"}})
++    monkeypatch.setattr(ssh.subprocess, "run",
++                        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, stderr=stderr))
++
++    environment(tmp_path / ".hermes", None)._ssh_bulk_download(tmp_path / "return.tar")
++
++    assert [r.getMessage() for r in caplog.records if r.name == ssh.logger.name and r.levelname == "WARNING"] == [
++        f"file sync from fixture: not returned (gone or unreadable): {name}" for name in warned]
++
++
++@pytest.mark.platforms("linux")
++@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root enters any directory")
++@pytest.mark.parametrize("mode,reported", [(0o000, "skills/locked"), (0o600, "skills/locked/inner.md")],
++                         ids=["000", "0600"])
++def test_mapped_return_reports_a_closed_directory_and_still_archives_the_rest(tmp_path, monkeypatch, mode, reported):
++    _, remote, _, backend = synced_pair(tmp_path, monkeypatch, "adopted")
++    root = remote.parent.parent
++    (root / "skills/locked").mkdir()
++    (root / "skills/locked/inner.md").write_text("out of reach")
++    (root / "skills/zz").mkdir()
++    (root / "skills/zz/later.md").write_text("sorts after the closed one")
++    remote.write_text("an edit with another size")
++    (root / "skills/locked").chmod(mode)
++    try:
++        stderr, files = download_capturing_stderr(backend, tmp_path / "return.tar", monkeypatch)
++    finally:
++        (root / "skills/locked").chmod(0o700)
++
++    assert stderr == f"not returned (gone or unreadable): {root / reported}\n"
++    assert files == {"index.md": b"an edit with another size", "later.md": b"sorts after the closed one"}
 diff --git a/tests/terminal_backends/test_sync_back_backends.py b/tests/terminal_backends/test_sync_back_backends.py
 index 7dff9d59..c0ec9eaf 100644
 --- a/tests/terminal_backends/test_sync_back_backends.py

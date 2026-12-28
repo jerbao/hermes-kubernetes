@@ -1,5 +1,5 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index e82fd9d3..0530e573 100644
+index e82fd9d3..24aa02f1 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
 @@ -2710,7 +2710,7 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
@@ -53,7 +53,7 @@ index e82fd9d3..0530e573 100644
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4069,6 +4095,31 @@ def _housekeeping_checkpoint_prune() -> None:
+@@ -4069,6 +4095,34 @@ def _housekeeping_checkpoint_prune() -> None:
      ``git gc`` can block for tens of seconds on a large store."""
      from agent.checkpoints.maintenance import auto_prune_from_config
      auto_prune_from_config()
@@ -64,28 +64,31 @@ index e82fd9d3..0530e573 100644
 +
 +
 +def _remote_checkpoint_prune() -> None:
-+    """Same retention on each ssh host's store; only through already-live envs (never opens one)."""
++    """Same retention on the store of this profile's ssh host; only through an already-live env (never opens one)."""
 +    import time
 +    from hermes_cli.config import load_config
 +    from tools import checkpoint_remote
 +    cfg = load_config().get("checkpoints") or {}
 +    if not (cfg.get("enabled") and cfg.get("auto_prune")):
 +        return
-+    hours = int(cfg.get("min_interval_hours", 24))
-+    for env in checkpoint_remote.remote_envs():
-+        key = checkpoint_remote.target(env)
-+        if time.time() - _REMOTE_PRUNE_LAST.get(key, 0.0) < hours * 3600:
-+            continue
-+        _REMOTE_PRUNE_LAST[key] = time.time()
-+        checkpoint_remote.call(
-+            env, "prune", {"min_interval_hours": hours, "max_total_size_mb": int(cfg.get("max_total_size_mb", 500))},
-+            {"max_snapshots": int(cfg.get("max_snapshots", 20)), "max_total_size_mb": int(cfg.get("max_total_size_mb", 500)),
-+             "max_file_size_mb": int(cfg.get("max_file_size_mb", 10)), "retention_days": int(cfg.get("retention_days", 7))},
-+            180)
++    env = checkpoint_remote.remote_env()
++    if env is None:
++        return
++    key, hours = checkpoint_remote.target(env), int(cfg.get("min_interval_hours", 24))
++    if time.time() - _REMOTE_PRUNE_LAST.get(key, 0.0) < hours * 3600:
++        return
++    out = checkpoint_remote.call(
++        env, "prune", {"min_interval_hours": hours, "max_total_size_mb": int(cfg.get("max_total_size_mb", 500))},
++        {"max_snapshots": int(cfg.get("max_snapshots", 20)), "max_total_size_mb": int(cfg.get("max_total_size_mb", 500)),
++         "max_file_size_mb": int(cfg.get("max_file_size_mb", 10)), "retention_days": int(cfg.get("retention_days", 7))},
++        180)
++    # A failed host is asked again in an hour, not on the next tick: one call can hold this thread for 180 s.
++    failed = not out or bool(out.get("error"))
++    _REMOTE_PRUNE_LAST[key] = time.time() - (max(hours - 1, 0) * 3600 if failed else 0)
  
  
  def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-@@ -4120,6 +4171,12 @@ def _start_gateway_housekeeping(
+@@ -4120,6 +4174,12 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),
@@ -258,7 +261,7 @@ index 00000000..f128714c
 +    return removed
 diff --git a/tests/gateway/test_attachment_cleanup.py b/tests/gateway/test_attachment_cleanup.py
 new file mode 100644
-index 00000000..982274a1
+index 00000000..cce7ef55
 --- /dev/null
 +++ b/tests/gateway/test_attachment_cleanup.py
 @@ -0,0 +1,505 @@
@@ -408,8 +411,8 @@ index 00000000..982274a1
 +
 +
 +@pytest.mark.parametrize("text", [
-+    "veja /opt/data/attachments/report.pdf e me diga",
-+    "@file:attachments/report.pdf por favor",
++    "look at /opt/data/attachments/report.pdf and tell me",
++    "@file:attachments/report.pdf please",
 +    "see `attachments/report.pdf`",
 +    'open "attachments/report.pdf"',
 +    "open 'attachments/report.pdf'",
@@ -539,9 +542,9 @@ index 00000000..982274a1
 +
 +@pytest.fixture
 +def root(tmp_path):
-+    """Hermes root (named .hermes so profiles/ is recognised) with a launch-home db and profiles/analista."""
++    """Hermes root (named .hermes so profiles/ is recognised) with a launch-home db and profiles/analyst."""
 +    root = tmp_path / ".hermes"
-+    for h in (root, root / "profiles" / "analista"):
++    for h in (root, root / "profiles" / "analyst"):
 +        (h / "attachments").mkdir(parents=True)
 +        db = sqlite3.connect(h / "state.db")
 +        db.execute(SCHEMA)
@@ -551,7 +554,7 @@ index 00000000..982274a1
 +
 +
 +def profile(root):
-+    return root / "profiles" / "analista"
++    return root / "profiles" / "analyst"
 +
 +
 +def test_launch_home_file_cited_only_in_a_profile_db_is_kept_until_the_citation_is_old(root):
@@ -571,10 +574,10 @@ index 00000000..982274a1
 +
 +def test_empty_profile_db_and_ignored_dirs_do_not_block_cleanup(root):
 +    gone = attach(root, "old.zip", 60)
-+    empty = root / "profiles" / "vazio"
++    empty = root / "profiles" / "empty"
 +    empty.mkdir()
 +    (empty / "state.db").write_bytes(b"")
-+    for ignored in (".deleted", ".oculto"):  # unreadable if opened: they must not be
++    for ignored in (".deleted", ".hidden"):  # unreadable if opened: they must not be
 +        (root / "profiles" / ignored).mkdir()
 +        (root / "profiles" / ignored / "state.db").write_bytes(b"not a database" * 100)
 +    assert cleanup_attachments(root, 30) == 1 and not gone.exists()
@@ -624,7 +627,7 @@ index 00000000..982274a1
 +    assert cleanup_attachments(profile(root), 30) == 0 and opened == []
 +
 +
-+ACCENTED = "relatório.pdf"
++ACCENTED = "naïve.pdf"
 +
 +
 +@pytest.mark.parametrize("where", ["tool_calls", "multimodal"])
@@ -648,7 +651,7 @@ index 00000000..982274a1
 +    stored = raw.execute(f"SELECT {column} FROM messages").fetchone()[0]
 +    raw.close()
 +    backslashes = 2 if where == "tool_calls" else 1
-+    assert ACCENTED not in stored and "relat" + "\\" * backslashes + "u00f3rio.pdf" in stored
++    assert ACCENTED not in stored and "na" + "\\" * backslashes + "u00efve.pdf" in stored
 +
 +    assert cleanup_attachments(tmp_path, 30) == 0 and kept.exists()
 +
@@ -667,7 +670,7 @@ index 00000000..982274a1
 +
 +def test_unreferenced_accented_name_is_still_removed(home):
 +    gone = attach(home, ACCENTED, 60)
-+    message(home, "user", 1, content=json.dumps([{"type": "text", "text": "attachments/relatorio.pdf"}]))
++    message(home, "user", 1, content=json.dumps([{"type": "text", "text": "attachments/naive.pdf"}]))
 +
 +    assert cleanup_attachments(home, 30) == 1 and not gone.exists()
 +
@@ -940,7 +943,7 @@ index b228212a..443ab13c 100644
 +    assert _run_ticks(monkeypatch, runner=runner, ticks=3, chore="Attachment cleanup") == [1, 2, 3]
 +    assert seen == [homes[n] for _ in range(3) for n in ("alpha", "beta")]
 diff --git a/tests/tools/test_web_result_cache.py b/tests/tools/test_web_result_cache.py
-index 188e0c5f..b4c24597 100644
+index 188e0c5f..aeed8abc 100644
 --- a/tests/tools/test_web_result_cache.py
 +++ b/tests/tools/test_web_result_cache.py
 @@ -8,6 +8,7 @@ extract index integrity (tamper = miss, oversized = not indexed).
@@ -951,7 +954,7 @@ index 188e0c5f..b4c24597 100644
  import threading
  import time
  
-@@ -336,3 +337,201 @@ def test_ttl_clamping(monkeypatch):
+@@ -336,3 +337,232 @@ def test_ttl_clamping(monkeypatch):
      assert wrc.ttl_seconds() == 1440 * 60.0   # ceiling 24h
      monkeypatch.setattr(wrc, "_web_config", lambda: {"cache_ttl_minutes": "bogus"})
      assert wrc.ttl_seconds() == 20 * 60.0     # default on garbage
@@ -1104,6 +1107,22 @@ index 188e0c5f..b4c24597 100644
 +    assert body.exists()
 +
 +
++def test_orphan_cleanup_reads_index_under_lock_and_unlinks_outside_it(_isolated_cache, monkeypatch):
++    _body(_isolated_cache, "a-1.cache.md")
++    held = []
++
++    def spy(label, real):
++        def wrapper(*args, **kwargs):
++            held.append((label, wrc._index_lock.locked()))
++            return real(*args, **kwargs)
++        return wrapper
++
++    monkeypatch.setattr(wrc, "_load_index", spy("read", wrc._load_index))
++    monkeypatch.setattr(wrc.Path, "unlink", spy("unlink", wrc.Path.unlink))
++    assert wrc.cleanup_orphan_cache_bodies() == 1
++    assert held == [("read", True), ("unlink", False)]
++
++
 +# ── unreadable index: writers must not replace it ────────────────────────
 +
 +_UNREADABLE = [b"{not json", b"", b"[]"]
@@ -1132,7 +1151,22 @@ index 188e0c5f..b4c24597 100644
 +    assert extract_cache_put("https://example.com/a", "body text") is False
 +    assert "Failed to cache" not in caplog.text  # a clean refusal, not a TypeError swallowed by the blanket except
 +    assert path.read_bytes() == raw
-+    assert len(list(_isolated_cache.glob("*.cache.md"))) == 1  # body already written stays on disk
++    assert list(_isolated_cache.glob("*.cache.md")) == []
++
++
++def test_extract_cache_put_repeated_refusals_leave_no_body(_isolated_cache):
++    _unreadable_index(_isolated_cache, b"{not json")
++    for i in range(3):
++        assert extract_cache_put(f"https://example.com/{i}", "body text") is False
++    assert list(_isolated_cache.glob("*.cache.md")) == []
++
++
++def test_extract_cache_put_unreadable_index_leaves_stored_body_unchanged(_isolated_cache):
++    assert extract_cache_put("https://example.com/a", "first body") is True
++    [body] = _isolated_cache.glob("*.cache.md")
++    _unreadable_index(_isolated_cache, b"{not json")
++    assert extract_cache_put("https://example.com/a", "second body") is False
++    assert body.read_text(encoding="utf-8") == "first body"
 +
 +
 +@pytest.mark.parametrize("raw", _UNREADABLE)
@@ -1215,7 +1249,7 @@ index fd4cf5c0..0ceab253 100644
 +    assert web_tools_truncate.cleanup_full_text_cache(max_age_hours=24) == 1
 +    assert not old.exists() and fresh.exists()
 diff --git a/tools/web_result_cache.py b/tools/web_result_cache.py
-index a839f466..a55db093 100644
+index a839f466..97ae1b5a 100644
 --- a/tools/web_result_cache.py
 +++ b/tools/web_result_cache.py
 @@ -168,15 +168,22 @@ def _cache_dir() -> Optional[Path]:
@@ -1246,7 +1280,7 @@ index a839f466..a55db093 100644
  
  
  def _save_index(index: dict) -> None:
-@@ -184,16 +191,59 @@ def _save_index(index: dict) -> None:
+@@ -184,16 +191,61 @@ def _save_index(index: dict) -> None:
          return
      path = d / _INDEX_FILENAME
      try:
@@ -1291,22 +1325,24 @@ index a839f466..a55db093 100644
 +    removed = 0
 +    with _index_lock:
 +        index = _load_index()
-+        if index is None:
-+            return 0                # unreadable index: never treat every body as an orphan
-+        named = {Path(str(entry.get("file", ""))).name for entry in index.values() if isinstance(entry, dict)}
-+        for body in d.glob("*.cache.md"):
-+            with suppress(OSError):
-+                if (body.name not in named and body.is_file() and not body.is_symlink()
-+                        and body.stat().st_mtime < cutoff):
-+                    body.unlink()
-+                    removed += 1
++    if index is None:
++        return 0                # unreadable index: never treat every body as an orphan
++    named = {Path(str(entry.get("file", ""))).name for entry in index.values() if isinstance(entry, dict)}
++    # Outside the lock: on a slow filesystem thousands of unlinks would stall every cached fetch. A body
++    # written after that read is younger than the cutoff.
++    for body in d.glob("*.cache.md"):
++        with suppress(OSError):
++            if (body.name not in named and body.is_file() and not body.is_symlink()
++                    and body.stat().st_mtime < cutoff):
++                body.unlink()
++                removed += 1
 +    return removed
 +
 +
  def _url_digest(url: str, format: Optional[str], provider: str = "") -> str:
      # format AND provider are part of the key: html != markdown, and one backend's rendering is not another's.
      raw = f"{url}\n{format or 'markdown'}\n{provider or ''}"
-@@ -267,7 +317,7 @@ def extract_cache_get(url: str, format: Optional[str] = None, provider: str = ""
+@@ -267,7 +319,7 @@ def extract_cache_get(url: str, format: Optional[str] = None, provider: str = ""
      if not _cacheable(url):
          return None
      with _index_lock:
@@ -1315,7 +1351,7 @@ index a839f466..a55db093 100644
      if not entry or (time.time() - float(entry.get("fetched_at", 0))) >= ttl_seconds():
          return None
      try:
-@@ -303,7 +353,7 @@ def extract_cache_record_final_url(
+@@ -303,7 +355,7 @@ def extract_cache_record_final_url(
      write was skipped), the entry is left alone rather than pairing that body with this final URL."""
      with _index_lock:
          index = _load_index()
@@ -1324,7 +1360,13 @@ index a839f466..a55db093 100644
          if entry is None or entry.get("content_sha256") != _content_sha(content):
              return
          entry["final_url"] = final_url
-@@ -327,6 +377,8 @@ def extract_cache_put(
+@@ -323,10 +375,14 @@ def extract_cache_put(
+         file_path = _entry_file_path(url, format, provider)
+         if len(content) > MAX_STORED_TEXT_CHARS or file_path is None:
+             return False
++        if _load_index() is None:
++            return False            # no entry could name the body, and the sweep removes nothing meanwhile
+         from utils.spill_safety import write_text_exclusive
          write_text_exclusive(file_path, content, private=False, overwrite=True)
          with _index_lock:
              index = _load_index()

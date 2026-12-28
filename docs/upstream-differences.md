@@ -91,7 +91,9 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 - **Prompt cache lifetime** (`0021`). Cache markers say 5 minutes explicitly, so
   a proxy does not silently extend subagent caches to 1 hour.
 - **MiniMax thinking effort** (`0020`). MiniMax M3.1 and M4 get only
-  `output_config.effort` on the Anthropic wire, never `budget_tokens`.
+  `output_config.effort` on the Anthropic wire, never `budget_tokens`, and
+  `reasoning_effort` on the OpenAI one. The US host `api-us.minimax.io` is
+  recognized on both.
 - **Fallback hook** (`0039`). A plugin can ask for one compaction pass after the
   agent falls back to another provider.
 

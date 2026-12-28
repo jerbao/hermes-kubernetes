@@ -21,6 +21,11 @@ class HermesContractTest(unittest.TestCase):
         self.assertEqual(params(m.is_remote_backend), [])
         self.assertEqual([p.name for p in params(m.remote_env)][:1], ["task_id"])
 
+    def test_checkpoint_remote_list_failed(self):
+        from tools import checkpoint_remote as m
+
+        self.assertTrue(issubclass(m.ListFailed, Exception))
+
     def test_terminal_env(self):
         from tools.terminal_scope import terminal_env
 

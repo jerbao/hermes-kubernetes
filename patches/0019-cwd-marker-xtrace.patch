@@ -13,7 +13,7 @@ index 47dc678c..f9c75da0 100644
  
  def _any_case(glob: str) -> str:
 diff --git a/tests/terminal_backends/test_base_environment.py b/tests/terminal_backends/test_base_environment.py
-index f8492010..d9251408 100644
+index f8492010..b5f7757d 100644
 --- a/tests/terminal_backends/test_base_environment.py
 +++ b/tests/terminal_backends/test_base_environment.py
 @@ -5,13 +5,16 @@ init_session() failure handling, and the CWD marker contract.
@@ -39,7 +39,7 @@ index f8492010..d9251408 100644
  
 +    @pytest.mark.parametrize("traced", [False, True])
 +    def test_wrapper_keeps_user_trace_status_and_cwd(self, tmp_path, traced):
-+        # Cobre: wrapper com/sem xtrace; trace interno tardio não pode virar cwd %s.
++        # Covers the wrapper with and without xtrace: a late internal trace line must not become a cwd of %s.
 +        bash = shutil.which("bash")
 +        if bash is None:
 +            pytest.skip("bash required")
@@ -70,7 +70,7 @@ index f8492010..d9251408 100644
 +            assert result["output"] == "user-output\n"
 +
 +    def test_bootstrap_marker_survives_reordered_xtrace(self, tmp_path):
-+        # Cobre: bootstrap sob -x; emissão interna não deve contaminar o parser real.
++        # Covers bootstrap under -x: the internal emission must not contaminate the real parser.
 +        bash = shutil.which("bash")
 +        if bash is None:
 +            pytest.skip("bash required")
