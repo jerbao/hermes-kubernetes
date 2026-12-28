@@ -943,6 +943,7 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     if cmd == "mv":  # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
     if cmd == "rsync" and "--remove-source-files" in opts:  # a move: the sources go away
+        plan.tool(sources, cwd, recursive=True, required=False)
         if any(_blind(s, cwd) for s in sources):
             plan.unresolved = plan.blind = True
 

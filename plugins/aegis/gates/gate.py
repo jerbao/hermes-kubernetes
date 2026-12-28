@@ -246,13 +246,19 @@ def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verd
     if tool == "patch" and args.get("mode") == "patch":
         import re
 
-        paths = re.findall(r"(?m)^\*\*\* (?:Update|Delete) File: (.+)$", str(args.get("patch", "")))
+        ops = re.findall(
+            r"(?m)^\*\*\*[ \t]*(Update|Add|Delete|Move)[ \t]+File:[ \t]*(.+)$",
+            str(args.get("patch", "")),
+        )
+        paths = [p for op, arg in ops for p in (arg.split("->", 1) if op == "Move" else [arg])]
     paths = [p.strip() for p in paths if isinstance(p, str) and p.strip()]
     if any("\0" in p for p in paths):
         return Verdict(False, "Aegis gates: invalid path; call blocked.", "bad_input")
     if not paths:
         return ALLOW
     facts = space.get().inspect(request(paths=paths))
+    if facts.get("cwd_gone") and not all(p.startswith(("/", "~")) for p in paths):
+        return Verdict(False, CWD_GONE, "cwd_gone")
     infos = [facts["paths"].get(p) or {} for p in paths]
     existing = [i["real"] for i in infos if i.get("exists") and not i.get("dir") and i.get("real")]
     return _uncovered(facts, existing, [], entries, space)
@@ -260,6 +266,15 @@ def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verd
 
 # a cwd that cannot be on disk: lets a command be parsed before the terminal is asked where it is
 _SOMEWHERE = "/\0aegis-cwd"
+
+CWD_GONE = (
+    "Aegis gates: the working directory no longer exists, so a relative path has no known target; "
+    "call blocked. Retry with absolute paths, or in the terminal pass an existing absolute workdir."
+)
+
+
+def _targets(plan: shell.Plan) -> tuple:
+    return plan.request(), plan.trees, plan.roots
 
 
 def _check_shell(
@@ -281,15 +296,20 @@ def _check_shell(
         if isinstance(args.get("workdir"), str) and args.get("workdir")
         else None
     )
-    if parse(command, workdir if workdir and posixpath.isabs(workdir) else _SOMEWHERE).empty():
+    explicit = bool(workdir and posixpath.isabs(workdir))
+    draft = parse(command, workdir if explicit else _SOMEWHERE)
+    if draft.empty():
         return ALLOW  # writes nothing: no need to ask the terminal anything
     cwd = (
-        workdir
-        if workdir and posixpath.isabs(workdir)
-        else posixpath.normpath(posixpath.join(space.get().cwd, workdir or "."))
+        workdir if explicit else posixpath.normpath(posixpath.join(space.get().cwd, workdir or "."))
     )
     plan = parse(command, cwd)
-    facts = space.get().inspect(request(cwd=cwd, repos=[cwd, *plan.roots], **plan.request()))
+    folder = cwd if explicit else space.get().cwd  # a relative workdir may exist when this does not
+    facts = space.get().inspect(request(cwd=folder, repos=[cwd, *plan.roots], **plan.request()))
+    # Hermes runs the command in the nearest parent left, so a target that moves with the cwd is not the one checked
+    moves = plan.unresolved or _targets(plan) != _targets(draft)
+    if facts.get("cwd_gone") and not explicit and moves:
+        return Verdict(False, CWD_GONE, "cwd_gone")
     writes = shell.resolve(plan, facts)
     verdict = _uncovered(
         facts, [t for t in writes.targets if t in writes.existing], writes.trees, entries, space

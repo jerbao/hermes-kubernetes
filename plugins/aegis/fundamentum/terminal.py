@@ -139,6 +139,9 @@ def for_task(task_id: str) -> Workspace:
         # The probe reads only the repo, never the synced data folder tree, so it skips the pre-command sync.
         with _without_file_sync():
             result = ops._exec(command, timeout=timeout, stdin_data=stdin)
+            if getattr(result, "cwd_error", ""):
+                # the session's folder is gone; the request carries its own cwd, so any folder will do
+                result = ops._exec(command, cwd="/", timeout=timeout, stdin_data=stdin)
         return result.exit_code, result.stdout
 
     return RemoteWorkspace(cwd, run)
