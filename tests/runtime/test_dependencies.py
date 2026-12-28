@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -7,8 +8,43 @@ import unittest
 from hermes_kubernetes.runtime.dependencies import prepare_store
 from hermes_kubernetes.runtime.configuration import restore_mcp, BRIDGE
 
+OURS, OTHER, THIRD = "351f81cc06284494", "a" * 16, "b" * 16
+
+
+def node(version, **changes):
+    entry = f"node-{version}-linux-x64"
+    return {
+        "entry": entry,
+        "version": version,
+        "target": "linux-x64",
+        "artifacts": [hashlib.sha256(entry.encode()).hexdigest()],
+        "digest": hashlib.sha256(f"tree {entry}".encode()).hexdigest(),
+        "env": {},
+        "owners": [OURS],
+        **changes,
+    }
+
 
 class DependenciesTests(unittest.TestCase):
+    def boot(self, volume, image, boots=1):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        packaged, store = root / "image", root / "home/tools"
+        packaged.mkdir()
+        store.mkdir(parents=True)
+        for record in image.values():
+            if "entry" in record:
+                (packaged / record["entry"]).mkdir()
+                (packaged / record["entry"] / "bin").write_text("image binary")
+        (packaged / "facts.json").write_text(json.dumps({"schema": 1, "packages": image}))
+        (store / "facts.json").write_text(json.dumps({"schema": 1, "packages": volume}))
+        snapshots = []
+        for _ in range(boots):
+            prepare_store(root / "home", packaged)
+            snapshots.append(json.loads((store / "facts.json").read_text()))
+        return store, snapshots
+
     def test_legacy_bridge_path_restores_original_definition_and_live_options(self):
         config = {
             "mcp_servers": {
@@ -60,7 +96,7 @@ class DependenciesTests(unittest.TestCase):
         self.assertEqual(restored["mcp_servers"]["new"], config["mcp_servers"]["new"])
         self.assertEqual(config["mcp_servers"]["one"]["args"], [BRIDGE, "one"])
 
-    def test_seed_reuses_packaged_tools_without_overwriting_pm_installed_versions(self):
+    def test_seed_links_packaged_tools_and_keeps_user_features(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             packaged, home = root / "image", root / "home"
@@ -83,16 +119,105 @@ class DependenciesTests(unittest.TestCase):
             self.assertEqual((home / "enabled-features.json").stat().st_mode & 0o777, 0o600)
             self.assertTrue((store / "uv-v1").is_symlink())
             self.assertEqual((store / "uv-v1/uv").read_text(), "image binary")
-            (store / "facts.json").write_text(
-                json.dumps({"schema": 1, "packages": {"uv": {"version": "2"}}})
-            )
             user_features = {"schema": 1, "extras": ["mcp"]}
             (home / "enabled-features.json").write_text(json.dumps(user_features))
             prepare_store(home, packaged)
             self.assertEqual(
                 json.loads((home / "enabled-features.json").read_text()), user_features
             )
-            self.assertEqual(
-                json.loads((store / "facts.json").read_text())["packages"]["uv"]["version"],
-                "2",
-            )
+
+    def test_image_tool_replaces_the_older_selection_on_the_volume(self):
+        image = node("26.15.1", env={"PATH": ["{store}/node-26.15.1-linux-x64/bin"]})
+        store, [facts] = self.boot({"node": node("26.12.1")}, {"node": image})
+        self.assertEqual(facts["packages"]["node"], image)
+        self.assertEqual((store / image["entry"] / "bin").read_text(), "image binary")
+
+    def test_image_tool_wins_when_any_identity_field_differs(self):
+        image = node("26.15.1")
+        for field, value in (
+            ("artifacts", ["0" * 64]),
+            ("version", "26.15.0"),
+            ("target", "linux-arm64"),
+        ):
+            with self.subTest(field=field):
+                volume = {**image, "digest": "0" * 64, field: value}
+                _, [facts] = self.boot({"node": volume}, {"node": image})
+                self.assertEqual(facts["packages"]["node"], image)
+
+    def test_same_identity_keeps_the_volume_record_owners_and_history(self):
+        volume = node(
+            "26.15.1",
+            owners=[OTHER, OURS],
+            previous=[node("26.12.1", owners=[THIRD])],
+            digest="0" * 64,
+        )
+        _, [facts] = self.boot({"node": volume}, {"node": node("26.15.1")})
+        self.assertEqual(facts["packages"]["node"], volume)
+
+    def test_volume_only_tools_and_state_records_are_left_alone(self):
+        volume = {
+            "ripgrep": {"entry": "ripgrep-1-linux-x64", "version": "1"},
+            "venv": {"stamp": "volume", "extras": ["mcp"]},
+        }
+        image = {
+            "node": node("26.15.1"),
+            "venv": {"stamp": "image", "extras": ["all"]},
+        }
+        _, [facts] = self.boot(volume, image)
+        self.assertEqual(facts["packages"], {**volume, "node": image["node"]})
+
+    def test_history_keeps_only_the_claims_of_other_installs(self):
+        unowned = node("19.0.0")
+        del unowned["owners"]
+        volume = node(
+            "26.12.1",
+            owners=[OURS, OTHER],
+            previous=[
+                node("24.0.0", owners=[OURS, THIRD], previous=[node("18.0.0")]),
+                node("22.0.0", owners=[OURS]),
+                node("20.0.0", owners=[]),
+                unowned,
+            ],
+        )
+        _, [facts] = self.boot({"node": volume}, {"node": node("26.15.1")})
+        self.assertEqual(
+            facts["packages"]["node"],
+            {
+                **node("26.15.1"),
+                "previous": [
+                    node("26.12.1", owners=[OTHER]),
+                    node("24.0.0", owners=[THIRD]),
+                ],
+            },
+        )
+
+    def test_history_is_omitted_when_no_other_install_claims_a_row(self):
+        for owners in ([OURS], []):
+            with self.subTest(owners=owners):
+                volume = node("26.12.1", owners=owners)
+                _, [facts] = self.boot({"node": volume}, {"node": node("26.15.1")})
+                self.assertEqual(facts["packages"]["node"], node("26.15.1"))
+
+    def test_owners_of_the_image_entry_move_to_the_selected_record(self):
+        stale = node("26.15.1", owners=[OURS, OTHER], artifacts=["0" * 64])
+        nested = node("26.12.1", previous=[{**stale, "owners": [OTHER]}])
+        for where, volume in (("current", stale), ("previous", nested)):
+            with self.subTest(where=where):
+                _, [facts] = self.boot({"node": volume}, {"node": node("26.15.1")})
+                self.assertEqual(facts["packages"]["node"], node("26.15.1", owners=[OURS, OTHER]))
+
+    def test_history_keeps_the_first_row_of_each_entry(self):
+        volume = node(
+            "26.12.1",
+            previous=[
+                node("24.0.0", owners=[OTHER]),
+                node("24.0.0", owners=[THIRD], digest="0" * 64),
+            ],
+        )
+        _, [facts] = self.boot({"node": volume}, {"node": node("26.15.1")})
+        self.assertEqual(facts["packages"]["node"]["previous"], [node("24.0.0", owners=[OTHER])])
+
+    def test_second_boot_leaves_facts_unchanged(self):
+        volume = node("26.12.1", owners=[OURS, OTHER])
+        _, [first, second] = self.boot({"node": volume}, {"node": node("26.15.1")}, boots=2)
+        self.assertEqual(first, second)
