@@ -1,16 +1,36 @@
 #!/bin/bash
 # shellcheck disable=SC2086
-# vigiles: removes the containers and compose projects the shim marked for unit $1
-u=$1 list=${0%/*}/cells/$1.projects
-ids=$(docker ps -aq --filter "label=vigiles.unit=$u")
-[ -n "$ids" ] && docker rm -f $ids >/dev/null && echo "vigiles: removed containers of $u:" $ids
-if [ -f "$list" ]; then
-  while read -r p; do
-    ids=$(docker ps -aq --filter "label=com.docker.compose.project=$p")
-    [ -n "$ids" ] && docker rm -f $ids >/dev/null && echo "vigiles: removed compose project $p"
-    ids=$(docker network ls -q --filter "label=com.docker.compose.project=$p")
-    [ -n "$ids" ] && docker network rm $ids >/dev/null
-  done < "$list"
-  rm -f "$list"
-fi
+# vigiles: removes the containers and compose projects past their deadline; volumes stay
+now=$(date +%s) list=$(cd "${0%/*}/.." && pwd -P)/projects
+rows=$(docker ps -a --filter label=vigiles.until --format '{{.ID}} {{.Label "vigiles.until"}}') || exit 1
+while read -r id until; do
+  [[ $until =~ ^[0-9]+$ ]] && [ "$until" -le "$now" ] || continue
+  docker rm -f "$id" >/dev/null && echo "vigiles: removed container $id"
+done <<< "$rows"
+for f in "$list"/*; do
+  [ -f "$f" ] || continue
+  p=${f##*/}
+  read -r keep < "$f"
+  [[ $keep =~ ^[0-9]+$ ]] || continue
+  ids=$(docker ps -aq --filter "label=com.docker.compose.project=$p") || exit 1
+  if [ -n "$ids" ]; then
+    # the newest container counts, so a project brought up again gets the whole period
+    made=$(docker inspect -f '{{.Created}}' $ids) || continue
+    newest=0
+    while read -r t; do
+      t=$(date -d "$t" +%s) || continue 2
+      [ "$t" -gt "$newest" ] && newest=$t
+    done <<< "$made"
+    # every `up` through the shim renews the mark: a container made long after it came from someone else
+    [ "$newest" -le $(($(stat -c %Y "$f") + 3600)) ] || { rm -f "$f"; continue; }
+    [ $((newest + keep)) -le "$now" ] || continue
+    docker rm -f $ids >/dev/null || continue
+    echo "vigiles: removed compose project $p"
+  elif [ $(($(stat -c %Y "$f") + keep)) -gt "$now" ]; then
+    continue   # marked, but its containers may still be on the way (image pull)
+  fi
+  nets=$(docker network ls -q --filter "label=com.docker.compose.project=$p")
+  [ -z "$nets" ] || docker network rm $nets >/dev/null
+  rm -f "$f"
+done
 true

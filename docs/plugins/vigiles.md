@@ -43,20 +43,22 @@ All of it goes through `tool_execution` middleware. There is no patch to the cor
   with `cgroup.kill`. Kernel shutdown at the end of the session stays with
   the core.
 - **docker**: containers are children of `dockerd`, not of the command. A
-  `docker` shim at the front of `PATH` adds `--label vigiles.unit=<unit>` to
-  `run`, `create` and `container run|create`. In a terminal command, the first
-  container starts `<unit>-docker.service` (`BindsTo=<unit>.scope`), and its
-  `ExecStop` removes the labelled containers when the scope ends, whether at
-  the end of the command, at the deadline, or on stop. In a cell, `cell-end`
-  removes them. Containers without the label (`krosm-*`, `hermes-sandbox-*`)
-  are never touched.
-- **docker compose** (`up`, `run`, `create`): the shim resolves the project
-  name with `compose config`. Only a project that had **no** container before
-  the command is marked, and its containers and networks are removed with the
-  unit. A stack that already existed is never taken down.
+  `docker` shim at the front of `PATH` adds `--label vigiles.unit=<unit>` and,
+  in `on`, `--label vigiles.until=<epoch>` to `run`, `create` and
+  `container run|create`. The container outlives the command and is removed 3
+  days after it was created, running or not. Start the command with
+  `VIGILES_KEEP_SEC=<seconds> ` for another period; `0` keeps the container for
+  good. Containers without the label (`krosm-*`) are never touched. Volumes stay.
+- **docker compose** (`up`, `create`): the shim resolves the project name with
+  `compose config`. Only a project that had **no** container before the command
+  is marked, in `vigiles/projects/<name>`. Its containers and networks are
+  removed when the newest container reaches the period. A stack that already
+  existed is never taken down.
+- **reaper**: the first container or project starts `vigiles-reap-<version>.timer`
+  in the user manager, which runs `reap` every hour.
 
 `host/` is shipped to the terminal host on first use and unpacked under
-`$XDG_RUNTIME_DIR/vigiles/<version>/`. Without a systemd user bus there (no
+`${XDG_STATE_HOME:-~/.local/state}/vigiles/<version>/`. Without a systemd user bus there (no
 `busctl --user`), commands run unwrapped and a warning is logged.
 
 ## Order with aegis
@@ -76,10 +78,13 @@ first `docker run` in a unit adds the companion unit, about 50 ms.
 
 ## Limits
 
-- In `on`, a foreground `docker run -d` or `docker compose up -d` is removed
-  when that command ends, because that is what the command left running. A
-  stack meant to outlive the command must run with `background=true`, where
-  it lives until the deadline.
+- The reaper timer is transient: a reboot drops it, and expired containers wait
+  until the next container or project created under vigiles starts it again.
+- `docker compose run` does not mark the project, so its containers have no
+  deadline.
+- A marked project with a container created more than 1 h after its last `up`
+  under vigiles counts as someone else's: it loses the mark and is kept. One
+  recreated by hand within that hour is still removed at the deadline.
 - Remote backends: vigiles needs systemd on the terminal host and acts only
   there. Over ssh this is the host the commands run on. A Docker or Kubernetes
   *terminal backend* (commands inside a container) has no user bus, so it runs

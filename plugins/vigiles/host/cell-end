@@ -1,6 +1,6 @@
 #!/bin/bash
 # vigiles: end of an execute_code cell. $1 cell (hx-c-*), $2 on|shadow
-here=${0%/*} f=${0%/*}/cells/$1.cell
+f=${0%/*}/cells/$1.cell
 [ -r "$f" ] || exit 0
 read -r pid base < "$f"; rm -f "$f"
 d=/sys/fs/cgroup$base/$1
@@ -21,5 +21,4 @@ if [ -n "$names" ] && ! in_cell "$1"; then
   echo "vigiles: stopped at the end of the cell:$names"
 fi
 rmdir "$d" 2>/dev/null
-[ -f "$here/cells/$1.docker" ] && rm -f "$here/cells/$1.docker" && "$here/reap" "$1"
 true

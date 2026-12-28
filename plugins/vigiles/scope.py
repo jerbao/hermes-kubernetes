@@ -98,9 +98,10 @@ def version() -> str:
 
 
 def install_command(tag: str) -> str:
-    """Unpacks the stdin bundle once per version into the user's runtime dir; prints where, when systemd answers."""
+    """Unpacks the stdin bundle once per version into the user's state dir; prints where, when systemd answers."""
+    # not the runtime dir: a reboot empties it, and the gateway caches this path and the project deadlines live beside it
     return (
-        f'b="${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}/vigiles/{tag}"; '
+        f'b="${{XDG_STATE_HOME:-$HOME/.local/state}}/vigiles/{tag}"; '
         'if [ ! -x "$b/cell-end" ]; then t="$b.tmp.$$"; mkdir -p "$t/cells" && base64 -d | tar xzf - -C "$t" '
         '&& { mv -T "$t" "$b" 2>/dev/null || rm -rf "$t"; }; else cat >/dev/null; fi; '
         'busctl --user status >/dev/null 2>&1 && [ -x "$b/cell-end" ] && echo "VIGILES-HOME $b"'

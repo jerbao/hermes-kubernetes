@@ -4,7 +4,7 @@ Each terminal command runs in its own systemd user scope (the shell joins it, so
 wrapper stay as they are); at the end of a foreground command whatever is still in the scope is stopped,
 and a background command keeps running until its deadline. Each execute_code cell runs in its own
 cgroup under the kernel's scope, emptied when the cell returns. Containers and compose projects created
-inside go through a docker shim that labels them with the unit and removes them when it ends.
+inside go through a docker shim that gives them a deadline (3 days by default); an hourly timer removes them.
 ``VIGILES_MODE``: off, shadow (report only, the default) or on.
 """
 

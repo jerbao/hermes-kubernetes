@@ -1,5 +1,5 @@
 #!/bin/bash
-# vigiles docker shim: what a command creates carries its unit, and leaves with it
+# vigiles docker shim: what a command creates carries its unit and the time it may be removed
 here=$(cd "${0%/*}" && pwd -P) real=
 IFS=: read -ra dirs <<< "$PATH"
 for d in "${dirs[@]}"; do
@@ -13,27 +13,30 @@ done
 # a stale VIGILES_UNIT (an earlier command's, from the session snapshot) must not bind to an ended unit
 read -r cg < /proc/$$/cgroup
 case $cg in
-  */"$VIGILES_UNIT".scope) cell= ;;
-  */"$VIGILES_UNIT") cell=1 ;;   # an execute_code cell: the cell's end runs the reaper itself
+  */"$VIGILES_UNIT".scope|*/"$VIGILES_UNIT") ;;
   *) exec "$real" "$@" ;;
 esac
 
+keep=${VIGILES_KEEP_SEC:-}
+[[ $keep =~ ^[0-9]{1,9}$ ]] || keep=259200
+keep=$((10#$keep))
+
 watch() {
   if [ "$VIGILES_MODE" != on ]; then
-    echo "vigiles (shadow): would remove $1 when $VIGILES_UNIT ends" >&2
+    echo "vigiles (shadow): would remove $1 after $keep s" >&2
     return
   fi
-  if [ -n "$cell" ]; then : > "$VIGILES_DIR/cells/$VIGILES_UNIT.docker"
-  else systemctl --user -q is-active "$VIGILES_UNIT-docker.service" ||
-    systemd-run --user --quiet --collect --unit="$VIGILES_UNIT-docker" -p BindsTo="$VIGILES_UNIT.scope" \
-      -p After="$VIGILES_UNIT.scope" -p Type=oneshot -p RemainAfterExit=yes \
-      -p ExecStop="$VIGILES_DIR/reap $VIGILES_UNIT" /bin/true 2>/dev/null
-  fi
-  echo "vigiles: $1 will be removed when $VIGILES_UNIT ends" >&2
+  local timer=vigiles-reap-${VIGILES_DIR##*/}
+  systemctl --user -q is-active "$timer.timer" ||
+    systemd-run --user --quiet --collect --unit="$timer" --on-active=1h --on-unit-active=1h \
+      "$VIGILES_DIR/reap" >/dev/null 2>&1 ||
+    systemctl --user -q is-active "$timer.timer" ||
+    echo "vigiles: could not start $timer.timer; expired containers stay until it runs" >&2
+  echo "vigiles: $1 will be removed after $keep s (VIGILES_KEEP_SEC=<seconds> changes it, 0 keeps it)" >&2
 }
 
 compose() {   # $1: index of the word "compose"
-  local j=$(($1 + 1)) name list=$VIGILES_DIR/cells/$VIGILES_UNIT.projects
+  local j=$(($1 + 1)) name ids list=${VIGILES_DIR%/*}/projects
   while [ $j -lt ${#args[@]} ]; do
     case ${args[$j]} in
       -f|--file|-p|--project-name|--project-directory|--env-file|--profile|--parallel|--ansi|--progress) j=$((j + 2));;
@@ -45,30 +48,35 @@ compose() {   # $1: index of the word "compose"
   name=$("$real" "${args[@]:0:j}" config --format json 2>/dev/null |
     python3 -c 'import json,sys; print(json.load(sys.stdin)["name"])' 2>/dev/null)
   [ -n "$name" ] || return
-  # a project that already had containers before this command is never taken down
-  if ! grep -qxF "$name" "$list" 2>/dev/null; then
-    [ -z "$("$real" ps -aq --filter "label=com.docker.compose.project=$name")" ] || return
-    [ "$VIGILES_MODE" = on ] && echo "$name" >> "$list"
+  if [ ! -f "$list/$name" ]; then
+    # a project that already had containers is never taken down; neither is one docker could not list
+    ids=$("$real" ps -aq --filter "label=com.docker.compose.project=$name") || return
+    [ -z "$ids" ] && [ "$keep" -gt 0 ] || return
+  fi
+  if [ "$VIGILES_MODE" = on ]; then
+    [ "$keep" -gt 0 ] || { rm -f "$list/$name"; return; }
+    mkdir -p "$list" && echo "$keep" > "$list/$name" || return
   fi
   watch "compose project $name"
 }
 
-args=("$@") i=0
+args=("$@") i=0 at=
 while [ $i -lt ${#args[@]} ]; do
   case ${args[$i]} in
     -c|--context|-H|--host|--config|-l|--log-level|--tlscacert|--tlscert|--tlskey) i=$((i + 2));;
     -*) i=$((i + 1));;
-    run|create)
-      watch "the container"
-      exec "$real" "${args[@]:0:i+1}" --label "vigiles.unit=$VIGILES_UNIT" "${args[@]:i+1}";;
+    run|create) at=$((i + 1)); break;;
     container)
-      case ${args[$((i + 1))]} in
-        run|create)
-          watch "the container"
-          exec "$real" "${args[@]:0:i+2}" --label "vigiles.unit=$VIGILES_UNIT" "${args[@]:i+2}";;
-      esac; break;;
+      case ${args[$((i + 1))]} in run|create) at=$((i + 2));; esac
+      break;;
     compose) compose $i; break;;
     *) break;;
   esac
 done
+if [ -n "$at" ] && [ "$keep" -gt 0 ]; then
+  watch "the container"
+  labels=(--label "vigiles.unit=$VIGILES_UNIT")
+  [ "$VIGILES_MODE" = on ] && labels+=(--label "vigiles.until=$(($(date +%s) + keep))")
+  exec "$real" "${args[@]:0:at}" "${labels[@]}" "${args[@]:at}"
+fi
 exec "$real" "$@"
