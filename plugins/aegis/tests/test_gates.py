@@ -970,6 +970,209 @@ class RemoteTerminal(Tmp):
         self.assertEqual(verify.changed(before, after), [str(self.repo / "src" / "app.py")])
 
 
+class GoneSessionFolder(Tmp):
+    """The session's folder was deleted: only targets that do not depend on it can be judged."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.dir / "repo"
+        self.src("src/app.py", "a = 1\n")
+        git_baseline(self.repo)
+        self.gone = self.repo / "gone"
+        self.probes = 0
+
+    def check(self, tool, args, folder=None):
+        def run(command, timeout, stdin=None):
+            self.probes += 1
+            done = subprocess.run(
+                ["sh", "-c", command],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                input=stdin,
+                cwd="/",
+            )
+            return done.returncode, done.stdout
+
+        space = workspace.Lazy(lambda: workspace.RemoteWorkspace(str(folder or self.gone), run))
+        return gate.check(tool, args, "s", "t", workspace=space)
+
+    def verdicts(self, cases, expected, folder=None):
+        for tool, args in cases:
+            with self.subTest(tool=tool, **args):
+                v = self.check(tool, args, folder)
+                self.assertEqual((v.allow, v.reason), expected, v.message)
+
+    def test_the_probe_says_whether_the_folder_is_gone(self):
+        self.assertIs(probe.inspect({"cwd": str(self.gone)})["cwd_gone"], True)
+        self.assertIs(probe.inspect({"cwd": str(self.repo)})["cwd_gone"], False)
+
+    def test_absolute_targets_are_checked_as_usual(self):
+        repo = str(self.repo)
+        free = [
+            ("terminal", {"command": f"mkdir -p {self.gone}/src"}),
+            ("write_file", {"path": f"{self.gone}/new.py"}),
+        ]
+        guarded = [
+            ("terminal", {"command": f"rm -rf {repo}/src"}),
+            ("write_file", {"path": f"{repo}/src/app.py"}),
+            ("patch", {"path": f"{repo}/src/app.py"}),
+            ("terminal", {"command": "rm -rf src", "workdir": repo}),
+            ("terminal", {"command": f"cd {repo} && rm -rf src"}),
+        ]
+        self.verdicts(free, (True, "ok"))
+        self.verdicts(guarded, (False, "uncovered"))
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(guarded, (True, "ok"))
+
+    def test_targets_that_move_with_the_folder_are_blocked_even_after_exploring(self):
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(
+            [
+                ("terminal", {"command": "rm -rf src"}),
+                ("terminal", {"command": "echo x > src/app.py"}),
+                ("terminal", {"command": "mv src /nonexistent-aegis"}),
+                ("terminal", {"command": "find . -delete"}),
+                (
+                    "terminal",
+                    {"command": f"rsync -a --remove-source-files src {self.repo}/out/"},
+                ),
+                ("terminal", {"command": "rm -rf src", "workdir": "sub"}),
+                ("terminal", {"command": "rm -rf src", "workdir": "."}),
+                ("execute_code", {"code": "open('src/app.py', 'w').write('')"}),
+                ("write_file", {"path": "src/app.py"}),
+                ("patch", {"path": "src/app.py"}),
+                ("patch", {"mode": "patch", "patch": "*** Update File: src/app.py\n"}),
+            ],
+            (False, "cwd_gone"),
+        )
+
+    def test_a_relative_workdir_that_climbs_out_of_the_gone_folder_is_blocked(self):
+        # Hermes resolves it from another folder than the one the gate would check
+        self.verdicts(
+            [
+                ("terminal", {"command": "rm -rf src", "workdir": w})
+                for w in ("..", "../..", "../src")
+            ],
+            (False, "cwd_gone"),
+        )
+
+    def test_an_unresolved_command_needs_a_workdir_when_the_folder_is_gone(self):
+        repo = str(self.repo)
+        evidence.record("s", "t", "codegraph", repo)
+        commands = (
+            f"find {repo}/src -delete",
+            f"rsync -a --delete {repo}/src/ {repo}/out/",
+            f"cd {repo} && cargo fmt",
+        )
+        self.verdicts([("terminal", {"command": c}) for c in commands], (False, "cwd_gone"))
+        self.verdicts(
+            [("terminal", {"command": c, "workdir": repo}) for c in commands], (True, "ok")
+        )
+
+    def test_a_target_the_parser_cannot_pin_is_blocked_when_the_folder_is_gone(self):
+        src, out = f"{self.repo}/src", f"{self.repo}/out"
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(
+            [
+                ("terminal", {"command": c})
+                for c in (
+                    "cd .. && cargo fmt",
+                    "cd ../.. && cargo fmt",
+                    "cd .. && git apply x.patch",
+                    "cd ../src && cargo fmt",
+                    "pushd .. && git apply x.patch",
+                    "cd sub/../.. && cargo fmt",
+                    f'find {src} -delete > "$LOG"',
+                    f'rsync -a --delete {src}/ {out}/ > "$LOG"',
+                    f'find {src} -delete; rsync -a {src}/app.py "$D"',
+                    f"find {src} -delete; find {src} -fprint out.py",
+                )
+            ],
+            (False, "cwd_gone"),
+        )
+
+    def test_a_v4a_patch_adding_or_moving_a_relative_file_is_blocked(self):
+        self.verdicts(
+            [
+                ("patch", {"mode": "patch", "patch": "*** Add File: new.py\n+x\n"}),
+                ("patch", {"mode": "patch", "patch": "*** Move File: src/app.py -> b.py\n"}),
+            ],
+            (False, "cwd_gone"),
+        )
+
+    def test_a_delete_root_does_not_excuse_what_else_moves_with_the_folder(self):
+        src = f"{self.repo}/src"
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(
+            [
+                ("terminal", {"command": c})
+                for c in (
+                    f"find {src} -maxdepth 0 -exec rm -rf src \\;",
+                    f"find {src} -exec sh -c 'rm -rf src' \\;",
+                    f"find {src} -execdir mv {{}} out \\;",
+                    f"find {src} -delete; cargo fmt",
+                    f"rsync -a --delete {src}/ out/",
+                    f"(cd {self.repo}); cargo fmt",
+                    f"cd {self.repo} && cd - && cargo fmt",
+                    "ls | xargs rm -rf",
+                )
+            ],
+            (False, "cwd_gone"),
+        )
+
+    def test_a_v4a_move_with_one_relative_end_is_blocked(self):
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        app = f"{self.repo}/src/app.py"
+        self.verdicts(
+            [
+                ("patch", {"mode": "patch", "patch": f"*** Move File: {move}\n"})
+                for move in (f"src/app.py -> {self.repo}/b.py", f"{app} -> b.py")
+            ],
+            (False, "cwd_gone"),
+        )
+
+    def test_a_v4a_add_or_move_with_absolute_paths_is_checked_as_usual(self):
+        add = {"mode": "patch", "patch": f"*** Add File: {self.repo}/new.py\n+x\n"}
+        move = {
+            "mode": "patch",
+            "patch": f"*** Move File: {self.repo}/src/app.py -> {self.repo}/b.py\n",
+        }
+        self.verdicts([("patch", add)], (True, "ok"))
+        self.verdicts([("patch", move)], (False, "uncovered"))
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts([("patch", add), ("patch", move)], (True, "ok"))
+
+    def test_rsync_remove_source_files_needs_the_source_explored(self):
+        case = [
+            ("terminal", {"command": f"rsync -a --remove-source-files src {self.dir}/out/"}),
+        ]
+        self.verdicts(case, (False, "uncovered"), folder=self.repo)
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(case, (True, "ok"), folder=self.repo)
+
+    def test_a_read_only_command_passes_without_probing(self):
+        self.verdicts([("terminal", {"command": "git status && ls"})], (True, "ok"))
+        self.assertEqual(self.probes, 0)
+
+    def test_an_existing_folder_behaves_as_before(self):
+        self.verdicts(
+            [
+                ("terminal", {"command": "rm -rf src"}),
+                ("terminal", {"command": "rm -rf src", "workdir": "."}),
+                ("write_file", {"path": "src/app.py"}),
+            ],
+            (False, "uncovered"),
+            folder=self.repo,
+        )
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(
+            [("terminal", {"command": "rm -rf src"}), ("write_file", {"path": "src/app.py"})],
+            (True, "ok"),
+            folder=self.repo,
+        )
+
+
 class LookupCalls(unittest.TestCase):
     def test_questions_use_the_research_model_and_the_caller_can_override(self):
         # Covers: setdefault of model/backup_model in _ask. Breaks: removing it, or overriding the caller's.

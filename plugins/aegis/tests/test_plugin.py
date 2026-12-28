@@ -805,15 +805,19 @@ class TerminalHost(Env):
 class RemoteRunSkipsFileSync(Env):
     """_terminal_workspace's remote run() executes inside Hermes' without_file_sync, when Hermes has it."""
 
-    def remote_run(self, log, file_sync):
+    def remote_run(self, log, file_sync, results=()):
         import types
         import contextlib
+
+        answers = list(results)
 
         class Ops:
             env = types.SimpleNamespace(cwd="/r")
 
-            def _exec(self, command, timeout, stdin_data=None):
-                log.append(("exec", command, timeout, stdin_data))
+            def _exec(self, command, timeout, stdin_data=None, **kw):
+                log.append(("exec", command, timeout, stdin_data, *([kw] if kw else [])))
+                if answers:
+                    return types.SimpleNamespace(**answers.pop(0))
                 return types.SimpleNamespace(exit_code=3, stdout="out")
 
         def mod(name, **attrs):
@@ -855,7 +859,7 @@ class RemoteRunSkipsFileSync(Env):
             mock.patch.object(workspace, "RemoteWorkspace") as remote,
         ):
             workspace.for_task("task-1")
-            return remote.call_args.args[1]("ls", 7)
+            return remote.call_args.args[1]("ls", 7, *(["in"] if results else []))
 
     def test_exec_runs_inside_without_file_sync(self):
         log = []
@@ -866,6 +870,71 @@ class RemoteRunSkipsFileSync(Env):
         log = []
         self.assertEqual(self.remote_run(log, file_sync=False), (3, "out"))
         self.assertEqual(log, [("exec", "ls", 7, None)])
+
+    GONE = {"exit_code": 126, "stdout": "cd: gone", "cwd_error": "working directory gone"}
+
+    def test_a_gone_session_folder_is_retried_once_from_the_root(self):
+        log = []
+        ok = {"exit_code": 0, "stdout": "facts", "cwd_error": ""}
+        self.assertEqual(self.remote_run(log, True, [self.GONE, ok]), (0, "facts"))
+        first = ("exec", "ls", 7, "in")
+        self.assertEqual(log, [("enter",), first, (*first, {"cwd": "/"}), ("exit",)])
+
+    def test_a_second_cwd_error_is_not_retried_again(self):
+        log = []
+        self.assertEqual(self.remote_run(log, True, [self.GONE] * 3), (126, "cd: gone"))
+        self.assertEqual([e[0] for e in log], ["enter", "exec", "exec", "exit"])
+
+    def test_a_failure_that_is_not_about_the_folder_is_not_retried(self):
+        log = []
+        failed = {"exit_code": 126, "stdout": "denied", "cwd_error": ""}
+        self.assertEqual(self.remote_run(log, True, [failed]), (126, "denied"))
+        self.assertEqual(log, [("enter",), ("exec", "ls", 7, "in"), ("exit",)])
+
+
+class RemoteProbeOnHermesShell(Env):
+    """The retry against Hermes' own file ops and shell, with the session folder deleted."""
+
+    def test_the_gate_still_inspects_after_the_session_folder_is_deleted(self):
+        try:
+            from hermes_agent.compat import install
+
+            install()
+            from tools import file_tools, terminal_tool
+            from tools.environments.local import LocalEnvironment
+            from tools.file_operations import ShellFileOperations
+        except ImportError as e:
+            self.skipTest(f"Hermes is not importable (no Hermes checkout): {e}")
+        gone = self.dir / "gone"
+        gone.mkdir()
+        env = LocalEnvironment(cwd=str(gone), timeout=30)
+        self.addCleanup(env.cleanup)
+        ops = ShellFileOperations(env)
+        config = terminal_tool._get_env_config()
+        for target, name, value in (
+            (file_tools, "_get_file_ops", lambda task_id="default": ops),
+            (terminal_tool, "_get_env_config", lambda: {**config, "env_type": "ssh"}),
+            (terminal_tool, "get_session_cwd", lambda key: str(gone)),
+        ):
+            p = mock.patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        gone.rmdir()
+        self.assertTrue(ops._exec("true").cwd_error, "Hermes no longer reports a gone cwd")
+        remote = workspace.for_task("gone-folder")
+        facts = remote.inspect({"paths": [str(self.repo / "m.py")]})
+        self.assertIs(facts["cwd_gone"], True)
+        self.assertTrue(facts["paths"][str(self.repo / "m.py")]["exists"])
+        from aegis.gates import gate
+
+        v = gate.check(
+            "terminal",
+            {"command": f"mkdir -p {gone}/src"},
+            "s",
+            workspace=workspace.Lazy(lambda: remote),
+        )
+        self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
+        self.assertEqual(env.cwd, str(gone), "the probe moved the session")
 
 
 class ProfileConfig(Env):
