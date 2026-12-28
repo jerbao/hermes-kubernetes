@@ -307,6 +307,23 @@ class HomeLayoutTests(unittest.TestCase):
                 source, home, "docs/antigo relatório.md, docs/novo relatório.md"
             )
 
+    def test_direct_review_names_a_path_that_is_not_utf8(self):
+        name = b"docs/caf\xe9.md"
+        for staged in (True, False):
+            with self.subTest(staged=staged), tempfile.TemporaryDirectory() as temporary:
+                source, home = Path(temporary) / "source", Path(temporary) / "home"
+                project(source)
+                subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+                (home / "docs").mkdir()
+                try:
+                    with open(os.path.join(os.fsencode(home), name), "wb") as stream:
+                        stream.write(b"new")
+                except OSError as error:
+                    self.skipTest(f"The file system refuses a non-UTF-8 name: {error}")
+                if staged:
+                    git(home, "add", "-f", name)
+                self.assert_direct_review_refuses(source, home, os.fsdecode(name))
+
     def test_controller_upgrade_preserves_unpublished_edits_and_adopts_known_published_copies(
         self,
     ):

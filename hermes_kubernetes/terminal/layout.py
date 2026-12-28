@@ -30,9 +30,11 @@ def git(root, *args):
 
 def review(root, revision, check=False, expected_edits=None):
     root = root.resolve()
-    untracked = git(root, "ls-files", "--others", "--exclude-standard", "-z").decode().split("\0")
+    untracked = os.fsdecode(git(root, "ls-files", "--others", "--exclude-standard", "-z")).split(
+        "\0"
+    )
     if expected_edits is not None:
-        changed = git(root, "diff", "--name-only", "-z", "HEAD").decode().split("\0")
+        changed = os.fsdecode(git(root, "diff", "--name-only", "-z", "HEAD")).split("\0")
         pending = project_edits(root, changed, untracked)
         if pending - set(expected_edits):
             raise ValueError("New project edits appeared during review")
@@ -42,7 +44,7 @@ def review(root, revision, check=False, expected_edits=None):
                 raise ValueError("Concurrent project edit during review")
     else:
         status = git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no")
-        changed = [entry[3:] for entry in status.decode().split("\0")]
+        changed = [entry[3:] for entry in os.fsdecode(status).split("\0")]
         if pending := project_edits(root, changed, untracked):
             raise ValueError(
                 "Commit or preserve local project edits before reviewing the layout: "
