@@ -921,10 +921,15 @@ class RemoteProbeOnHermesShell(Env):
             self.addCleanup(p.stop)
         gone.rmdir()
         self.assertTrue(ops._exec("true").cwd_error, "Hermes no longer reports a gone cwd")
+        spy = mock.patch.object(ops, "_exec", wraps=ops._exec)
+        execs = spy.start()
+        self.addCleanup(spy.stop)
         remote = workspace.for_task("gone-folder")
         facts = remote.inspect({"paths": [str(self.repo / "m.py")]})
         self.assertIs(facts["cwd_gone"], True)
         self.assertTrue(facts["paths"][str(self.repo / "m.py")]["exists"])
+        self.assertIs(remote.inspect({})["cwd_gone"], True)
+        self.assertEqual(execs.call_count, 3, "the second probe tried the gone folder again")
         from aegis.gates import gate
 
         v = gate.check(

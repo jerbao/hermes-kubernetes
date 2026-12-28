@@ -1018,7 +1018,6 @@ class GoneSessionFolder(Tmp):
             ("write_file", {"path": f"{repo}/src/app.py"}),
             ("patch", {"path": f"{repo}/src/app.py"}),
             ("terminal", {"command": "rm -rf src", "workdir": repo}),
-            ("terminal", {"command": f"cd {repo} && rm -rf src"}),
         ]
         self.verdicts(free, (True, "ok"))
         self.verdicts(guarded, (False, "uncovered"))
@@ -1150,6 +1149,73 @@ class GoneSessionFolder(Tmp):
         self.verdicts(case, (False, "uncovered"), folder=self.repo)
         evidence.record("s", "t", "codegraph", str(self.repo))
         self.verdicts(case, (True, "ok"), folder=self.repo)
+
+    def test_a_cd_needs_a_workdir_when_the_folder_is_gone(self):
+        case = {"command": f"cd {self.repo} && rm -rf src"}
+        with_workdir = [("terminal", {**case, "workdir": str(self.repo)})]
+        self.verdicts(with_workdir, (False, "uncovered"))
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts([("terminal", case)], (False, "cwd_gone"))
+        self.verdicts(with_workdir, (True, "ok"))
+
+    def test_a_cd_that_may_fail_or_not_run_is_blocked_when_the_folder_is_gone(self):
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(
+            [
+                ("terminal", {"command": c})
+                for c in (
+                    "cd /missing; rm -rf src",
+                    "false && cd /; rm -rf src",
+                    "if false; then cd /; fi; rm -rf src",
+                    "(cd /); rm -rf src",
+                    "bash -c 'cd /missing; rm -rf src'",
+                    f"popd; rm -rf {self.repo}/src",
+                )
+            ],
+            (False, "cwd_gone"),
+        )
+        self.probes = 0
+        self.verdicts([("terminal", {"command": f"cd {self.repo} && ls"})], (True, "ok"))
+        self.assertEqual(self.probes, 0)
+
+    def test_another_users_home_is_not_an_absolute_path_when_the_folder_is_gone(self):
+        self.verdicts([("write_file", {"path": "~aegis-nobody/a.py"})], (False, "cwd_gone"))
+
+    def test_a_home_workdir_counts_as_absolute(self):
+        cases = [
+            ("terminal", {"command": "rm -rf src", "workdir": "~/repo"}),
+            ("terminal", {"command": "rm -rf repo/src", "workdir": "~"}),
+        ]
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+            for folder in (self.repo, self.gone):
+                self.verdicts(cases, (False, "uncovered"), folder=folder)
+            evidence.record("s", "t", "codegraph", str(self.repo))
+            for folder in (self.repo, self.gone):
+                self.verdicts(cases, (True, "ok"), folder=folder)
+
+    def test_a_patch_body_is_read_whatever_the_mode_says(self):
+        cases = [
+            ("patch", {"patch": body})
+            for body in (
+                "*** Update File: src/app.py\n",
+                "*** Delete File: src/app.py\n",
+                "*** Move File: src/app.py -> b.py\n",
+                "***\u00a0Update\u00a0File:\u00a0src/app.py\n",
+            )
+        ]
+        cases.append(("patch", {"mode": "patch", "patch": cases[-1][1]["patch"]}))
+        self.verdicts(cases, (False, "uncovered"), folder=self.repo)
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(cases, (True, "ok"), folder=self.repo)
+
+    def test_rsync_to_a_host_still_removes_the_source(self):
+        cases = [
+            ("terminal", {"command": f"rsync -a {flag} src h:/x"})
+            for flag in ("--remove-source-files", "--remove-sent-files")
+        ]
+        self.verdicts(cases, (False, "uncovered"), folder=self.repo)
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(cases, (True, "ok"), folder=self.repo)
 
     def test_a_read_only_command_passes_without_probing(self):
         self.verdicts([("terminal", {"command": "git status && ls"})], (True, "ok"))
