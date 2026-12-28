@@ -26,13 +26,16 @@ def node(version, **changes):
 
 
 class DependenciesTests(unittest.TestCase):
-    def boot(self, volume, image, boots=1):
+    def boot(self, volume, image, boots=1, installed=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         packaged, store = root / "image", root / "home/tools"
         packaged.mkdir()
         store.mkdir(parents=True)
+        if installed:
+            (store / installed).mkdir()
+            (store / installed / "old").write_text("volume binary")
         for record in image.values():
             if "entry" in record:
                 (packaged / record["entry"]).mkdir()
@@ -216,6 +219,46 @@ class DependenciesTests(unittest.TestCase):
         )
         _, [facts] = self.boot({"node": volume}, {"node": node("26.15.1")})
         self.assertEqual(facts["packages"]["node"]["previous"], [node("24.0.0", owners=[OTHER])])
+
+    def test_malformed_volume_records_select_the_image_record(self):
+        valid = node("24.0.0", owners=[THIRD])
+        cases = (
+            ("owners int", {"owners": 1}, []),
+            ("owners bool", {"owners": True}, []),
+            ("previous dict", {"previous": {"node": valid}}, []),
+            ("previous int", {"previous": 1}, []),
+            ("previous item not a dict", {"previous": ["junk", 1, None, valid]}, [valid]),
+            (
+                "entry list",
+                {"previous": [node("22.0.0", entry=["node"], owners=[OTHER]), valid]},
+                [valid],
+            ),
+        )
+        for name, changes, history in cases:
+            with self.subTest(name):
+                volume = node("26.12.1", **changes)
+                _, [facts] = self.boot({"node": volume}, {"node": node("26.15.1")})
+                expected = node("26.15.1", previous=history) if history else node("26.15.1")
+                self.assertEqual(facts["packages"]["node"], expected)
+
+    def test_replaced_real_directory_is_moved_aside_and_linked_to_the_image(self):
+        image = node("26.15.1")
+        entry = image["entry"]
+        volume = node("26.15.1", artifacts=["0" * 64])
+        store, _ = self.boot({"node": volume}, {"node": image}, installed=entry)
+        self.assertTrue((store / entry).is_symlink())
+        self.assertEqual((store / entry / "bin").read_text(), "image binary")
+        [preserved] = store.glob(f".staging-*/{entry}/old")
+        self.assertEqual(preserved.read_text(), "volume binary")
+
+    def test_real_directory_matching_the_image_identity_stays_in_place(self):
+        image = node("26.15.1")
+        entry = image["entry"]
+        volume = node("26.15.1", digest="0" * 64)
+        store, _ = self.boot({"node": volume}, {"node": image}, installed=entry)
+        self.assertFalse((store / entry).is_symlink())
+        self.assertEqual((store / entry / "old").read_text(), "volume binary")
+        self.assertEqual(list(store.glob(".staging-*")), [])
 
     def test_second_boot_leaves_facts_unchanged(self):
         volume = node("26.12.1", owners=[OURS, OTHER])

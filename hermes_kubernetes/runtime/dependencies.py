@@ -19,9 +19,15 @@ def _select(record, current):
     ours = list(record.get("owners") or ())
     owners = list(ours)
     history = {}
-    for row in (current, *(current.get("previous") or ())):
-        others = [owner for owner in row.get("owners") or () if owner not in ours]
-        if not others or not row.get("entry"):
+    previous = current.get("previous")
+    for row in (current, *(previous if isinstance(previous, list) else ())):
+        if not isinstance(row, dict) or not isinstance(row.get("entry"), str):
+            continue
+        claims = row.get("owners")
+        others = (
+            [owner for owner in claims if owner not in ours] if isinstance(claims, list) else []
+        )
+        if not others:
             continue
         if row["entry"] == record["entry"]:
             owners += [owner for owner in others if owner not in owners]
@@ -77,9 +83,15 @@ def prepare_store(home, packaged=Path("/opt/hermes/tools")):
             if not entry or Path(entry).name != entry or not (packaged / entry).is_dir():
                 raise ValueError("Invalid packaged tool record")
             destination = store / entry
+            current = facts["packages"].get(name)
+            chosen = _select(record, current)
+            if chosen is not current and destination.is_dir() and not destination.is_symlink():
+                # The new record must not describe older files; PM's gc collects ".staging-*".
+                aside = Path(tempfile.mkdtemp(prefix=".staging-", dir=store))
+                destination.rename(aside / entry)
             if not destination.exists() and not destination.is_symlink():
                 destination.symlink_to(packaged / entry, target_is_directory=True)
-            facts["packages"][name] = _select(record, facts["packages"].get(name))
+            facts["packages"][name] = chosen
         with tempfile.NamedTemporaryFile(mode="w", dir=store, delete=False) as handle:
             json.dump(facts, handle)
             temporary = Path(handle.name)
