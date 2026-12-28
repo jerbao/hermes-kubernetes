@@ -424,12 +424,36 @@ def has_environment_file(archive):
     return bool(git(archive, *ignored, ":(glob)**/.env", *dependencies).strip())
 
 
+LEFTHOOK_START = b"""#!/bin/sh
+
+if [ "$LEFTHOOK_VERBOSE" = "1" -o "$LEFTHOOK_VERBOSE" = "true" ]; then
+  set -x
+fi
+
+if [ "$LEFTHOOK" = "0" ]; then
+  exit 0
+fi
+
+call_lefthook()
+{
+"""
+
+
+def is_generated_hook(path):
+    """Installing the core's dependencies writes these hooks."""
+    # shortcut: an edit inside call_lefthook() is not seen, compare the body if someone edits it there
+    end = b'}\n\ncall_lefthook run "' + path.name.encode() + b'" "$@"'
+    shape = re.escape(LEFTHOOK_START) + rb"(?:  .*\n)+" + re.escape(end) + rb"\s*"
+    return path.is_file() and re.fullmatch(shape, path.read_bytes()) is not None
+
+
 def has_own_hook(source):
-    # Installing the core's dependencies writes lefthook's generated hooks.
+    settings = git(source, "config", "--local", "--includes", "--name-only", "--list")
+    if b"core.hookspath" in settings.splitlines():
+        return True
     hooks = source / ".git/hooks"
     return hooks.is_dir() and any(
-        path.suffix != ".sample" and b"call_lefthook" not in path.read_bytes()
-        for path in hooks.iterdir()
+        path.suffix != ".sample" and not is_generated_hook(path) for path in hooks.iterdir()
     )
 
 

@@ -109,10 +109,82 @@ def own_hook(root):
     (root / ".git/hooks/pre-commit").write_text("#!/bin/sh\nexit 0\n")
 
 
-def generated_hooks(root):
+# Rendered from lefthook 2.2.1 internal/templates/hook.tmpl; the body is shortened.
+GENERATED_HOOK = """#!/bin/sh
+
+if [ "$LEFTHOOK_VERBOSE" = "1" -o "$LEFTHOOK_VERBOSE" = "true" ]; then
+  set -x
+fi
+
+if [ "$LEFTHOOK" = "0" ]; then
+  exit 0
+fi
+
+call_lefthook()
+{
+  if test -n "$LEFTHOOK_BIN"
+  then
+    "$LEFTHOOK_BIN" "$@"
+  elif lefthook -h >/dev/null 2>&1
+  then
+    lefthook "$@"
+  else
+    echo "Can't find lefthook in PATH"
+  fi
+}
+
+call_lefthook run "pre-commit" "$@"
+"""
+LAST_CALL = 'call_lefthook run "pre-commit" "$@"'
+
+
+def write_hook(root, body):
     (root / ".git/hooks").mkdir(exist_ok=True)
-    (root / ".git/hooks/pre-commit").write_text("#!/bin/sh\ncall_lefthook run pre-commit\n")
+    (root / ".git/hooks/pre-commit").write_text(body)
+
+
+def generated_hooks(root):
+    write_hook(root, GENERATED_HOOK)
     (root / ".git/hooks/pre-push.sample").write_text("#!/bin/sh\nexit 0\n")
+
+
+def broken_hook_link(root):
+    (root / ".git/hooks").mkdir(exist_ok=True)
+    (root / ".git/hooks/pre-commit").symlink_to("missing")
+
+
+def hook_folder(root):
+    (root / ".git/hooks/pre-commit").mkdir(parents=True)
+
+
+def hooks_path(root):
+    git(root, "config", "core.hooksPath", ".git/mine")
+
+
+def included_hooks_path(root):
+    (root / ".git/extra").write_text("[core]\n\thooksPath = .git/mine\n")
+    git(root, "config", "include.path", "extra")
+
+
+HOOK_WORK = {
+    "own hook": own_hook,
+    "hook that only mentions lefthook": lambda root: write_hook(
+        root, "#!/bin/sh\ncall_lefthook run pre-commit\n"
+    ),
+    "line at the start of a generated hook": lambda root: write_hook(
+        root, GENERATED_HOOK.replace("#!/bin/sh\n", "#!/bin/sh\necho mine\n")
+    ),
+    "line before the call of a generated hook": lambda root: write_hook(
+        root, GENERATED_HOOK.replace(LAST_CALL, "echo mine\n" + LAST_CALL)
+    ),
+    "line at the end of a generated hook": lambda root: write_hook(
+        root, GENERATED_HOOK + "echo mine\n"
+    ),
+    "broken hook symlink": broken_hook_link,
+    "folder in hooks": hook_folder,
+    "local core.hooksPath": hooks_path,
+    "included core.hooksPath": included_hooks_path,
+}
 
 
 def annotated_tag(root):
@@ -137,7 +209,7 @@ LOCAL_WORK = {
     ".env at the root": ignored_environment(".env"),
     ".env in a subfolder": ignored_environment("docker/.env"),
     "new file under .local": file_under_local,
-    "own hook": own_hook,
+    **HOOK_WORK,
     "annotated tag on HEAD": annotated_tag,
     "light tag on HEAD": light_tag,
 }
@@ -234,6 +306,48 @@ class TimerLocalWorkTests(unittest.TestCase):
         release(self.upstream, self.project, "v1.1.0")
         result = self.refresh()
         self.assertEqual((result["state"], result.get("release")), ("updated", "v1.1.0"), result)
+
+    def test_new_release_of_the_same_revision_replaces_the_recorded_tag(self):
+        for name, own in (("release tags only", []), ("with an own tag", ["mine"])):
+            with self.subTest(name):
+                self.checkout_in_use(name.replace(" ", "-"))
+                advance(self.upstream, self.project)
+                release(self.upstream, self.project, "v1.0.0")
+                ensure(self.project)
+                for tag in own:
+                    git(self.source, "tag", tag)
+                release(self.upstream, self.project, "v1.1.0")
+
+                self.assertEqual(self.refresh()["state"], "unchanged")
+
+                tags = git(self.source, "tag", "--points-at", "HEAD").split()
+                self.assertEqual(tags, [*own, "v1.1.0"])
+                advance(self.upstream, self.project, "third-release")
+                release(self.upstream, self.project, "v1.2.0")
+                result = self.refresh()
+                if own:
+                    self.assertEqual(result["state"], "failed", result)
+                    self.assertIn(TIMER_REFUSAL, result["error"])
+                else:
+                    self.assertEqual(result["state"], "updated", result)
+
+    def test_user_git_template_and_reflog_setting_do_not_become_local_work(self):
+        template = self.base / "template"
+        (template / "hooks").mkdir(parents=True)
+        (template / "hooks/pre-commit").write_text("#!/bin/sh\nexit 0\n")
+        (template / "hooks/pre-commit").chmod(0o755)
+        config = self.base / "gitconfig"
+        config.write_text(
+            f"[init]\n\ttemplateDir = {template}\n[core]\n\tlogAllRefUpdates = false\n"
+        )
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
+            git(self.base, "init", "-q", "probe")
+            self.assertTrue((self.base / "probe/.git/hooks/pre-commit").is_file())
+            self.checkout_in_use("isolated")
+            self.assertFalse(editable.has_local_work(self.source))
+            advance(self.upstream, self.project)
+            result = self.refresh()
+        self.assertEqual(result["state"], "updated", result)
 
 
 class WindowsTests(unittest.TestCase):
@@ -1324,7 +1438,7 @@ class HistoryTests(unittest.TestCase):
     def test_own_hook_or_tag_on_head_keeps_the_copy(self):
         self.archive(self.NEWEST)
         for name, leave in (
-            ("hook", own_hook),
+            *HOOK_WORK.items(),
             ("annotated tag", annotated_tag),
             ("light tag", light_tag),
         ):
@@ -1355,6 +1469,13 @@ class HistoryTests(unittest.TestCase):
         self.archive(self.NEWEST)
         old = self.archive(self.OLDEST)
         generated_hooks(old)
+        self.assertEqual(self.prune(), {"discarded": 1})
+        self.assertFalse(old.exists())
+
+    def test_documented_limit_edit_inside_call_lefthook_does_not_keep_the_copy(self):
+        self.archive(self.NEWEST)
+        old = self.archive(self.OLDEST)
+        write_hook(old, GENERATED_HOOK.replace("{\n", "{\n  echo mine\n"))
         self.assertEqual(self.prune(), {"discarded": 1})
         self.assertFalse(old.exists())
 
