@@ -1215,6 +1215,27 @@ class GoneSessionFolder(Tmp):
             for folder in (self.repo, self.gone):
                 self.verdicts(cases, (True, "ok"), folder=folder)
 
+    def test_a_path_that_climbs_above_the_home_is_still_found(self):
+        name = self.dir.name  # the temporary HOME: ~/../<name> is the home again
+        guarded = [
+            ("terminal", {"command": c})
+            for c in (
+                f"rm -rf ~/../{name}/repo/src",
+                f"rm -rf $HOME/../{name}/repo/src",
+                "rm -rf ~/repo/src",
+                "rm -rf ~/repo/x/../src",
+            )
+        ]
+        guarded.append(("terminal", {"command": f"rm -rf ../{name}/repo/src", "workdir": "~"}))
+        free = [("terminal", {"command": "rm -rf ~/repo/nope"})]
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+            for folder in (self.repo, self.gone):
+                self.verdicts(guarded, (False, "uncovered"), folder=folder)
+                self.verdicts(free, (True, "ok"), folder=folder)
+            evidence.record("s", "t", "codegraph", str(self.repo))
+            for folder in (self.repo, self.gone):
+                self.verdicts(guarded, (True, "ok"), folder=folder)
+
     def test_a_patch_body_is_read_whatever_the_mode_says(self):
         cases = [
             ("patch", {"patch": body})

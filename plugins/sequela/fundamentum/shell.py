@@ -356,13 +356,13 @@ def _path(raw: str, cwd: Optional[str]) -> Optional[str]:
         or (path.startswith("~") and not (path == "~" or path.startswith("~/")))
     ):
         return None
-    if path.startswith("~"):
-        return posixpath.normpath(path)
-    if posixpath.isabs(path):
-        return posixpath.normpath(path)
-    if cwd is None:
-        return None
-    return posixpath.normpath(posixpath.join(cwd, path))
+    if not path.startswith("~") and not posixpath.isabs(path):
+        if cwd is None:
+            return None
+        path = posixpath.join(cwd, path)
+    norm = posixpath.normpath(path)
+    # ``~/..`` leaves the home, which only the terminal knows: normpath would drop the ``~``
+    return path if path.startswith("~") and norm != "~" and not norm.startswith("~/") else norm
 
 
 def _blind(raw: str, cwd: Optional[str]) -> bool:
@@ -1528,9 +1528,12 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                             if id(lst) in unknown or not where or not home:
                                 end = None
                             elif id(lst) not in absolute and end:
-                                end = posixpath.normpath(
-                                    posixpath.join(where, posixpath.relpath(end, home))
+                                # relpath would read ``~`` from this process's own folder, and stop ``..`` at its root
+                                root = "/_" * ((end + home).count("/") + 1)
+                                step = posixpath.relpath(
+                                    posixpath.join(root, end), posixpath.join(root, home)
                                 )
+                                end = _path(step, where)
                     else:
                         continue
                     if end and len(end) > _PATH_MAX:
