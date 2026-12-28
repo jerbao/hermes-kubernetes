@@ -86,16 +86,21 @@ class DependenciesTests(unittest.TestCase):
         )
         return packaged, home
 
+    def _seed(self, home, packaged):
+        store = prepare_store(home, packaged)
+        return json.loads((store / "facts.json").read_text())["packages"], store
+
     def _seed_over(self, packages):
+        packaged, home = self._pvc(packages)
+        return self._seed(home, packaged)
+
+    def _pvc(self, packages):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         packaged, home = self._image(Path(temporary.name))
         (home / "tools").mkdir()
-        (home / "tools/facts.json").write_text(
-            json.dumps({"schema": 1, "packages": packages})
-        )
-        store = prepare_store(home, packaged)
-        return json.loads((store / "facts.json").read_text())["packages"], store
+        (home / "tools/facts.json").write_text(json.dumps({"schema": 1, "packages": packages}))
+        return packaged, home
 
     def test_seed_links_packaged_tools_and_keeps_user_features(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -118,7 +123,7 @@ class DependenciesTests(unittest.TestCase):
     def test_seed_replaces_stale_version_and_links_the_image_entry(self):
         stale = dict(self.IMAGE_UV, entry="uv-v0", version="0")
         packages, store = self._seed_over({"uv": stale})
-        self.assertEqual(packages["uv"], self.IMAGE_UV)
+        self.assertEqual(packages["uv"], {**self.IMAGE_UV, "previous": [stale]})
         self.assertTrue((store / "uv-v1").is_symlink())
         self.assertEqual((store / "uv-v1/uv").read_text(), "image binary")
 
@@ -126,11 +131,12 @@ class DependenciesTests(unittest.TestCase):
         for key, value in (("target", "linux-arm64"), ("artifacts", {"uv": "old"})):
             with self.subTest(key):
                 packages, _ = self._seed_over({"uv": {**self.IMAGE_UV, key: value}})
-                self.assertEqual(packages["uv"], self.IMAGE_UV)
+                # Same entry as the image's: no other files to roll back to.
+                self.assertEqual(packages["uv"], {**self.IMAGE_UV, "previous": []})
 
     def test_seed_keeps_matching_record_pvc_only_tools_and_venv(self):
         pvc = {
-            "uv": dict(self.IMAGE_UV, owners=["pm"]),
+            "uv": dict(self.IMAGE_UV, owners=["pm"], previous=[{"entry": "uv-v0"}]),
             "extra": {"entry": "extra-v9", "version": "9"},
             "venv": {"stamp": "pvc", "extras": ["mcp"]},
         }
@@ -138,7 +144,62 @@ class DependenciesTests(unittest.TestCase):
         self.assertEqual(packages, pvc)
 
     def test_seed_is_idempotent(self):
-        _, store = self._seed_over({"uv": dict(self.IMAGE_UV, version="0")})
+        stale = dict(self.IMAGE_UV, entry="uv-v0", version="0")
+        packages, store = self._seed_over({"uv": stale})
         first = (store / "facts.json").read_bytes()
         prepare_store(store.parent, store.parent.parent / "image")
         self.assertEqual((store / "facts.json").read_bytes(), first)
+        self.assertEqual(packages["uv"].get("previous"), [stale])
+
+    def test_seed_keeps_older_previous_without_repeating_the_image_entry(self):
+        older = dict(self.IMAGE_UV, entry="uv-older", version="0.1")
+        stale = dict(self.IMAGE_UV, entry="uv-v0", version="0")
+        repeated = dict(self.IMAGE_UV, version="0.9")
+        packages, _ = self._seed_over({"uv": {**stale, "previous": [repeated, older]}})
+        self.assertEqual(packages["uv"], {**self.IMAGE_UV, "previous": [stale, older]})
+
+    def test_seed_rolls_back_to_the_earlier_image_on_the_same_store(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            packaged, home = self._image(Path(temporary))
+            first, second = (
+                dict(self.IMAGE_UV, entry=f"uv-{version}", version=version)
+                for version in ("26.12.1", "26.15.1")
+            )
+            for record in (first, second, first):
+                (packaged / record["entry"]).mkdir(exist_ok=True)
+                (packaged / record["entry"] / "uv").write_text(record["version"])
+                (packaged / "facts.json").write_text(
+                    json.dumps({"schema": 1, "packages": {"uv": record}})
+                )
+                packages, store = self._seed(home, packaged)
+            self.assertEqual(packages["uv"], {**first, "previous": [second]})
+            self.assertEqual((store / first["entry"] / "uv").read_text(), "26.12.1")
+            self.assertEqual((store / second["entry"] / "uv").read_text(), "26.15.1")
+
+    def test_seed_sets_aside_a_real_directory_holding_another_build(self):
+        packaged, home = self._pvc({"uv": {**self.IMAGE_UV, "artifacts": {"uv": "old"}}})
+        (home / "tools/uv-v1").mkdir()
+        (home / "tools/uv-v1/uv").write_text("old binary")
+        _, store = self._seed(home, packaged)
+        self.assertTrue((store / "uv-v1").is_symlink())
+        self.assertEqual((store / "uv-v1").resolve(), (packaged / "uv-v1").resolve())
+        kept = [
+            path.read_text()
+            for path in store.rglob("uv")
+            if path.is_file() and not path.parent.is_symlink()
+        ]
+        self.assertEqual(kept, ["old binary"])
+
+    def test_seed_repoints_a_symlink_holding_another_build(self):
+        packaged, home = self._pvc({"uv": {**self.IMAGE_UV, "artifacts": {"uv": "old"}}})
+        elsewhere = home / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "uv").write_text("old binary")
+        (home / "tools/uv-v1").symlink_to(elsewhere, target_is_directory=True)
+        _, store = self._seed(home, packaged)
+        self.assertEqual((store / "uv-v1").resolve(), (packaged / "uv-v1").resolve())
+        self.assertEqual((elsewhere / "uv").read_text(), "old binary")
+
+    def test_seed_treats_a_null_record_as_absent(self):
+        packages, _ = self._seed_over({"uv": None})
+        self.assertEqual(packages["uv"], self.IMAGE_UV)
