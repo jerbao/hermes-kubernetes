@@ -52,8 +52,10 @@ def prepare_store(home, packaged=Path("/opt/hermes/tools")):
             destination = store / entry
             if not destination.exists() and not destination.is_symlink():
                 destination.symlink_to(packaged / entry, target_is_directory=True)
-            # Existing PM selections belong to PM, including upgrades and repairs.
-            facts["packages"].setdefault(name, record)
+            # PM only accepts the exact pin of the image's lock, so any other selection reads as missing.
+            current = facts["packages"].get(name, {})
+            if any(current.get(key) != record.get(key) for key in ("version", "target", "artifacts")):
+                facts["packages"][name] = record
         with tempfile.NamedTemporaryFile(mode="w", dir=store, delete=False) as handle:
             json.dump(facts, handle)
             temporary = Path(handle.name)
