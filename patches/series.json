@@ -794,6 +794,39 @@
         "apps/desktop/src/store/session-pin-boot.test.ts"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0049-replaced-reply.patch",
+      "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: it is stored hidden, the desktop and the TUI drop its streamed text, and it is published again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
+      "files": [
+        "agent/stream_delivery.py",
+        "agent/turn_finalizer.py",
+        "agent/turn_stop_gates.py",
+        "gateway/run_turn_runner.py",
+        "gateway/turn_context.py",
+        "tui_gateway/contracts/events.py",
+        "tui_gateway/prompt_turn.py",
+        "tui_gateway/session_history.py",
+        "apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts",
+        "apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/types.ts",
+        "apps/desktop/src/app/session/hooks/use-message-stream/index.ts",
+        "apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx",
+        "apps/desktop/src/lib/chat-messages/types.ts",
+        "apps/docs/content/en/user-guide/features/hooks.md",
+        "ui-tui/src/app/createGatewayEventHandler.ts",
+        "ui-tui/src/app/turnController.ts",
+        "ui-tui/src/__tests__/createGatewayEventHandler.test.ts",
+        "tests/agent/test_verification_continuation_budget.py",
+        "tests/gateway/test_local_viewer_events_turn.py",
+        "tests/hermes_cli/test_plugins.py",
+        "tests/tui_gateway/test_stream_segment_identity.py"
+      ],
+      "native_tests": [
+        "tests/agent/test_verification_continuation_budget.py",
+        "tests/gateway/test_local_viewer_events_turn.py",
+        "tests/hermes_cli/test_plugins.py",
+        "tests/tui_gateway/test_stream_segment_identity.py"
+      ]
     }
   ]
 }

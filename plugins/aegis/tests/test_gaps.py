@@ -137,7 +137,10 @@ class PreVerify(Env):
 
     def test_on_hands_the_turn_back_with_the_message(self):
         self.mode(gaps="on")
-        self.assertEqual(self.verify(), {"action": "continue", "message": gaps.message()})
+        self.assertEqual(
+            self.verify(),
+            {"action": "continue", "message": gaps.message(), "replaces_reply": True},
+        )
         self.assertEqual(len(self.calls), 1)
         self.assertIn(self.path, self.calls[0][0]["changed_files"])
         self.assertEqual(self.events("gaps")[0]["p"], 0.9)
