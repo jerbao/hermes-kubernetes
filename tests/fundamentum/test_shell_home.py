@@ -180,6 +180,29 @@ class FunctionCdTest(unittest.TestCase):
             ],
         )
 
+    def test_an_unknown_subshell_before_a_cd_that_does_not_run_is_not_resolved(self):
+        # bash ends in /b, where g left the caller
+        for sub in ('(cd "$D" && ls)', "(popd)"):
+            for cd in ("false && cd /x", "cd /x | cat", "if [ -d no ]; then cd /x; fi"):
+                command = f"f() {{ {sub}; {cd}; }}; g() {{ cd /b; }}; cd /a; g; f; rm -rf src"
+                with self.subTest(command):
+                    plan = parse(command, "/w")
+                    self.assertTrue(plan.unresolved or "/b/src" in plan.request()["paths"])
+
+    def check_cwd(self, command):
+        (run,) = [r for r in parse(command, "/w").runs if r.tool == "pytest"]
+        return run.cwd
+
+    def test_a_function_cd_to_the_callers_folder_keeps_the_cwd_of_the_next_check(self):
+        for command in ("f() { cd /w; }; f; pytest", "f() { cd /w; }; g() { f; }; g; pytest"):
+            with self.subTest(command):
+                self.assertEqual(self.check_cwd(command), "/w")
+
+    def test_a_function_cd_to_another_folder_drops_the_cwd_of_the_next_check(self):
+        for command in ("f() { cd /b; }; f; pytest", "f() { cd sub; }; f; pytest"):
+            with self.subTest(command):
+                self.assertIsNone(self.check_cwd(command))
+
     def test_the_second_read_does_not_repeat_the_runs(self):
         for f, call in [*self.not_run("/w"), ("f() { cd /w; }", "f")]:
             command = f"{f}; g() {{ cd /b; }}; cd /a; g; {call}; rm -rf src"

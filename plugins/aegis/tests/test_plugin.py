@@ -1453,6 +1453,12 @@ class StaleTestClaim(Env):
         self.term(f"cd {self.repo} && env -u X python3 -m pytest", repo=outside)
         self.assertIsNone(self.answer())
 
+    def test_check_after_a_function_cd_to_the_same_folder_clears_the_mark(self):
+        self.term("pytest")
+        self.write("m.py")
+        self.term(f"f() {{ cd {self.repo}; }}; f; pytest")
+        self.assertIsNone(self.answer())
+
     def test_check_run_in_another_repo_after_the_edit_still_flags(self):
         self.term("pytest")
         self.write("m.py")

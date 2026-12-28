@@ -1568,9 +1568,9 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
                             unknown.add(own_id)
                         elif id(lst) in absolute:
                             absolute.add(own_id)
-                    current = end
+                    moved, current = end != where, end
                     # writes keep the replayed cwd (the gate must see the path); checks drop it (only a false flag)
-                    guessed[0] = True
+                    guessed[0] = guessed[0] or moved
                 # a call is its body: only other commands are runs; past the budget calls are no longer
                 # followed (shortcut: a check only run through such a call stays unseen, a false flag; raise the budget if one shows up)
                 part.runs = [r for r in part.runs if not any(r is c for c in called)]
@@ -1640,8 +1640,11 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
                 own, was_absolute, was_unknown = marks.pop()  # a subshell's `cd` ends with it
                 if not was_absolute:
                     absolute.discard(own)
-                if not was_unknown:
-                    unknown.discard(own)
+                if own in unknown and not was_unknown:
+                    # the second reading keeps it: a later `cd` of the body may not run
+                    home_cd = True
+                    if follow_home:
+                        unknown.discard(own)
                 if owners and owners[-1][1] == "(" and owners[-1][2] == len(saved):
                     owners.pop()
         else:

@@ -1293,6 +1293,27 @@ class GoneSessionFolder(Tmp):
                 [("terminal", {"command": only_a_subshell})], (True, "ok"), folder=self.repo
             )
 
+    def test_an_unknown_subshell_before_a_cd_that_does_not_run_is_refused(self):
+        repo = str(self.repo)
+        # self.dir has no source and /x does not exist: only "unresolved" can refuse these
+        forms = [
+            f"f() {{ {sub}; {cd}; }}; g() {{ cd {repo}; }}; cd /; g; f; rm -rf src"
+            for sub in ('(cd "$D" && ls)', "(popd)")
+            for cd in ("false && cd /x", "cd /x | cat", "if [ -d no ]; then cd /x; fi")
+        ]
+        bare = [("terminal", {"command": c}) for c in forms]
+        explicit = [(tool, {**args, "workdir": str(self.dir)}) for tool, args in bare]
+        only_a_subshell = 'f() { (cd "$D" && ls); }; f; rm -rf src'
+        control = [("terminal", {"command": only_a_subshell, "workdir": repo})]
+        # no model call from a test: an unresolved write counts as a write
+        model = mock.patch.object(gate, "disambiguate_unresolved", return_value=(True, 1.0))
+        with model, mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+            self.verdicts(bare, (False, "unresolved"), folder=self.dir)
+            self.verdicts(bare, (False, "cwd_gone"), folder=self.gone)
+            for folder in (self.dir, self.gone):
+                self.verdicts(explicit, (False, "unresolved"), folder=folder)
+                self.verdicts(control, (False, "uncovered"), folder=folder)
+
     def test_a_cd_to_its_own_folder_that_does_not_run_leaves_the_caller_where_it_is(self):
         def forms(own, repo):
             return [
