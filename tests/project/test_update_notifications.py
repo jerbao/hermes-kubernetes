@@ -62,6 +62,23 @@ class UpdateNotificationsTests(unittest.TestCase):
         self.assertIn("/actions/runs/123/attempts/1", api.issue["body"])
         self.assertNotIn("PRIVATE_LOG", api.issue["body"])
 
+    def test_conflict_after_an_earlier_one_is_reported_as_not_confirmed(self):
+        api = FakeGitHub()
+        conflict = {"path": "patches/first.patch", "status": "conflict"}
+        later = {"path": "patches/later.patch", "status": "conflict", "after_prior_conflict": True}
+        self.send(api, release={"patches": [conflict, later]})
+        lines = api.issue["body"].splitlines()
+        self.assertIn("- Conflicting patches: patches/first.patch.", lines)
+        self.assertIn(
+            "- Failed after an earlier conflict, not confirmed: patches/later.patch.", lines
+        )
+
+    def test_no_not_confirmed_line_without_a_cascaded_conflict(self):
+        api = FakeGitHub()
+        conflict = {"path": "patches/first.patch", "status": "conflict"}
+        self.send(api, release={"patches": [conflict]})
+        self.assertNotIn("Failed after an earlier conflict", api.issue["body"])
+
     def test_identical_failure_updates_existing_issue_without_repeated_mentions(self):
         api = FakeGitHub()
         self.send(api)

@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+from hermes_kubernetes.project.files import ignore_text
 import hermes_kubernetes.state.versioning as native
 
 spec = importlib.util.spec_from_file_location(
@@ -18,6 +19,10 @@ spec = importlib.util.spec_from_file_location(
 )
 workspace = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(workspace)
+
+
+# Deliberately unlike any format the generic secret filter knows.
+FAKE_TOKEN = "fake-value-for-tests-only"
 
 
 class VersioningTests(unittest.TestCase):
@@ -724,6 +729,229 @@ class VersioningTests(unittest.TestCase):
                 "?? " + usage.relative_to(root).as_posix(),
             )
             self.assertEqual(usage.read_text(), '{"skill": 1}')
+
+    def linked_workspace(self, base, link):
+        """A clone with an edited README and an untracked symlink at ``link``."""
+        origin, root, shared = base / "origin.git", base / "project", base / "shared"
+
+        def git(path, *args):
+            return subprocess.check_output(
+                ["git", "-C", str(path), *args], stderr=subprocess.PIPE, text=True
+            ).strip()
+
+        subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(origin)], check=True)
+        subprocess.run(
+            ["git", "clone", "-q", str(origin), str(root)], check=True, stderr=subprocess.PIPE
+        )
+        git(root, "switch", "-c", "main")
+        git(root, "config", "user.name", "fixture")
+        git(root, "config", "user.email", "fixture@example.test")
+        value = {"schema": 1, "runtime_files": [], "skills": []}
+        (root / "project-files.json").write_text(json.dumps(value))
+        (root / ".gitignore").write_text(ignore_text(value))
+        (root / "README.md").write_text("original")
+        git(root, "add", ".")
+        git(root, "commit", "-qm", "initial")
+        git(root, "push", "-u", "origin", "main")
+        shared.mkdir()
+        (root / link).parent.mkdir(parents=True)
+        (root / link).symlink_to(shared)
+        (root / "README.md").write_text("edited")
+        return git, origin, root
+
+    def test_publish_skips_an_untracked_link_in_an_agent_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            link = ".claude/skills/shared"
+            git, origin, root = self.linked_workspace(Path(temporary).resolve(), link)
+            self.assertEqual(workspace.publish(root, quiet_seconds=0)["status"], "published")
+            self.assertEqual(git(origin, "show", "main:README.md"), "edited")
+            self.assertTrue((root / link).is_symlink())
+            self.assertEqual(git(origin, "ls-tree", "-r", "--name-only", "main", ".claude"), "")
+
+    def test_publish_refuses_an_untracked_link_outside_agent_folders(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            git, origin, root = self.linked_workspace(Path(temporary).resolve(), "docs/shared")
+            with self.assertRaisesRegex(ValueError, "Source symlink cannot be published"):
+                workspace.publish(root, quiet_seconds=0)
+            self.assertEqual(git(origin, "show", "main:README.md"), "original")
+
+    def test_publish_names_a_tracked_file_outside_the_agent_folder_list(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            git, origin, root = self.linked_workspace(
+                Path(temporary).resolve(), ".claude/skills/shared"
+            )
+            config = root / ".codex/config.toml"
+            config.parent.mkdir()
+            config.write_text("original")
+            git(root, "add", "-f", ".codex/config.toml")
+            git(root, "commit", "-qm", "tracked config")
+            config.write_text("edited")
+            with self.assertRaises(ValueError) as refused:
+                workspace.publish(root, quiet_seconds=0)
+            self.assertEqual(
+                str(refused.exception), "Unclassified project change: .codex/config.toml"
+            )
+            self.assertEqual(git(origin, "show", "main:README.md"), "original")
+
+    def test_publish_refuses_a_token_in_the_env_of_agent_settings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            git, origin, root = self.linked_workspace(
+                Path(temporary).resolve(), ".claude/skills/shared"
+            )
+            (root / ".claude/settings.json").write_text(
+                json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": FAKE_TOKEN}})
+            )
+            head = git(root, "rev-parse", "HEAD")
+            with self.assertRaises(ValueError) as refused:
+                workspace.publish(root, quiet_seconds=0)
+            self.assertEqual(
+                str(refused.exception), "Credential in versioned content: .claude/settings.json"
+            )
+            self.assertNotIn(FAKE_TOKEN, str(refused.exception))
+            self.assertEqual(git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(git(origin, "show", "main:README.md"), "original")
+
+    def test_settings_env_accepts_only_values_that_are_not_credentials(self):
+        name = ".claude/settings.json"
+        for value in (300000, "300000", True, False, "true", "false", "", "${VARIABLE}"):
+            with self.subTest(value=value):
+                native.check_settings(name, json.dumps({"env": {"API_KEY": value}}).encode())
+        for data in (b"{not json", b'["env"]', b'{"model": "x"}'):
+            with self.subTest(data=data):
+                native.check_settings(name, data)
+        for value in (FAKE_TOKEN, "${VARIABLE}" + FAKE_TOKEN):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError) as refused:
+                    native.check_settings(name, json.dumps({"env": {"API_KEY": value}}).encode())
+                self.assertEqual(str(refused.exception), "Credential in versioned content: " + name)
+
+    def test_settings_env_accepts_negative_and_decimal_numbers(self):
+        for value in (-1, 1.5, "-1", "0.5"):
+            with self.subTest(value=value):
+                data = json.dumps({"env": {"API_KEY": value}}).encode()
+                native.check_settings(".claude/settings.json", data)
+
+    def test_settings_accepts_paths_limits_flags_references_and_passwordless_urls(self):
+        env = (
+            ("API_KEY_FILE", "/run/secrets/api-key"),
+            ("SSL_PRIVATE_KEY_PATH", "/etc/ssl/private/server.key"),
+            ("TOKEN_LIMIT", "10k"),
+            ("X_TOKEN_CACHE", "off"),
+            ("X_TOKEN", "${T:-}"),
+            ("X_TOKEN", "${T}"),
+            ("X_TOKEN", "$MY_TOKEN"),
+            ("DATABASE_URL", "postgres://db.example.test:5432/app"),
+            ("DATABASE_URL", "postgres://app@db.example.test/app"),
+            ("DATABASE_URL", "postgres://app:${VAR}@db.example.test/app"),
+            ("OAUTH_TOKEN_URL", "https://auth.example.test/oauth/token"),
+            ("AWS_SECRET_NAME", "prod/app"),
+            ("API_KEY_HEADER", "X-Api-Key"),
+            ("COOKIE_DOMAIN", "example.test"),
+            ("TOKEN_TTL", "30s"),
+            ("SECRET_DIR", "/run/secrets"),
+            ("X_TOKEN", "${T:-none}"),
+            ("X_TOKEN", "${env:T}"),
+            ("X_TOKEN_FILE", "secrets/token"),
+            ("X_TOKEN_FILE", "~token"),
+            ("X_TOKEN_FILE", ".token"),
+            ("X_TOKEN_FILE", "C:\\keys\\t"),
+            ("X_API_KEY_PATH", "secrets/key"),
+            ("X_API_KEY_PATH", "~key"),
+            ("X_API_KEY_PATH", ".key"),
+            ("PASS_THROUGH", "abc"),
+            ("BYPASS", "abc"),
+        )
+        settings = [{"env": {key: value}} for key, value in env]
+        settings.append({"mcpServers": {"s": {"headers": {"Authorization": "Bearer ${T}"}}}})
+        for value in settings:
+            with self.subTest(settings=value):
+                native.check_settings(".claude/settings.json", json.dumps(value).encode())
+
+    def test_settings_refuses_credentials_in_env_and_mcp_servers(self):
+        name = ".claude/settings.json"
+        url = "postgres://app:" + "not-a-" + "real-password" + "@db.example.test/app"
+        literal = "not-a-" + "real-value"
+        settings = (
+            {"env": {"X_TOKEN": "$" + "abcDEF" + "123456789"}},
+            {"env": {"GH_PAT": FAKE_TOKEN}},
+            {"env": {"DATABASE_URL": url}},
+            {"mcpServers": {"s": {"env": {"X_TOKEN": FAKE_TOKEN}}}},
+            {"mcpServers": {"s": {"headers": {"Authorization": "Bearer " + FAKE_TOKEN}}}},
+            {"env": {"X_TOKEN_FILE": literal}},
+            {"env": {"X_API_KEY_PATH": literal}},
+            {"env": {"X_API_KEY_PATH": FAKE_TOKEN}},
+            {"env": {"DB_PASS": literal}},
+            {"env": {"OAUTH_TOKEN_URL": url}},
+            {"env": {"AWS_SECRET_NAME": url}},
+            {"env": {"X_TOKEN_FILE": url}},
+            {"env": {"X_TOKEN": "${T:-" + literal + "}"}},
+            {"env": {"X_TOKEN": "$" + "my_token"}},
+        )
+        for value in settings:
+            with self.subTest(settings=value):
+                with self.assertRaises(ValueError) as refused:
+                    native.check_settings(name, json.dumps(value).encode())
+                self.assertEqual(str(refused.exception), "Credential in versioned content: " + name)
+
+    def test_settings_check_tolerates_sections_that_are_not_objects(self):
+        shapes = (None, 1, "text", ["item"])
+        settings = [*shapes]
+        for shape in shapes:
+            settings += [{"env": shape}, {"mcpServers": shape}, {"mcpServers": {"s": shape}}]
+            settings.append({"mcpServers": {"s": {"env": shape, "headers": shape}}})
+        for value in settings:
+            with self.subTest(settings=value):
+                native.check_settings(".claude/settings.json", json.dumps(value).encode())
+
+    def test_publish_names_the_link_that_replaced_the_whole_skills_folder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            git, origin, root = self.linked_workspace(base, ".claude/skills/shared")
+            skills = root / ".claude/skills"
+            (skills / "x").mkdir()
+            (skills / "x/SKILL.md").write_text("versioned")
+            git(root, "add", ".claude/skills/x/SKILL.md")
+            git(root, "commit", "-qm", "versioned skill")
+            head = git(root, "rev-parse", "HEAD")
+            skills.rename(base / "moved")
+            skills.symlink_to(base / "moved")
+            with self.assertRaises(ValueError) as refused:
+                workspace.publish(root, quiet_seconds=0)
+            self.assertEqual(
+                str(refused.exception), "Source symlink cannot be published: .claude/skills"
+            )
+            self.assertEqual(git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(git(origin, "show", "main:README.md"), "original")
+
+    def test_publish_accepts_a_workspace_root_reached_through_a_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            git, origin, root = self.linked_workspace(base, ".claude/skills/shared")
+            alias = base / "alias"
+            alias.symlink_to(root)
+            self.assertEqual(workspace.publish(alias, quiet_seconds=0)["status"], "published")
+            self.assertEqual(git(origin, "show", "main:README.md"), "edited")
+
+    def test_publish_refuses_a_versioned_skill_folder_replaced_by_a_symlink(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            git, origin, root = self.linked_workspace(base, ".claude/skills/shared")
+            folder = root / ".claude/skills/x"
+            folder.mkdir()
+            (folder / "SKILL.md").write_text("versioned")
+            git(root, "add", ".claude/skills/x/SKILL.md")
+            git(root, "commit", "-qm", "versioned skill")
+            head = git(root, "rev-parse", "HEAD")
+            shutil.rmtree(folder)
+            folder.symlink_to(base / "shared")
+            with self.assertRaises(ValueError) as refused:
+                workspace.publish(root, quiet_seconds=0)
+            self.assertEqual(
+                str(refused.exception),
+                "Source symlink cannot be published: .claude/skills/x",
+            )
+            self.assertEqual(git(root, "rev-parse", "HEAD"), head)
+            self.assertEqual(git(origin, "show", "main:README.md"), "original")
 
     def diverged_counter(self, base, extra=(), texts=None):
         """Origin and the dirty local tree both change .usage.json (and ``extra`` files).

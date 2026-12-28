@@ -163,7 +163,7 @@ def test_mcp_asks_through_the_hook(hooks):
     "tool,args",
     [("terminal", {"command": "gh issue comment 1 -b x"}), ("mcp__forgex__create_issue", {})],
 )
-def test_modo_off_continua_pedindo(hooks, tmp_path, monkeypatch, tool, args):
+def test_off_mode_still_asks(hooks, tmp_path, monkeypatch, tool, args):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     (tmp_path / "regula").mkdir()
     (tmp_path / "regula" / "OFF").write_text("")

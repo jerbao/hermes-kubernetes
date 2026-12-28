@@ -18,7 +18,9 @@ from hermes_kubernetes.project.files import (
     allowed,
     assert_paths,
     ignore_text,
+    project_edits,
     tracked_files,
+    validated,
 )
 
 
@@ -28,30 +30,33 @@ def git(root, *args):
 
 def review(root, revision, check=False, expected_edits=None):
     root = root.resolve()
+    untracked = os.fsdecode(git(root, "ls-files", "--others", "--exclude-standard", "-z")).split(
+        "\0"
+    )
     if expected_edits is not None:
-        pending = set(
-            (
-                git(root, "diff", "--name-only", "-z", "HEAD")
-                + git(root, "ls-files", "--others", "--exclude-standard", "-z")
-            )
-            .decode()
-            .split("\0")
-        ) - {""}
+        changed = os.fsdecode(git(root, "diff", "--name-only", "-z", "HEAD")).split("\0")
+        pending = project_edits(root, changed, untracked)
         if pending - set(expected_edits):
             raise ValueError("New project edits appeared during review")
         for name, data in expected_edits.items():
             path = root / name
             if path.is_symlink() or (path.read_bytes() if path.is_file() else None) != data:
                 raise ValueError("Concurrent project edit during review")
-    elif git(root, "status", "--porcelain"):
-        raise ValueError("Commit or preserve local project edits before reviewing the layout")
+    else:
+        status = git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no")
+        changed = [entry[3:] for entry in os.fsdecode(status).split("\0")]
+        if pending := project_edits(root, changed, untracked):
+            raise ValueError(
+                "Commit or preserve local project edits before reviewing the layout: "
+                + ", ".join(sorted(pending))
+            )
     if git(root, "branch", "--show-current").decode().strip() != "main":
         raise ValueError("Layout adoption requires the main branch")
     old = git(root, "rev-parse", "HEAD").decode().strip()
     target = git(root, "rev-parse", "--verify", revision + "^{commit}").decode().strip()
     git(root, "merge-base", "--is-ancestor", old, target)
     previous, following = tracked_files(root), tracked_files(root, target)
-    value = json.loads(git(root, "show", target + ":project-files.json"))
+    value = validated(json.loads(git(root, "show", target + ":project-files.json")))
     if git(root, "show", target + ":.gitignore").decode() != ignore_text(value):
         raise ValueError("Target ignore policy does not match the project layout")
     assert_paths(root, following, value)

@@ -1,3 +1,19 @@
+diff --git a/gateway/platforms/whatsapp_common.py b/gateway/platforms/whatsapp_common.py
+index 41fd1831..9fcfa3fd 100644
+--- a/gateway/platforms/whatsapp_common.py
++++ b/gateway/platforms/whatsapp_common.py
+@@ -397,8 +397,9 @@ def resolve_whatsapp_bridge_dir() -> Path:
+         try:
+             shutil.copytree(install_bridge, hermes_home_bridge, dirs_exist_ok=True,
+                             ignore=shutil.ignore_patterns("node_modules"))
+-        except (OSError, shutil.Error):
+-            pass  # unreadable install tree: the mirror as it stands is still the best runnable copy
++        except (OSError, shutil.Error) as exc:
++            # the mirror as it stands is still the best runnable copy
++            logger.warning("WhatsApp bridge copy %s was not refreshed and may be outdated: %s", hermes_home_bridge, exc)
+         return hermes_home_bridge
+     try:
+         mkdir_under_hermes_home(hermes_home_bridge.parent)
 diff --git a/plugins/platforms/whatsapp/adapter.py b/plugins/platforms/whatsapp/adapter.py
 index db0325b9..88c6a528 100644
 --- a/plugins/platforms/whatsapp/adapter.py
@@ -12,10 +28,10 @@ index db0325b9..88c6a528 100644
  # _bridge_env() resolves itself (mode mirrors the --mode argv). Adoption must verify all of it,
 diff --git a/scripts/whatsapp-bridge/bridge.host.test.mjs b/scripts/whatsapp-bridge/bridge.host.test.mjs
 new file mode 100644
-index 00000000..3420f448
+index 00000000..4fe52320
 --- /dev/null
 +++ b/scripts/whatsapp-bridge/bridge.host.test.mjs
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,167 @@
 +/**
 + * Integration test for the bridge listen address (WHATSAPP_BRIDGE_HOST) and the extra accepted
 + * Host names (WHATSAPP_BRIDGE_ALLOWED_HOSTS). Unlike the pure-helper tests, this spawns the real
@@ -98,31 +114,31 @@ index 00000000..3420f448
 +
 +// (b) opt-in: any interface + extra names (trimmed, case-insensitive, exact match).
 +test('WHATSAPP_BRIDGE_HOST=0.0.0.0 + ALLOWED_HOSTS accept only the listed Host names', async () => {
-+  const env = { WHATSAPP_BRIDGE_HOST: '0.0.0.0', WHATSAPP_BRIDGE_ALLOWED_HOSTS: 'ponte.nyra.svc, Outro.Svc' };
++  const env = { WHATSAPP_BRIDGE_HOST: '0.0.0.0', WHATSAPP_BRIDGE_ALLOWED_HOSTS: 'bridge.example.svc, Other.Svc' };
 +  await withBridge(env, async port => {
-+    assert.equal(await post('127.0.0.1', port, `ponte.nyra.svc:${port}`), 503);
-+    assert.equal(await post('127.0.0.1', port, 'outro.svc'), 503, 'entry is trimmed and lower-cased');
-+    assert.equal(await post('127.0.0.1', port, 'maligno.com'), 400);
-+    assert.equal(await post('127.0.0.1', port, 'ponte.nyra.svc.evil.com'), 400, 'exact match, not suffix/prefix');
-+    if (externalIp) assert.equal(await post(externalIp, port, 'ponte.nyra.svc', 'POST', '/send', false), 503, 'reachable on the external IP, no Bearer');
++    assert.equal(await post('127.0.0.1', port, `bridge.example.svc:${port}`), 503);
++    assert.equal(await post('127.0.0.1', port, 'other.svc'), 503, 'entry is trimmed and lower-cased');
++    assert.equal(await post('127.0.0.1', port, 'evil.example'), 400);
++    assert.equal(await post('127.0.0.1', port, 'bridge.example.svc.evil.example'), 400, 'exact match, not suffix/prefix');
++    if (externalIp) assert.equal(await post(externalIp, port, 'bridge.example.svc', 'POST', '/send', false), 503, 'reachable on the external IP, no Bearer');
 +  });
 +});
 +
 +test('/auth-proof answers loopback only', { skip: externalIp ? false : 'no non-loopback IPv4 on this machine' }, async () => {
-+  const env = { WHATSAPP_BRIDGE_HOST: '0.0.0.0', WHATSAPP_BRIDGE_ALLOWED_HOSTS: 'ponte.nyra.svc' };
++  const env = { WHATSAPP_BRIDGE_HOST: '0.0.0.0', WHATSAPP_BRIDGE_ALLOWED_HOSTS: 'bridge.example.svc' };
 +  await withBridge(env, async port => {
 +    const proof = (addr, host) => post(addr, port, host, 'GET', '/auth-proof', false, { 'x-hermes-bridge-challenge': 'nonce' });
-+    assert.equal(await proof(externalIp, 'ponte.nyra.svc'), 403, 'a cluster peer gets no proof');
++    assert.equal(await proof(externalIp, 'bridge.example.svc'), 403, 'a cluster peer gets no proof');
 +    assert.equal(await proof('127.0.0.1', 'localhost'), 200, 'the local adapter still gets it without a Bearer');
-+    assert.equal(await post(externalIp, port, 'ponte.nyra.svc', 'POST', '/send', false), 503, '/send is unchanged');
++    assert.equal(await post(externalIp, port, 'bridge.example.svc', 'POST', '/send', false), 503, '/send is unchanged');
 +  });
 +});
 +
 +// (c) beyond loopback only POST /send is served; the local gateway keeps every route.
 +test('non-loopback peer may only POST /send; loopback peer keeps all routes', { skip: externalIp ? false : 'no non-loopback IPv4 on this machine' }, async () => {
-+  const env = { WHATSAPP_BRIDGE_HOST: '0.0.0.0', WHATSAPP_BRIDGE_ALLOWED_HOSTS: 'ponte.nyra.svc' };
++  const env = { WHATSAPP_BRIDGE_HOST: '0.0.0.0', WHATSAPP_BRIDGE_ALLOWED_HOSTS: 'bridge.example.svc' };
 +  await withBridge(env, async port => {
-+    const ext = (m, p) => post(externalIp, port, 'ponte.nyra.svc', m, p, false);
++    const ext = (m, p) => post(externalIp, port, 'bridge.example.svc', m, p, false);
 +    assert.equal(await ext('POST', '/send'), 503, '/send passes the peer gate');
 +    assert.equal(await ext('POST', '/send-media'), 403, 'exact path, not startsWith');
 +    assert.equal(await ext('GET', '/messages'), 403);
@@ -135,11 +151,59 @@ index 00000000..3420f448
 +    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/messages', false), 401, 'loopback without Bearer');
 +  });
 +});
++
++const hasIpv6 = await new Promise(resolve => {
++  const s = net.createServer();
++  s.once('error', () => resolve(false));
++  s.listen(0, '::1', () => s.close(() => resolve(true)));
++});
++
++for (const [name, value] of [['localhost', 'localhost'], ['LOCALHOST', 'LOCALHOST'], ['a padded localhost', '  localhost  '], ['only spaces', '   ']]) {
++  test(`WHATSAPP_BRIDGE_HOST as ${name} listens on 127.0.0.1 only`, async () => {
++    await withBridge({ WHATSAPP_BRIDGE_HOST: value }, async port => {
++      assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/health'), 200);
++      if (externalIp) assert.equal(await post(externalIp, port, 'localhost'), 0, 'connection must be refused');
++    });
++  });
++}
++
++test('WHATSAPP_BRIDGE_HOST with spaces around 0.0.0.0 listens beyond loopback', async () => {
++  const env = { WHATSAPP_BRIDGE_HOST: ' 0.0.0.0 ', WHATSAPP_BRIDGE_ALLOWED_HOSTS: 'bridge.example.svc' };
++  await withBridge(env, async port => {
++    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/health'), 200);
++    if (externalIp) assert.equal(await post(externalIp, port, 'bridge.example.svc', 'POST', '/send', false), 503);
++  });
++});
++
++for (const address of ['192.0.2.1', '127.0.0.2']) test(`WHATSAPP_BRIDGE_HOST=${address}, which the local gateway cannot reach, is fatal at start`, async () => {
++  const home = mkdtempSync(path.join(os.tmpdir(), 'bridge-host-'));
++  const env = { PATH: process.env.PATH, HOME: home, HERMES_HOME: home, TMPDIR: home, HERMES_WHATSAPP_BRIDGE_TOKEN: TOKEN, WHATSAPP_BRIDGE_HOST: address };
++  const child = spawn(process.execPath, [BRIDGE, '--port', String(await freePort()), '--session', path.join(home, 'session')],
++    { env, stdio: ['ignore', 'ignore', 'pipe'], timeout: 20000 });
++  let stderr = '';
++  child.stderr.on('data', d => { stderr += d; });
++  try {
++    const code = await new Promise(resolve => child.once('close', resolve));
++    // the variable name matters: a failed listen() is also a FATAL line with the address and exit 1
++    assert.ok(stderr.includes(`FATAL: WHATSAPP_BRIDGE_HOST=${address} `), stderr);
++    assert.equal(code, 1);
++  } finally {
++    child.kill('SIGKILL');
++    rmSync(home, { recursive: true, force: true });
++  }
++});
++
++test('WHATSAPP_BRIDGE_HOST=:: still serves the local gateway on 127.0.0.1', { skip: hasIpv6 ? false : 'no IPv6 on this machine' }, async () => {
++  await withBridge({ WHATSAPP_BRIDGE_HOST: '::' }, async port => {
++    // an IPv4 peer on a dual-stack socket shows up as ::ffff:127.0.0.1 and must still count as loopback
++    assert.equal(await post('127.0.0.1', port, 'localhost', 'GET', '/health'), 200);
++  });
++});
 diff --git a/scripts/whatsapp-bridge/bridge.js b/scripts/whatsapp-bridge/bridge.js
-index a7413dfe..036dfbaf 100644
+index a7413dfe..e173417f 100644
 --- a/scripts/whatsapp-bridge/bridge.js
 +++ b/scripts/whatsapp-bridge/bridge.js
-@@ -955,8 +955,18 @@ const _ACCEPTED_HOST_VALUES = new Set([
+@@ -955,8 +955,22 @@ const _ACCEPTED_HOST_VALUES = new Set([
    '127.0.0.1',
    '[::1]',
    '::1',
@@ -153,12 +217,16 @@ index a7413dfe..036dfbaf 100644
  
 +// Opt-in: listen beyond loopback (e.g. 0.0.0.0 inside a pod whose network policy decides who
 +// reaches it). Default stays loopback-only.
-+const BRIDGE_HOST = process.env.WHATSAPP_BRIDGE_HOST || '127.0.0.1';
++const BRIDGE_HOST = (process.env.WHATSAPP_BRIDGE_HOST || '').trim().replace(/^localhost$/i, '127.0.0.1') || '127.0.0.1';
++if (!['127.0.0.1', '0.0.0.0', '::'].includes(BRIDGE_HOST)) {
++  console.error(`FATAL: WHATSAPP_BRIDGE_HOST=${BRIDGE_HOST} would cut off the local gateway, which connects to 127.0.0.1. Use 0.0.0.0 or ::, or leave it unset.`);
++  process.exit(1);
++}
 +
  app.use((req, res, next) => {
    const raw = (req.headers.host || '').trim();
    if (!raw) {
-@@ -979,7 +989,12 @@ app.use((req, res, next) => {
+@@ -979,7 +993,12 @@ app.use((req, res, next) => {
  // adopts this listener only when the returned HMAC shows it already holds the session secret.
  // Registered BEFORE the bearer gate so the adapter never discloses the secret to an impostor
  // that bound the port first (it could otherwise replay a reflected bearer as its own proof).
@@ -171,7 +239,7 @@ index a7413dfe..036dfbaf 100644
    const challenge = req.headers['x-hermes-bridge-challenge'];
    if (typeof challenge !== 'string' || !challenge) {
      return res.status(400).json({ error: 'Missing bridge challenge' });
-@@ -987,12 +1002,23 @@ app.get('/auth-proof', (req, res) => {
+@@ -987,12 +1006,23 @@ app.get('/auth-proof', (req, res) => {
    res.json({ authProof: bridgeAuthProof(BRIDGE_TOKEN, challenge) });
  });
  
@@ -200,7 +268,7 @@ index a7413dfe..036dfbaf 100644
  // Poll for new messages (long-poll style)
  app.get('/messages', (req, res) => {
    const msgs = messageQueue.splice(0, messageQueue.length).concat(deliveryQueue.splice(0, deliveryQueue.length));
-@@ -1331,7 +1357,7 @@ if (PAIR_ONLY) {
+@@ -1331,7 +1361,7 @@ if (PAIR_ONLY) {
      console.error('HERMES_WHATSAPP_BRIDGE_TOKEN is required; start the bridge through `hermes gateway`.');
      process.exit(1);
    }
@@ -209,7 +277,7 @@ index a7413dfe..036dfbaf 100644
      console.log(`🌉 WhatsApp bridge listening on port ${PORT} (mode: ${WHATSAPP_MODE})`);
      console.log(`📁 Session stored in: ${SESSION_DIR}`);
      if (ALLOWED_USERS.size > 0) {
-@@ -1355,7 +1381,7 @@ if (PAIR_ONLY) {
+@@ -1355,7 +1385,7 @@ if (PAIR_ONLY) {
    // with a bare stack trace; the adapter's reconnect loop retried blind. Fail loudly and fast.
    server.on('error', (err) => {
      if (err && err.code === 'EADDRINUSE') {
@@ -218,9 +286,57 @@ index a7413dfe..036dfbaf 100644
      } else {
        console.error(`FATAL: bridge HTTP server error: ${err && err.message ? err.message : err}`);
      }
+diff --git a/tests/gateway/test_whatsapp_bridge_copy_warning.py b/tests/gateway/test_whatsapp_bridge_copy_warning.py
+new file mode 100644
+index 00000000..43468d6d
+--- /dev/null
++++ b/tests/gateway/test_whatsapp_bridge_copy_warning.py
+@@ -0,0 +1,42 @@
++"""A bridge copy that cannot be refreshed is still used, and the log says it may be outdated."""
++
++import logging
++import shutil
++from pathlib import Path
++
++import pytest
++
++from gateway.platforms import whatsapp_common
++
++
++@pytest.mark.parametrize("error", [PermissionError("copy refused"), shutil.Error([("src", "dst", "copy refused")])])
++def test_failed_refresh_keeps_the_copy_and_warns_once(tmp_path, monkeypatch, caplog, error):
++    install_bridge = tmp_path / "install" / "scripts" / "whatsapp-bridge"
++    install_bridge.mkdir(parents=True)
++    hermes_home = tmp_path / "hermes_home"
++    mirror = hermes_home / "scripts" / "whatsapp-bridge"
++    mirror.mkdir(parents=True)
++    (mirror / "bridge.js").write_text("// stale bridge\\n")
++
++    monkeypatch.setattr("hermes_cli._startup_fast.project_root_str", lambda: str(tmp_path / "install"))
++    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: hermes_home)
++    real_touch = Path.touch
++
++    def read_only_touch(self, *args, **kwargs):
++        if self.name == ".write_test" and install_bridge in self.parents:
++            raise PermissionError("read-only install tree")
++        return real_touch(self, *args, **kwargs)
++
++    def failing_copytree(*args, **kwargs):
++        raise error
++
++    monkeypatch.setattr(Path, "touch", read_only_touch)
++    monkeypatch.setattr(shutil, "copytree", failing_copytree)
++
++    with caplog.at_level(logging.WARNING, logger=whatsapp_common.logger.name):
++        assert whatsapp_common.resolve_whatsapp_bridge_dir() == mirror
++
++    assert (mirror / "bridge.js").read_text() == "// stale bridge\\n"
++    [warning] = [r for r in caplog.records if r.name == whatsapp_common.logger.name and r.levelno == logging.WARNING]
++    assert str(mirror) in warning.getMessage()
++    assert str(error) in warning.getMessage()
 diff --git a/tests/gateway/test_whatsapp_bridge_host_env.py b/tests/gateway/test_whatsapp_bridge_host_env.py
 new file mode 100644
-index 00000000..d181a891
+index 00000000..e1a327a5
 --- /dev/null
 +++ b/tests/gateway/test_whatsapp_bridge_host_env.py
 @@ -0,0 +1,47 @@
@@ -246,10 +362,10 @@ index 00000000..d181a891
 +def test_bridge_host_env_is_forwarded(monkeypatch):
 +    """Both vars set -> present, verbatim, in the bridge env (dies if the keys leave the passthrough tuple)."""
 +    monkeypatch.setenv("WHATSAPP_BRIDGE_HOST", "0.0.0.0")
-+    monkeypatch.setenv("WHATSAPP_BRIDGE_ALLOWED_HOSTS", "ponte.nyra.svc, Outro.Svc")
++    monkeypatch.setenv("WHATSAPP_BRIDGE_ALLOWED_HOSTS", "bridge.example.svc, Other.Svc")
 +    env = _bridge_env()
 +    assert env["WHATSAPP_BRIDGE_HOST"] == "0.0.0.0"
-+    assert env["WHATSAPP_BRIDGE_ALLOWED_HOSTS"] == "ponte.nyra.svc, Outro.Svc"
++    assert env["WHATSAPP_BRIDGE_ALLOWED_HOSTS"] == "bridge.example.svc, Other.Svc"
 +
 +
 +@pytest.mark.parametrize("key", _KEYS)
@@ -257,9 +373,9 @@ index 00000000..d181a891
 +    """One key at a time: removing just one of the two from the tuple is caught."""
 +    for k in _KEYS:
 +        monkeypatch.delenv(k, raising=False)
-+    monkeypatch.setenv(key, "valor-x")
++    monkeypatch.setenv(key, "value-x")
 +    env = _bridge_env()
-+    assert env[key] == "valor-x"
++    assert env[key] == "value-x"
 +    assert [k for k in _KEYS if k in env] == [key]
 +
 +

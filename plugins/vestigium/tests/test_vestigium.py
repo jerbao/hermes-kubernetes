@@ -57,6 +57,25 @@ class OldMgr(Mgr):
         return {"restored": commit}
 
 
+SSH_DOWN = (
+    "The ssh host did not return its checkpoint list, so any checkpoints it holds are not shown. "
+    "Retry in a moment."
+)
+
+
+class ListFailed(RuntimeError):
+    """Stands in for tools.checkpoint_remote.ListFailed; test_contract.py pins the real one."""
+
+
+class DownMgr(Mgr):
+    def list_all_checkpoints(self):
+        raise ListFailed(SSH_DOWN)
+
+    def diff(self, workdir, commit):
+        Mgr.calls.append((workdir, commit))
+        return super().diff(workdir, commit)
+
+
 def resolve_checkpoint_ref(rows, ref):
     # same rules as agent/checkpoints/refs.py; test_contract.py pins the real signature
     ref = (ref or "").strip()
@@ -98,6 +117,7 @@ class Fakes(unittest.TestCase):
                 mod("tools.checkpoint_manager", CheckpointManager=lambda **kw: self.mgr(**kw)),
                 mod(
                     "tools.checkpoint_remote",
+                    ListFailed=ListFailed,
                     is_remote_backend=lambda: True,
                     remote_env=lambda task_id: types.SimpleNamespace(cwd=self.cwd),
                 ),
@@ -140,6 +160,14 @@ class VestigiumTest(Fakes):
                 self.assertEqual(
                     self.call(fn, ref="1", path="/r"), {"error": "backend X unsupported"}
                 )
+
+    def test_failed_checkpoint_listing_is_the_only_error_and_nothing_runs(self):
+        self.mgr = DownMgr
+        Mgr.rows = [row("/r", "a")]
+        for fn in TOOLS:
+            with self.subTest(fn=fn):
+                self.assertEqual(self.call(fn, ref="1", path="/r"), {"error": SSH_DOWN})
+                self.assertEqual(Mgr.calls, [])
 
     def test_missing_path_uses_remote_env_cwd_before_terminal_cwd(self):
         Mgr.rows = [row("/r", "a"), row("/t", "b")]

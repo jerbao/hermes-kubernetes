@@ -656,12 +656,12 @@ def test_chmod_x_without_content_change_blocks(tmp_path):
 
 
 def test_py_new_comments_and_swapped_shebang_block(tmp_path):
-    casos = [
+    cases = [
         ("x = 1\n", "x = 1  # type: ignore\n"),
         ("x = 1\n", "x = 1  # noqa\n"),
         ("#!/usr/bin/env python3\nx = 1\n", "#!/usr/bin/env python\nx = 1\n"),
     ]
-    for i, (a, b) in enumerate(casos):
+    for i, (a, b) in enumerate(cases):
         d = tmp_path / str(i)
         d.mkdir()
         blocks(d, {"a.py": a}, {"a.py": b}, "a.py (content)")
@@ -699,7 +699,7 @@ def test_two_ancestors_inherits_from_the_most_recent(tmp_path):
 
 
 def test_toml_ini_pyi_format_inherits_and_change_blocks(tmp_path):
-    pares = [
+    pairs = [
         ("c.toml", "a = [1,2]\n", "a = [ 1, 2 ]\n", "a = [1,3]\n"),
         ("c.ini", "[s]\nk=1\n", "[s]\nk = 1\n", "[s]\nk = 2\n"),
         (
@@ -709,10 +709,10 @@ def test_toml_ini_pyi_format_inherits_and_change_blocks(tmp_path):
             "def f(a: str) -> int: ...\n",
         ),
     ]
-    for i, (name, a, igual, other) in enumerate(pares):
+    for i, (name, a, same, other) in enumerate(pairs):
         d = tmp_path / f"i{i}"
         d.mkdir()
-        root, *_ = inherited(d, {name: a}, {name: igual})
+        root, *_ = inherited(d, {name: a}, {name: same})
         assert merge(root) is None, name
         d = tmp_path / f"b{i}"
         d.mkdir()

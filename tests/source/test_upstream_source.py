@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 from hermes_kubernetes.source.prepare import prepare
-from hermes_kubernetes.source.upstream import checkout, inputs_digest
+from hermes_kubernetes.source.upstream import checkout, inputs_digest, specification
 from hermes_kubernetes.source.patches import export
 from hermes_kubernetes.source.tree import fingerprint
 
@@ -238,3 +238,57 @@ class UpstreamTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum"):
                 prepare(project, root / "build")
             self.assertFalse((root / "build").exists())
+
+    def test_series_node_test_path_reaches_the_lock_and_its_patch(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, project, _ = fixture(Path(temporary))
+            source = project / "hermes-agent"
+            checkout(project, source)
+            series_path = project / "patches/series.json"
+            series = json.loads(series_path.read_text())
+            series["groups"][0]["native_tests"].append("scripts/bridge/send.test.mjs")
+            series_path.write_text(json.dumps(series))
+            (source / "agent.py").write_text("print('patched-source')\n")
+            export(project, source)
+            lock = specification(project)
+            expected = ["tests/test_agent.py", "scripts/bridge/send.test.mjs"]
+            self.assertEqual(lock["native_tests"], expected)
+            self.assertEqual(lock["patches"][0]["native_tests"], expected)
+
+    def test_invalid_native_test_path_is_refused_by_the_lock_and_the_series(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            _, project, _ = fixture(Path(temporary))
+            source = project / "hermes-agent"
+            checkout(project, source)
+            (source / "agent.py").write_text("print('patched-source')\n")
+            lock_path = project / "upstream.lock.json"
+            series_path = project / "patches/series.json"
+            lock_text, series_text = lock_path.read_text(), series_path.read_text()
+            for name in (
+                "../x.test.mjs",
+                "tests/../x.py",
+                "/x.test.mjs",
+                "scripts/tool.mjs",
+                "scripts/tool.sh",
+                5,
+            ):
+                with self.subTest(name=name):
+                    lock = json.loads(lock_text)
+                    lock["native_tests"] = [name]
+                    lock_path.write_text(json.dumps(lock))
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        r"Native test paths must be inside tests/ or end in \.test\.mjs",
+                    ):
+                        specification(project)
+                    lock_path.write_text(lock_text)
+
+                    series = json.loads(series_text)
+                    series["groups"][0]["native_tests"] = [name]
+                    series_path.write_text(json.dumps(series))
+                    with self.assertRaisesRegex(
+                        ValueError, "Declare affected native test paths for every patch group"
+                    ):
+                        export(project, source)
+                    self.assertEqual(lock_path.read_text(), lock_text)
+                    self.assertEqual(list((project / "patches").glob("*.patch")), [])

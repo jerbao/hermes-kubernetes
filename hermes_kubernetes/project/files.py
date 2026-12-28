@@ -46,8 +46,12 @@ CODE_DIRECTORIES = {
 }
 # Distribution-only code areas; in an instance HERMES_HOME/plugins is private installed state.
 DISTRIBUTION_DIRECTORIES = {"plugins", "fundamentum"}
-# Agent folders the nyra-project plugin reads; tracked by default, their *.local.* files stay private.
+# Agent folders the regula plugin reads; tracked by default, their *.local.* files stay private.
 AGENT_DIRECTORIES = {".claude", ".agents", ".gemini", ".codex", ".cursor", ".nyra"}
+# A CLI whose HOME is here also writes credentials and transcripts into its folder, so there only
+# *.md, settings.json and these subfolders are tracked. A folder listed in "directories" is whole.
+CLI_DIRECTORIES = AGENT_DIRECTORIES - {".nyra"}
+CLI_SUBDIRECTORIES = {"agents", "commands", "hooks", "rules", "skills"}
 PRIVATE_PARTS = {
     ".git",
     ".local",
@@ -76,7 +80,10 @@ PRIVATE_DOT_DIRECTORIES = {
 
 
 def layout(root):
-    value = json.loads((Path(root) / "project-files.json").read_text())
+    return validated(json.loads((Path(root) / "project-files.json").read_text()))
+
+
+def validated(value):
     if value.get("schema") != 1:
         raise ValueError("Unsupported project layout")
     if not all(re.fullmatch(r"[a-z_]+\.py", name) for name in value["runtime_files"]):
@@ -118,6 +125,8 @@ def allowed(name, value):
                 "-shm",
                 ".local.md",
                 ".local.json",
+                ".credentials.json",
+                "oauth_creds.json",
             )
         )
         or part.startswith("id_ed25519")
@@ -126,10 +135,15 @@ def allowed(name, value):
         return False
     if len(parts) == 1:
         return name in ROOT_FILES
+    directories = value.get("directories", [])
+    if parts[0] in CLI_DIRECTORIES and parts[0] not in directories:
+        if len(parts) == 2:
+            return parts[1] == "settings.json" or parts[1].endswith(".md")
+        return parts[1] in CLI_SUBDIRECTORIES
     if (
         parts[0] in CODE_DIRECTORIES
         or parts[0] in AGENT_DIRECTORIES
-        or parts[0] in value.get("directories", [])
+        or parts[0] in directories
         or parts[0] in value.get("code_directories", [])
     ):
         return True
@@ -146,9 +160,11 @@ def ignore_text(value):
     lines += ["!/" + name for name in sorted(ROOT_FILES)]
     lines += ["!/" + name + "/" for name in sorted(CODE_DIRECTORIES)]
     lines += ["!/" + name + "/" for name in sorted(value.get("code_directories", []))]
-    lines += [
-        "!/" + name + "/" for name in sorted(set(value.get("directories", [])) | AGENT_DIRECTORIES)
-    ]
+    directories = set(value.get("directories", []))
+    lines += ["!/" + name + "/" for name in sorted(directories | AGENT_DIRECTORIES)]
+    for name in sorted(CLI_DIRECTORIES - directories):
+        lines += [f"/{name}/*", f"!/{name}/*.md", f"!/{name}/settings.json"]
+        lines += [f"!/{name}/{inner}/" for inner in sorted(CLI_SUBDIRECTORIES)]
     lines += ["!/runtime/", "/runtime/*"]
     lines += ["!/runtime/*.py"]
     lines += ["!/skills/", "/skills/*"]
@@ -172,6 +188,8 @@ def ignore_text(value):
         "*.pem",
         "*.local.md",
         "*.local.json",
+        "*.credentials.json",
+        "*oauth_creds.json",
         "*.tar",
         "*.tar.gz",
         "auth.json",
@@ -196,6 +214,19 @@ def tracked_files(root, revision=None):
             raise ValueError("Resolve Git conflicts before using the project")
         entries[name] = mode
     return entries
+
+
+def project_edits(root, changed, untracked):
+    """Tools link skills into the agent folders: an untracked link there is local wiring, not source,
+    unless it took the place of a versioned folder."""
+    changed = set(changed) - {""}
+    return changed | {
+        name
+        for name in set(untracked) - {""}
+        if name.split("/", 1)[0] not in AGENT_DIRECTORIES
+        or not (Path(root) / name).is_symlink()
+        or any(item.startswith(name + "/") for item in changed)
+    }
 
 
 def assert_paths(root, names, value):

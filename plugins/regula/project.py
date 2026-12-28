@@ -106,12 +106,12 @@ def main_checkout(root: str, own: str):
     import os
 
     found = safe_git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
-    dirs = found.stdout.splitlines()
+    dirs = found.stdout.removesuffix("\n").split("\n")
     if found.returncode or len(dirs) != 2 or dirs[0] == dirs[1]:
         return None
     if (
         os.path.basename(dirs[1]) != ".git"
-        or safe_git(root, "check-ignore", "-q", own + "/x").returncode
+        or safe_git(root, "check-ignore", "-q", own + "/x.md").returncode
     ):
         return None
     return os.path.dirname(dirs[1])
