@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import subprocess
 import sys
 import tempfile
@@ -1180,6 +1181,27 @@ class GoneSessionFolder(Tmp):
 
     def test_another_users_home_is_not_an_absolute_path_when_the_folder_is_gone(self):
         self.verdicts([("write_file", {"path": "~aegis-nobody/a.py"})], (False, "cwd_gone"))
+
+    def test_the_users_own_home_by_name_is_checked_like_any_path(self):
+        me = pwd.getpwuid(os.getuid())
+
+        def tilde(path):  # through the real home, so nothing is created there
+            return f"~{me.pw_name}/{os.path.relpath(path, me.pw_dir)}"
+
+        app, moved = tilde(self.repo / "src" / "app.py"), tilde(self.repo / "b.py")
+        self.src("~aegis-nobody/a.py")  # no such user: a folder of that name in the session
+        cases = [
+            ("write_file", {"path": app}),
+            ("patch", {"path": app}),
+            ("patch", {"mode": "replace", "path": app, "old_string": "1", "new_string": "2"}),
+            ("patch", {"mode": "patch", "patch": f"*** Update File: {app}\n"}),
+            ("patch", {"mode": "patch", "patch": f"*** Delete File: {app}\n"}),
+            ("patch", {"mode": "patch", "patch": f"*** Move File: {app} -> {moved}\n"}),
+            ("write_file", {"path": "~aegis-nobody/a.py"}),
+        ]
+        self.verdicts(cases, (False, "uncovered"), folder=self.repo)
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(cases, (True, "ok"), folder=self.repo)
 
     def test_a_home_workdir_counts_as_absolute(self):
         cases = [

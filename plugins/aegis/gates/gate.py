@@ -266,8 +266,9 @@ def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verd
 _SOMEWHERE = "/\0aegis-cwd"
 
 CWD_GONE = (
-    "Aegis gates: the working directory no longer exists, so a relative path has no known target; "
-    "call blocked. Retry with absolute paths, or in the terminal pass an existing absolute workdir."
+    "Aegis gates: the working directory no longer exists, so a relative path, or any write in a "
+    "command with cd, has no known target; call blocked. Retry with absolute paths, or in the "
+    "terminal pass an existing absolute workdir."
 )
 
 

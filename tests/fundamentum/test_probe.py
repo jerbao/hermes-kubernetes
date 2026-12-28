@@ -1,6 +1,7 @@
 """fundamentum.probe._snapshot: which changed source files of a repo it fingerprints."""
 
 import os
+import pwd
 import subprocess
 import tempfile
 import unittest
@@ -56,6 +57,20 @@ class ScratchTests(unittest.TestCase):
         with unittest.mock.patch.dict(os.environ, {"HOME": home}):
             facts = probe.inspect({"scratch": ["~/bench"]})
         self.assertEqual(facts["scratch"], [os.path.join(home, "bench")])
+
+
+class UserHomeTests(unittest.TestCase):
+    def test_tilde_with_a_user_name_is_expanded_only_for_a_real_user(self):
+        root = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        path = os.path.join(root, "a.py")
+        with open(path, "w") as f:
+            f.write("x = 1\n")
+        me = pwd.getpwuid(os.getuid())
+        mine = f"~{me.pw_name}/{os.path.relpath(path, me.pw_dir)}"
+        nobody = "~aegis-nobody/a.py"
+        found = probe.inspect({"cwd": root, "paths": [mine, nobody]})["paths"]
+        self.assertEqual((found[mine]["real"], found[mine]["exists"]), (path, True))
+        self.assertEqual(found[nobody]["real"], os.path.join(root, nobody))
 
 
 if __name__ == "__main__":

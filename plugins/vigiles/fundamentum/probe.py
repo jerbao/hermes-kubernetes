@@ -141,9 +141,7 @@ def inspect(request):
     scratch = [os.path.realpath(os.path.expanduser(d)) for d in request.get("scratch") or ()]
 
     def absolute(path):
-        if path == "~" or path.startswith("~/"):
-            path = home + path[1:]
-        return os.path.normpath(os.path.join(cwd, path))
+        return os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
 
     def describe(real):
         info = {"real": real, "exists": os.path.exists(real), "dir": os.path.isdir(real)}
