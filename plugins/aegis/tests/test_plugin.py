@@ -1092,7 +1092,7 @@ class SearchLoopBreaker(Env):
                     "search_files", {"pattern": "p"}, session_id="s1", turn_id="t1"
                 )
             )
-        # Novo turno: contador independente
+        # New turn: independent counter
         self.assertIsNone(
             plugin.pre_tool_call("search_files", {"pattern": "p"}, session_id="s1", turn_id="t2")
         )

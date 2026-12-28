@@ -290,7 +290,7 @@ def test_import_blocked_by_permission_is_discarded_with_note():
     assert "[import blocked by project permissions: ask.md]" in out
 
 
-def test_import_bloqueado_por_claudeignore():
+def test_import_blocked_by_claudeignore():
     out = build(
         {".claudeignore": "private/\n", "AGENTS.md": "@private/x.md"},
         imports={"private/x.md": "HIDDEN"},
