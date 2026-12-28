@@ -118,8 +118,9 @@ separate development checkout of the public repository.
 Use `python3 hermes.py source` to prepare `hermes-agent/` from the pinned upstream
 and patches, and `python3 hermes.py source-status` to inspect its identity. Once it
 exists, `sync` updates it when the pinned release or its patches change and reports the result
-in `source`; `in-use` and `failed` leave the old checkout in place, and local work in it
-always gives `failed`. After an
+in `source`; `in-use`, `failed` and `retry-later` leave the old checkout in place. Local work
+in it gives `failed`, then `retry-later` with the same error for the next hour; while a
+process uses the checkout the result is `in-use` instead. After an
 update it keeps only the newest replaced checkout in `source-history`, plus any
 older one with local work. The
 core checkout is ignored, independent Git source. Read its native `AGENTS.md`

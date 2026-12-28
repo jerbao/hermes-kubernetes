@@ -280,6 +280,9 @@ def install_candidate(candidate, source, archive):
         for child in list(candidate.iterdir()):
             installed.append(child.name)
             child.rename(source / child.name)
+        if signal.getsignal(signal.SIGTERM) is terminate:
+            # Inside the try: a stop request either rolls back or finds the switch complete.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
     except BaseException:
         for name in reversed(installed):
             if not os.path.lexists(candidate / name):

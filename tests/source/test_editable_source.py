@@ -1027,7 +1027,7 @@ from pathlib import Path
 from hermes_kubernetes.source import editable
 
 project, point = Path(sys.argv[1]), sys.argv[2]
-source = project / "hermes-agent"
+source = Path(sys.argv[3]) if len(sys.argv) > 3 else project / "hermes-agent"
 point, _, again = point.partition("+")
 fired, renames, repeated = [], [], []
 
@@ -1078,7 +1078,20 @@ def interrupted_mkdir(path, *args, **kwargs):
     if not fired and path.parent.name == "source-history":
         stop()
 
-if point == "download":
+install, status, switched = editable.install_candidate, editable.status, []
+
+def noted_install(*args):
+    install(*args)
+    switched.append(True)
+
+def interrupted_status(*args):
+    if switched and not fired:
+        stop()
+    return status(*args)
+
+if point == "status":
+    editable.install_candidate, editable.status = noted_install, interrupted_status
+elif point == "download":
     editable.checkout = download
     shutil.rmtree = interrupted_cleanup
 elif point == "mkdir":
@@ -1145,6 +1158,19 @@ class TerminationTests(unittest.TestCase):
             self.assertIs(signal.getsignal(signal.SIGTERM), handler)
             self.assertEqual(git(source, "rev-parse", "HEAD"), revision)
             self.assertFalse(marker.exists())
+
+    def test_ensure_run_by_hand_keeps_the_callers_sigterm_handler(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            upstream, project, _ = fixture(Path(temporary))
+            ensure(project)
+            advance(upstream, project)
+
+            def handler(*_):
+                pass
+
+            self.addCleanup(signal.signal, signal.SIGTERM, signal.signal(signal.SIGTERM, handler))
+            self.assertEqual(ensure(project)["action"], "updated")
+            self.assertIs(signal.getsignal(signal.SIGTERM), handler)
 
     def test_sigterm_during_the_download_keeps_the_copy(self):
         self.interrupt("download")
@@ -1327,6 +1353,39 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual([oldest.exists(), older.exists(), newest.exists()], [False, False, True])
         self.assertEqual(list(self.history("rev-a").iterdir()), [])
         self.assertEqual(list(self.history("rev-c").iterdir()), [])
+
+    def assert_stop_after_the_switch_finishes_the_update(self, discarded):
+        revision = advance(self.upstream, self.project)
+        arguments = [str(self.project), "status", str(self.source)]
+        child = subprocess.run(
+            [sys.executable, "-B", "-c", INTERRUPTED_REFRESH, *arguments],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(
+            json.loads(child.stdout),
+            {
+                "result": {"state": "updated", "release": None, "discarded": discarded},
+                "fired": True,
+                "restored": True,
+                "repeated": False,
+            },
+        )
+        self.assertEqual(git(self.source, "rev-parse", "HEAD"), revision)
+        self.assertFalse(self.marker.exists())
+        (previous,) = self.history().iterdir()
+        self.assertEqual(git(previous, "rev-parse", "HEAD"), self.revision)
+
+    def test_sigterm_during_the_final_status_reports_the_update(self):
+        self.assert_stop_after_the_switch_finishes_the_update(discarded=0)
+
+    def test_sigterm_during_the_final_status_still_cleans_the_history(self):
+        old = self.archive(self.OLDEST)
+        self.assert_stop_after_the_switch_finishes_the_update(discarded=1)
+        self.assertFalse(old.exists())
 
     def assert_kept(self, change):
         old = self.archive(self.OLDEST)
