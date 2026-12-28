@@ -13,7 +13,7 @@ import sys
 
 root = Path(__file__).resolve().parents[2]
 from hermes_kubernetes.project.files import allowed, layout
-from hermes_kubernetes.state.versioning import check_content, environment_secrets
+from hermes_kubernetes.state.versioning import check_content, check_settings, environment_secrets
 
 
 def main():
@@ -37,6 +37,7 @@ def main():
         data = path.read_bytes()
         try:
             check_content(data, secrets)
+            check_settings(name, data)
         except ValueError:
             raise ValueError("Content requires private review: " + name) from None
         if path.suffix == ".py":
