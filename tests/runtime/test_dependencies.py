@@ -60,39 +60,85 @@ class DependenciesTests(unittest.TestCase):
         self.assertEqual(restored["mcp_servers"]["new"], config["mcp_servers"]["new"])
         self.assertEqual(config["mcp_servers"]["one"]["args"], [BRIDGE, "one"])
 
-    def test_seed_reuses_packaged_tools_without_overwriting_pm_installed_versions(self):
+    IMAGE_UV = {
+        "entry": "uv-v1",
+        "version": "1",
+        "target": "linux-x64",
+        "artifacts": {"uv": "image"},
+    }
+
+    def _image(self, root):
+        packaged, home = root / "image", root / "home"
+        packaged.mkdir()
+        home.mkdir()
+        (packaged / "uv-v1").mkdir()
+        (packaged / "uv-v1/uv").write_text("image binary")
+        (packaged / "facts.json").write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "packages": {
+                        "uv": self.IMAGE_UV,
+                        "venv": {"stamp": "image", "extras": ["all"]},
+                    },
+                }
+            )
+        )
+        return packaged, home
+
+    def _seed_over(self, packages):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        packaged, home = self._image(Path(temporary.name))
+        (home / "tools").mkdir()
+        (home / "tools/facts.json").write_text(
+            json.dumps({"schema": 1, "packages": packages})
+        )
+        store = prepare_store(home, packaged)
+        return json.loads((store / "facts.json").read_text())["packages"], store
+
+    def test_seed_links_packaged_tools_and_keeps_user_features(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            packaged, home = root / "image", root / "home"
-            packaged.mkdir()
-            home.mkdir()
+            packaged, home = self._image(root)
             baseline = {"schema": 1, "extras": ["all", "messaging"]}
             (root / "enabled-features.json").write_text(json.dumps(baseline))
-            (packaged / "uv-v1").mkdir()
-            (packaged / "uv-v1/uv").write_text("image binary")
-            (packaged / "facts.json").write_text(
-                json.dumps(
-                    {
-                        "schema": 1,
-                        "packages": {"uv": {"entry": "uv-v1", "version": "1"}},
-                    }
-                )
-            )
             store = prepare_store(home, packaged)
             self.assertEqual(json.loads((home / "enabled-features.json").read_text()), baseline)
             self.assertEqual((home / "enabled-features.json").stat().st_mode & 0o777, 0o600)
             self.assertTrue((store / "uv-v1").is_symlink())
             self.assertEqual((store / "uv-v1/uv").read_text(), "image binary")
-            (store / "facts.json").write_text(
-                json.dumps({"schema": 1, "packages": {"uv": {"version": "2"}}})
-            )
             user_features = {"schema": 1, "extras": ["mcp"]}
             (home / "enabled-features.json").write_text(json.dumps(user_features))
             prepare_store(home, packaged)
             self.assertEqual(
                 json.loads((home / "enabled-features.json").read_text()), user_features
             )
-            self.assertEqual(
-                json.loads((store / "facts.json").read_text())["packages"]["uv"]["version"],
-                "2",
-            )
+
+    def test_seed_replaces_stale_version_and_links_the_image_entry(self):
+        stale = dict(self.IMAGE_UV, entry="uv-v0", version="0")
+        packages, store = self._seed_over({"uv": stale})
+        self.assertEqual(packages["uv"], self.IMAGE_UV)
+        self.assertTrue((store / "uv-v1").is_symlink())
+        self.assertEqual((store / "uv-v1/uv").read_text(), "image binary")
+
+    def test_seed_replaces_record_with_same_version_but_other_build(self):
+        for key, value in (("target", "linux-arm64"), ("artifacts", {"uv": "old"})):
+            with self.subTest(key):
+                packages, _ = self._seed_over({"uv": {**self.IMAGE_UV, key: value}})
+                self.assertEqual(packages["uv"], self.IMAGE_UV)
+
+    def test_seed_keeps_matching_record_pvc_only_tools_and_venv(self):
+        pvc = {
+            "uv": dict(self.IMAGE_UV, owners=["pm"]),
+            "extra": {"entry": "extra-v9", "version": "9"},
+            "venv": {"stamp": "pvc", "extras": ["mcp"]},
+        }
+        packages, _ = self._seed_over(pvc)
+        self.assertEqual(packages, pvc)
+
+    def test_seed_is_idempotent(self):
+        _, store = self._seed_over({"uv": dict(self.IMAGE_UV, version="0")})
+        first = (store / "facts.json").read_bytes()
+        prepare_store(store.parent, store.parent.parent / "image")
+        self.assertEqual((store / "facts.json").read_bytes(), first)
