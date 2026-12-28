@@ -642,7 +642,7 @@ index d44f650b..a5f63d3c 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index 27c8a06d..40fa76bc 100644
+index 27c8a06d..2c9b2933 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,8 +2,10 @@
@@ -977,7 +977,7 @@ index 27c8a06d..40fa76bc 100644
  
          # Symlink staging avoids fragile GNU tar --transform rules. On Windows
          # without Developer Mode symlink creation raises OSError winerror 1314;
-@@ -350,33 +595,92 @@ class SSHEnvironment(BaseEnvironment):
+@@ -350,33 +595,93 @@ class SSHEnvironment(BaseEnvironment):
          """Download remote .hermes/ as a tar archive."""
          # Tar from / with the full path so archive entries keep absolute paths
          # (home/user/.hermes/skills/f.py), matching _pushed_hashes keys.
@@ -1028,12 +1028,13 @@ index 27c8a06d..40fa76bc 100644
 -            diagnostic_lines = [line for line in stderr.splitlines() if line.strip()]
 -            tolerated = result.returncode == 2 and bool(diagnostic_lines) and all(
 -                line.endswith(": socket ignored") for line in diagnostic_lines)
-+            # The only rc=2 we knowingly accept is a socket not named *.sock or an entry without
-+            # read permission, and only when nothing else was reported. Both are anchored to the
-+            # end of the line so a filename merely containing the message cannot sneak through.
-+            # Every other status still fails.
-+            known = len(unreadable) + sum(line.endswith(": socket ignored") for line in lines)
-+            tolerated = result.returncode == 2 and known and known + lines.count(_TAR_FINAL_LINE) == len(lines)
++            # The only rc=2 we knowingly accept is a socket not named *.sock or an entry without read
++            # permission, and only when tar reported nothing else; the remote shell and ssh write here
++            # too (a locale the host lacks, a banner). Both are anchored to the end of the line so a
++            # filename merely containing the message cannot sneak through. Every other status still fails.
++            reported = [line for line in lines if line.startswith("tar: ")]
++            known = len(unreadable) + sum(line.endswith(": socket ignored") for line in reported)
++            tolerated = result.returncode == 2 and known and known + reported.count(_TAR_FINAL_LINE) == len(reported)
              if not tolerated:
                  raise _sync_error(f"SSH bulk download failed: {stderr}",
                                    f"File sync from {self.host}")
@@ -1085,7 +1086,7 @@ index 27c8a06d..40fa76bc 100644
  
      def _run_bash(self, cmd_string: str, *, login: bool = False, timeout: int = 120,
                    stdin_data: str | None = None) -> subprocess.Popen:
-@@ -391,10 +695,21 @@ class SSHEnvironment(BaseEnvironment):
+@@ -391,10 +696,21 @@ class SSHEnvironment(BaseEnvironment):
          )
          pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
          script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
@@ -1108,7 +1109,7 @@ index 27c8a06d..40fa76bc 100644
          return proc
  
      def _kill_process(self, proc):
-@@ -421,24 +736,32 @@ class SSHEnvironment(BaseEnvironment):
+@@ -421,24 +737,32 @@ class SSHEnvironment(BaseEnvironment):
  
      def cleanup(self):
          self.stop_all_processes()
@@ -2496,10 +2497,10 @@ index 00000000..04789434
 +    assert (root / 'skills/owned/SKILL.md').read_text() == 'returned-root'
 diff --git a/tests/terminal_backends/test_ssh_return_scope.py b/tests/terminal_backends/test_ssh_return_scope.py
 new file mode 100644
-index 00000000..16853955
+index 00000000..f075fb78
 --- /dev/null
 +++ b/tests/terminal_backends/test_ssh_return_scope.py
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,454 @@
 +"""SSH return archives preserve the native mapping without copying installations."""
 +import hashlib
 +import os
@@ -2692,18 +2693,21 @@ index 00000000..16853955
 +
 +@pytest.mark.platforms("linux")
 +@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads mode-0 files")
-+def test_full_return_brings_back_everything_beside_the_entries_it_cannot_read(tmp_path, monkeypatch, caplog):
++@pytest.mark.parametrize("locale", ["pt_BR.UTF-8", "xx_XX.UTF-8"])
++def test_full_return_brings_back_everything_beside_the_entries_it_cannot_read(
++        tmp_path, monkeypatch, caplog, locale):
 +    from hermes_cli import config
 +
-+    # tar translates its messages here if the locale is installed; the command has to override it.
-+    monkeypatch.setenv("LC_ALL", "pt_BR.UTF-8")
++    # tar translates its messages if the locale is installed, and the command has to override that; on a
++    # host without it (xx_XX exists nowhere) the remote shell warns on stderr beside tar's messages.
++    monkeypatch.setenv("LC_ALL", locale)
 +    monkeypatch.setenv("LANGUAGE", "pt_BR")
 +    monkeypatch.setattr(config, "load_config_readonly", lambda: {"terminal": {"sync_back_scope": "full"}})
 +    home, remote = tmp_path / "host", tmp_path / "remote/.hermes"
 +    manager, _ = setup_manager(home, remote, monkeypatch)
 +    names = ["skills/index.md", "cache/index.md", "skills/secret.md", "skills/closed/inner.md",
 +             "skills/noexec/inner.md", "skills/zz/later.md",
-+             "skills/ação/não lido.md"]
++             "skills/naïve/unread café.md"]
 +    mapping = [SyncEntry(str(home / name), str(remote / name)) for name in names]
 +    manager._get_files_fn = lambda: mapping
 +    for name in names:
@@ -2712,21 +2716,31 @@ index 00000000..16853955
 +            (side / name).write_text(text + name)
 +    manager.sync(force=True)  # sync_back does nothing for a manager that never pushed
 +    modes = {"skills/secret.md": 0o000, "skills/closed": 0o000, "skills/noexec": 0o600,
-+             "skills/ação/não lido.md": 0o000}
++             "skills/naïve/unread café.md": 0o000}
++    results, run = [], subprocess.run
++
++    def spy(*args, **kwargs):
++        results.append(run(*args, **kwargs))
++        return results[-1]
++
 +    try:
 +        for name, mode in modes.items():
 +            (remote / name).chmod(mode)
-+        manager.sync_back()
++        with monkeypatch.context() as patch:
++            patch.setattr(ssh.subprocess, "run", spy)
++            manager.sync_back()
 +    finally:
 +        for name in modes:
 +            (remote / name).chmod(0o700)
 +
++    if locale == "xx_XX.UTF-8":
++        assert f"cannot change locale ({locale})".encode() in results[-1].stderr
 +    returned = {"skills/index.md", "cache/index.md", "skills/zz/later.md"}
 +    assert {name: (home / name).read_text() for name in names} == {
 +        name: ("remote " if name in returned else "local ") + name for name in names}
 +    assert sorted(r.getMessage() for r in caplog.records if r.levelname == "WARNING") == [
 +        f"file sync from fixture: not returned (gone or unreadable): {remote / name}"
-+        for name in ("skills/ação/não lido.md", "skills/closed", "skills/noexec/inner.md", "skills/secret.md")]
++        for name in ("skills/closed", "skills/naïve/unread café.md", "skills/noexec/inner.md", "skills/secret.md")]
 +
 +
 +def synced_pair(tmp_path, monkeypatch, origin):
@@ -2942,7 +2956,7 @@ index 00000000..16853955
 +    assert stderr == f"not returned (gone or unreadable): {root / reported}\n"
 +    assert files == {"index.md": b"an edit with another size", "later.md": b"sorts after the closed one"}
 diff --git a/tests/terminal_backends/test_sync_back_backends.py b/tests/terminal_backends/test_sync_back_backends.py
-index 7dff9d59..474fdae1 100644
+index 7dff9d59..7f7ab3b0 100644
 --- a/tests/terminal_backends/test_sync_back_backends.py
 +++ b/tests/terminal_backends/test_sync_back_backends.py
 @@ -1,12 +1,15 @@
@@ -2961,7 +2975,18 @@ index 7dff9d59..474fdae1 100644
  from terminal_backends import ssh as ssh_env
  from terminal_backends import modal as modal_env
  from terminal_backends import daytona as daytona_env
-@@ -123,28 +126,54 @@ class TestSSHBulkDownload:
+@@ -91,6 +94,10 @@ def _make_mock_daytona_env():
+ # SSH bulk download
+ # =====================================================================
+ 
++SHELL_LOCALE_WARNING = (b"bash: warning: setlocale: LC_ALL: cannot change locale (pt_BR.UTF-8): "
++                        b"No such file or directory\n")
++
++
+ class TestSSHBulkDownload:
+     """Unit tests for _ssh_bulk_download."""
+ 
+@@ -123,28 +130,64 @@ class TestSSHBulkDownload:
  
          assert "--exclude='*.sock'" in " ".join(mock_run.call_args[0][0])
  
@@ -2974,7 +2999,10 @@ index 7dff9d59..474fdae1 100644
 +         "/home/testuser/.hermes/state.db"),
 +        (b"tar: socket ignored dir/state.db: Cannot open: Permission denied\n"
 +         b"tar: Exiting with failure status due to previous errors\n", "/socket ignored dir/state.db"),
-+    ], ids=["beside-a-socket", "socket-ignored-in-the-name"])
++        (SHELL_LOCALE_WARNING
++         + b"tar: home/testuser/.hermes/state.db: Cannot open: Permission denied\n"
++         b"tar: Exiting with failure status due to previous errors\n", "/home/testuser/.hermes/state.db"),
++    ], ids=["beside-a-socket", "socket-ignored-in-the-name", "beside-a-shell-warning"])
 +    def test_ssh_bulk_download_accepts_and_reports_an_unreadable_entry(
 +            self, ssh_mock_env, tmp_path, caplog, stderr, warned):
 +        completed = subprocess.CompletedProcess([], 2, stderr=stderr)
@@ -3000,8 +3028,15 @@ index 7dff9d59..474fdae1 100644
 +        (255, b"testuser@example.com: Permission denied (publickey).\n"),
 +        (2, b"tar: home/testuser/.hermes/x: Cannot open: Permission denied: Cannot open: Input/output error\n"
 +            b"tar: Exiting with failure status due to previous errors\n"),
++        (2, SHELL_LOCALE_WARNING),
++        (2, SHELL_LOCALE_WARNING
++            + b"tar: home/testuser/.hermes/a: Cannot open: Permission denied\n"
++            b"tar: home/testuser/.hermes/b: Cannot open: Input/output error\n"
++            b"tar: Exiting with failure status due to previous errors\n"),
++        (2, b"bash: /home/testuser/.hermes/x: socket ignored\n"),
 +    ], ids=["rc1", "rc1-unreadable", "no-diagnostic", "final-line-only", "io-error", "no-space",
-+            "socket-and-io-error", "publickey", "message-inside-the-name"])
++            "socket-and-io-error", "publickey", "message-inside-the-name",
++            "shell-warning-only", "shell-warning-and-io-error", "socket-message-not-from-tar"])
 +    def test_ssh_bulk_download_still_fails_on_every_other_status(
 +            self, ssh_mock_env, tmp_path, returncode, stderr):
          from terminal_backends.environment import EnvironmentConnectionError
@@ -3033,7 +3068,7 @@ index 7dff9d59..474fdae1 100644
          monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/u")
-@@ -167,21 +196,166 @@ class TestSSHCleanup:
+@@ -167,21 +210,166 @@ class TestSSHCleanup:
  
          env = SSHEnvironment(host="h", user="u")
  

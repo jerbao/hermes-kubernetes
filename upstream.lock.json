@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "b5ee025b963dec7c21ad4438b49eaccee29f10de3201ae407a6c9e50fd2d830e",
+      "sha256": "328fa9c889264f34a171257f653cb6b95fc318d1666b4410527c0147948e787d",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
         "tests/terminal_backends/test_sync_back_backends.py",
@@ -142,12 +142,13 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "5620a9e0e936d95d0368102f4f9059e17a2b44ece6b0cdc30e975c3c8b195c10",
+      "sha256": "6ed09873e8195edba2844d0aae6a00935479212ac0efe845944f5c70b509f274",
       "description": "Send MiniMax M3.1 and M4 the chosen effort on both wires (output_config.effort on the Anthropic one, never budget_tokens; reasoning_effort on api.minimax.io/v1 and api-us.minimax.io/v1) and the lowest level when reasoning is off; recognize api-us.minimax.io/anthropic as a MiniMax host; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
       "native_tests": [
         "tests/agent/test_minimax_effort_thinking.py",
         "tests/agent/test_anthropic_thinking_disable.py",
-        "tests/agent/test_voice_turn_route.py"
+        "tests/agent/test_voice_turn_route.py",
+        "tests/plugins/model_providers/test_minimax_profile.py"
       ]
     },
     {
@@ -446,6 +447,7 @@
     "tests/agent/test_minimax_effort_thinking.py",
     "tests/agent/test_anthropic_thinking_disable.py",
     "tests/agent/test_voice_turn_route.py",
+    "tests/plugins/model_providers/test_minimax_profile.py",
     "tests/agent/test_prompt_caching.py",
     "tests/agent/test_prompt_cache_ttl_propagation.py",
     "tests/agent/test_anthropic_adapter.py",

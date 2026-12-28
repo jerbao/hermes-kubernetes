@@ -96,7 +96,7 @@ index 8a0366f6..f100ce77 100644
  
  class CustomProfile(ProviderProfile):
 diff --git a/plugins/model-providers/minimax/__init__.py b/plugins/model-providers/minimax/__init__.py
-index 0000cc13..2008e159 100644
+index 0000cc13..02b22580 100644
 --- a/plugins/model-providers/minimax/__init__.py
 +++ b/plugins/model-providers/minimax/__init__.py
 @@ -8,13 +8,19 @@ which needs MiniMax-specific reasoning controls in extra_body.
@@ -141,13 +141,13 @@ index 0000cc13..2008e159 100644
 -        return extra_body, {}
 +        if not isinstance(reasoning_config, dict):
 +            return extra_body, {}
-+        off = reasoning_config.get("enabled") is False
++        effort = str(reasoning_config.get("effort") or "medium").strip().lower()
++        off = reasoning_config.get("enabled") is False or effort == "none"
 +        if name not in _EFFORT_MODELS:
 +            extra_body["thinking"] = {"type": "disabled" if off else "adaptive"}
 +            return extra_body, {}
 +        extra_body["thinking"] = {"type": "adaptive"}
-+        effort = "low" if off else reasoning_config.get("effort") or "medium"
-+        return extra_body, {"reasoning_effort": clamp_effort(effort, _EFFORTS)}
++        return extra_body, {"reasoning_effort": clamp_effort("low" if off else effort, _EFFORTS)}
  
  
  minimax = MiniMaxProfile(
@@ -366,3 +366,31 @@ index 84dcfdf9..74d48795 100644
      ("gpt-5.6-sol", "codex_responses", None),          # "none" is on its ladder: stays off
      ("claude-sonnet-4-6", "anthropic_messages", None),  # accepts thinking.type=disabled
  ])
+diff --git a/tests/plugins/model_providers/test_minimax_profile.py b/tests/plugins/model_providers/test_minimax_profile.py
+index dfe39c6f..19c3a542 100644
+--- a/tests/plugins/model_providers/test_minimax_profile.py
++++ b/tests/plugins/model_providers/test_minimax_profile.py
+@@ -147,6 +147,23 @@ class TestMinimaxM3OpenAIReasoningWireShape:
+         }
+ 
+ 
++@pytest.mark.parametrize("effort", ["none", "  NONE  ", "high"])
++@pytest.mark.parametrize("model", ["MiniMax-M3", "MiniMax-M4", "MiniMax-M3.1-Flash"])
++def test_openai_route_effort_none_is_off_only_where_thinking_can_be_off(model, effort):
++    import providers
++
++    extra_body, top_level = providers.get_provider_profile("minimax").build_api_kwargs_extras(
++        reasoning_config={"enabled": True, "effort": effort}, model=model, base_url="https://api.minimax.io/v1")
++
++    off = effort != "high"
++    if model == "MiniMax-M3":
++        thinking, top = "disabled" if off else "adaptive", {}
++    else:
++        thinking, top = "adaptive", {"reasoning_effort": "low" if off else "high"}
++    assert extra_body == {"reasoning_split": True, "thinking": {"type": thinking}}
++    assert top_level == top
++
++
+ class TestMinimaxOauthAliases:
+     """Every ``--provider`` alias the user guide (apps/docs/content/en/guides/minimax-oauth.md)
+     promises for ``minimax-oauth`` must resolve through the plugin registry, not only the
