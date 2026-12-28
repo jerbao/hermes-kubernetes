@@ -96,7 +96,7 @@ index 8a0366f6..f100ce77 100644
  
  class CustomProfile(ProviderProfile):
 diff --git a/plugins/model-providers/minimax/__init__.py b/plugins/model-providers/minimax/__init__.py
-index 0000cc13..02b22580 100644
+index 0000cc13..9646af83 100644
 --- a/plugins/model-providers/minimax/__init__.py
 +++ b/plugins/model-providers/minimax/__init__.py
 @@ -8,13 +8,19 @@ which needs MiniMax-specific reasoning controls in extra_body.
@@ -141,7 +141,7 @@ index 0000cc13..02b22580 100644
 -        return extra_body, {}
 +        if not isinstance(reasoning_config, dict):
 +            return extra_body, {}
-+        effort = str(reasoning_config.get("effort") or "medium").strip().lower()
++        effort = str(reasoning_config.get("effort") or "").strip().lower() or "medium"
 +        off = reasoning_config.get("enabled") is False or effort == "none"
 +        if name not in _EFFORT_MODELS:
 +            extra_body["thinking"] = {"type": "disabled" if off else "adaptive"}
@@ -367,10 +367,10 @@ index 84dcfdf9..74d48795 100644
      ("claude-sonnet-4-6", "anthropic_messages", None),  # accepts thinking.type=disabled
  ])
 diff --git a/tests/plugins/model_providers/test_minimax_profile.py b/tests/plugins/model_providers/test_minimax_profile.py
-index dfe39c6f..19c3a542 100644
+index dfe39c6f..dacda1a8 100644
 --- a/tests/plugins/model_providers/test_minimax_profile.py
 +++ b/tests/plugins/model_providers/test_minimax_profile.py
-@@ -147,6 +147,23 @@ class TestMinimaxM3OpenAIReasoningWireShape:
+@@ -147,6 +147,34 @@ class TestMinimaxM3OpenAIReasoningWireShape:
          }
  
  
@@ -389,6 +389,17 @@ index dfe39c6f..19c3a542 100644
 +        thinking, top = "adaptive", {"reasoning_effort": "low" if off else "high"}
 +    assert extra_body == {"reasoning_split": True, "thinking": {"type": thinking}}
 +    assert top_level == top
++
++
++@pytest.mark.parametrize("model", ["MiniMax-M3", "MiniMax-M4", "MiniMax-M3.1-Flash"])
++def test_openai_route_blank_effort_defaults_to_medium(model):
++    import providers
++
++    extra_body, top_level = providers.get_provider_profile("minimax").build_api_kwargs_extras(
++        reasoning_config={"enabled": True, "effort": "   "}, model=model, base_url="https://api.minimax.io/v1")
++
++    assert extra_body == {"reasoning_split": True, "thinking": {"type": "adaptive"}}
++    assert top_level == ({} if model == "MiniMax-M3" else {"reasoning_effort": "medium"})
 +
 +
  class TestMinimaxOauthAliases:

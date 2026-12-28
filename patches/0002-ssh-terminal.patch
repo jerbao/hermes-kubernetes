@@ -642,7 +642,7 @@ index d44f650b..a5f63d3c 100644
              logger.warning(
                  "sync_back: conflict on %s — host modified "
 diff --git a/terminal_backends/ssh.py b/terminal_backends/ssh.py
-index 27c8a06d..2c9b2933 100644
+index 27c8a06d..1f4a6eea 100644
 --- a/terminal_backends/ssh.py
 +++ b/terminal_backends/ssh.py
 @@ -2,8 +2,10 @@
@@ -1029,10 +1029,10 @@ index 27c8a06d..2c9b2933 100644
 -            tolerated = result.returncode == 2 and bool(diagnostic_lines) and all(
 -                line.endswith(": socket ignored") for line in diagnostic_lines)
 +            # The only rc=2 we knowingly accept is a socket not named *.sock or an entry without read
-+            # permission, and only when tar reported nothing else; the remote shell and ssh write here
-+            # too (a locale the host lacks, a banner). Both are anchored to the end of the line so a
-+            # filename merely containing the message cannot sneak through. Every other status still fails.
-+            reported = [line for line in lines if line.startswith("tar: ")]
++            # permission, and only when tar reported nothing else. The remote shell and ssh write here too,
++            # and a banner without a final newline shares the line with the first tar error. Both are anchored
++            # to the end of the line so a filename containing the message cannot sneak through.
++            reported = [line for line in lines if "tar: " in line]
 +            known = len(unreadable) + sum(line.endswith(": socket ignored") for line in reported)
 +            tolerated = result.returncode == 2 and known and known + reported.count(_TAR_FINAL_LINE) == len(reported)
              if not tolerated:
@@ -2956,7 +2956,7 @@ index 00000000..f075fb78
 +    assert stderr == f"not returned (gone or unreadable): {root / reported}\n"
 +    assert files == {"index.md": b"an edit with another size", "later.md": b"sorts after the closed one"}
 diff --git a/tests/terminal_backends/test_sync_back_backends.py b/tests/terminal_backends/test_sync_back_backends.py
-index 7dff9d59..7f7ab3b0 100644
+index 7dff9d59..09405b17 100644
 --- a/tests/terminal_backends/test_sync_back_backends.py
 +++ b/tests/terminal_backends/test_sync_back_backends.py
 @@ -1,12 +1,15 @@
@@ -2986,7 +2986,7 @@ index 7dff9d59..7f7ab3b0 100644
  class TestSSHBulkDownload:
      """Unit tests for _ssh_bulk_download."""
  
-@@ -123,28 +130,64 @@ class TestSSHBulkDownload:
+@@ -123,28 +130,71 @@ class TestSSHBulkDownload:
  
          assert "--exclude='*.sock'" in " ".join(mock_run.call_args[0][0])
  
@@ -3034,9 +3034,16 @@ index 7dff9d59..7f7ab3b0 100644
 +            b"tar: home/testuser/.hermes/b: Cannot open: Input/output error\n"
 +            b"tar: Exiting with failure status due to previous errors\n"),
 +        (2, b"bash: /home/testuser/.hermes/x: socket ignored\n"),
++        (2, b"Authorized use only. tar: home/testuser/.hermes/a: Read error at byte 0, "
++            b"while reading 26 bytes: Input/output error\n"
++            b"tar: home/testuser/.hermes/b: Cannot open: Permission denied\n"
++            b"tar: Exiting with failure status due to previous errors\n"),
++        (2, b"tar: home/testuser/.hermes/a: Cannot open: Permission denied\n"
++            b"/bin/tar: home/testuser/.hermes/b: Cannot open: Input/output error\n"),
 +    ], ids=["rc1", "rc1-unreadable", "no-diagnostic", "final-line-only", "io-error", "no-space",
 +            "socket-and-io-error", "publickey", "message-inside-the-name",
-+            "shell-warning-only", "shell-warning-and-io-error", "socket-message-not-from-tar"])
++            "shell-warning-only", "shell-warning-and-io-error", "socket-message-not-from-tar",
++            "banner-glued-to-read-error", "mixed-tar-prefix"])
 +    def test_ssh_bulk_download_still_fails_on_every_other_status(
 +            self, ssh_mock_env, tmp_path, returncode, stderr):
          from terminal_backends.environment import EnvironmentConnectionError
@@ -3068,7 +3075,7 @@ index 7dff9d59..7f7ab3b0 100644
          monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", lambda self: None)
          monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/u")
-@@ -167,21 +210,166 @@ class TestSSHCleanup:
+@@ -167,21 +217,166 @@ class TestSSHCleanup:
  
          env = SSHEnvironment(host="h", user="u")
  
