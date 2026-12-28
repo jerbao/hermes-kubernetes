@@ -451,8 +451,8 @@ def has_own_hook(source):
     settings = git(source, "config", "--show-scope", "--includes", "--name-only", "--list")
     for line in settings.splitlines():
         scope, _, name = line.partition(b"\t")
-        # A conditional include can stop matching once the copy is archived elsewhere.
-        if scope in (b"local", b"worktree") and name.startswith((b"core.hookspath", b"includeif.")):
+        # An include, conditional or not, can stop resolving once the copy is archived elsewhere.
+        if scope in (b"local", b"worktree") and name.startswith((b"core.hookspath", b"include")):
             return True
     hooks = source / ".git/hooks"
     return hooks.is_dir() and any(
@@ -463,6 +463,7 @@ def has_own_hook(source):
 def has_own_tag(source):
     """Only tags on HEAD can be told apart: other ones may have been fetched."""
     # shortcut: a second release of one revision leaves the first tag here and the timer refuses, record the tag object if upstream does that
+    # shortcut: the release tag is known by name, so one rewritten on HEAD is not seen, same upgrade
     record = json.loads((source / ".git/hermes-personal-source.json").read_text())
     tags = git(source, "for-each-ref", "--points-at", "HEAD", "--format=%(refname)", "refs/tags")
     return bool(set(tags.decode().split()) - {f"refs/tags/{record.get('upstream_release')}"})

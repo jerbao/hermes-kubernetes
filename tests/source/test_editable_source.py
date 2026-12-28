@@ -179,7 +179,13 @@ def conditional_include(root):
     git(root, "config", f"includeIf.gitdir:{root.resolve()}/.git.path", "extra")
 
 
+def include_without_hooks_path(root):
+    (root / ".git/extra").write_text("[user]\n\tname = mine\n")
+    git(root, "config", "include.path", "extra")
+
+
 HOOK_WORK = {
+    "include without core.hooksPath": include_without_hooks_path,
     "worktree core.hooksPath": worktree_hooks_path,
     "conditional include of the copy in use": conditional_include,
     "own hook": own_hook,
@@ -378,6 +384,7 @@ class TimerLocalWorkTests(unittest.TestCase):
         config.write_text(
             f"[core]\n\thooksPath = {self.base}/hooks\n"
             f'[includeIf "gitdir:{self.base}/"]\n\tpath = {self.base}/extra\n'
+            f"[include]\n\tpath = {self.base}/extra\n"
         )
         (self.base / "extra").write_text(f"[core]\n\thooksPath = {self.base}/other\n")
         with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
@@ -1332,8 +1339,27 @@ class HistoryTests(unittest.TestCase):
             sorted(path.name for path in self.history().iterdir()), [self.OLDEST, self.NEWEST]
         )
 
+    def include_hooks_from(self, include, extra):
+        (self.source / ".git/mine").mkdir()
+        (self.source / ".git/mine/pre-commit").write_text("#!/bin/sh\nexit 0\n")
+        extra.write_text("[core]\n\thooksPath = .git/mine\n")
+        git(self.source, "config", "include.path", include)
+        self.assertEqual(git(self.source, "config", "core.hooksPath"), ".git/mine")
+
+    def test_archive_with_an_absolute_include_survives_the_next_timer_switch(self):
+        extra = self.source.resolve() / ".git/extra"
+        self.include_hooks_from(str(extra), extra)
+        self.assert_archive_survives_the_next_timer_switch()
+
+    def test_archive_with_a_relative_include_outside_survives_the_next_timer_switch(self):
+        self.include_hooks_from("../../extra.cfg", self.source.parent / "extra.cfg")
+        self.assert_archive_survives_the_next_timer_switch()
+
     def test_archive_with_a_conditional_include_survives_the_next_timer_switch(self):
         conditional_include(self.source)
+        self.assert_archive_survives_the_next_timer_switch()
+
+    def assert_archive_survives_the_next_timer_switch(self):
         advance(self.upstream, self.project)
         first = Path(ensure(self.project, self.source)["previous_source"])
         advance(self.upstream, self.project, "third-release")
@@ -1555,6 +1581,19 @@ class HistoryTests(unittest.TestCase):
         old = self.archive(self.OLDEST)
         self.archive(self.NEWEST)
         self.assertEqual(git(old, "tag", "--points-at", "HEAD"), "v1.0.0")
+        self.assertEqual(self.prune(), {"discarded": 1})
+        self.assertFalse(old.exists())
+
+    def test_documented_limit_recorded_release_tag_rewritten_as_annotated_is_discarded(self):
+        advance(self.upstream, self.project)
+        release(self.upstream, self.project, "v1.0.0")
+        ensure(self.project, self.source)
+        shutil.rmtree(self.history())
+        old = self.archive(self.OLDEST)
+        self.archive(self.NEWEST)
+        identity = ("-c", "user.name=fixture", "-c", "user.email=fixture@example.test")
+        git(old, *identity, "tag", "-f", "-a", "v1.0.0", "-m", "mine")
+        self.assertEqual(git(old, "cat-file", "-t", "refs/tags/v1.0.0"), "tag")
         self.assertEqual(self.prune(), {"discarded": 1})
         self.assertFalse(old.exists())
 
