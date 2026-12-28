@@ -150,13 +150,39 @@ class FunctionCdTest(unittest.TestCase):
             ],
         )
 
-    def test_a_builtin_cd_to_an_absolute_folder_is_followed(self):
+    def not_run(self, own):
+        """A function holding a `cd` to ``own`` that does not move the caller, and its call."""
+        return [
+            (f"f() {{ false && cd {own}; }}", "f"),
+            (f"f() {{ if false; then cd {own}; fi; }}", "f"),
+            (f"f() {{ [ -d . ] && return; cd {own}; }}", "f"),
+            (f"f() {{ cd {own} | cat; }}", "f"),
+            (f"f() {{ cd {own} & wait; }}", "f"),
+            (f"f() {{ cd {own}; }}", "f | cat"),
+        ]
+
+    def test_a_cd_to_its_own_folder_that_does_not_run_keeps_the_callers_folder(self):
+        for own, other in (("/w", "/b"), ("~/w", "~/b")):
+            self.lands(
+                own,
+                [
+                    (f"{f}; g() {{ cd {other}; }}; cd /a; g; {call}", f"{other}/src")
+                    for f, call in self.not_run(own)
+                ],
+            )
+
+    def test_a_cd_to_its_own_folder_that_runs_is_still_followed(self):
         self.lands(
             "/w",
             [
-                ("cd /a; builtin cd /b", "/b/src"),
-                ("f() { builtin cd /b; }; cd /a/d/e; f", "/b/src"),
-                ("f() { builtin cd -P /b; }; cd /a/d/e; f", "/b/src"),
-                ("f() { builtin pushd /b; }; cd /a/d/e; f", "/b/src"),
+                ("f() { cd /w; }; g() { cd /b; }; cd /a; g; f", "/w/src"),
+                ("f() { cd /w; }; g() { cd /b; f; }; cd /a; g", "/w/src"),
             ],
         )
+
+    def test_the_second_read_does_not_repeat_the_runs(self):
+        for f, call in [*self.not_run("/w"), ("f() { cd /w; }", "f")]:
+            command = f"{f}; g() {{ cd /b; }}; cd /a; g; {call}; rm -rf src"
+            with self.subTest(command):
+                tools = [run.tool for run in parse(command, "/w").runs]
+                self.assertEqual((tools.count("f"), tools.count("rm")), (1, 1))

@@ -394,7 +394,6 @@ _WRAPPERS: Dict[str, Set[str]] = {
     "nohup": set(),
     "time": set(),
     "command": set(),
-    "builtin": set(),
     "exec": {"-a"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
     "xargs": {
@@ -1347,7 +1346,18 @@ def _strip_heredocs(command: str):
 
 def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     """What ``command`` writes, read from the command line alone. ``cwd`` must be absolute."""
-    plan = Plan()
+    plan, home_cd = _parse(command, cwd, depth, True)
+    if home_cd:
+        # that `cd` may not run (`false && cd /x`, `cd /x | cat`): also read the caller as not moved
+        extra, _ = _parse(command, cwd, depth, False)
+        extra.runs.clear()
+        plan.merge(extra)
+    return plan
+
+
+def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> Tuple[Plan, bool]:
+    """The plan, and whether a body has a `cd` to the folder it is already in (followed if ``follow_home``)."""
+    plan, home_cd = Plan(), False
     command, bodies = _strip_heredocs(command)
     # ponytail: a body is read as code only if some interpreter is on the command line;
     # a body fed to an interpreter through a variable or a wrapper script is not seen.
@@ -1367,7 +1377,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     except ValueError:
         plan.unresolved = True
         plan.pending.append(command)
-        return plan
+        return plan, False
     for sub in subs:
         if depth >= MAX_DEPTH:
             plan.unresolved = True
@@ -1489,9 +1499,15 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     _keep(plan, extra, " ".join(t.text for t in segment))
                 else:
                     flat = current
+                stays = (
+                    bool(owners)
+                    and current == before
+                    and part.moves_cwd
+                    and any(w in ("cd", "pushd") for w in words)
+                )
+                home_cd = home_cd or stays
                 if owners and (
-                    current != before
-                    or (part.moves_cwd and any(w in ("cd", "pushd") for w in words))
+                    current != before or (stays and follow_home)
                 ):  # how a body's `cd` lands decides where it moves a caller
                     target = next(
                         (
@@ -1601,8 +1617,10 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                             dirty.add(
                                 id(body)
                             )  # its callees' ends were already stale when it ran them
-                        if (
-                            current != defined[id(body)] or id(body) in absolute
+                        returns = current == defined[id(body)] and id(body) in absolute
+                        home_cd = home_cd or returns
+                        if current != defined[id(body)] or (
+                            returns and follow_home
                         ):  # a body is defined, not run: its `cd` waits for a call
                             moves.add(id(body))
                             ends[id(body)] = current
@@ -1628,7 +1646,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     owners.pop()
         else:
             segment.append(tok)
-    return plan
+    return plan, home_cd
 
 
 def _keep(plan: Plan, part: Plan, text: str) -> None:

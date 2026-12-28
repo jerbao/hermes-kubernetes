@@ -1273,8 +1273,6 @@ class GoneSessionFolder(Tmp):
                 f'f() {{ cd {folder}; (cd "$D" && ls); }}; cd /usr/share; f',
                 f"f() {{ cd {folder}; (cd /usr/share && ls); }}; cd /usr/share; f",
                 f"f() ( cd /usr/share && ls ); cd {folder}; f",
-                f"cd /; builtin cd {folder}",
-                f"f() {{ builtin cd {folder}; }}; cd /; f",
             )
         ]
         # self.dir has no source: only the folder the command ends in can refuse it
@@ -1294,6 +1292,50 @@ class GoneSessionFolder(Tmp):
             self.verdicts(
                 [("terminal", {"command": only_a_subshell})], (True, "ok"), folder=self.repo
             )
+
+    def test_a_cd_to_its_own_folder_that_does_not_run_leaves_the_caller_where_it_is(self):
+        def forms(own, repo):
+            return [
+                f"{f}; g() {{ cd {repo}; }}; cd /; g; {call}"
+                for f, call in (
+                    (f"f() {{ false && cd {own}; }}", "f"),
+                    (f"f() {{ if false; then cd {own}; fi; }}", "f"),
+                    (f"f() {{ [ -d . ] && return; cd {own}; }}", "f"),
+                    (f"f() {{ cd {own} | cat; }}", "f"),
+                    (f"f() {{ cd {own} & wait; }}", "f"),
+                    (f"f() {{ cd {own}; }}", "f | cat"),
+                )
+            ]
+
+        # self.dir has no source: only the repo, where the caller stays, can refuse these.
+        # A workdir is the folder of the definitions, so it is each form's own folder.
+        absolute = forms(str(self.dir), str(self.repo))
+        home = forms("~", "~/repo")
+
+        def calls(end):
+            return [
+                ("terminal", {"command": f"{body}; {end}", "workdir": workdir})
+                for bodies, workdir in ((absolute, str(self.dir)), (home, "~"))
+                for body in bodies
+            ]
+
+        bare = [("terminal", {"command": f"{body}; rm -rf src"}) for body in absolute]
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+            self.verdicts(bare, (False, "uncovered"), folder=self.dir)
+            self.verdicts(bare, (False, "cwd_gone"), folder=self.gone)
+            for folder in (self.dir, self.gone):
+                self.verdicts(calls("rm -rf src"), (False, "uncovered"), folder=folder)
+                self.verdicts(calls("ls src"), (True, "ok"), folder=folder)
+
+    def test_a_builtin_cd_that_may_not_run_in_the_caller_keeps_the_workdir_checked(self):
+        cases = [
+            ("terminal", {"command": f"{cd}; rm -rf src", "workdir": str(self.repo)})
+            for folder in ("/", str(self.dir), "~")
+            for cd in (f"false && builtin cd {folder}", f"builtin cd {folder} | cat")
+        ]
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+            for folder in (self.repo, self.gone):
+                self.verdicts(cases, (False, "uncovered"), folder=folder)
 
     def test_a_patch_body_is_read_whatever_the_mode_says(self):
         cases = [
