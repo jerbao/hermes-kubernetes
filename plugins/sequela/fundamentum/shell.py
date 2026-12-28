@@ -1487,11 +1487,18 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     _keep(plan, extra, " ".join(t.text for t in segment))
                 else:
                     flat = current
-                if (
-                    owners and current != before
+                if owners and (
+                    current != before
+                    or (part.moves_cwd and any(w in ("cd", "pushd") for w in words))
                 ):  # how a body's `cd` lands decides where it moves a caller
                     target = next(
-                        (words[k + 1] for k, w in enumerate(words[:-1]) if w in ("cd", "pushd")),
+                        (
+                            w
+                            for k, c in enumerate(words)
+                            if c in ("cd", "pushd")
+                            for w in words[k + 1 :]
+                            if w == "-" or not w.startswith("-")
+                        ),
                         "~" if current == "~" else None,
                     )
                     if target is None or "$" in target or "`" in target:
@@ -1593,7 +1600,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                                 id(body)
                             )  # its callees' ends were already stale when it ran them
                         if (
-                            current != defined[id(body)]
+                            current != defined[id(body)] or id(body) in absolute
                         ):  # a body is defined, not run: its `cd` waits for a call
                             moves.add(id(body))
                             ends[id(body)] = current

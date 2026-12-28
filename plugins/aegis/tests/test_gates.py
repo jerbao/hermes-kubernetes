@@ -1236,6 +1236,31 @@ class GoneSessionFolder(Tmp):
             for folder in (self.repo, self.gone):
                 self.verdicts(guarded, (True, "ok"), folder=folder)
 
+    def test_a_function_cd_to_an_absolute_folder_is_followed(self):
+        repo = str(self.repo)
+        guarded = [
+            ("terminal", {"command": f"{body}; rm -rf src", "workdir": workdir})
+            for folder, workdir in ((repo, repo), ("~/repo", "~/repo"), ("~/repo", repo))
+            for body in (
+                *(
+                    f"f() {{ {cd} {folder}; }}; cd /; f"
+                    for cd in ("cd", "cd -P", "cd -L", "cd --", "pushd")
+                ),
+                f"f() {{ cd {folder}; }}; g() {{ f; }}; cd /; g",
+                # defined elsewhere and called from deeper than that
+                *(
+                    f"cd /; f() {{ {cd} {folder}; }}; cd /usr/share; f"
+                    for cd in ("cd -P", "cd -L", "cd --")
+                ),
+            )
+        ]
+        read = f"f() {{ cd {repo}; }}; cd /; f; ls src"
+        free = [("terminal", {"command": read, "workdir": repo})]
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+            for folder in (self.repo, self.gone):
+                self.verdicts(guarded, (False, "uncovered"), folder=folder)
+                self.verdicts(free, (True, "ok"), folder=folder)
+
     def test_a_patch_body_is_read_whatever_the_mode_says(self):
         cases = [
             ("patch", {"patch": body})

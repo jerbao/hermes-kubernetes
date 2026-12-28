@@ -64,3 +64,40 @@ class FunctionCdTest(unittest.TestCase):
         os.chdir("/")
         paths = self.paths("f() { cd ../..; }; cd ~/a/b/c; f; rm -rf src", "~")
         self.assertIn("~/a/src", paths)
+
+    def lands(self, cwd, cases):
+        for command, expected in cases:
+            with self.subTest(command, cwd=cwd):
+                self.assertIn(expected, self.paths(f"{command}; rm -rf src", cwd))
+
+    def test_an_absolute_cd_to_the_folder_of_the_definition_moves_the_caller(self):
+        for folder in ("/w/repo", "~/repo"):
+            self.lands(
+                folder,
+                [
+                    (f"f() {{ {cd} {folder}; }}; cd /; f", f"{folder}/src")
+                    for cd in ("cd", "cd -P", "cd -L", "cd --", "pushd")
+                ]
+                + [(f"f() {{ cd {folder}; }}; g() {{ f; }}; cd /; g", f"{folder}/src")],
+            )
+
+    def test_options_of_cd_are_not_its_target(self):
+        # the caller is deeper than the definition: a cd replayed as relative lands elsewhere
+        for target in ("/x", "~/x"):
+            self.lands(
+                "/w/repo",
+                [
+                    (f"f() {{ {cd} {target}; }}; cd /a/b/c; f", f"{target}/src")
+                    for cd in ("cd -P", "cd -L", "cd --", "pushd")
+                ]
+                + [(f"f() {{ cd -P {target}; }}; g() {{ f; }}; cd /a/b/c; g", f"{target}/src")],
+            )
+
+    def test_a_relative_cd_or_no_cd_in_a_function_is_replayed_from_the_caller(self):
+        # /a/src is the line-by-line read, which only ever adds paths
+        for command, expected in (
+            ("f() { cd sub; }; cd /a; f", ["/a/src", "/a/sub/src"]),
+            ("f() { ls; }; cd /a; f", ["/a/src"]),
+        ):
+            with self.subTest(command):
+                self.assertEqual(self.paths(f"{command}; rm -rf src", "/w/repo"), expected)
