@@ -797,13 +797,19 @@
     },
     {
       "path": "patches/0049-replaced-reply.patch",
-      "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: it is stored hidden, the desktop and the TUI drop its streamed text, and it is published again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
+      "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
       "files": [
+        "acp_adapter/history.py",
+        "agent/conversation_loop.py",
+        "agent/shell_hooks/wire.py",
         "agent/stream_delivery.py",
+        "agent/turn_final_response.py",
         "agent/turn_finalizer.py",
         "agent/turn_stop_gates.py",
         "gateway/run_turn_runner.py",
         "gateway/turn_context.py",
+        "hermes_cli/gateway_agent.py",
+        "hermes_cli/gateway_tools_notify.py",
         "tui_gateway/contracts/events.py",
         "tui_gateway/prompt_turn.py",
         "tui_gateway/session_history.py",
@@ -816,14 +822,22 @@
         "ui-tui/src/app/createGatewayEventHandler.ts",
         "ui-tui/src/app/turnController.ts",
         "ui-tui/src/__tests__/createGatewayEventHandler.test.ts",
+        "tests/acp_adapter/test_history_replay.py",
+        "tests/agent/test_shell_hooks.py",
         "tests/agent/test_verification_continuation_budget.py",
         "tests/gateway/test_local_viewer_events_turn.py",
+        "tests/hermes_cli/test_gateway_agent.py",
+        "tests/hermes_cli/test_gateway_tools_notify.py",
         "tests/hermes_cli/test_plugins.py",
         "tests/tui_gateway/test_stream_segment_identity.py"
       ],
       "native_tests": [
+        "tests/acp_adapter/test_history_replay.py",
+        "tests/agent/test_shell_hooks.py",
         "tests/agent/test_verification_continuation_budget.py",
         "tests/gateway/test_local_viewer_events_turn.py",
+        "tests/hermes_cli/test_gateway_agent.py",
+        "tests/hermes_cli/test_gateway_tools_notify.py",
         "tests/hermes_cli/test_plugins.py",
         "tests/tui_gateway/test_stream_segment_identity.py"
       ]

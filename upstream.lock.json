@@ -423,11 +423,15 @@
     },
     {
       "path": "patches/0049-replaced-reply.patch",
-      "sha256": "5d0f523769c793edbdd6d06b192798c0e98de880a2d2cd639f6d3727f8315015",
-      "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: it is stored hidden, the desktop and the TUI drop its streamed text, and it is published again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
+      "sha256": "b687f7f58e728f0475ae749410a5431f69e6f6439e31add14a41771f8c5409ad",
+      "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
       "native_tests": [
+        "tests/acp_adapter/test_history_replay.py",
+        "tests/agent/test_shell_hooks.py",
         "tests/agent/test_verification_continuation_budget.py",
         "tests/gateway/test_local_viewer_events_turn.py",
+        "tests/hermes_cli/test_gateway_agent.py",
+        "tests/hermes_cli/test_gateway_tools_notify.py",
         "tests/hermes_cli/test_plugins.py",
         "tests/tui_gateway/test_stream_segment_identity.py"
       ]
@@ -558,8 +562,12 @@
     "tests/hermes_cli/test_web_delegation_routing.py",
     "tests/agent/test_subagent_lifecycle.py",
     "tests/agent/test_usage_pricing.py",
+    "tests/acp_adapter/test_history_replay.py",
+    "tests/agent/test_shell_hooks.py",
     "tests/agent/test_verification_continuation_budget.py",
     "tests/gateway/test_local_viewer_events_turn.py",
+    "tests/hermes_cli/test_gateway_agent.py",
+    "tests/hermes_cli/test_gateway_tools_notify.py",
     "tests/hermes_cli/test_plugins.py",
     "tests/tui_gateway/test_stream_segment_identity.py"
   ]
