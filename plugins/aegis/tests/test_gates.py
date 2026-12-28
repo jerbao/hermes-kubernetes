@@ -1261,6 +1261,40 @@ class GoneSessionFolder(Tmp):
                 self.verdicts(guarded, (False, "uncovered"), folder=folder)
                 self.verdicts(free, (True, "ok"), folder=folder)
 
+    def test_a_subshell_cd_in_a_function_leaves_the_caller_where_it_is(self):
+        repo = str(self.repo)
+        forms = [
+            body
+            for folder in (repo, "~/repo")
+            for body in (
+                f"f() {{ (cd /usr/share && ls); }}; g() {{ cd {folder}; }}; cd /; g; f",
+                f"f() {{ (cd /usr/share && ls); }}; g() {{ cd {folder}; f; }}; cd /; g",
+                f"f() {{ ( (cd /usr/share); ls ); }}; g() {{ cd {folder}; }}; cd /; g; f",
+                f'f() {{ cd {folder}; (cd "$D" && ls); }}; cd /usr/share; f',
+                f"f() {{ cd {folder}; (cd /usr/share && ls); }}; cd /usr/share; f",
+                f"f() ( cd /usr/share && ls ); cd {folder}; f",
+                f"cd /; builtin cd {folder}",
+                f"f() {{ builtin cd {folder}; }}; cd /; f",
+            )
+        ]
+        # self.dir has no source: only the folder the command ends in can refuse it
+        bare = [("terminal", {"command": f"{body}; rm -rf src"}) for body in forms]
+        guarded = [(tool, {**args, "workdir": str(self.dir)}) for tool, args in bare]
+        only_a_subshell = f"f() {{ (cd {repo} && ls); }}; cd {self.dir}; f; rm -rf src"
+        with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
+            self.verdicts(bare, (False, "uncovered"), folder=self.dir)
+            self.verdicts(bare, (False, "cwd_gone"), folder=self.gone)
+            for folder in (self.dir, self.gone):
+                self.verdicts(guarded, (False, "uncovered"), folder=folder)
+                self.verdicts(
+                    [("terminal", {"command": only_a_subshell, "workdir": repo})],
+                    (True, "ok"),
+                    folder=folder,
+                )
+            self.verdicts(
+                [("terminal", {"command": only_a_subshell})], (True, "ok"), folder=self.repo
+            )
+
     def test_a_patch_body_is_read_whatever_the_mode_says(self):
         cases = [
             ("patch", {"patch": body})

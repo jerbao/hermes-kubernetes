@@ -394,6 +394,7 @@ _WRAPPERS: Dict[str, Set[str]] = {
     "nohup": set(),
     "time": set(),
     "command": set(),
+    "builtin": set(),
     "exec": {"-a"},
     "timeout": {"-s", "-k", "--signal", "--kill-after"},
     "xargs": {
@@ -1373,6 +1374,7 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         else:
             plan.merge(parse(sub, cwd, depth + 1))
     saved: List[Optional[str]] = []
+    marks: List[Tuple[Optional[int], bool, bool]] = []  # per open `(`: the body it is in, its marks
     current = cwd
     # `flat` is the cwd read line by line, a body's `cd` taking effect where it is written (the pre-function read).
     # Writes are resolved against both, so a wrong guess about a call can only add a path, never move one away.
@@ -1613,8 +1615,15 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
                     pending = ""
                 saved.append(current)
                 flat_saved.append(flat)
+                own = id(bodies[owners[-1][0]]) if owners else None
+                marks.append((own, own in absolute, own in unknown))
             elif tok.text == ")" and saved:
                 current, flat = saved.pop(), flat_saved.pop()
+                own, was_absolute, was_unknown = marks.pop()  # a subshell's `cd` ends with it
+                if not was_absolute:
+                    absolute.discard(own)
+                if not was_unknown:
+                    unknown.discard(own)
                 if owners and owners[-1][1] == "(" and owners[-1][2] == len(saved):
                     owners.pop()
         else:

@@ -101,3 +101,62 @@ class FunctionCdTest(unittest.TestCase):
         ):
             with self.subTest(command):
                 self.assertEqual(self.paths(f"{command}; rm -rf src", "/w/repo"), expected)
+
+    def test_a_subshell_cd_in_a_function_does_not_move_the_caller(self):
+        self.lands(
+            "/w",
+            [
+                ("f() { (cd /x && ls); }; g() { cd /b; }; cd /a; g; f", "/b/src"),
+                ("f() { (cd /x && ls); }; g() { cd /b; f; }; cd /a; g", "/b/src"),
+                ("f() { ( (cd /x && ls); ls ); }; g() { cd /b; }; cd /a; g; f", "/b/src"),
+                ("f() { (cd /y; (cd /x && ls); ls); }; g() { cd /b; }; cd /a; g; f", "/b/src"),
+            ],
+        )
+        self.lands(
+            "~/w",
+            [
+                ("f() { (cd ~/x && ls); }; g() { cd ~/b; }; cd ~/a; g; f", "~/b/src"),
+                ("f() { (cd ~/x && ls); }; g() { cd ~/b; f; }; cd ~/a; g", "~/b/src"),
+            ],
+        )
+
+    def test_an_unknown_subshell_cd_does_not_make_the_function_unknown(self):
+        self.lands(
+            "/w",
+            [
+                ('f() { (cd "$D" && ls); }; g() { cd /b; }; cd /a; g; f', "/b/src"),
+                ('f() { cd /b; (cd "$D" && ls); }; cd /a/d/e; f', "/b/src"),
+                ('f() { (cd "$D" && ls); cd /b; }; cd /a/d/e; f', "/b/src"),
+                ('f() { cd /b; ( (cd "$D"); ls ); }; cd /a/d/e; f', "/b/src"),
+            ],
+        )
+
+    def test_a_real_cd_beside_a_subshell_still_moves_the_caller(self):
+        self.lands(
+            "/w",
+            [
+                ("f() { cd /b; (cd /x && ls); }; cd /a/d/e; f", "/b/src"),
+                ("f() { (cd /x && ls); cd /b; }; cd /a/d/e; f", "/b/src"),
+                ("f() { cd /b; ( (cd /x); ls ); }; cd /a/d/e; f", "/b/src"),
+            ],
+        )
+
+    def test_a_function_with_a_subshell_body_does_not_move_the_caller(self):
+        self.lands(
+            "/w",
+            [
+                ("f() ( cd /x && ls ); cd /b; f", "/b/src"),
+                ("f() ( cd /x && ls ); g() { cd /b; f; }; cd /a; g", "/b/src"),
+            ],
+        )
+
+    def test_a_builtin_cd_to_an_absolute_folder_is_followed(self):
+        self.lands(
+            "/w",
+            [
+                ("cd /a; builtin cd /b", "/b/src"),
+                ("f() { builtin cd /b; }; cd /a/d/e; f", "/b/src"),
+                ("f() { builtin cd -P /b; }; cd /a/d/e; f", "/b/src"),
+                ("f() { builtin pushd /b; }; cd /a/d/e; f", "/b/src"),
+            ],
+        )
