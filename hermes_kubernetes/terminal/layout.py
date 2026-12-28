@@ -40,10 +40,14 @@ def review(root, revision, check=False, expected_edits=None):
             path = root / name
             if path.is_symlink() or (path.read_bytes() if path.is_file() else None) != data:
                 raise ValueError("Concurrent project edit during review")
-    elif git(root, "status", "--porcelain", "--untracked-files=no") or project_edits(
-        root, (), untracked
-    ):
-        raise ValueError("Commit or preserve local project edits before reviewing the layout")
+    else:
+        status = git(root, "status", "--porcelain", "-z", "--no-renames", "--untracked-files=no")
+        changed = [entry[3:] for entry in status.decode().split("\0")]
+        if pending := project_edits(root, changed, untracked):
+            raise ValueError(
+                "Commit or preserve local project edits before reviewing the layout: "
+                + ", ".join(sorted(pending))
+            )
     if git(root, "branch", "--show-current").decode().strip() != "main":
         raise ValueError("Layout adoption requires the main branch")
     old = git(root, "rev-parse", "HEAD").decode().strip()

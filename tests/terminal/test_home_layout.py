@@ -209,12 +209,41 @@ class HomeLayoutTests(unittest.TestCase):
             folder.rmdir()
             folder.symlink_to(home.parent)
 
-        for edit in (
-            untracked_file,
-            untracked_agent_file,
-            edited_file,
-            staged_change,
-            skill_folder_replaced_by_link,
+        def skills_folder_replaced_by_link(home):
+            folder = home / ".claude/skills"
+            (folder / "x/SKILL.md").unlink()
+            (folder / "x").rmdir()
+            folder.rmdir()
+            folder.symlink_to(home.parent)
+
+        def staged_change_undone_in_working_tree(home):
+            original = (home / "config/hermes.yaml").read_text()
+            staged_change(home)
+            (home / "config/hermes.yaml").write_text(original)
+
+        def deleted_file(home):
+            (home / "config/hermes.yaml").unlink()
+
+        def mode_only_change(home):
+            (home / "config/hermes.yaml").chmod(0o755)
+
+        def staged_new_file_deleted_from_working_tree(home):
+            untracked_file(home)
+            git(home, "add", "docs/new.md")
+            (home / "docs/new.md").unlink()
+
+        for edit, paths in (
+            (untracked_file, "docs/new.md"),
+            (untracked_agent_file, ".claude/notes.md"),
+            (edited_file, "config/hermes.yaml"),
+            (staged_change, "config/hermes.yaml"),
+            (skill_folder_replaced_by_link, ".claude/skills/x, .claude/skills/x/SKILL.md"),
+            # The ignore policy hides a link named like a skills folder: only its files show.
+            (skills_folder_replaced_by_link, ".claude/skills/x/SKILL.md"),
+            (staged_change_undone_in_working_tree, "config/hermes.yaml"),
+            (deleted_file, "config/hermes.yaml"),
+            (mode_only_change, "config/hermes.yaml"),
+            (staged_new_file_deleted_from_working_tree, "docs/new.md"),
         ):
             with self.subTest(edit=edit.__name__), tempfile.TemporaryDirectory() as temporary:
                 source, home = Path(temporary) / "source", Path(temporary) / "home"
@@ -233,10 +262,50 @@ class HomeLayoutTests(unittest.TestCase):
                     reviewer.review(home, target)
                 self.assertEqual(
                     str(refused.exception),
-                    "Commit or preserve local project edits before reviewing the layout",
+                    "Commit or preserve local project edits before reviewing the layout: " + paths,
                 )
                 self.assertEqual(git(home, "rev-parse", "HEAD"), head)
                 self.assertEqual(git(home, "status", "--porcelain"), status)
+
+    def assert_direct_review_refuses(self, source, home, paths):
+        target = incoming_readme(source, home)
+        head = git(home, "rev-parse", "HEAD")
+        status = git(home, "status", "--porcelain")
+        with self.assertRaises(ValueError) as refused:
+            reviewer.review(home, target)
+        self.assertEqual(
+            str(refused.exception),
+            "Commit or preserve local project edits before reviewing the layout: " + paths,
+        )
+        self.assertEqual(git(home, "rev-parse", "HEAD"), head)
+        self.assertEqual(git(home, "status", "--porcelain"), status)
+
+    def test_direct_review_refuses_a_deleted_intent_to_add_file_the_target_also_creates(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, home = Path(temporary) / "source", Path(temporary) / "home"
+            project(source)
+            subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+            for root in (source, home):
+                (root / "docs").mkdir()
+                (root / "docs/new.md").write_text("new")
+            git(source, "add", "docs/new.md")
+            git(home, "add", "-N", "docs/new.md")
+            (home / "docs/new.md").unlink()
+            self.assert_direct_review_refuses(source, home, "docs/new.md")
+
+    def test_direct_review_names_both_whole_paths_of_a_staged_rename(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, home = Path(temporary) / "source", Path(temporary) / "home"
+            project(source)
+            (source / "docs").mkdir()
+            (source / "docs/antigo relatório.md").write_text("versioned")
+            git(source, "add", "docs")
+            git(source, "commit", "-qm", "versioned doc")
+            subprocess.run(["git", "clone", "-q", str(source), str(home)], check=True)
+            git(home, "mv", "docs/antigo relatório.md", "docs/novo relatório.md")
+            self.assert_direct_review_refuses(
+                source, home, "docs/antigo relatório.md, docs/novo relatório.md"
+            )
 
     def test_controller_upgrade_preserves_unpublished_edits_and_adopts_known_published_copies(
         self,
