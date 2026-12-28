@@ -411,6 +411,14 @@
       "sha256": "ca5c02323dcf0ddcb6b44559984d748445fb5d4a2231e7ab50d4a15b6ae15f2d",
       "description": "Desktop imports the pins an earlier build of this distribution left in hermes.desktop.unsentPins into the upstream pinIntents journal, once per gateway, so a pin the gateway never confirmed is still sent after the update",
       "native_tests": []
+    },
+    {
+      "path": "patches/0050-file-ops-deleted-cwd.patch",
+      "sha256": "001edf9fa1ea869322dfe0c92110b8d81248ccaeb917b6cf5b7e85a4e310a4fc",
+      "description": "File tools keep working on absolute paths after the session directory is deleted: the command is repeated from / only when every path of the operation is absolute, and a relative path still fails",
+      "native_tests": [
+        "tests/tools/test_file_ops_dead_cwd.py"
+      ]
     }
   ],
   "native_tests": [
@@ -528,6 +536,7 @@
     "tests/agent/subagents/test_delegation_route_fields.py",
     "tests/hermes_cli/test_web_delegation_routing.py",
     "tests/agent/test_subagent_lifecycle.py",
-    "tests/agent/test_usage_pricing.py"
+    "tests/agent/test_usage_pricing.py",
+    "tests/tools/test_file_ops_dead_cwd.py"
   ]
 }

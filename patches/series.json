@@ -768,6 +768,18 @@
         "apps/desktop/src/store/session-pin-boot.test.ts"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0050-file-ops-deleted-cwd.patch",
+      "description": "File tools keep working on absolute paths after the session directory is deleted: the command is repeated from / only when every path of the operation is absolute, and a relative path still fails",
+      "files": [
+        "tools/builtin/files/operations.py",
+        "tools/builtin/files/v4a.py",
+        "tests/tools/test_file_ops_dead_cwd.py"
+      ],
+      "native_tests": [
+        "tests/tools/test_file_ops_dead_cwd.py"
+      ]
     }
   ]
 }

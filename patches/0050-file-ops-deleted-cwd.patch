@@ -1,0 +1,348 @@
+diff --git a/tests/tools/test_file_ops_dead_cwd.py b/tests/tools/test_file_ops_dead_cwd.py
+index bacf1b2d..fddaa95c 100644
+--- a/tests/tools/test_file_ops_dead_cwd.py
++++ b/tests/tools/test_file_ops_dead_cwd.py
+@@ -6,6 +6,7 @@ read the ancestor's ``README.md`` while read tracking records the original path.
+ fails like it always did, on the local backend and through the shared sandbox wrapper alike.
+ """
+ 
++import base64
+ import json
+ import shutil
+ import subprocess
+@@ -139,3 +140,167 @@ def test_sandbox_execute_code_per_call_leaves_the_session_cwd_alive(tmp_path, at
+     read = ShellFileOperations(env).read_file(str(project / "notes.txt"))
+     assert "NOTES" in (read.content or ""), read
+     assert env.cwd == session_cwd
++
++
++_OLD, _NEW = "old\n", "new\n"
++
++
++@pytest.fixture
++def dead(tmp_path, monkeypatch):
++    """A sandbox whose session directory is gone, plus real files beside it."""
++    root = tmp_path.resolve() / "root"  # tmp_path itself also holds the suite's HERMES_HOME
++    home = root / "home"
++    home.mkdir(parents=True)
++    monkeypatch.setenv("HOME", str(home))
++    for name in ("a.txt", "b.txt", "home/h.txt"):
++        (root / name).write_text(_OLD)
++    gone = root / "gone"
++    gone.mkdir()
++    env = _BashSandbox(cwd=str(gone), timeout=30)
++    ops = ShellFileOperations(env)
++    gone.rmdir()
++    yield root, ops
++    assert env.cwd == str(gone)
++    assert not gone.exists()
++
++
++def _snapshot(root):
++    return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
++
++
++def _v4a(*sections):
++    return "\n".join(["*** Begin Patch", *sections, "*** End Patch"])
++
++
++def _update(path):
++    return f"*** Update File: {path}\n@@\n-old\n+new"
++
++
++_ABSOLUTE_OPS = {
++    "write_file": (lambda o, r: o.write_file(f"{r}/sub/w.txt", _NEW), {"sub/w.txt": _NEW}),
++    "patch_replace": (lambda o, r: o.patch_replace(f"{r}/a.txt", "old", "new"), {"a.txt": _NEW}),
++    "v4a_update": (lambda o, r: o.patch_v4a(_v4a(_update(f"{r}/a.txt"))), {"a.txt": _NEW}),
++    "v4a_add": (lambda o, r: o.patch_v4a(_v4a(f"*** Add File: {r}/c.txt\n+new")), {"c.txt": "new"}),
++    "v4a_delete": (lambda o, r: o.patch_v4a(_v4a(f"*** Delete File: {r}/a.txt")), {"a.txt": None}),
++    "v4a_move": (lambda o, r: o.patch_v4a(_v4a(f"*** Move File: {r}/a.txt -> {r}/c.txt")),
++                 {"a.txt": None, "c.txt": _OLD}),
++    "move_file": (lambda o, r: o.move_file(f"{r}/a.txt", f"{r}/c.txt"), {"a.txt": None, "c.txt": _OLD}),
++    "delete_file": (lambda o, r: o.delete_file(f"{r}/a.txt"), {"a.txt": None}),
++    "tilde_write": (lambda o, r: o.write_file("~/w.txt", _NEW), {"home/w.txt": _NEW}),
++    "tilde_move": (lambda o, r: o.move_file("~/h.txt", "~/moved.txt"), {"home/h.txt": None, "home/moved.txt": _OLD}),
++}
++
++
++@pytest.mark.parametrize("name", _ABSOLUTE_OPS)
++def test_absolute_path_change_reaches_disk_in_deleted_cwd(dead, name):
++    root, ops = dead
++    call, changed = _ABSOLUTE_OPS[name]
++    expected = _snapshot(root)
++    for rel, text in changed.items():
++        if text is None:
++            del expected[rel]
++        else:
++            expected[rel] = text.encode()
++
++    result = call(ops, root)
++
++    assert result.error is None, result
++    assert _snapshot(root) == expected
++
++
++@pytest.mark.parametrize("path", ["{root}/a.txt", "~/h.txt"], ids=["absolute", "tilde"])
++def test_absolute_path_reads_return_content_in_deleted_cwd(dead, path):
++    root, ops = dead
++    path = path.format(root=root)
++    page, raw, data = ops.read_file(path), ops.read_file_raw(path), ops.read_file_bytes(path)
++    offset, tail = ops.read_tail(path, 1, 10)
++
++    assert [page.error, raw.error, data.error, tail.error] == [None] * 4
++    assert page.content.strip() == "1|old" and raw.content == _OLD
++    assert base64.b64decode(data.base64_content) == _OLD.encode()
++    assert offset == 1 and tail.content.strip() == "1|old"
++
++
++# ``rel`` is the scratch root without its leading "/": a command that runs from "/" lands on the real
++# files, so a leak shows up in the snapshot without touching anything outside tmp_path.
++_RELATIVE_OPS = {
++    "write_file": lambda o, r, rel: o.write_file(f"{rel}/w.txt", _NEW),
++    "read_file": lambda o, r, rel: o.read_file(f"{rel}/a.txt"),
++    "read_file_raw": lambda o, r, rel: o.read_file_raw(f"{rel}/a.txt"),
++    "read_file_bytes": lambda o, r, rel: o.read_file_bytes(f"{rel}/a.txt"),
++    "read_tail": lambda o, r, rel: o.read_tail(f"{rel}/a.txt", 1, 10)[1],
++    "patch_replace": lambda o, r, rel: o.patch_replace(f"{rel}/a.txt", "old", "new"),
++    "delete_file": lambda o, r, rel: o.delete_file(f"{rel}/a.txt"),
++    "move_relative_src": lambda o, r, rel: o.move_file(f"{rel}/a.txt", f"{r}/c.txt"),
++    "move_relative_dst": lambda o, r, rel: o.move_file(f"{r}/a.txt", f"{rel}/c.txt"),
++    "v4a_update": lambda o, r, rel: o.patch_v4a(_v4a(_update(f"{rel}/a.txt"))),
++    "v4a_add": lambda o, r, rel: o.patch_v4a(_v4a(f"*** Add File: {rel}/c.txt\n+new")),
++    "v4a_delete": lambda o, r, rel: o.patch_v4a(_v4a(f"*** Delete File: {rel}/a.txt")),
++    "v4a_move_dst": lambda o, r, rel: o.patch_v4a(_v4a(f"*** Move File: {r}/a.txt -> {rel}/c.txt")),
++    "v4a_mixed_update": lambda o, r, rel: o.patch_v4a(_v4a(_update(f"{r}/a.txt"), _update(f"{rel}/b.txt"))),
++    "v4a_mixed_delete_add": lambda o, r, rel: o.patch_v4a(
++        _v4a(f"*** Delete File: {r}/a.txt", f"*** Add File: {rel}/c.txt\n+new")),
++    "unknown_user_read": lambda o, r, rel: o.read_file("~hermes-no-such-user/a.txt"),
++    "unknown_user_write": lambda o, r, rel: o.write_file("~hermes-no-such-user/w.txt", _NEW),
++    # Bash reads ``~0`` (directory stack) and ``~-`` ($OLDPWD) as directories, not user names.
++    "dirstack_tilde_read": lambda o, r, rel: o.read_file(f"~0/{rel}/a.txt"),
++    "dirstack_tilde_write": lambda o, r, rel: o.write_file(f"~0/{rel}/w.txt", _NEW),
++    "dirstack_tilde_delete": lambda o, r, rel: o.delete_file(f"~0/{rel}/a.txt"),
++    "oldpwd_tilde_read": lambda o, r, rel: o.read_file(f"~-/{rel}/a.txt"),
++}
++
++
++@pytest.mark.parametrize("name", _RELATIVE_OPS)
++def test_relative_path_in_deleted_cwd_fails_and_touches_nothing(dead, name):
++    root, ops = dead
++    before = _snapshot(root)
++
++    result = _RELATIVE_OPS[name](ops, root, str(root).lstrip("/"))
++
++    assert _snapshot(root) == before
++    assert result.error and "does not exist" in result.error, result
++
++
++@pytest.mark.parametrize("raises", [False, True], ids=["returns", "raises"])
++def test_absolute_operation_does_not_leave_the_fallback_on_for_the_next_one(dead, monkeypatch, raises):
++    root, ops = dead
++    if raises:
++        def boom(*args, **kwargs):
++            raise RuntimeError("boom")
++
++        with monkeypatch.context() as mp:
++            mp.setattr(ops.env, "execute", boom)
++            with pytest.raises(RuntimeError, match="boom"):
++                ops.write_file(f"{root}/w.txt", _NEW)
++    else:
++        assert ops.write_file(f"{root}/w.txt", _NEW).error is None
++
++    result = ops.read_file(f"{str(root).lstrip('/')}/a.txt")
++
++    assert result.error and "does not exist" in result.error, result
++    assert ops.shell.run("pwd").cwd_error
++
++
++def test_explicit_missing_cwd_is_not_retried_at_root(tmp_path):
++    from tools.builtin.files.operations import _absolute_scope
++
++    ops = ShellFileOperations(_BashSandbox(cwd=str(tmp_path), timeout=30))
++    with _absolute_scope(str(tmp_path)):
++        result = ops.shell.run("echo ran", cwd=str(tmp_path / "missing"))
++
++    assert result.exit_code == 126 and result.cwd_error and "ran" not in result.stdout.split(), result
++
++
++def test_relative_paths_still_resolve_in_a_live_session_cwd(tmp_path):
++    live = tmp_path / "live"
++    live.mkdir()
++    (live / "a.txt").write_text(_OLD)
++    ops = ShellFileOperations(_BashSandbox(cwd=str(live), timeout=30))
++
++    assert ops.read_file("a.txt").content.strip() == "1|old"
++    assert ops.patch_replace("a.txt", "old", "new").error is None
++    assert ops.write_file("w.txt", _NEW).error is None
++    assert ops.move_file("w.txt", "m.txt").error is None
++    assert ops.patch_v4a(_v4a("*** Add File: v.txt\n+new")).error is None
++    assert ops.delete_file("v.txt").error is None
++    assert _snapshot(live) == {"a.txt": _NEW.encode(), "m.txt": _NEW.encode()}
+diff --git a/tools/builtin/files/operations.py b/tools/builtin/files/operations.py
+index d3e58021..6d156cdb 100644
+--- a/tools/builtin/files/operations.py
++++ b/tools/builtin/files/operations.py
+@@ -8,6 +8,9 @@ implementation serves every environment (local, docker, ssh, modal, ...). Compan
+ 
+ import base64
+ import binascii
++import contextlib
++import contextvars
++import functools
+ import os
+ import re
+ import sys
+@@ -41,6 +44,32 @@ from tools.builtin.files import native as _native_io
+ 
+ logger = logging.getLogger(__name__)
+ 
++# Set while every path of the running operation is absolute: only then may ``Shell.run`` leave a
++# deleted session directory for "/". A relative path must keep failing there.
++_absolute_paths_only: contextvars.ContextVar[bool] = contextvars.ContextVar("absolute_paths_only", default=False)
++
++
++@contextlib.contextmanager
++def _absolute_scope(*paths: str):
++    token = _absolute_paths_only.set(all(p.startswith("/") for p in paths))
++    try:
++        yield
++    finally:
++        _absolute_paths_only.reset(token)
++
++
++def _survives_deleted_cwd(method):
++    """Let a single-path operation work on an absolute path after the session directory is deleted."""
++    @functools.wraps(method)
++    def wrapper(self, path, *args, **kwargs):
++        # Judged after expansion: an unknown ``~user`` stays relative and must not land in "/".
++        if path.startswith("~"):
++            path = self._expand_path(path)
++        with _absolute_scope(path):
++            return method(self, path, *args, **kwargs)
++    return wrapper
++
++
+ # --- Binary-content identification -------------------------------------------
+ 
+ _MAGIC_SIGNATURES: tuple = (
+@@ -337,6 +366,9 @@ class Shell:
+                 f"working directory {effective_cwd!r} does not exist on the active terminal "
+                 f"backend (check terminal.cwd or the session cwd{hint}). {output.strip()}"
+             )
++            # The failed ``cd`` ran nothing, so repeating the command cannot apply it twice.
++            if not cwd and effective_cwd != "/" and _absolute_paths_only.get():
++                return self.run(command, cwd="/", timeout=timeout, stdin_data=stdin_data)
+         # A stdin write failure with a clean child exit is still a failure: the
+         # child never received the input.
+         if result.get("stdin_error") and exit_code == 0:
+@@ -461,7 +493,8 @@ class Shell:
+             return translated
+         if not path or not path.startswith("~"):
+             return path
+-        result = self.run("echo $HOME", cwd=self.lookup_cwd())
++        with _absolute_scope():
++            result = self.run("echo $HOME", cwd=self.lookup_cwd())
+         if result.exit_code == 0 and result.stdout.strip():
+             home = result.stdout.strip()
+             if path == "~":
+@@ -473,8 +506,10 @@ class Shell:
+             rest = path[1:]
+             slash_idx = rest.find("/")
+             username = rest[:slash_idx] if slash_idx >= 0 else rest
+-            if username and re.fullmatch(r"[a-zA-Z0-9._-]+", username):
+-                expand_result = self.run(f"echo ~{username}", cwd=self.lookup_cwd())
++            # ``~-`` and ``~0`` are the shell's OLDPWD and directory stack, not users.
++            if username and re.fullmatch(r"(?!-|\d+$)[a-zA-Z0-9._-]+", username):
++                with _absolute_scope():
++                    expand_result = self.run(f"echo ~{username}", cwd=self.lookup_cwd())
+                 if expand_result.exit_code == 0 and expand_result.stdout.strip():
+                     return expand_result.stdout.strip() + path[1 + len(username):]
+         return path
+@@ -1042,6 +1077,7 @@ class ShellFileOperations(FileOperations):
+             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
+             truncated_lines=True if truncated_lines else None)
+ 
++    @_survives_deleted_cwd
+     def read_file(self, path: str, offset: int = 1, limit: int = 2000) -> ReadResult:
+         """Read a file with pagination, binary detection, and line numbers.
+ 
+@@ -1151,6 +1187,7 @@ class ShellFileOperations(FileOperations):
+             return ReadResult(is_binary=True)
+         return self._read_binary_file(path, offset, limit, file_size, sample)
+ 
++    @_survives_deleted_cwd
+     def read_tail(self, path: str, lines: int, limit: int) -> tuple[int, ReadResult]:
+         """Read a bounded native tail when possible, otherwise count and settle as on remote shells."""
+         if self._native_read_enabled():
+@@ -1480,6 +1517,7 @@ class ShellFileOperations(FileOperations):
+         return ReadResult(error=f"File not found: {path}", not_found=True,
+                           similar_files=[fp for _, fp in scored[:5]])
+ 
++    @_survives_deleted_cwd
+     def read_file_raw(self, path: str) -> ReadResult:
+         """Whole file as a plain string (no pagination/line numbers/clamping)."""
+         path = self._expand_path(path)
+@@ -1514,6 +1552,7 @@ class ShellFileOperations(FileOperations):
+         return ReadResult(content=raw_content, file_size=file_size,
+                           _content_sha256=hashlib.sha256(data).hexdigest())
+ 
++    @_survives_deleted_cwd
+     def read_file_bytes(self, path: str, max_bytes: Optional[int] = None) -> ReadResult:
+         """Read binary-safe bytes (as base64) from any shell-backed environment."""
+         path = self._expand_path(path)
+@@ -1546,6 +1585,7 @@ class ShellFileOperations(FileOperations):
+         resolves to. V4A validation calls this too, so a refused entry fails the patch before anything applies."""
+         return get_write_denied_error(self._expand_path(path), verb=verb, entry=True)
+ 
++    @_survives_deleted_cwd
+     def delete_file(self, path: str) -> WriteResult:
+         """Delete a single file (directories rejected) via the backend's ``python -c``
+         so one code path works on local/docker/ssh AND Windows shells (no ``rm``)."""
+@@ -1591,7 +1631,8 @@ class ShellFileOperations(FileOperations):
+                 return WriteResult(error=denied)
+         src = self._expand_path(src)
+         dst = self._expand_path(dst)
+-        result = self._exec(f"mv {self._escape_shell_arg(src)} {self._escape_shell_arg(dst)}")
++        with _absolute_scope(src, dst):
++            result = self._exec(f"mv {self._escape_shell_arg(src)} {self._escape_shell_arg(dst)}")
+         if result.exit_code != 0:
+             return WriteResult(error=f"Failed to move {src} -> {dst}: {result.stdout}")
+         return WriteResult()
+@@ -1755,6 +1796,7 @@ class ShellFileOperations(FileOperations):
+             pass
+         return None, None
+ 
++    @_survives_deleted_cwd
+     def write_file(self, path: str, content: str, pre_content: Optional[str] = None) -> WriteResult:
+         """Write content atomically, creating parent directories as needed.
+ 
+@@ -1870,6 +1912,7 @@ class ShellFileOperations(FileOperations):
+                 "The patch did not persist. Re-read the file and try again."))
+         return None
+ 
++    @_survives_deleted_cwd
+     def patch_replace(self, path: str, old_string: str, new_string: str,
+                       replace_all: bool = False) -> PatchResult:
+         """Replace text in a file using fuzzy matching (``old_string`` must be
+diff --git a/tools/builtin/files/v4a.py b/tools/builtin/files/v4a.py
+index 38fae1e3..e7105adc 100644
+--- a/tools/builtin/files/v4a.py
++++ b/tools/builtin/files/v4a.py
+@@ -339,7 +339,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
+             # A file over read_file_raw's cap exists; Delete needs no content, so it stays legal.
+             _content, read_err, too_large = _read_checked(op.file_path)
+             if read_err and not too_large:
+-                errors.append(f"{op.file_path}: file not found for deletion")
++                errors.append(f"{op.file_path}: cannot delete — {read_err}")
+             else:
+                 _remove(op.file_path)
+         elif op.operation == OperationType.MOVE:
+@@ -348,7 +348,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
+                 continue
+             src_content, src_err = _read(op.file_path)
+             if src_err:
+-                errors.append(f"{op.file_path}: source file not found for move")
++                errors.append(f"{op.file_path}: cannot move — {src_err}")
+             dst_taken = _occupied(op.new_path)
+             if dst_taken == "exists":
+                 errors.append(f"{op.new_path}: destination already exists — move would overwrite")
