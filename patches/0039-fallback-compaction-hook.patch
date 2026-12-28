@@ -1,5 +1,5 @@
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
-index e3529dc7..f29b95d8 100644
+index e3529dc7..9fe5bc17 100644
 --- a/agent/agent_runtime_helpers.py
 +++ b/agent/agent_runtime_helpers.py
 @@ -999,6 +999,8 @@ def restore_primary_runtime(agent) -> bool:
@@ -11,6 +11,14 @@ index e3529dc7..f29b95d8 100644
          if provider_fallback_active:
              from agent.fallback_notice import announce_primary_restored
              announce_primary_restored(agent, previous_model, previous_provider)
+@@ -1353,6 +1355,7 @@ def anthropic_prompt_cache_policy(
+     is_minimax_route = (
+         provider_lower in {"minimax", "minimax-cn"}
+         or base_url_host_matches(eff_base_url, "api.minimax.io")
++        or base_url_host_matches(eff_base_url, "api-us.minimax.io")
+         or base_url_host_matches(eff_base_url, "api.minimaxi.com")
+     )
+     if is_anthropic_wire and is_minimax_route:
 diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
 index 4d17d9cf..9c141694 100644
 --- a/agent/chat_completion_helpers.py

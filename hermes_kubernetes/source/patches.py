@@ -11,7 +11,7 @@ import json
 import re
 from pathlib import Path, PurePosixPath
 
-from hermes_kubernetes.source.upstream import git, has_locked_base, specification
+from hermes_kubernetes.source.upstream import git, has_locked_base, native_test, specification
 
 
 def series(root):
@@ -50,12 +50,7 @@ def series(root):
                 raise ValueError("A source file belongs to more than one patch group: " + name)
             owners[name] = group["path"]
         tests = group.get("native_tests")
-        if not isinstance(tests, list) or any(
-            not isinstance(name, str)
-            or not name.startswith("tests/")
-            or ".." in PurePosixPath(name).parts
-            for name in tests
-        ):
+        if not isinstance(tests, list) or not all(native_test(name) for name in tests):
             raise ValueError("Declare affected native test paths for every patch group")
     return value["groups"], owners
 

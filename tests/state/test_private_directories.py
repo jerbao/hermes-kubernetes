@@ -8,12 +8,12 @@ import hermes_kubernetes.state.versioning as native
 
 class IndexCachePrivateTests(unittest.TestCase):
     # Regression: skills/.hub/index-cache/hermes-index.json (54 MB, internet cache)
-    # entrava no capture e check_content o recusava (> MAX_FILE) em loop.
-    # Sem 'index-cache' em PRIVATE, estes testes falham.
+    # entered the capture and check_content refused it (> MAX_FILE) in a loop.
+    # Without 'index-cache' in PRIVATE, these tests fail.
     def home(self, directory):
         home = directory / "home"
-        (home / "skills/exemplo").mkdir(parents=True)
-        (home / "skills/exemplo/SKILL.md").write_text("legit skill")
+        (home / "skills/sample").mkdir(parents=True)
+        (home / "skills/sample/SKILL.md").write_text("legit skill")
         (home / "config.yaml").write_text("model: {default: test}\n")
         cache = home / "skills/.hub/index-cache"
         cache.mkdir(parents=True)
@@ -25,7 +25,7 @@ class IndexCachePrivateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             home = self.home(Path(temporary).resolve())
             found = [p.relative_to(home).as_posix() for p in native.source_files(home / "skills")]
-            self.assertIn("skills/exemplo/SKILL.md", found)
+            self.assertIn("skills/sample/SKILL.md", found)
             self.assertEqual([p for p in found if "index-cache" in p], [])
 
     def test_capture_does_not_need_review_for_index_cache(self):
@@ -34,7 +34,7 @@ class IndexCachePrivateTests(unittest.TestCase):
             home = self.home(directory)
             result = native.capture(home, directory / "source", bundle=directory / "bundle")
             self.assertIn("index-cache", native.PRIVATE)
-            self.assertIn("skills/exemplo/SKILL.md", json.dumps(result, default=str))
+            self.assertIn("skills/sample/SKILL.md", json.dumps(result, default=str))
             self.assertNotIn("index-cache", json.dumps(result, default=str))
 
 

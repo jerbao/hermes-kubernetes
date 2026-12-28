@@ -89,14 +89,15 @@ index 50a43409..c4595418 100644
      handle.deactivate()
 diff --git a/apps/desktop/src/contrib/runtime-loader.remote.test.ts b/apps/desktop/src/contrib/runtime-loader.remote.test.ts
 new file mode 100644
-index 00000000..98cde0a6
+index 00000000..208bbaa7
 --- /dev/null
 +++ b/apps/desktop/src/contrib/runtime-loader.remote.test.ts
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,272 @@
 +// @vitest-environment jsdom
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 +
 +import type { HermesReadDirResult } from '@/global'
++import type * as GatewayStore from '@/store/gateway'
 +import { $connection } from '@/store/session'
 +
 +import { $pluginDecisions, $pluginRecords, setPluginEnabled } from './plugins-store'
@@ -113,7 +114,7 @@ index 00000000..98cde0a6
 +const registered: string[] = []
 +
 +vi.mock('@/store/gateway', async importActual => ({
-+  ...(await importActual<typeof import('@/store/gateway')>()),
++  ...(await importActual<typeof GatewayStore>()),
 +  activeGateway: () => ({ request })
 +}))
 +
@@ -1316,10 +1317,28 @@ index e160c6b9..72716525 100644
  
  method("plugins.manage", params=PluginsManageParams, result=PluginsManageResult,
 diff --git a/tui_gateway/methods_tools.py b/tui_gateway/methods_tools.py
-index 892add9a..10580250 100644
+index 892add9a..c258f2e2 100644
 --- a/tui_gateway/methods_tools.py
 +++ b/tui_gateway/methods_tools.py
-@@ -1733,7 +1733,19 @@ def _with_activation(result: dict, name: str) -> dict:
+@@ -1186,7 +1186,7 @@ def _(rid, params: dict, session) -> dict:
+             return {"success": False, "error": reason}
+         # A whole-tree restore keeps the user's hand-edits unless ``all`` (main's --all), as on the owner.
+         commit = _resolve_checkpoint_hash(mgr, cwd, target)
+-        taken = _tools_mod("agent.checkpoints.undo_hint").checkpoint_taken_at(cwd, commit)
++        taken = None if file_path else _tools_mod("agent.checkpoints.undo_hint").checkpoint_taken_at(cwd, commit)
+         result = mgr.restore(cwd, commit, file_path=file_path or None,
+                              safe=not file_path and params.get("all") is not True)
+         if result.get("success") and not file_path:
+@@ -1219,6 +1219,8 @@ def _(rid, params: dict, session) -> dict:
+         if reason := _container_checkpoint_refusal(session, mgr, cwd):
+             return _err(rid, 5022, reason)
+         r = mgr.diff(cwd, _resolve_checkpoint_hash(mgr, cwd, target))
++        if not r.get("success"):  # an empty diff would say that nothing changed
++            return _err(rid, 5022, str(r.get("error")))
+         raw = r.get("diff", "")[:4000]
+         payload = {"stat": r.get("stat", ""), "diff": raw}
+         if rendered := render_diff(raw, session.get("cols", 80)):
+@@ -1733,7 +1735,19 @@ def _with_activation(result: dict, name: str) -> dict:
  def _plugins_list(rid, params):
      rows = _plugin_rows()
      user_count = sum(1 for r in rows if r["source"] != "bundled")
@@ -1340,7 +1359,7 @@ index 892add9a..10580250 100644
  
  
  def _plugins_toggle(rid, params):
-@@ -1937,6 +1949,7 @@ def _plugins_presence(rid, params):
+@@ -1937,6 +1951,7 @@ def _plugins_presence(rid, params):
  _PLUGINS_ACTIONS = {"list": _plugins_list, "onboarding": _plugins_onboarding, "presence": _plugins_presence,
                      "toggle": _plugins_toggle, "install": _plugins_install, "inspect": _plugins_inspect,
                      "install_desktop": _plugins_install_desktop, "remove_desktop": _plugins_remove_desktop,

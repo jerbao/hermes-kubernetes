@@ -221,6 +221,45 @@ def check_content(data, secrets=()):
         raise ValueError("Credential in versioned content")
 
 
+def check_settings(name, data):
+    """A CLI hands "env" of its settings.json to its process: a token there may have any format."""
+    if not re.fullmatch(r"\.[^/]+/settings\.json", name):
+        return
+    try:
+        settings = json.loads(data)
+    except ValueError:
+        return
+    if not isinstance(settings, dict):
+        return
+    servers = settings.get("mcpServers")
+    owners = [settings, *(servers.values() if isinstance(servers, dict) else ())]
+    groups = [
+        owner.get(field)
+        for owner in owners
+        if isinstance(owner, dict)
+        for field in ("env", "headers")
+    ]
+    # A number, a flag or a ${VARIABLE} is not a credential: CLAUDE_CODE_API_KEY_HELPER_TTL_MS is a delay.
+    harmless = re.compile(
+        r"\s*(?:-?\d*\.?\d*[kKmMgG]?|(?i:true|false|none|on|off|yes|no)"
+        r"|(?:(?i:bearer|basic|token)\s+)?"
+        r"(?:\$\{(?:env:)?\w+(?::?-(?i:none)?)?\}|\$[A-Z_][A-Z0-9_]*))\s*"
+    )
+    secret_key = re.compile(SECRET_KEY.pattern + r"|(?:^|[_-])(?:pat(?:$|[_-])|pass$)", re.I)
+    # OAUTH_TOKEN_URL or API_KEY_HEADER describes a credential, it does not hold one.
+    descriptive = ("_URL", "_NAME", "_HEADER", "_DOMAIN", "_TTL", "_DIR")
+    url_password = re.compile(r"://[^/\s:@]*:[^/\s@$][^/\s@]*@")
+    for group in groups:
+        for key, value in group.items() if isinstance(group, dict) else ():
+            suffix, text = key.upper(), str(value)
+            is_path = suffix.endswith(("_FILE", "_PATH")) and (
+                "/" in text or "\\" in text or text.startswith(("~", "."))
+            )
+            named = secret_key.search(key) and not is_path and not suffix.endswith(descriptive)
+            if (named and not harmless.fullmatch(text)) or url_password.search(text):
+                raise ValueError("Credential in versioned content: " + name)
+
+
 SOURCE_REFERENCE = re.compile(r"\$\{HERMES_SECRET:([a-f0-9]{64})\}")
 
 

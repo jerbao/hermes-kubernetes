@@ -46,25 +46,27 @@ def specification(root):
     tests = value.get("native_tests", [])
     if value["patches"] and not tests:
         raise ValueError("Core patches require affected native test paths")
-    for name in tests:
-        path = PurePosixPath(name)
-        if not name.startswith("tests/") or ".." in path.parts or path.is_absolute():
-            raise ValueError("Native test paths must be inside tests/")
+    if not all(native_test(name) for name in tests):
+        raise ValueError("Native test paths must be inside tests/ or end in .test.mjs")
     if any("native_tests" in entry for entry in value["patches"]):
         grouped_tests = set()
         for entry in value["patches"]:
             declared = entry.get("native_tests")
-            if not isinstance(declared, list) or any(
-                not isinstance(name, str)
-                or not name.startswith("tests/")
-                or ".." in PurePosixPath(name).parts
-                for name in declared
-            ):
+            if not isinstance(declared, list) or not all(native_test(name) for name in declared):
                 raise ValueError("Grouped patches require native_tests for every patch")
             grouped_tests.update(declared)
         if grouped_tests != set(tests):
             raise ValueError("Native tests must match the union of the patch-specific tests")
     return value
+
+
+def native_test(name):
+    """A pytest path inside tests/, or a Node test, which sits beside the package it covers."""
+    if not isinstance(name, str):
+        return False
+    path = PurePosixPath(name)
+    inside = not path.is_absolute() and ".." not in path.parts
+    return inside and (name.startswith("tests/") or name.endswith(".test.mjs"))
 
 
 def inputs_digest(root):

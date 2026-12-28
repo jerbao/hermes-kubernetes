@@ -55,7 +55,7 @@ index 5d88ff7d..8927c53b 100644
                  pruner.reclaim()
              if not pruner.enforce_size(max_total_size_mb * 1024 * 1024):
 diff --git a/agent/checkpoints/manager.py b/agent/checkpoints/manager.py
-index d013cb6b..a1982e7e 100644
+index d013cb6b..61720db9 100644
 --- a/agent/checkpoints/manager.py
 +++ b/agent/checkpoints/manager.py
 @@ -898,6 +898,8 @@ class CheckpointManager:
@@ -67,7 +67,7 @@ index d013cb6b..a1982e7e 100644
      max_file_size_mb : int
          Skip adding any single file larger than this to a checkpoint.
          (Implemented via pre-stage pathspec excludes + a post-stage size check.)
-@@ -909,12 +911,16 @@ class CheckpointManager:
+@@ -909,12 +911,18 @@ class CheckpointManager:
          max_snapshots: int = 20,
          max_total_size_mb: int = 500,
          max_file_size_mb: int = 10,
@@ -80,29 +80,30 @@ index d013cb6b..a1982e7e 100644
          self.max_file_size_mb = max(0, int(max_file_size_mb))
          self._checkpointed_dirs: set[str] = set()
 +        self._failed_remote_dirs: set[str] = set()
++        self._refused_remote_workdirs: set[str] = set()
 +        self._skip_logged = False
++        self.unchanged = False  # the last ensure_checkpoint found nothing new to snapshot
  
      # ------------------------------------------------------------------
      # Turn lifecycle
-@@ -923,6 +929,17 @@ class CheckpointManager:
+@@ -923,6 +931,16 @@ class CheckpointManager:
      def new_turn(self) -> None:
          """Reset per-turn dedup.  Call at the start of each agent iteration."""
          self._checkpointed_dirs.clear()
 +        self._failed_remote_dirs.clear()
++        self._refused_remote_workdirs.clear()
 +        self._skip_logged = False
 +
 +    def skip_remote(self, what: str) -> None:
-+        """ssh backend without a usable env: say why, once per turn."""
++        """ssh backend without a usable env: say so, once per turn."""
 +        if self._skip_logged:
 +            return
 +        self._skip_logged = True
-+        from tools import checkpoint_remote
-+        why = "several ssh hosts are live" if len(checkpoint_remote.remote_envs()) > 1 else "no live ssh terminal yet"
-+        logger.info("checkpoint skipped before %s: %s", what, why)
++        logger.info("checkpoint skipped before %s: no live ssh terminal yet", what)
  
      def unsupported_backend_reason(self, task_id: str = "default") -> Optional[str]:
          """Explain why host checkpoints are off limits for a container-backed session.
-@@ -942,6 +959,34 @@ class CheckpointManager:
+@@ -942,6 +960,41 @@ class CheckpointManager:
      # Public API
      # ------------------------------------------------------------------
  
@@ -115,13 +116,20 @@ index d013cb6b..a1982e7e 100644
 +                parent == d or parent.startswith(d.rstrip("/") + "/") for d in self._checkpointed_dirs):
 +            return False
 +        from tools import checkpoint_remote
-+        out = checkpoint_remote.call(env, "take", {"path": path, "reason": reason, "is_dir": is_dir}, self._remote_config(), 120)
-+        if not out:
-+            # exact-match only: a failure under $HOME must not hide every project below it this turn
++        out = checkpoint_remote.call(env, "take", {"path": path, "reason": reason, "is_dir": is_dir,
++                                                   "refused": sorted(self._refused_remote_workdirs)},
++                                     self._remote_config(), 120)
++        # _failed_remote_dirs is exact-match: no snapshot of $HOME must not hide every project below it this turn
++        if not out or "workdir" not in out:
 +            self._failed_remote_dirs.add(parent)
-+            logger.info("checkpoint skipped before %s: the terminal host call failed", reason)
++            logger.info("checkpoint skipped %s: the terminal host call failed%s", reason,
++                        f" ({out.get('error')})" if out else "")
 +            return False
-+        self._checkpointed_dirs.add(out["workdir"])
++        if out.get("taken") or out.get("unchanged"):
++            self._checkpointed_dirs.add(out["workdir"])
++        else:
++            self._failed_remote_dirs.update((parent, out["workdir"]))
++            self._refused_remote_workdirs.add(out["workdir"])
 +        return bool(out.get("taken"))
 +
 +    def record_remote(self, env, paths) -> None:
@@ -137,17 +145,28 @@ index d013cb6b..a1982e7e 100644
      def record_agent_write(self, file_path: str) -> None:
          """Record the content hash of a file Hermes just successfully wrote.
  
-@@ -1070,6 +1115,9 @@ class CheckpointManager:
+@@ -1044,6 +1097,7 @@ class CheckpointManager:
+         directory is the agent's sandbox's, not this host's.
+         """
+         from tools.context import host_feature_enabled
++        self.unchanged = False
+         if not self.enabled or not host_feature_enabled("checkpoints"):
+             return False
+ 
+@@ -1069,7 +1123,11 @@ class CheckpointManager:
+             return False
  
      def list_checkpoints(self, working_dir: str) -> list[dict]:
-         """List available checkpoints for a directory (most recent first)."""
+-        """List available checkpoints for a directory (most recent first)."""
++        """List available checkpoints for a directory (most recent first). On the ssh backend this and
++        ``list_all_checkpoints`` raise ``checkpoint_remote.ListFailed`` when the host gave no list."""
 +        from tools import checkpoint_remote
 +        if checkpoint_remote.is_remote_backend():
 +            return checkpoint_remote.run(self, "list", {"cwd": working_dir}, [])
          abs_dir = str(_normalize_path(working_dir))
          store = _store_path()
  
-@@ -1118,6 +1166,9 @@ class CheckpointManager:
+@@ -1118,6 +1176,9 @@ class CheckpointManager:
          entry carries the extra ``workdir`` key so callers can label which
          project a checkpoint belongs to.
          """
@@ -157,7 +176,7 @@ index d013cb6b..a1982e7e 100644
          store = _store_path()
          if not (store / "HEAD").exists():
              return []
-@@ -1147,6 +1198,9 @@ class CheckpointManager:
+@@ -1147,6 +1208,9 @@ class CheckpointManager:
  
      def diff(self, working_dir: str, commit_hash: str) -> dict:
          """Show diff between a checkpoint and the current working tree."""
@@ -167,7 +186,7 @@ index d013cb6b..a1982e7e 100644
          from agent.checkpoints.pruning import PruneError, store_lock
  
          try:
-@@ -1227,6 +1281,9 @@ class CheckpointManager:
+@@ -1227,6 +1291,9 @@ class CheckpointManager:
          the call still *succeeds* with empty output and ``"empty": True`` so
          callers can show a friendly "no changes" message rather than an error.
          """
@@ -177,7 +196,7 @@ index d013cb6b..a1982e7e 100644
          checkpoints = self.list_checkpoints(working_dir)
          if not checkpoints:
              return {"success": True, "stat": "", "diff": "", "empty": True}
-@@ -1245,6 +1302,7 @@ class CheckpointManager:
+@@ -1245,6 +1312,7 @@ class CheckpointManager:
          commit_hash: str,
          file_path: str | None = None,
          safe: bool = False,
@@ -185,9 +204,13 @@ index d013cb6b..a1982e7e 100644
      ) -> dict:
          """Restore files to a checkpoint state.
  
-@@ -1256,6 +1314,12 @@ class CheckpointManager:
+@@ -1255,7 +1323,16 @@ class CheckpointManager:
+         ``skipped_oversize`` listing paths kept because the size cap excluded
          them from every checkpoint, and — only when a delete failed —
          ``failed_deletes`` listing paths that could not be removed.
++
++        ``strict=True`` also restores nothing when that ledger is empty, and is refused
++        without ``safe=True`` or with a ``file_path``: neither looks at the user's edits.
          """
 +        from tools import checkpoint_remote
 +        if checkpoint_remote.is_remote_backend():
@@ -198,7 +221,7 @@ index d013cb6b..a1982e7e 100644
          from agent.checkpoints.pruning import PruneError, store_lock
          from tools.context import host_feature_refusal
          if refusal := host_feature_refusal("checkpoints", "Checkpoint restore"):
-@@ -1263,11 +1327,12 @@ class CheckpointManager:
+@@ -1263,11 +1340,14 @@ class CheckpointManager:
  
          try:
              with store_lock(_resolve_checkpoint_base()):
@@ -210,10 +233,12 @@ index d013cb6b..a1982e7e 100644
 -    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool) -> dict:
 +    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool,
 +                 strict: bool = False) -> dict:
++        if strict and (file_path or not safe):
++            return {"success": False, "error": "A strict restore needs safe=True and the whole directory"}
          hash_err = _validate_commit_hash(commit_hash)
          if hash_err:
              return {"success": False, "error": hash_err}
-@@ -1384,6 +1449,10 @@ class CheckpointManager:
+@@ -1384,6 +1464,10 @@ class CheckpointManager:
              plan = self._safe_restore_plan(abs_dir, commit_hash)
              if not plan.get("success"):
                  return {"success": False, "error": plan.get("error", "Safe-restore plan failed")}
@@ -224,7 +249,45 @@ index d013cb6b..a1982e7e 100644
              if plan.get("ledger_empty"):
                  # No agent-write history to compare against — fall back to
                  # the classic full restore rather than restoring nothing.
-@@ -1830,6 +1899,8 @@ class CheckpointManager:
+@@ -1558,15 +1642,18 @@ class CheckpointManager:
+             logger.debug("Checkpoint store init failed: %s", err)
+             return False
+ 
+-        _touch_project(store, working_dir)
++        dir_hash = _project_hash(working_dir)
++        index_file = _index_path(store, dir_hash)
+ 
+         # Quick size guard — don't try to snapshot enormous directories
+         if _dir_file_count(working_dir) > _MAX_FILES:
+             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
++            # A registered root owns the files of its subprojects, so one with no snapshot stays out.
++            if index_file.exists():
++                _touch_project(store, working_dir)
+             return False
+ 
+-        dir_hash = _project_hash(working_dir)
+-        index_file = _index_path(store, dir_hash)
++        _touch_project(store, working_dir)
+         ref = _ref_name(dir_hash)
+ 
+         # Seed the per-project index from the last checkpoint, if any, so the
+@@ -1630,6 +1717,7 @@ class CheckpointManager:
+             )
+             if ok_diff:
+                 logger.debug("Checkpoint skipped: no changes in %s", working_dir)
++                self.unchanged = True
+                 return False
+         else:
+             # No ref yet — skip only if the index is empty.
+@@ -1640,6 +1728,7 @@ class CheckpointManager:
+             )
+             if ok_ls and not ls_out.strip():
+                 logger.debug("Checkpoint skipped: empty tree in %s", working_dir)
++                self.unchanged = True
+                 return False
+ 
+         # Write tree from per-project index.
+@@ -1830,6 +1919,8 @@ class CheckpointManager:
  
          pruner = Pruner(_run_git, store, working_dir, _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
          try:
@@ -258,6 +321,43 @@ index 3234751f..890bc6b1 100644
      def drop_one_round(self, cap_bytes: int) -> bool:
          """Over the cap on the take path: drop the oldest snapshot of every project once and
          defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
+diff --git a/agent/checkpoints/undo_hint.py b/agent/checkpoints/undo_hint.py
+index 81b131be..35c45dff 100644
+--- a/agent/checkpoints/undo_hint.py
++++ b/agent/checkpoints/undo_hint.py
+@@ -20,6 +20,7 @@ from __future__ import annotations
+ import logging
+ import math
+ import tempfile
++import time
+ from datetime import datetime
+ from pathlib import Path
+ from typing import Optional
+@@ -135,7 +136,18 @@ def checkpoint_taken_at(cwd: str, commit: str) -> Optional[tuple[float, bool]]:
+     """``(when, exact)`` checkpoint ``commit`` was taken: the exact time its body records, else its git
+     author second (``exact`` False: older snapshots); None when unreadable."""
+     from agent.checkpoints import manager as cm
++    from tools import checkpoint_remote
+ 
++    if checkpoint_remote.is_remote_backend():
++        env = checkpoint_remote.remote_env()
++        asked = time.time()
++        out = None if env is None else checkpoint_remote.call(env, "taken_at", {"cwd": cwd, "hash": commit}, {})
++        if not isinstance(out, list):
++            return None
++        when, exact, host_now = out
++        now = time.time()
++        # The rows it is compared with carry this clock, the checkpoint the host's.
++        return (when if asked <= host_now <= now else when + now - host_now), exact
+     store = cm._store_path()
+     if cm._validate_commit_hash(commit) or not (store / "HEAD").exists():
+         return None
+@@ -176,4 +188,4 @@ def rollback_rewinds_newest_turn(history: list, user_indices: list[int], taken)
+     known = [s for s in stamps if s is not None]
+     if not stamps or len(known) != len(stamps):
+         return True
+-    return max(known) >= (when if exact else math.floor(when) + 1)
++    return max(known) >= (when if exact else when + 1)
 diff --git a/agent/subagents/spawn.py b/agent/subagents/spawn.py
 index 289f0bb8..fb89eaf7 100644
 --- a/agent/subagents/spawn.py
@@ -348,6 +448,72 @@ index 4d55a392..3657d43c 100644
                  for _p in landed_paths:
                      with suppress(Exception):
                          mgr.record_agent_write(_p)
+diff --git a/gateway/session_tui_ops.py b/gateway/session_tui_ops.py
+index 4cca8e04..a7415e15 100644
+--- a/gateway/session_tui_ops.py
++++ b/gateway/session_tui_ops.py
+@@ -253,15 +253,12 @@ async def rollback(connection, ref, params, *, kind):
+         cwd = policy.cwd
+         if not mgr.enabled and kind in ('list', 'session_diff'):
+             return {'enabled': False, 'checkpoints': []} if kind == 'list' else {'enabled': False}
+-        # Host checkpoints are not a container-backed session's tree (main's _container_checkpoint_refusal),
+-        # classified under the session's frozen terminal policy, not the owner's ambient one.
++        # The session's frozen terminal policy, not the owner's ambient one, names the ssh host that holds its
++        # checkpoints and tells a container-backed session, whose tree is not this host's (main's
++        # _container_checkpoint_refusal). Bound for the whole call: to_thread runs it in its own context copy.
+         from agent.runtime_scope import bind_terminal_policy
+-        from terminal_backends.terminal_scope import reset_terminal_scope
+-        token = bind_terminal_policy(terminal, profile_home=authority.profile_id)
+-        try:
+-            refusal = mgr.unsupported_backend_reason(task_id)
+-        finally:
+-            reset_terminal_scope(token)
++        bind_terminal_policy(terminal, profile_home=authority.profile_id)
++        refusal = mgr.unsupported_backend_reason(task_id)
+         if kind == 'list':
+             # The TUI renders ``message``; the manager calls it ``reason``.
+             listed = {'enabled': True, 'checkpoints': [
+@@ -296,6 +293,8 @@ async def rollback(connection, ref, params, *, kind):
+                 raise AuthorityRefusal('unsupported_terminal_backend')
+             from tui_gateway.render import render_diff
+             result = mgr.diff(cwd, target)
++            if not result.get('success'):  # an empty diff would say that nothing changed
++                raise _unavailable(result.get('error'))
+             raw = result.get('diff', '')[:4000]
+             payload = {'stat': result.get('stat', ''), 'diff': raw}
+             if rendered := render_diff(raw, 80):
+@@ -305,16 +304,29 @@ async def rollback(connection, ref, params, *, kind):
+             return {'success': False, 'error': refusal}
+         # Main's whole-tree /rollback keeps the user's hand-edits unless ``--all`` (``all``) says otherwise.
+         from agent.checkpoints.undo_hint import checkpoint_taken_at
+-        taken.append(checkpoint_taken_at(cwd, target))
++        if not file_path:
++            taken.append(checkpoint_taken_at(cwd, target))
+         return mgr.restore(cwd, target, file_path=file_path or None,
+                            safe=not file_path and not params.get('all'))
+     taken = []
+-    result = await asyncio.to_thread(run)
++    from tools.checkpoint_remote import ListFailed
++    try:
++        result = await asyncio.to_thread(run)
++    except ListFailed as exc:  # diff and restore read the list too, to resolve their checkpoint
++        if kind != 'restore':
++            raise _unavailable(exc) from exc
++        result = {'success': False, 'error': str(exc)}
+     if kind == 'restore' and result.get('success') and not file_path:
+         result['history_removed'] = await _rewind_last_turn(connection, ref, taken[0] if taken else None)
+     return result
+ 
+ 
++def _unavailable(why):
++    refused = AuthorityRefusal('checkpoints_unavailable', detail=str(why))
++    refused.wire_message = str(why)  # the Desktop prints the message alone, and ``detail`` is cut short
++    return refused
++
++
+ def _session_diff(mgr, cwd, refusal):
+     """``/diff session``: main's ``session_diff`` (earliest retained checkpoint vs the tree) as data,
+     so the classic CLI renders it with its own terminal renderer instead of chat-sized text."""
 diff --git a/gateway/session_worker_construct.py b/gateway/session_worker_construct.py
 index 8dfc7db2..c679ced1 100644
 --- a/gateway/session_worker_construct.py
@@ -362,6 +528,32 @@ index 8dfc7db2..c679ced1 100644
  
  
  def routing_agent_kwargs(config, model, provider, base_url):
+diff --git a/gateway/slash_commands.py b/gateway/slash_commands.py
+index f4522b41..dc672977 100644
+--- a/gateway/slash_commands.py
++++ b/gateway/slash_commands.py
+@@ -1048,7 +1048,11 @@ class GatewaySlashCommandsMixin(
+         reason = mgr.unsupported_backend_reason()
+         if reason and arg:
+             return reason
+-        checkpoints = mgr.list_checkpoints(cwd)
++        from tools.checkpoint_remote import ListFailed
++        try:
++            checkpoints = await asyncio.to_thread(mgr.list_checkpoints, cwd)
++        except ListFailed as exc:
++            return t("gateway.rollback.restore_failed", error=exc)
+         if not arg:
+             listing = format_checkpoint_list(checkpoints, cwd)
+             return f"{reason}\n{listing}" if reason else listing
+@@ -1061,7 +1065,7 @@ class GatewaySlashCommandsMixin(
+             target_hash = resolve_checkpoint_ref(checkpoints, arg)
+         except ValueError:
+             return t("gateway.rollback.invalid_number", max=len(checkpoints))
+-        result = mgr.restore(cwd, target_hash, safe=not restore_all)
++        result = await asyncio.to_thread(mgr.restore, cwd, target_hash, safe=not restore_all)
+         if not result["success"]:
+             return t("gateway.rollback.restore_failed", error=result["error"])
+         msg = t("gateway.rollback.restored", hash=result["restored_to"], reason=result["reason"])
 diff --git a/hermes_cli/cli_agent_setup_mixin.py b/hermes_cli/cli_agent_setup_mixin.py
 index ed71f440..9311baab 100644
 --- a/hermes_cli/cli_agent_setup_mixin.py
@@ -374,6 +566,24 @@ index ed71f440..9311baab 100644
                  pass_session_id=self.pass_session_id, skip_context_files=self.ignore_rules,
                  skip_memory=self.ignore_rules, tool_progress_callback=self._on_tool_progress,
                  tool_start_callback=self._on_tool_start if self._inline_diffs_enabled else None,
+diff --git a/hermes_cli/cli_commands_mixin.py b/hermes_cli/cli_commands_mixin.py
+index ba534b59..1d537e4b 100644
+--- a/hermes_cli/cli_commands_mixin.py
++++ b/hermes_cli/cli_commands_mixin.py
+@@ -403,6 +403,13 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
+     def _handle_rollback_command(self, command: str):
+         """Handle /rollback [diff] <N> [<file>|--all] — list, diff, or restore checkpoints.
+         A restore also undoes the last chat turn; ``--all`` overwrites user hand-edits too."""
++        from tools.checkpoint_remote import ListFailed
++        try:
++            return CLICommandsMixin._rollback(self, command)
++        except ListFailed as exc:
++            print(f"  ❌ {exc}")
++
++    def _rollback(self, command: str):
+         from agent.checkpoints.manager import format_checkpoint_list
+         from hermes_cli.gateway_side import connection_for
+         if (connection := connection_for(self)) is not None:
 diff --git a/hermes_cli/cli_init_mixin.py b/hermes_cli/cli_init_mixin.py
 index ea5df793..2c3c7d5d 100644
 --- a/hermes_cli/cli_init_mixin.py
@@ -386,6 +596,20 @@ index ea5df793..2c3c7d5d 100644
          self.pass_session_id = pass_session_id
          # --ignore-rules: AIAgent skips context files (AGENTS.md/SOUL.md/...) and memory.
          self.ignore_rules = ignore_rules or is_truthy_value(os.environ.get("HERMES_IGNORE_RULES"))
+diff --git a/hermes_cli/gateway_rollback.py b/hermes_cli/gateway_rollback.py
+index b821de6a..1e956689 100644
+--- a/hermes_cli/gateway_rollback.py
++++ b/hermes_cli/gateway_rollback.py
+@@ -47,7 +47,8 @@ def rollback(cli, connection, command):
+             params["all"] = True  # main's --all/--force: also revert the user's hand-edits
+         _restored(cli, connection, connection.call("rollback.restore", **params), params.get("file_path"))
+     except GatewayClientError as exc:
+-        print(f"  ❌ {exc}")
++        # A refusal's code alone (``checkpoints_unavailable``) does not say what to do; its detail does.
++        print(f"  ❌ {(getattr(exc, 'data', None) or {}).get('detail') or exc}")
+ 
+ 
+ def _diff(result):
 diff --git a/run_agent.py b/run_agent.py
 index 1c12199a..4f37fabb 100644
 --- a/run_agent.py
@@ -398,12 +622,385 @@ index 1c12199a..4f37fabb 100644
          pass_session_id: bool = False, requested_provider: str | None = None,
          capabilities: dict[str, bool] | None = None, cwd: str | None = None,
          side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
+diff --git a/tests/agent/checkpoints/test_checkpoint_manager.py b/tests/agent/checkpoints/test_checkpoint_manager.py
+index b1a87d1a..20ff316e 100644
+--- a/tests/agent/checkpoints/test_checkpoint_manager.py
++++ b/tests/agent/checkpoints/test_checkpoint_manager.py
+@@ -20,6 +20,7 @@ from agent.checkpoints.manager import (
+     _project_meta_path,
+     _touch_project,
+     _dir_file_count,
++    _list_projects,
+ )
+ from agent.checkpoints.maintenance import (
+     clear_all, clear_legacy, maybe_auto_prune_checkpoints, prune_checkpoints, store_status,
+@@ -721,6 +722,61 @@ class TestDirFileCount:
+         assert mgr.ensure_checkpoint(work_dir, "before_edit") is False
+ 
+ 
++class TestRefusedProjectRegistration:
++    """A registered root owns the files of its subprojects, so only a project with a snapshot stays registered."""
++
++    @staticmethod
++    def _grow(work_dir):
++        for idx in range(10):
++            (work_dir / f"module-{idx}.py").write_text("pass\n")
++
++    @staticmethod
++    def _registered():
++        return [p["workdir"] for p in _list_projects(_store_path())]
++
++    def test_project_refused_before_any_snapshot_does_not_own_its_subprojects(
++        self, mgr, work_dir, monkeypatch
++    ):
++        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 5)
++        (work_dir / ".git").mkdir()
++        sub = work_dir / "sub"
++        sub.mkdir()
++        (sub / "pyproject.toml").write_text("x\n")
++        self._grow(work_dir)
++
++        assert mgr.ensure_checkpoint(str(work_dir), "r") is False
++
++        assert self._registered() == []
++        assert mgr.get_working_dir_for_path(str(sub / "a.py")) == str(sub)
++
++    def test_project_that_grew_over_the_limit_keeps_its_snapshots_from_the_stale_prune(
++        self, mgr, work_dir, checkpoint_base, monkeypatch
++    ):
++        assert mgr.ensure_checkpoint(str(work_dir), "small") is True
++        meta_path = _project_meta_path(_store_path(), _project_hash(str(work_dir)))
++        meta = json.loads(meta_path.read_text())
++        meta["last_touch"] = time.time() - 60 * 86400
++        meta_path.write_text(json.dumps(meta))
++        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 5)
++        self._grow(work_dir)
++        mgr.new_turn()
++
++        before = time.time()
++        assert mgr.ensure_checkpoint(str(work_dir), "too big") is False
++
++        assert self._registered() == [str(work_dir)]
++        assert json.loads(meta_path.read_text())["last_touch"] >= before
++        prune_checkpoints(retention_days=30, delete_orphans=False, checkpoint_base=checkpoint_base)
++        assert [c["reason"] for c in mgr.list_checkpoints(str(work_dir))] == ["small"]
++
++    def test_project_under_the_limit_is_registered(self, mgr, work_dir, monkeypatch):
++        monkeypatch.setattr("agent.checkpoints.manager._MAX_FILES", 5)
++
++        assert mgr.ensure_checkpoint(str(work_dir), "r") is True
++
++        assert self._registered() == [str(work_dir)]
++
++
+ class TestSnapshotScopeGuards:
+     def test_home_ancestors_are_never_snapshotted(self, mgr, fake_home, monkeypatch):
+         nested_home = fake_home / "users" / "me"
+diff --git a/tests/agent/checkpoints/test_checkpoint_undo_hint.py b/tests/agent/checkpoints/test_checkpoint_undo_hint.py
+index a11d3d26..307a9cc7 100644
+--- a/tests/agent/checkpoints/test_checkpoint_undo_hint.py
++++ b/tests/agent/checkpoints/test_checkpoint_undo_hint.py
+@@ -1,10 +1,14 @@
+ """A whole-tree /rollback undoes the turn that made (or followed) the checkpoint, never a turn kept before it."""
++import time
++from types import SimpleNamespace
+ from unittest.mock import Mock
+ 
+ import pytest
+ 
+ from agent.checkpoints import manager
+ from agent.checkpoints.undo_hint import checkpoint_taken_at, rollback_rewinds_newest_turn
++from tests.tools.test_checkpoint_remote import LocalPythonEnv, c, set_policy
++from tools import checkpoint_remote as cr
+ 
+ 
+ def test_checkpoint_time_only_queries_valid_commit_hashes(tmp_path, monkeypatch):
+@@ -39,3 +43,126 @@ def test_the_exact_take_time_separates_the_turn_that_made_the_checkpoint_from_on
+     # An older build's snapshot records only its second: inside it, the turn is ambiguous and kept.
+     assert rollback_rewinds_newest_turn(kept, [0], (1700000000.0, False)) is False
+     assert rollback_rewinds_newest_turn(kept, [0], (1699999999.0, False)) is True
++
++
++# ── ssh backend: the checkpoint time comes from the terminal host ────────────
++
++@pytest.fixture
++def host(tmp_path):
++    """A checkpoint taken by the real host program."""
++    home, work = tmp_path / "home", tmp_path / "proj"
++    home.mkdir()
++    (work / ".git").mkdir(parents=True)
++    (work / "a.txt").write_text("one\n")
++    env = LocalPythonEnv(home)
++    assert c(env, "take", {"path": str(work), "reason": "r", "is_dir": True})["taken"] is True
++    commit = c(env, "list", {"cwd": str(work)})[0]["hash"]
++    return SimpleNamespace(env=env, work=str(work), commit=commit, base=env.hermes_home / "checkpoints")
++
++
++def local_answer(monkeypatch, host, commit):
++    with monkeypatch.context() as patch:
++        set_policy(patch, env_type="local")
++        patch.setattr(manager, "_resolve_checkpoint_base", lambda: host.base)
++        return checkpoint_taken_at(host.work, commit)
++
++
++def use_ssh(monkeypatch, env):
++    set_policy(monkeypatch)
++    monkeypatch.setattr(cr, "remote_env", lambda task_id=None: env)
++
++
++@pytest.mark.parametrize("older_build", [False, True], ids=["exact", "git-second-only"])
++def test_ssh_checkpoint_time_is_the_one_a_local_store_returns(host, monkeypatch, older_build):
++    commit = host.commit
++    if older_build:  # a snapshot without the taken-at trailer
++        ok, commit, err = manager._run_git(["commit-tree", f"{commit}^{{tree}}", "-m", "old"],
++                                           host.base / "store", host.work)
++        assert ok, err
++    expected = local_answer(monkeypatch, host, commit)
++    assert expected is not None and expected[1] is (not older_build)
++
++    use_ssh(monkeypatch, host.env)
++    calls = host.env.calls
++    assert checkpoint_taken_at(host.work, commit) == expected
++    assert host.env.calls == calls + 1
++
++
++@pytest.mark.parametrize("live,answer", [
++    (False, None), (True, None), (True, {"success": False, "error": "OSError: boom"}),
++], ids=["no-live-env", "no-answer", "error-dict"])
++def test_ssh_checkpoint_time_is_unknown_without_an_answer_from_the_host(host, monkeypatch, live, answer):
++    use_ssh(monkeypatch, host.env if live else None)
++    monkeypatch.setattr(manager, "_resolve_checkpoint_base", lambda: host.base)  # a local read would answer
++
++    def call(env, *a, **k):
++        assert env is not None
++        return answer
++
++    monkeypatch.setattr(cr, "call", call)
++    assert checkpoint_taken_at(host.work, host.commit) is None
++
++
++# ── ssh backend: a host clock ahead of or behind this one ────────────────────
++
++NOW, TAKEN = 1_700_000_100.0, 1_700_000_000.5
++SKEWS = [60, 3600, -3600]
++
++
++@pytest.mark.parametrize("skew", SKEWS)
++@pytest.mark.parametrize("exact", [True, False])
++def test_ssh_checkpoint_time_is_converted_to_the_local_clock(monkeypatch, skew, exact):
++    use_ssh(monkeypatch, object())
++    monkeypatch.setattr("agent.checkpoints.undo_hint.time", SimpleNamespace(time=lambda: NOW))
++    monkeypatch.setattr(cr, "call", lambda *a, **k: [TAKEN + skew, exact, NOW + skew])
++
++    assert checkpoint_taken_at("/w", "abcdef1") == (TAKEN, exact)
++
++
++def test_ssh_checkpoint_time_is_unchanged_when_the_host_clock_reads_inside_the_call(monkeypatch):
++    use_ssh(monkeypatch, object())
++    clock = iter([NOW, NOW + 10])  # asked, answered
++    monkeypatch.setattr("agent.checkpoints.undo_hint.time", SimpleNamespace(time=lambda: next(clock)))
++    monkeypatch.setattr(cr, "call", lambda *a, **k: [TAKEN, True, NOW + 3])
++
++    assert checkpoint_taken_at("/w", "abcdef1") == (TAKEN, True)
++
++
++def test_a_converted_git_second_is_ambiguous_for_one_second_after_it():
++    def row(at):
++        return [{"role": "user", "timestamp": at}]
++
++    assert rollback_rewinds_newest_turn(row(1700000001.2), [0], (1700000000.5, False)) is False
++    assert rollback_rewinds_newest_turn(row(1700000001.5), [0], (1700000000.5, False)) is True
++
++
++def skew_the_host_clock(monkeypatch, skew):
++    """The real host program reads a clock ``skew`` seconds away, both to take and to answer."""
++    program = cr._program
++    patch = f"import time\n_clock = time.time\ntime.time = lambda: _clock() + {skew}\n"
++    monkeypatch.setattr(cr, "_program", lambda *a: program(*a).replace("\n_REQUEST = ", f"\n{patch}_REQUEST = ", 1))
++
++
++@pytest.mark.parametrize("skew", [0, *SKEWS])
++def test_ssh_rewind_answer_does_not_depend_on_the_host_clock(tmp_path, monkeypatch, skew):
++    home, work = tmp_path / "home", tmp_path / "proj"
++    home.mkdir()
++    (work / ".git").mkdir(parents=True)
++    (work / "a.txt").write_text("one\n")
++    env = LocalPythonEnv(home)
++    skew_the_host_clock(monkeypatch, skew)
++    kept = [{"role": "user", "timestamp": time.time()}, {"role": "assistant", "timestamp": time.time()}]
++    time.sleep(0.05)
++    maker = [{"role": "user", "timestamp": time.time()}]
++    assert c(env, "take", {"path": str(work), "reason": "r", "is_dir": True})["taken"] is True
++    maker.append({"role": "tool", "timestamp": time.time()})
++    commit = c(env, "list", {"cwd": str(work)})[0]["hash"]
++
++    use_ssh(monkeypatch, env)
++    taken = checkpoint_taken_at(str(work), commit)
++
++    assert taken[1] is True
++    # The conversion errs by at most the time one call takes, towards a later checkpoint.
++    assert maker[0]["timestamp"] <= taken[0] <= maker[1]["timestamp"]
++    assert rollback_rewinds_newest_turn(maker, [0], taken) is True
++    assert rollback_rewinds_newest_turn(kept, [0], taken) is False
+diff --git a/tests/gateway/test_session_tui_ops_rollback_host.py b/tests/gateway/test_session_tui_ops_rollback_host.py
+new file mode 100644
+index 00000000..98a39d79
+--- /dev/null
++++ b/tests/gateway/test_session_tui_ops_rollback_host.py
+@@ -0,0 +1,147 @@
++"""The shared owner's rollback.* reaches the ssh host of the session's own terminal policy."""
++import asyncio
++import json
++import time
++from types import SimpleNamespace
++
++import pytest
++
++from agent.runtime_scope import bind_terminal_policy
++from gateway import session_tui_ops
++from persistence.core.errors import AuthorityRefusal
++from terminal_backends.terminal_scope import get_terminal_scope, reset_terminal_scope
++from tests.tools.test_checkpoint_remote import LocalPythonEnv, c
++from tools import checkpoint_remote as cr
++
++
++def _policy(host):
++    return {"TERMINAL_ENV": "ssh", "TERMINAL_SSH_USER": "u", "TERMINAL_SSH_HOST": host,
++            "TERMINAL_SSH_PORT": "22", "TERMINAL_CWD": "/srv/app"}
++
++
++def _ssh(host):
++    from terminal_backends.ssh import SSHEnvironment
++    env = object.__new__(SSHEnvironment)
++    env.user, env.host, env.port = "u", host, 22
++    return env
++
++
++_ANSWERS = {"list": [{"hash": "abc1234", "timestamp": "t", "reason": "r"}],
++            "diff": {"success": True, "stat": "", "diff": ""}, "restore": {"success": True}}
++
++
++@pytest.mark.platforms("linux")
++@pytest.mark.parametrize("kind,params,ops", [
++    ("list", {}, ["list"]),
++    ("diff", {"hash": "1"}, ["list", "diff"]),
++    ("restore", {"hash": "1", "file_path": "a.txt"}, ["list", "restore"]),
++])
++def test_rollback_reaches_the_host_of_the_sessions_terminal_policy(monkeypatch, tmp_path, kind, params, ops):
++    calls, probe = _rollback(monkeypatch, tmp_path, kind, params, _ANSWERS)
++    result, scope, host_after = probe()
++    assert calls == [("b", op) for op in ops], (calls, result)
++    assert scope == _policy("a") and host_after == "a"
++
++
++def _rollback(monkeypatch, tmp_path, kind, params, answers, cwd="/srv/app", env=None):
++    """``rollback`` for a session on host b under an ambient policy naming host a.
++    Returns ``(calls, probe)``; ``probe()`` gives ``(result, scope, ambient host)``."""
++    calls = []
++    monkeypatch.setattr(cr, "call", lambda env, op, *a, **k: calls.append((env.host, op)) or answers[op])
++    monkeypatch.setattr("tools.terminal_tool._active_environments", {"ga": _ssh("a"), "sb": env or _ssh("b")})
++    session = SimpleNamespace(cwd=cwd, terminal_json=json.dumps(_policy("b")), config=lambda *a, **k: {})
++    connection = SimpleNamespace(authority=SimpleNamespace(
++        runner=None, profile_id=str(tmp_path), _handle=lambda ref: SimpleNamespace(execution_state="idle")))
++    monkeypatch.setattr(session_tui_ops, "_live_ref", lambda *a: (SimpleNamespace(source=None), "ref"))
++    monkeypatch.setattr("gateway.session_policy.policy_for_source", lambda runner, source: session)
++    monkeypatch.setattr("gateway.session_ancillary.physical_target", lambda authority, ref: "task")
++    monkeypatch.setattr("gateway.run._checkpoint_agent_kwargs", lambda config: {"checkpoints_enabled": True})
++
++    async def probe():
++        token = bind_terminal_policy(_policy("a"), profile_home=tmp_path)
++        try:
++            assert cr.remote_env().host == "a"
++            result = await session_tui_ops.rollback(connection, "ref", dict(params), kind=kind)
++            return result, get_terminal_scope(), cr.remote_env().host
++        finally:
++            reset_terminal_scope(token)
++
++    return calls, lambda: asyncio.run(probe())
++
++
++NO_LIST = ("The ssh host did not return its checkpoint list, so any checkpoints it holds are not shown. "
++           "Retry in a moment.")
++LONG_ERROR = "fatal: unable to read the checkpoint tree on the ssh host; " + " ".join(f"object-{n}" for n in range(30))
++
++
++@pytest.mark.platforms("linux")
++@pytest.mark.parametrize("kind,params,answers,ops,text", [
++    ("list", {}, {"list": None}, ["list"], NO_LIST),
++    ("diff", {"hash": "1"}, {"list": None}, ["list"], NO_LIST),
++    ("diff", {"hash": "1"}, {"diff": None}, ["list", "diff"], cr.FAILED["error"]),
++    ("diff", {"hash": "1"}, {"diff": {"success": False, "error": LONG_ERROR}}, ["list", "diff"], LONG_ERROR),
++], ids=["list", "diff-without-list", "diff-failed", "diff-failed-long-error"])
++def test_rollback_read_that_failed_on_the_host_is_a_refusal_with_the_whole_text(
++        monkeypatch, tmp_path, kind, params, answers, ops, text):
++    calls, probe = _rollback(monkeypatch, tmp_path, kind, params, {**_ANSWERS, **answers})
++    with pytest.raises(AuthorityRefusal) as refused:
++        probe()
++    assert refused.value.reason == "checkpoints_unavailable"
++    assert refused.value.wire_message == text
++    assert refused.value.detail == text[:160]
++    assert calls == [("b", op) for op in ops]
++
++
++@pytest.mark.platforms("linux")
++def test_rollback_restore_without_a_list_is_an_error_result_and_keeps_the_chat_turn(monkeypatch, tmp_path):
++    async def rewind(*a):
++        raise AssertionError("a chat turn was undone although nothing was restored")
++
++    monkeypatch.setattr(session_tui_ops, "_rewind_last_turn", rewind)
++    calls, probe = _rollback(monkeypatch, tmp_path, "restore", {"hash": "1"}, {**_ANSWERS, "list": None})
++    assert probe()[0] == {"success": False, "error": NO_LIST}
++    assert calls == [("b", "list")]
++
++
++@pytest.mark.platforms("linux")
++def test_whole_tree_restore_asks_for_the_checkpoint_time_and_hands_it_to_the_rewind(monkeypatch, tmp_path):
++    seen = []
++
++    async def rewind(connection, ref, taken=None):
++        seen.append(taken)
++        return 0
++
++    monkeypatch.setattr(session_tui_ops, "_rewind_last_turn", rewind)
++    # The host clock agrees with the local one, so the time it answers is the one the rewind gets.
++    monkeypatch.setattr("agent.checkpoints.undo_hint.time", SimpleNamespace(time=lambda: 100.0))
++    calls, probe = _rollback(monkeypatch, tmp_path, "restore", {"hash": "1"},
++                             {**_ANSWERS, "taken_at": [5.0, True, 100.0]})
++    probe()
++    assert calls == [("b", "list"), ("b", "taken_at"), ("b", "restore")]
++    assert seen == [(5.0, True)]
++
++
++@pytest.mark.platforms("linux")
++def test_whole_tree_restore_on_ssh_keeps_a_chat_turn_older_than_the_checkpoint(monkeypatch, tmp_path):
++    """After /undo removed the turn that made the checkpoint. The host program really runs."""
++    home, work = tmp_path / "home", tmp_path / "proj"
++    home.mkdir()
++    (work / ".git").mkdir(parents=True)
++    (work / "a.txt").write_text("one\n")
++    host = LocalPythonEnv(home)
++    older = time.time() - 60
++    assert c(host, "take", {"path": str(work), "reason": "r", "is_dir": True})["taken"] is True
++    (work / "a.txt").write_text("two\n")
++    env = _ssh("b")
++    env.execute = host.execute
++    real_call = cr.call
++
++    _, probe = _rollback(monkeypatch, tmp_path, "restore", {"hash": "1", "all": True}, _ANSWERS,
++                         cwd=str(work), env=env)
++    monkeypatch.setattr(cr, "call", real_call)
++    monkeypatch.setattr("gateway.session_local_recovery.local_history", lambda authority, ref: [
++        {"role": "user", "content": "hi", "row_id": 1, "timestamp": older},
++        {"role": "assistant", "content": "ok", "row_id": 2, "timestamp": older + 1}])
++    result = probe()[0]
++    assert result["success"] is True and result["history_removed"] == 0, result
++    assert (work / "a.txt").read_text() == "one\n"
 diff --git a/tests/tools/test_checkpoint_inheritance.py b/tests/tools/test_checkpoint_inheritance.py
 new file mode 100644
-index 00000000..ee6c3886
+index 00000000..ed0e474f
 --- /dev/null
 +++ b/tests/tools/test_checkpoint_inheritance.py
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,178 @@
 +"""Subagents inherit the parent's checkpoint settings; ssh checkpoints that cannot run say so in the log."""
 +
 +import logging
@@ -417,6 +1014,7 @@ index 00000000..ee6c3886
 +from tools import checkpoint_remote as cr
 +from agent.checkpoints.manager import CheckpointManager
 +from agent.subagents.spawn import _build_child_agent
++from tests.tools.test_checkpoint_remote import set_policy
 +
 +CHILD_KEYS = (
 +    "checkpoints_enabled", "checkpoint_max_snapshots", "checkpoint_max_total_size_mb",
@@ -475,8 +1073,8 @@ index 00000000..ee6c3886
 +
 +@pytest.fixture
 +def ssh_no_env(monkeypatch):
-+    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
-+    monkeypatch.setattr(cr, "remote_env", lambda task_id=None: None)
++    set_policy(monkeypatch)
++    monkeypatch.setattr("tools.terminal_tool._active_environments", {})
 +
 +    def forbidden(*a, **k):
 +        raise AssertionError("ensure_remote called without a live ssh env")
@@ -514,7 +1112,7 @@ index 00000000..ee6c3886
 +
 +def test_live_env_does_not_log_the_no_terminal_skip(monkeypatch, agent, caplog, tmp_path):
 +    caplog.set_level(logging.INFO)
-+    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    set_policy(monkeypatch)
 +    monkeypatch.setattr(cr, "remote_env", lambda task_id=None: SimpleNamespace(cwd="/srv"))
 +    monkeypatch.setattr(cr, "call", lambda *a, **k: {"workdir": "/srv", "taken": True})
 +    _ensure_file_checkpoint(agent, "write_file", {"path": str(tmp_path / "a.txt")}, "t1")
@@ -526,7 +1124,14 @@ index 00000000..ee6c3886
 +    monkeypatch.setattr(cr, "call", lambda *a, **k: None)
 +    assert CheckpointManager(enabled=True).ensure_remote(object(), "/w/a.txt", "before patch") is False
 +    msgs = _skipped(caplog)
-+    assert msgs == ["checkpoint skipped before before patch: the terminal host call failed"]
++    assert msgs == ["checkpoint skipped before patch: the terminal host call failed"]
++
++
++def test_ensure_remote_skip_line_carries_the_hosts_error(monkeypatch, caplog):
++    caplog.set_level(logging.INFO)
++    monkeypatch.setattr(cr, "call", lambda *a, **k: {"error": "boom"})
++    assert CheckpointManager(enabled=True).ensure_remote(object(), "/w/a.txt", "before patch") is False
++    assert _skipped(caplog) == ["checkpoint skipped before patch: the terminal host call failed (boom)"]
 +
 +
 +def test_ensure_remote_success_does_not_log_skip(monkeypatch, caplog):
@@ -540,7 +1145,6 @@ index 00000000..ee6c3886
 +
 +def test_skip_remote_logs_once_per_turn_and_again_after_new_turn(monkeypatch, caplog):
 +    caplog.set_level(logging.INFO)
-+    monkeypatch.setattr(cr, "remote_envs", list)
 +    m = CheckpointManager(enabled=True)
 +    for i in range(3):
 +        m.skip_remote(f"write_file /w/{i}")
@@ -548,16 +1152,6 @@ index 00000000..ee6c3886
 +    m.new_turn()
 +    m.skip_remote("patch /w/9")
 +    assert len(_skipped(caplog)) == 2 and "patch /w/9" in _skipped(caplog)[1]
-+
-+
-+@pytest.mark.parametrize("hosts,why", [
-+    (0, "no live ssh terminal yet"), (1, "no live ssh terminal yet"), (2, "several ssh hosts are live"),
-+])
-+def test_skip_remote_reason_depends_on_live_hosts(monkeypatch, caplog, hosts, why):
-+    caplog.set_level(logging.INFO)
-+    monkeypatch.setattr(cr, "remote_envs", lambda: [object() for _ in range(hosts)])
-+    CheckpointManager(enabled=True).skip_remote("terminal: rm x")
-+    assert _skipped(caplog) == [f"checkpoint skipped before terminal: rm x: {why}"]
 +
 +
 +def test_tool_hooks_share_one_skip_line_per_turn(ssh_no_env, agent, caplog, tmp_path):
@@ -587,14 +1181,15 @@ index 00000000..ee6c3886
 +    assert [c["reason"] for c in parent.list_checkpoints(str(proj))] == ["child, after parent edit", "parent"]
 diff --git a/tests/tools/test_checkpoint_remote.py b/tests/tools/test_checkpoint_remote.py
 new file mode 100644
-index 00000000..cacb2ef3
+index 00000000..06c8fa5f
 --- /dev/null
 +++ b/tests/tools/test_checkpoint_remote.py
-@@ -0,0 +1,537 @@
+@@ -0,0 +1,792 @@
 +"""Remote (ssh backend) checkpoints: tools/checkpoint_remote.py and the hooks that feed it."""
 +
 +import json
 +import os
++import shutil
 +import subprocess
 +import time
 +from pathlib import Path
@@ -604,11 +1199,18 @@ index 00000000..cacb2ef3
 +
 +from agent.tool_executor import _ToolCallRef, _begin_tool_execution, _ensure_file_checkpoint
 +from agent.turn_explainers import TurnExplainersMixin
++from hermes_constants import data_home, get_hermes_home
 +from tools import checkpoint_remote as cr
 +from agent.checkpoints.manager import CheckpointManager
 +from agent.checkpoints.pruning import Pruner
 +
 +CFG = {"max_snapshots": 20, "max_total_size_mb": 500, "max_file_size_mb": 10, "retention_days": 7}
++
++
++def set_policy(monkeypatch, host="h", env_type="ssh"):
++    """The terminal policy of this call, as tools.terminal_tool resolves it."""
++    cfg = {"env_type": env_type, "ssh_user": "u", "ssh_host": host, "ssh_port": 22}
++    monkeypatch.setattr("tools.terminal_tool._get_env_config", lambda: dict(cfg))
 +
 +
 +class LocalPythonEnv:
@@ -618,12 +1220,16 @@ index 00000000..cacb2ef3
 +        self.home = home
 +        self.cwd = str(home)
 +        self.calls = 0
++        self.hermes_home = home / ".hermes"  # None leaves HERMES_HOME unset
 +
 +    def execute(self, cmd, stdin_data=None, timeout=60):
 +        self.calls += 1
++        environ = {**os.environ, "HOME": str(self.home), "HERMES_HOME": str(self.hermes_home)}
++        if self.hermes_home is None:
++            del environ["HERMES_HOME"]
 +        p = subprocess.run(
 +            cmd.split(), input=stdin_data, capture_output=True, text=True, timeout=timeout, check=False,
-+            env={**os.environ, "HOME": str(self.home), "HERMES_HOME": str(self.home / ".hermes")},
++            env=environ,
 +        )
 +        return {"output": p.stdout + p.stderr, "returncode": p.returncode}
 +
@@ -663,7 +1269,7 @@ index 00000000..cacb2ef3
 +    f = work / "a b'c.txt"
 +    f.write_text("one\n")
 +    r = c(env, "take", {"path": str(f), "reason": "before write_file", "is_dir": False})
-+    assert r == {"workdir": str(work), "taken": True}
++    assert r == {"workdir": str(work), "taken": True, "unchanged": False}
 +
 +    f.write_text("two\n")
 +    (work / "new.txt").write_text("x\n")
@@ -698,6 +1304,37 @@ index 00000000..cacb2ef3
 +    assert hand_f.read_text() == "mine\n"
 +
 +
++# ── data home picked on the host ─────────────────────────────────────────────
++
++@pytest.mark.parametrize("present,hermes_home,expected", [
++    ((".hermes",), None, ".hermes"),
++    ((".nyra",), None, ".nyra"),
++    ((".nyra", ".hermes"), None, ".nyra"),
++    ((), None, ".nyra"),
++    ((".hermes",), "custom", "custom"),
++], ids=["only-hermes", "only-nyra", "both", "neither", "HERMES_HOME"])
++def test_host_data_home_holding_the_checkpoints(env, work, monkeypatch, present, hermes_home, expected):
++    for name in present:
++        (env.home / name).mkdir()
++    env.hermes_home = env.home / hermes_home if hermes_home else None
++    (work / "a.txt").write_text("one\n")
++
++    assert c(env, "take", {"path": str(work), "reason": "r", "is_dir": True})["taken"] is True
++
++    assert [p.parent.name for p in env.home.glob("*/checkpoints")] == [expected]
++    assert {p.name for p in env.home.iterdir()} == {*present, expected}
++
++    if hermes_home is None:
++        monkeypatch.setenv("HOME", str(env.home))
++        monkeypatch.delenv("HERMES_HOME", raising=False)
++        monkeypatch.delenv("HERMES_DATA_DIR_SUFFIX", raising=False)
++        # The take created the chosen folder; restore the layout the host program saw.
++        if expected not in present:
++            shutil.rmtree(env.home / expected)
++        assert data_home(env.home, ".nyra", ".hermes") == env.home / expected
++        assert get_hermes_home() == env.home / expected
++
++
 +# ── 3: call() never raises ───────────────────────────────────────────────────
 +
 +@pytest.mark.parametrize("env_", [
@@ -722,7 +1359,7 @@ index 00000000..cacb2ef3
 +def ssh_no_env(monkeypatch):
 +    """ssh backend configured, no live env; any env creation or remote call fails the test."""
 +    seen = {"get_active_env": 0}
-+    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    set_policy(monkeypatch)
 +    monkeypatch.setattr("tools.terminal_tool._active_environments", {})
 +
 +    def spy(task_id):
@@ -744,15 +1381,27 @@ index 00000000..cacb2ef3
 +    return CheckpointManager(enabled=True)
 +
 +
++LIST_OPS = [("list_checkpoints", ("/w",)), ("list_all_checkpoints", ())]
++NO_LIST = "The ssh host did not return its checkpoint list"
++
++
++def list_failure(mgr, op, args):
++    with pytest.raises(cr.ListFailed) as failed:
++        getattr(mgr, op)(*args)
++    return str(failed.value)
++
++
 +def test_manager_ops_without_live_env_report_not_connected(ssh_no_env, mgr):
 +    assert mgr.restore("/w", "abc") == cr.NOT_CONNECTED
 +    assert mgr.diff("/w", "abc") == cr.NOT_CONNECTED
 +    assert mgr.session_diff("/w") == cr.NOT_CONNECTED
-+    assert mgr.list_checkpoints("/w") == []
-+    assert mgr.list_all_checkpoints() == []
++    for op, args in LIST_OPS:
++        assert list_failure(mgr, op, args) == cr.NOT_CONNECTED["error"]
 +    # callers mutate the result: it must be a copy of the shared constant
 +    mgr.restore("/w", "abc")["error"] = "changed"
-+    assert cr.NOT_CONNECTED["error"].startswith("The ssh terminal is not connected")
++    assert cr.NOT_CONNECTED["error"] != "changed"
++    # the Desktop reads this phrase as a dropped socket and sends the request again
++    assert "not connected" not in cr.NOT_CONNECTED["error"].lower()
 +
 +
 +def test_file_hook_and_destructive_terminal_never_create_env(ssh_no_env, mgr, tmp_path):
@@ -773,7 +1422,7 @@ index 00000000..cacb2ef3
 +
 +def test_live_env_routes_file_hook_terminal_and_ledger_through_remote(monkeypatch, mgr, tmp_path):
 +    env = SimpleNamespace(cwd="/srv/app")
-+    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    set_policy(monkeypatch)
 +    monkeypatch.setattr(cr, "remote_env", lambda task_id=None: env)
 +    calls = []
 +    monkeypatch.setattr(cr, "call", lambda e, op, args, cfg, timeout=60: calls.append((e, op, args)) or {"workdir": "/srv/app", "taken": True})
@@ -861,21 +1510,45 @@ index 00000000..cacb2ef3
 +
 +@pytest.fixture
 +def live(monkeypatch):
++    """Policy names host a; creating an environment fails the test."""
 +    envs = {}
-+    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    set_policy(monkeypatch, "a")
 +    monkeypatch.setattr("tools.terminal_tool._active_environments", envs)
++
++    def forbidden(*a, **k):
++        raise AssertionError("an environment was created")
++
++    monkeypatch.setattr("terminal_backends.lifecycle.ensure_task_env", forbidden)
++    monkeypatch.setattr("terminal_backends.ssh.SSHEnvironment.__init__", forbidden)
 +    return envs
 +
 +
-+def test_remote_env_two_distinct_hosts_is_none_one_host_is_used(live):
-+    a, a2, b = _ssh(host="a"), _ssh(host="a"), _ssh(host="b")
-+    live.update({"t1": a, "t2": a2})
-+    assert cr.remote_env() in (a, a2)  # same user@host:port counts once
-+    assert len(cr.remote_envs()) == 1
-+    live["t3"] = b
++def test_remote_env_returns_the_policy_host_among_several(live):
++    a, b = _ssh(host="a"), _ssh(host="b")
++    live.update({"t1": b, "t2": a})
++    assert cr.remote_env() is a
++
++
++@pytest.mark.parametrize("other", [
++    {"host": "b"}, {"host": "a", "user": "other"}, {"host": "a", "port": 2222},
++], ids=["host", "user", "port"])
++def test_only_another_profiles_host_live_is_not_connected_and_makes_no_call(live, mgr, monkeypatch, other):
++    live["t1"] = _ssh(**other)
++
++    def forbidden(*a, **k):
++        raise AssertionError("remote call on another profile's host")
++
++    monkeypatch.setattr(cr, "call", forbidden)
 +    assert cr.remote_env() is None
-+    assert {cr.target(e) for e in cr.remote_envs()} == {"u@a:22", "u@b:22"}
-+    assert cr.remote_env("t3") is b  # a task's own env wins
++    assert mgr.restore("/w", "abc") == cr.NOT_CONNECTED
++    for op, args in LIST_OPS:
++        assert list_failure(mgr, op, args) == cr.NOT_CONNECTED["error"]
++
++
++def test_remote_env_a_tasks_own_live_ssh_env_wins(live):
++    a, b = _ssh(host="a"), _ssh(host="b")
++    live.update({"other": a, "t-own": b})
++    assert cr.remote_env("t-own") is b
 +
 +
 +def test_remote_env_for_task_ignores_non_ssh_env(live, monkeypatch):
@@ -886,31 +1559,46 @@ index 00000000..cacb2ef3
 +        pass
 +
 +    monkeypatch.setattr("terminal_backends.lifecycle.get_active_env", lambda t: LocalEnvironment())
-+    assert cr.remote_env("t-local") is only  # falls back to the single live ssh host
-+    live["t2"] = _ssh(host="b")
++    assert cr.remote_env("t-local") is only  # falls back to the policy's host
++    live["t1"] = _ssh(host="b")
 +    assert cr.remote_env("t-local") is None  # and never hands back the local env
 +
 +
-+def test_two_live_hosts_restore_is_not_connected_and_makes_no_call(live, mgr, monkeypatch):
-+    live.update({"t1": _ssh(host="a"), "t2": _ssh(host="b")})
-+
-+    def forbidden(*a, **k):
-+        raise AssertionError("remote call with an ambiguous host")
-+
-+    monkeypatch.setattr(cr, "call", forbidden)
-+    assert mgr.restore("/w", "abc") == cr.NOT_CONNECTED
-+    assert mgr.list_checkpoints("/w") == []
++def test_remote_env_non_ssh_policy_is_none_even_with_a_matching_live_env(live, monkeypatch):
++    live["t1"] = _ssh(host="a")
++    set_policy(monkeypatch, "a", env_type="local")
++    assert cr.is_remote_backend() is False
++    assert cr.remote_env() is None
++    assert cr.remote_env("t1") is None
 +
 +
 +def test_run_with_env_and_failed_call_returns_failed_not_fallback(live, mgr, monkeypatch):
-+    live["t1"] = _ssh()
++    live["t1"] = _ssh(host="a")
 +    monkeypatch.setattr(cr, "call", lambda *a, **k: None)
 +    r = mgr.restore("/w", "abc")
 +    assert r == cr.FAILED and r != cr.NOT_CONNECTED
-+    assert mgr.list_checkpoints("/w") == []
++    for op, args in LIST_OPS:
++        assert list_failure(mgr, op, args).startswith(NO_LIST)
 +    assert mgr.diff("/w", "abc") == cr.FAILED
++    assert mgr.session_diff("/w") == cr.FAILED
 +    r["error"] = "changed"
 +    assert cr.FAILED["error"] != "changed"
++
++
++@pytest.mark.parametrize("op,args", LIST_OPS)
++def test_host_exception_on_a_list_operation_raises_and_logs_one_warning(live, mgr, monkeypatch, caplog, op, args):
++    live["t1"] = _ssh(host="a")
++    monkeypatch.setattr(cr, "call", lambda *a, **k: {"success": False, "error": "OSError: boom"})
++    assert list_failure(mgr, op, args).startswith(NO_LIST)
++    warnings = [r.getMessage() for r in caplog.records if r.name == cr.__name__ and r.levelname == "WARNING"]
++    assert len(warnings) == 1 and "OSError: boom" in warnings[0], warnings
++
++
++@pytest.mark.parametrize("op,args", LIST_OPS)
++def test_an_empty_list_from_the_host_stays_empty(live, mgr, monkeypatch, op, args):
++    live["t1"] = _ssh(host="a")
++    monkeypatch.setattr(cr, "call", lambda *a, **k: [])
++    assert getattr(mgr, op)(*args) == []
 +
 +
 +# ── 6: Pruner.expire ─────────────────────────────────────────────────────────
@@ -1040,7 +1728,7 @@ index 00000000..cacb2ef3
 +# ── 7: non-ssh backend is unchanged ──────────────────────────────────────────
 +
 +def test_non_ssh_backend_uses_local_checkpoints_never_remote(monkeypatch, tmp_path):
-+    monkeypatch.setattr(cr, "is_remote_backend", lambda: False)
++    set_policy(monkeypatch, env_type="local")
 +
 +    def forbidden(*a, **k):
 +        raise AssertionError("remote call on a non-ssh backend")
@@ -1072,75 +1760,236 @@ index 00000000..cacb2ef3
 +    ea, eb = _ssh(host="a"), _ssh(host="b")
 +    state = SimpleNamespace(cfg={"enabled": True, "auto_prune": True, "min_interval_hours": 24,
 +                                 "max_total_size_mb": 123, "retention_days": 3},
-+                            envs=[ea], ea=ea, eb=eb, calls=[])
++                            envs={"ta": ea, "tb": eb}, ea=ea, eb=eb, calls=[], answer={"skipped": False},
++                            now=1_000_000.0, policy=lambda host: set_policy(monkeypatch, host))
++    state.policy("a")
++    monkeypatch.setattr("tools.terminal_tool._active_environments", state.envs)
 +    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"checkpoints": state.cfg})
-+    monkeypatch.setattr(cr, "remote_envs", lambda: list(state.envs))
-+    monkeypatch.setattr(cr, "call", lambda env, op, args, cfg, timeout=60: state.calls.append((env, op, args, cfg, timeout)))
++    monkeypatch.setattr(cr, "call", lambda env, op, args, cfg, timeout=60:
++                        state.calls.append((env, op, args, cfg, timeout)) or state.answer)
 +    monkeypatch.setattr(gw, "_REMOTE_PRUNE_LAST", {})
++    monkeypatch.setattr(time, "time", lambda: state.now)
 +    return gw, state
++
++
++def _tick(gw, st, after=0):
++    st.now += after
++    gw._remote_checkpoint_prune()
++    return len(st.calls)
 +
 +
 +def test_remote_prune_calls_once_with_config_then_respects_interval(prune_env):
 +    gw, st = prune_env
-+    gw._remote_checkpoint_prune()
++    assert _tick(gw, st) == 1
 +    env, op, args, cfg, timeout = st.calls[0]
 +    assert (env, op, timeout) == (st.ea, "prune", 180)
 +    assert args == {"min_interval_hours": 24, "max_total_size_mb": 123}
 +    assert cfg["retention_days"] == 3 and cfg["max_total_size_mb"] == 123
-+    gw._remote_checkpoint_prune()  # inside min_interval_hours
-+    assert len(st.calls) == 1
-+    gw._REMOTE_PRUNE_LAST[cr.target(st.ea)] = time.time() - 24 * 3600 - 5
-+    gw._remote_checkpoint_prune()
-+    assert len(st.calls) == 2
++    assert _tick(gw, st, 24 * 3600 - 1) == 1
++    assert _tick(gw, st, 1) == 2
 +
 +
 +def test_remote_prune_interval_follows_config(prune_env):
 +    gw, st = prune_env
-+    st.cfg["min_interval_hours"] = 1
-+    gw._REMOTE_PRUNE_LAST[cr.target(st.ea)] = time.time() - 2 * 3600
-+    gw._remote_checkpoint_prune()
-+    assert len(st.calls) == 1
++    st.cfg["min_interval_hours"] = 2
++    assert _tick(gw, st) == 1
++    assert _tick(gw, st, 2 * 3600 - 1) == 1
++    assert _tick(gw, st, 1) == 2
 +
 +
-+def test_remote_prune_two_hosts_both_called_and_interval_is_per_host(prune_env):
++def test_remote_prune_only_the_policy_host_and_interval_is_per_host(prune_env):
 +    gw, st = prune_env
-+    st.envs = [st.ea]
-+    gw._remote_checkpoint_prune()
-+    st.envs = [st.ea, st.eb]  # b shows up later: only b is due
-+    gw._remote_checkpoint_prune()
++    assert _tick(gw, st) == 1
++    st.policy("b")  # b is due although a was just pruned
++    assert _tick(gw, st) == 2
++    st.policy("a")
++    assert _tick(gw, st) == 2
 +    assert [c[0] for c in st.calls] == [st.ea, st.eb]
-+    st.calls.clear()
-+    gw._REMOTE_PRUNE_LAST.clear()
-+    gw._remote_checkpoint_prune()
-+    assert [c[0] for c in st.calls] == [st.ea, st.eb]
++
++
++@pytest.mark.parametrize("answer", [None, {"skipped": False, "error": "boom"}], ids=["no-answer", "error"])
++def test_remote_prune_failed_call_is_retried_after_an_hour_not_on_the_next_tick(prune_env, answer):
++    gw, st = prune_env
++    st.answer = answer
++    assert _tick(gw, st) == 1
++    assert _tick(gw, st, 60) == 1
++    assert _tick(gw, st, 3600 - 61) == 1
++    assert _tick(gw, st, 1) == 2
 +
 +
 +def test_remote_prune_without_env_does_not_call_or_burn_interval(prune_env):
 +    gw, st = prune_env
-+    st.envs = []
-+    gw._remote_checkpoint_prune()
-+    assert st.calls == [] and gw._REMOTE_PRUNE_LAST == {}
++    st.policy("c")
++    assert _tick(gw, st) == 0
++    assert gw._REMOTE_PRUNE_LAST == {}
 +
 +
 +@pytest.mark.parametrize("key", ["enabled", "auto_prune"])
 +def test_remote_prune_disabled_does_not_call(prune_env, key):
 +    gw, st = prune_env
 +    st.cfg[key] = False
-+    gw._remote_checkpoint_prune()
-+    assert st.calls == []
++    assert _tick(gw, st) == 0
++
++
++# ── take: refused, unchanged, unanswered ─────────────────────────────────────
++
++def test_take_answer_says_whether_the_tree_was_unchanged(env, work):
++    (work / "a.txt").write_text("one\n")
++    args = {"path": str(work), "reason": "r", "is_dir": True}
++    assert c(env, "take", args) == {"workdir": str(work), "taken": True, "unchanged": False}
++    assert c(env, "take", args) == {"workdir": str(work), "taken": False, "unchanged": True}
++    wide = c(env, "take", {**args, "path": str(env.home)})
++    assert wide == {"workdir": str(env.home), "taken": False, "unchanged": False}
++
++
++def test_manager_unchanged_is_true_only_when_nothing_new_was_found(mgr, work):
++    (work / "a.txt").write_text("one\n")
++    assert mgr.ensure_checkpoint(str(work), "r") is True and mgr.unchanged is False
++    mgr.new_turn()
++    assert mgr.ensure_checkpoint(str(work), "r") is False and mgr.unchanged is True
++    assert mgr.ensure_checkpoint("/", "r") is False and mgr.unchanged is False  # refused: too broad
++
++
++def test_manager_unchanged_for_an_empty_tree_without_history(mgr, tmp_path):
++    empty = tmp_path / "empty"
++    empty.mkdir()
++    assert mgr.ensure_checkpoint(str(empty), "r") is False and mgr.unchanged is True
++
++
++def test_refused_wide_folder_does_not_hide_the_projects_below_it(env):
++    proj = env.home / "proj"
++    proj.mkdir()
++    (proj / "pyproject.toml").write_text("x\n")
++    m = CheckpointManager(enabled=True)
++    assert m.ensure_remote(env, str(env.home), "r", is_dir=True) is False
++    assert m.ensure_remote(env, str(proj / "a.txt"), "r") is True
++    assert env.calls == 2
++
++
++@pytest.mark.parametrize("unchanged,calls", [(False, 2), (True, 1)], ids=["refused", "unchanged"])
++def test_only_an_unchanged_answer_covers_the_folders_below(monkeypatch, unchanged, calls):
++    seen = []
++    monkeypatch.setattr(cr, "call", lambda e, op, args, *a, **k: seen.append(args["path"])
++                        or {"workdir": "/home/u", "taken": False, "unchanged": unchanged})
++    m = CheckpointManager(enabled=True)
++    assert m.ensure_remote(object(), "/home/u", "r", is_dir=True) is False
++    m.ensure_remote(object(), "/home/u/proj/a.txt", "r")
++    assert len(seen) == calls
++    m.ensure_remote(object(), "/home/u", "r", is_dir=True)  # the same folder is not asked again
++    assert len(seen) == calls
++
++
++def test_answer_without_workdir_is_a_failure_not_asked_again_this_turn(monkeypatch):
++    seen = []
++    monkeypatch.setattr(cr, "call", lambda e, op, args, *a, **k: seen.append(args) or {"error": "boom"})
++    m = CheckpointManager(enabled=True)
++    assert m.ensure_remote(object(), "/w/a.txt", "r") is False
++    assert m.ensure_remote(object(), "/w/b.txt", "r") is False
++    assert len(seen) == 1
++
++
++# ── take: a refused project is counted once per turn ─────────────────────────
++
++def lower_the_file_limit_and_log_takes(monkeypatch, log):
++    """The host program runs with a 4-file limit and writes each ensure_checkpoint workdir to ``log``."""
++    program = cr._program
++    patch = (
++        "_cm = sys.modules['agent.checkpoints.manager']\n"
++        "_cm._MAX_FILES = 4\n"
++        "_ensure = _cm.CheckpointManager.ensure_checkpoint\n"
++        "def _logged(self, workdir, reason='auto'):\n"
++        f"    open({str(log)!r}, 'a').write(workdir + '\\n')\n"
++        "    return _ensure(self, workdir, reason)\n"
++        "_cm.CheckpointManager.ensure_checkpoint = _logged\n"
++    )
++    monkeypatch.setattr(cr, "_program", lambda *a: program(*a).replace("\n_REQUEST = ", f"\n{patch}_REQUEST = ", 1))
++
++
++def refusable_project(work, tmp_path, monkeypatch):
++    """``work`` over the lowered limit, holding a small subproject; returns the workdirs counted so far."""
++    log = tmp_path / "takes.log"
++    lower_the_file_limit_and_log_takes(monkeypatch, log)
++    for i in range(6):
++        (work / f"f{i}.txt").write_text("x\n")
++    sub = work / "sub"
++    sub.mkdir()
++    (sub / "pyproject.toml").write_text("x\n")
++    return lambda: log.read_text().splitlines()
++
++
++def test_a_refused_project_is_counted_once_per_turn(env, work, tmp_path, monkeypatch):
++    takes = refusable_project(work, tmp_path, monkeypatch)
++    m = CheckpointManager(enabled=True)
++    for folder in ("one", "two", "three"):
++        assert m.ensure_remote(env, str(work / folder / "a.txt"), "r") is False
++    assert takes() == [str(work)]
++    assert env.calls == 3  # the host is still asked: only it knows which project owns a folder
++
++    m.new_turn()
++    assert m.ensure_remote(env, str(work / "two" / "a.txt"), "r") is False
++    assert takes() == [str(work), str(work)]
++
++
++def test_a_subproject_inside_a_refused_project_is_still_snapshotted(env, work, tmp_path, monkeypatch):
++    takes = refusable_project(work, tmp_path, monkeypatch)
++    m = CheckpointManager(enabled=True)
++    assert m.ensure_remote(env, str(work / "a.txt"), "r") is False
++    assert m.ensure_remote(env, str(work / "sub" / "d.txt"), "r") is True
++    assert takes() == [str(work), str(work / "sub")]
++
++
++# ── data home on the host: the one that already holds checkpoints ────────────
++
++def take_as(env, work, hermes_home, reason):
++    env.hermes_home = hermes_home
++    (work / "a.txt").write_text(reason + "\n")
++    assert c(env, "take", {"path": str(work), "reason": reason, "is_dir": True})["taken"] is True
++
++
++def listed(env, work, hermes_home=None):
++    env.hermes_home = hermes_home
++    return [row["reason"] for row in c(env, "list", {"cwd": str(work)})]
++
++
++def test_an_empty_nyra_home_created_later_does_not_hide_the_hermes_checkpoints(env, work):
++    (env.home / ".hermes").mkdir()
++    take_as(env, work, None, "old")
++    (env.home / ".nyra").mkdir()
++    assert listed(env, work) == ["old"]
++
++
++def test_with_checkpoints_in_both_homes_nyra_wins_and_hermes_home_beats_it(env, work):
++    take_as(env, work, env.home / ".hermes", "old")
++    take_as(env, work, env.home / ".nyra", "new")
++    assert listed(env, work) == ["new"]
++    assert listed(env, work, env.home / ".hermes") == ["old"]
++
++
++def test_a_terminal_command_in_a_subproject_of_a_refused_project_is_snapshotted(env, work, tmp_path, monkeypatch):
++    takes = refusable_project(work, tmp_path, monkeypatch)
++    m = CheckpointManager(enabled=True)
++    assert m.ensure_remote(env, str(work / "a.txt"), "r") is False
++    assert m.ensure_remote(env, str(work / "sub"), "r", is_dir=True) is True
++    assert takes() == [str(work), str(work / "sub")]
++
++
++def test_an_empty_nyra_checkpoints_folder_does_not_hide_the_hermes_store(env, work):
++    take_as(env, work, env.home / ".hermes", "old")
++    (env.home / ".nyra" / "checkpoints").mkdir(parents=True)
++    assert listed(env, work) == ["old"]
 diff --git a/tests/tools/test_checkpoint_strict_restore.py b/tests/tools/test_checkpoint_strict_restore.py
 new file mode 100644
-index 00000000..eb361be8
+index 00000000..0a1ac572
 --- /dev/null
 +++ b/tests/tools/test_checkpoint_strict_restore.py
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,139 @@
 +"""restore(safe=True, strict=True): with an empty agent-write ledger nothing is restored."""
 +
 +from pathlib import Path
 +
 +import pytest
 +
-+from tests.tools.test_checkpoint_remote import CFG, LocalPythonEnv, c
++from tests.tools.test_checkpoint_remote import CFG, LocalPythonEnv, c, set_policy
 +from tools import checkpoint_remote as cr
 +from agent.checkpoints.manager import CheckpointManager
 +
@@ -1203,6 +2052,16 @@ index 00000000..eb361be8
 +    assert (work / "b.txt").read_text() == "user edit\n"
 +
 +
++@pytest.mark.parametrize("kwargs", [
++    {"safe": False}, {"safe": False, "file_path": "a.txt"}, {"safe": True, "file_path": "a.txt"},
++], ids=["unsafe", "unsafe-file", "safe-file"])
++def test_strict_restore_that_would_not_look_at_user_edits_is_refused(mgr, work, kwargs):
++    (work / "a.txt").write_text("user edit\n")
++    r = mgr.restore(str(work), _base(mgr, work), strict=True, **kwargs)
++    assert r["success"] is False, r
++    assert (work / "a.txt").read_text() == "user edit\n"
++
++
 +# ── remote: op "restore" forwards strict ─────────────────────────────────────
 +
 +def _dispatch_restore(monkeypatch, args):
@@ -1259,22 +2118,206 @@ index 00000000..eb361be8
 +def test_manager_remote_sends_strict_in_restore_args(monkeypatch, tmp_path):
 +    monkeypatch.setattr("agent.checkpoints.manager._resolve_checkpoint_base", lambda: tmp_path / "cp")
 +    calls = []
-+    monkeypatch.setattr(cr, "is_remote_backend", lambda: True)
++    set_policy(monkeypatch)
 +    monkeypatch.setattr(cr, "run", lambda mgr, op, args, nc: calls.append((op, args)) or {"success": True})
 +    CheckpointManager(enabled=True).restore("/w", "abc123", safe=True, strict=True)
 +    assert calls == [("restore", {"cwd": "/w", "hash": "abc123", "file_path": None, "safe": True, "strict": True})]
+diff --git a/tests/tools/test_rollback_host_failures.py b/tests/tools/test_rollback_host_failures.py
+new file mode 100644
+index 00000000..d393a855
+--- /dev/null
++++ b/tests/tools/test_rollback_host_failures.py
+@@ -0,0 +1,177 @@
++"""Every ``/rollback`` surface shows why the ssh host gave no checkpoint list or diff."""
++import threading
++import time
++from types import SimpleNamespace
++
++import pytest
++
++from agent.checkpoints.manager import CheckpointManager
++from gateway import run as gateway_run
++from gateway.config import Platform
++from gateway.platforms.event import MessageEvent
++from gateway.session import SessionSource
++from hermes_cli import cli_undo_hint, gateway_rollback, gateway_side
++from hermes_cli.cli_commands_mixin import CLICommandsMixin
++from hermes_cli.gateway_client import GatewayRPCError
++from tests.tools.test_checkpoint_remote import LocalPythonEnv, c, set_policy
++from tests.tui_gateway.test_rollback_container_refusal import _session
++from tools import checkpoint_remote as cr
++from tools.checkpoint_remote import ListFailed
++from tui_gateway import server
++
++WHY = "The ssh host did not return its checkpoint list. Retry in a moment."
++DIFF_WHY = "The checkpoint operation on the ssh host failed or timed out."
++
++
++class _Manager:
++    """``fails`` names the one operation the ssh host does not answer."""
++
++    enabled = True
++
++    def __init__(self, fails):
++        self.fails = fails
++
++    def unsupported_backend_reason(self, task_id="default"):
++        return None
++
++    def list_checkpoints(self, cwd):
++        if self.fails == "list":
++            raise ListFailed(WHY)
++        return [] if self.fails == "list_all" else [{"hash": "abc1234"}]
++
++    def list_all_checkpoints(self):
++        raise ListFailed(WHY)
++
++    def diff(self, cwd, target):
++        return {"success": False, "error": DIFF_WHY}
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("command", ["/rollback", "/rollback 1"])
++async def test_gateway_text_command_replies_with_the_list_failure(command):
++    runner = object.__new__(gateway_run.GatewayRunner)
++    runner._checkpoint_manager = lambda source=None: _Manager("list")
++    source = SessionSource(platform=Platform.TELEGRAM, user_id="u", chat_id="c", user_name="t", chat_type="dm")
++    assert WHY in await runner._handle_rollback_command(MessageEvent(text=command, source=source))
++
++
++def _classic_cli(manager):
++    cli = SimpleNamespace(_checkpoint_manager=lambda _lines: manager,
++                          _resolve_checkpoint_ref=lambda ref, checkpoints: checkpoints[0]["hash"])
++    cli._rollback_diff = CLICommandsMixin._rollback_diff.__get__(cli)
++    return cli
++
++
++@pytest.mark.parametrize("command,fails,why", [
++    ("/rollback", "list", WHY),
++    ("/rollback diff 1", "list", WHY),
++    ("/rollback 1", "list", WHY),
++    ("/rollback", "list_all", WHY),
++    ("/rollback diff 1", "diff", DIFF_WHY),
++], ids=["list", "diff-without-list", "restore-without-list", "all-directories", "diff-failed"])
++def test_classic_cli_prints_the_failure(capsys, command, fails, why):
++    CLICommandsMixin._handle_rollback_command(_classic_cli(_Manager(fails)), command)
++    assert capsys.readouterr().out.strip() == f"❌ {why}"
++
++
++class _Refusing:
++    def __init__(self, data):
++        self.data = data
++
++    def call(self, method, **params):
++        raise GatewayRPCError("checkpoints_unavailable", data=self.data)
++
++
++@pytest.mark.parametrize("command", ["/rollback", "/rollback diff 1", "/rollback 1"])
++@pytest.mark.parametrize("data,shown", [({"detail": WHY}, WHY), ({}, "checkpoints_unavailable")],
++                         ids=["detail", "code-only"])
++def test_gateway_cli_prints_the_refusals_detail_else_its_code(capsys, command, data, shown):
++    gateway_rollback.rollback(SimpleNamespace(session_id="s"), _Refusing(data), command)
++    assert capsys.readouterr().out.strip() == f"❌ {shown}"
++
++
++@pytest.mark.parametrize("method,params,fails,why", [
++    ("rollback.list", {}, "list", WHY),
++    ("rollback.diff", {"hash": "1"}, "list", WHY),
++    ("rollback.diff", {"hash": "1"}, "diff", DIFF_WHY),
++], ids=["list", "diff-without-list", "diff-failed"])
++def test_tui_server_answers_an_error_with_the_text(monkeypatch, method, params, fails, why):
++    monkeypatch.setitem(server._sessions, "sid", _session(SimpleNamespace(_checkpoint_mgr=_Manager(fails))))
++    resp = server.handle_request({"id": "1", "method": method, "params": {"session_id": "sid", **params}})
++    assert "result" not in resp and why in resp["error"]["message"], resp
++
++
++def test_undo_prints_no_hint_when_the_owners_list_fails(capsys, monkeypatch):
++    monkeypatch.setattr(gateway_side, "connection_for", lambda cli: _Refusing({"detail": WHY}))
++    before = [{"role": "user", "content": "edit", "timestamp": 1.0}]
++    cli_undo_hint.print_undo_rollback_hint(SimpleNamespace(session_id="s"), before, 1)
++    assert capsys.readouterr().out == ""
++
++
++# ── sidecar rollback.restore and the checkpoint time ─────────────────────────
++
++def _restore(monkeypatch, manager, history=(), cwd="/w", **params):
++    monkeypatch.setitem(server._sessions, "sid", _session(
++        SimpleNamespace(_checkpoint_mgr=manager), history=list(history), cwd=cwd))
++    resp = server.handle_request({"id": "1", "method": "rollback.restore",
++                                  "params": {"session_id": "sid", "hash": "1", **params}})
++    assert resp.get("result", {}).get("success") is True, resp
++    return resp["result"]
++
++
++@pytest.mark.parametrize("params,asked", [({"file_path": "a.txt"}, []), ({}, ["abc1234"])],
++                         ids=["single-file", "whole-tree"])
++def test_sidecar_asks_for_the_checkpoint_time_only_for_a_whole_tree_restore(monkeypatch, params, asked):
++    seen = []
++    monkeypatch.setattr("agent.checkpoints.undo_hint.checkpoint_taken_at", lambda cwd, commit: seen.append(commit))
++    manager = _Manager(None)
++    manager.restore = lambda *a, **k: {"success": True}
++    _restore(monkeypatch, manager, **params)
++    assert seen == asked
++
++
++@pytest.mark.parametrize("age,removed", [(-60, 0), (60, 2)], ids=["kept-turn-is-older", "turn-made-after"])
++def test_sidecar_whole_tree_restore_on_ssh_rewinds_only_a_turn_not_older_than_the_checkpoint(
++        monkeypatch, tmp_path, age, removed):
++    """The host program really runs."""
++    home, work = tmp_path / "home", tmp_path / "proj"
++    home.mkdir()
++    (work / ".git").mkdir(parents=True)
++    (work / "a.txt").write_text("one\n")
++    host = LocalPythonEnv(home)
++    stamp = time.time() + age
++    assert c(host, "take", {"path": str(work), "reason": "r", "is_dir": True})["taken"] is True
++    (work / "a.txt").write_text("two\n")
++    set_policy(monkeypatch)
++    monkeypatch.setattr(cr, "remote_env", lambda task_id=None: host)
++    monkeypatch.setattr(server, "_rewind_active_session_history", lambda session, keep, **kw: (None, None, 2))
++    history = [{"role": "user", "content": "hi", "timestamp": stamp},
++               {"role": "assistant", "content": "ok", "timestamp": stamp + 1}]
++
++    result = _restore(monkeypatch, CheckpointManager(enabled=True), history, cwd=str(work), all=True)
++
++    assert result["history_removed"] == removed, result
++    assert (work / "a.txt").read_text() == "one\n"
++
++
++# ── gateway /rollback keeps the event loop free ──────────────────────────────
++
++@pytest.mark.asyncio
++async def test_gateway_rollback_lists_and_restores_outside_the_event_loop_thread():
++    threads = {}
++
++    class Manager(_Manager):
++        def list_checkpoints(self, cwd):
++            threads["list"] = threading.get_ident()
++            return [{"hash": "abc1234"}]
++
++        def restore(self, cwd, target, safe=False):
++            threads["restore"] = threading.get_ident()
++            return {"success": True, "restored_to": "abc1234", "reason": "r"}
++
++    runner = object.__new__(gateway_run.GatewayRunner)
++    runner._checkpoint_manager = lambda source=None: Manager(None)
++    source = SessionSource(platform=Platform.TELEGRAM, user_id="u", chat_id="c", user_name="t", chat_type="dm")
++    await runner._handle_rollback_command(MessageEvent(text="/rollback 1", source=source))
++    assert set(threads) == {"list", "restore"}
++    assert threading.get_ident() not in threads.values()
 diff --git a/tools/checkpoint_remote.py b/tools/checkpoint_remote.py
 new file mode 100644
-index 00000000..ace20f01
+index 00000000..07fce56b
 --- /dev/null
 +++ b/tools/checkpoint_remote.py
-@@ -0,0 +1,196 @@
+@@ -0,0 +1,217 @@
 +"""Filesystem checkpoints for the ssh terminal backend.
 +
 +Work dirs live on the ssh host, so the checkpoint engine runs there: one ``python3 -`` program
 +(stdlib only) carrying this package's own checkpoint modules is sent through the already-open
 +SSH environment per operation. Nothing is installed on the host and it always runs the pod's
-+version. Every failure degrades to ``None``; nothing here raises.
++version. Every failure degrades to ``None`` or to an error result, except a listing, which raises
++``ListFailed``.
 +"""
 +
 +import json
@@ -1287,15 +2330,15 @@ index 00000000..ace20f01
 +MARKER = "\x1eHERMES_CHECKPOINT\x1e"
 +NOT_CONNECTED = {
 +    "success": False,
-+    "error": "The ssh terminal is not connected (or several ssh hosts are live); run any terminal "
-+    "command in this session and retry.",
++    # never "not connected": the Desktop takes that for a dropped socket and sends the request again
++    "error": "The ssh terminal is not open; run any terminal command in this session and retry.",
 +}
 +FAILED = {
 +    "success": False,
 +    "error": "The checkpoint operation on the ssh host failed or timed out; its result is unknown. "
 +    "Check the files (or /rollback diff) before retrying.",
 +}
-+_MODULES = ("pruning", "manager", "maintenance")
++_MODULES = ("pruning", "manager", "maintenance", "undo_hint")
 +
 +_PRELUDE = r"""
 +import os, shutil, sys, types
@@ -1311,7 +2354,12 @@ index 00000000..ace20f01
 +    except BlockingIOError:
 +        return False
 +
-+_home = Path(os.environ.get("HERMES_HOME") or Path.home() / ".nyra")
++# the home that already holds checkpoints wins, so a .nyra created later does not hide them; with none,
++# same rule as hermes_constants.data_home
++_new, _legacy = Path.home() / ".nyra", Path.home() / ".hermes"
++_home = Path(os.environ.get("HERMES_HOME") or next(
++    (h for h in (_new, _legacy) if any((h / "checkpoints").glob("*"))),
++    _legacy if _legacy.is_dir() and not _new.is_dir() else _new))
 +_mod("hermes_constants", get_hermes_home=lambda: _home)
 +_mod("hermes_cli")
 +_mod("hermes_cli._subprocess_compat", selected_git_env=lambda env=None: dict(env if env is not None else os.environ),
@@ -1337,14 +2385,16 @@ index 00000000..ace20f01
 +"""
 +
 +_DISPATCH = r"""
-+import json
++import json, time
 +def _run(req):
 +    op, a, cfg = req["op"], req["args"], req["config"]
 +    cm, cmaint = sys.modules["agent.checkpoints.manager"], sys.modules["agent.checkpoints.maintenance"]
 +    mgr = cm.CheckpointManager(enabled=True, **cfg)
 +    if op == "take":
 +        workdir = a["path"] if a["is_dir"] else mgr.get_working_dir_for_path(a["path"])
-+        return {"workdir": workdir, "taken": bool(mgr.ensure_checkpoint(workdir, a["reason"]))}
++        # a refused project would be counted again for each of its folders
++        taken = workdir not in a.get("refused", ()) and mgr.ensure_checkpoint(workdir, a["reason"])
++        return {"workdir": workdir, "taken": bool(taken), "unchanged": mgr.unchanged}
 +    if op == "record":
 +        for p in a["paths"]:
 +            mgr.record_agent_write(p)
@@ -1353,6 +2403,9 @@ index 00000000..ace20f01
 +    if op == "list_all": return mgr.list_all_checkpoints()
 +    if op == "diff": return mgr.diff(a["cwd"], a["hash"])
 +    if op == "session_diff": return mgr.session_diff(a["cwd"])
++    if op == "taken_at":
++        taken = sys.modules["agent.checkpoints.undo_hint"].checkpoint_taken_at(a["cwd"], a["hash"])
++        return taken and [*taken, time.time()]
 +    if op == "restore":
 +        return mgr.restore(a["cwd"], a["hash"], a.get("file_path"), a.get("safe", False), a.get("strict", False))
 +    if op == "prune":
@@ -1370,31 +2423,23 @@ index 00000000..ace20f01
 +"""
 +
 +
-+def is_remote_backend() -> bool:
-+    """True when the configured terminal backend is ssh."""
++def _own_target() -> Optional[str]:
++    """``user@host:port`` named by the current terminal policy; None when its backend is not ssh."""
 +    try:
 +        from tools.terminal_tool import _get_env_config
 +
-+        return _get_env_config().get("env_type") == "ssh"
++        cfg = _get_env_config()
++        if cfg.get("env_type") != "ssh":
++            return None
++        return f"{cfg.get('ssh_user', '')}@{cfg.get('ssh_host', '')}:{cfg.get('ssh_port', '')}"
 +    except Exception as exc:
 +        logger.debug("checkpoint backend probe failed: %s", exc)
-+        return False
++        return None
 +
 +
-+def remote_envs() -> list:
-+    """One live SSH environment per distinct ``user@host:port``. Never creates one."""
-+    try:
-+        if not is_remote_backend():
-+            return []
-+        from terminal_backends.ssh import SSHEnvironment
-+        from tools.terminal_tool import _active_environments, _env_lock
-+
-+        with _env_lock:
-+            live = [e for e in _active_environments.values() if isinstance(e, SSHEnvironment)]
-+        return list({target(e): e for e in live}.values())
-+    except Exception as exc:
-+        logger.debug("no live ssh environment: %s", exc)
-+        return []
++def is_remote_backend() -> bool:
++    """True when the configured terminal backend is ssh."""
++    return _own_target() is not None
 +
 +
 +def target(env) -> str:
@@ -1402,20 +2447,25 @@ index 00000000..ace20f01
 +
 +
 +def remote_env(task_id: Optional[str] = None):
-+    """The task's live SSH environment; without a task, the only live host. None when there is
-+    none or when several hosts are live (a /rollback must never land on another profile's host)."""
++    """The task's live SSH environment; without one, the live environment of the host the current
++    terminal policy names (a /rollback must never land on another profile's host). Never creates one."""
++    own = _own_target()
++    if own is None:
++        return None
 +    try:
-+        if task_id and is_remote_backend():
-+            from terminal_backends.lifecycle import get_active_env
-+            from terminal_backends.ssh import SSHEnvironment
++        from terminal_backends.lifecycle import get_active_env
++        from terminal_backends.ssh import SSHEnvironment
++        from tools.terminal_tool import _active_environments, _env_lock
 +
-+            env = get_active_env(task_id)
-+            if isinstance(env, SSHEnvironment):
-+                return env
++        env = get_active_env(task_id) if task_id else None
++        if isinstance(env, SSHEnvironment):
++            return env
++        with _env_lock:
++            live = [e for e in _active_environments.values() if isinstance(e, SSHEnvironment)]
++        return next((e for e in live if target(e) == own), None)
 +    except Exception as exc:
 +        logger.debug("no live ssh environment for %s: %s", task_id, exc)
-+    envs = remote_envs()
-+    return envs[0] if len(envs) == 1 else None
++        return None
 +
 +
 +def _program(op: str, args: dict, config: dict) -> str:
@@ -1455,13 +2505,26 @@ index 00000000..ace20f01
 +        return None
 +
 +
++class ListFailed(RuntimeError):
++    """The ssh host gave no checkpoint list. An empty list would say that it has no checkpoints."""
++
++
 +def run(mgr, op: str, args: dict, fallback):
 +    """Result of ``op`` through the live ssh env. No env -> a copy of ``fallback``; a call that
-+    failed after reaching the host -> FAILED (a restore may have been partly applied)."""
++    failed after reaching the host -> FAILED (a restore may have been partly applied). A listing
++    has no error shape of its own, so it raises ListFailed in both cases."""
++    listing = isinstance(fallback, list)
 +    env = remote_env()
 +    if env is None:
-+        return dict(fallback) if isinstance(fallback, dict) else list(fallback)
++        if listing:
++            raise ListFailed(NOT_CONNECTED["error"])
++        return dict(fallback)
 +    out = call(env, op, args, mgr._remote_config(), 120)
-+    if out is not None:
++    if isinstance(out, type(fallback)):
 +        return out
-+    return dict(FAILED) if isinstance(fallback, dict) else []
++    if out is not None:  # an exception on the host arrives as a dict, for the list operations too
++        logger.warning("remote checkpoint %s failed on the host: %s", op, out)
++    if listing:
++        raise ListFailed("The ssh host did not return its checkpoint list, so any checkpoints it "
++                         "holds are not shown. Retry in a moment.")
++    return dict(FAILED)

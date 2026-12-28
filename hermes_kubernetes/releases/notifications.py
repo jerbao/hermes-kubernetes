@@ -65,7 +65,9 @@ def report(api, repo, run_id, attempt, status, release=None, users=(), incident=
         if step.get("conclusion") in {"failure", "cancelled"}
     ]
     release = release or {}
-    patches = [p["path"] for p in release.get("patches", []) if p.get("status") == "conflict"]
+    conflicts = [p for p in release.get("patches", []) if p.get("status") == "conflict"]
+    patches = [p["path"] for p in conflicts if not p.get("after_prior_conflict")]
+    cascaded = [p["path"] for p in conflicts if p.get("after_prior_conflict")]
     skills = release.get("skill_conflicts", [])
     summary = {
         "release": release.get("tag"),
@@ -90,6 +92,11 @@ def report(api, repo, run_id, attempt, status, release=None, users=(), incident=
             "- Conflicting patches: "
             + (", ".join(patches) or "none identified in the report")
             + ".",
+            *(
+                ["- Failed after an earlier conflict, not confirmed: " + ", ".join(cascaded) + "."]
+                if cascaded
+                else []
+            ),
             "- Conflicting skills: " + (", ".join(skills) or "none identified in the report") + ".",
             f"- Latest run: [open logs and artifacts]({url}).",
             "",

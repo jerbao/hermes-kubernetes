@@ -1,9 +1,9 @@
 diff --git a/tests/tools/test_file_read_continue_hint.py b/tests/tools/test_file_read_continue_hint.py
 new file mode 100644
-index 00000000..2cb15710
+index 00000000..aaab44ad
 --- /dev/null
 +++ b/tests/tools/test_file_read_continue_hint.py
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,254 @@
 +#!/usr/bin/env python3
 +"""
 +Tests for the truncated-read continuation hint.
@@ -27,8 +27,7 @@ index 00000000..2cb15710
 +
 +from tools.builtin.files.models import ReadResult
 +from tools.builtin.files.tool import read_file_tool
-+from tools.builtin.files.tracking import _read_tracker
-+
++from tools.builtin.files.tracking import _read_tracker, _read_tracker_lock, _task_data
 +
 +
 +# ---------------------------------------------------------------------------
@@ -65,6 +64,29 @@ index 00000000..2cb15710
 +
 +    fake.read_file = read_file
 +    return fake
++
++
++class _LockRecordingDict(dict):
++    """Records, for each access, whether the tracker lock was held."""
++
++    def __init__(self):
++        super().__init__()
++        self.seen = []
++
++    def _record(self, op):
++        self.seen.append((op, _read_tracker_lock.locked()))
++
++    def __setitem__(self, key, value):
++        self._record("write")
++        super().__setitem__(key, value)
++
++    def pop(self, *args):
++        self._record("pop")
++        return super().pop(*args)
++
++    def get(self, *args):
++        self._record("read")
++        return super().get(*args)
 +
 +
 +class TestTruncatedReadContinueHint(unittest.TestCase):
@@ -202,11 +224,42 @@ index 00000000..2cb15710
 +        self.assertIn("BLOCKED", blocked.get("error", ""))
 +        self.assertIn("offset=2001", blocked["error"])
 +
++    @patch("tools.builtin.files.tool._get_file_ops")
++    @patch("tools.results.get_max_lines", return_value=2000)
++    @patch("tools.builtin.files.tool._get_max_read_chars", return_value=100_000)
++    def test_next_offsets_is_only_touched_under_the_tracker_lock(self, _max_chars, _max_lines, mock_ops):
++        mock_ops.return_value = _make_file_backed_ops()
++        offsets = _LockRecordingDict()
++        with _read_tracker_lock:
++            _task_data("cont")["next_offsets"] = offsets
++        long_lines = [f"line {i}" for i in range(9000)]
++
++        def read(lines, mtime):
++            # A new mtime defeats the dedup stub, so every call is a real read.
++            path = self._write_file("locked.txt", lines)
++            os.utime(path, (mtime, mtime))
++            offsets.seen.clear()
++            return json.loads(read_file_tool(path, offset=1, limit=2000, task_id="cont"))
++
++        def assert_locked(op):
++            self.assertIn(op, [name for name, _held in offsets.seen])
++            self.assertEqual([name for name, held in offsets.seen if not held], [])
++
++        self.assertTrue(read(long_lines, 1_000_000)["truncated"])
++        assert_locked("write")
++        self.assertFalse(read(long_lines[:50], 1_000_001).get("truncated"))
++        assert_locked("pop")
++        for mtime in range(1_000_002, 1_000_006):
++            blocked = read(long_lines, mtime)
++        self.assertIn("BLOCKED", blocked["error"])
++        self.assertIn("offset=2001", blocked["error"])
++        assert_locked("read")
++
 +
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/tools/builtin/files/tool.py b/tools/builtin/files/tool.py
-index 7463d768..da81ccc4 100644
+index 7463d768..fdcc111b 100644
 --- a/tools/builtin/files/tool.py
 +++ b/tools/builtin/files/tool.py
 @@ -26,7 +26,7 @@ from tools.user_device.routes import current_machine_shell
@@ -257,25 +310,26 @@ index 7463d768..da81ccc4 100644
          "path": path,
          "dedup": True,
          "content_returned": False,
-@@ -824,11 +831,16 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT,
+@@ -824,11 +831,17 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT,
                                          snapshot=getattr(result, "_snapshot", None),
                                          uses_host=_file_ops_uses_host_paths(file_ops),
                                          content=result.content)
-+        if result_dict.get("truncated"):
-+            with _read_tracker_lock:
++        with _read_tracker_lock:
++            if result_dict.get("truncated"):
 +                task_data["next_offsets"][dedup_key] = result_dict.get("next_offset") or offset + limit
-+        else:
-+            task_data["next_offsets"].pop(dedup_key, None)
++            else:
++                task_data["next_offsets"].pop(dedup_key, None)
++            hint = _continue_hint(task_data, dedup_key)
          if count >= 4:
              return tool_error(
                  f"BLOCKED: You have read this exact file region {count} times in a row. "
                  "No content is returned for this repeated request. "
 -                "STOP re-reading and proceed with your task.",
-+                "STOP re-reading and proceed with your task." + _continue_hint(task_data, dedup_key),
++                "STOP re-reading and proceed with your task." + hint,
                  path=path,
                  already_read=count,
                  **{GUARDRAIL_REFUSAL_KEY: True})
-@@ -1037,6 +1049,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
+@@ -1037,6 +1050,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
          _resolved = _resolve_or_none(path, task_id)
          path_to_resolved = {path: _resolved}
          with ExitStack() as _lock:
@@ -283,7 +337,7 @@ index 7463d768..da81ccc4 100644
              if _resolved:
                  _lock.enter_context(file_state.lock_path(_resolved))
              file_ops = _get_file_ops(task_id)
-@@ -1150,6 +1163,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
+@@ -1150,6 +1164,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
          _path_to_resolved: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id) for _p in _paths_to_check}
          _path_to_entry: dict[str, Optional[str]] = {_p: _resolve_or_none(_p, task_id, entry=True) for _p in _entry_paths}
          with ExitStack() as _locks:
