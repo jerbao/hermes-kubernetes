@@ -35,7 +35,7 @@ index 56077e5b..d900f126 100644
  
  
 diff --git a/agent/redact_phone_policy.py b/agent/redact_phone_policy.py
-index 84f5aefa..bc383535 100644
+index 84f5aefa..b4a7f5d5 100644
 --- a/agent/redact_phone_policy.py
 +++ b/agent/redact_phone_policy.py
 @@ -10,6 +10,7 @@ keep masking phone numbers.
@@ -46,7 +46,7 @@ index 84f5aefa..bc383535 100644
  
  from agent.redact import redact_for_egress, redact_sensitive_text
  
-@@ -43,3 +44,21 @@ def redact_for_chat_egress(text: str) -> str:
+@@ -43,3 +44,26 @@ def redact_for_chat_egress(text: str) -> str:
  def redact_assistant_reply(text: str) -> str:
      """The stored assistant reply's scrub (follows ``security.redact_secrets``), with the same opt-in."""
      return redact_sensitive_text(text, keep_phone_numbers=chat_keeps_phone_numbers())
@@ -54,7 +54,8 @@ index 84f5aefa..bc383535 100644
 +
 +def redact_message_items(items: Any) -> Any:
 +    """Codex message items with their text masked as ``content`` is. Items are replaced, never mutated:
-+    they may be the response's own objects. Text without a secret stays byte-exact for prefix caching."""
++    they may be the response's own objects. Text without a secret stays byte-exact for prefix caching.
++    A changed item loses its ``id``, which names the bytes the model sent."""
 +    if not isinstance(items, list):
 +        return items
 +
@@ -63,11 +64,31 @@ index 84f5aefa..bc383535 100644
 +            return {**part, "text": redact_assistant_reply(part["text"])}
 +        return part
 +
-+    return [
-+        {**item, "content": [_part(part) for part in item["content"]]}
-+        if isinstance(item, dict) and isinstance(item.get("content"), list) else item
-+        for item in items
-+    ]
++    def _item(item: Any) -> Any:
++        if not (isinstance(item, dict) and isinstance(item.get("content"), list)):
++            return item
++        content = [_part(part) for part in item["content"]]
++        if content == item["content"]:
++            return item
++        return {k: v for k, v in item.items() if k != "id"} | {"content": content}
++
++    return [_item(item) for item in items]
+diff --git a/agent/subagents/child_run.py b/agent/subagents/child_run.py
+index acceae5f..6b2345e5 100644
+--- a/agent/subagents/child_run.py
++++ b/agent/subagents/child_run.py
+@@ -800,8 +800,10 @@ def _build_result_entry(
+         # The loop's final_response is a placeholder here ("Operation interrupted…", also appended as the closing
+         # assistant row); the completion must carry what the child actually had so far — its last real assistant
+         # text — and keep the placeholder as the error.
++        from agent.redact_phone_policy import redact_assistant_reply
+         from session_rules.turns import flatten_message_text
+-        placeholders = {"", summary.strip(), "Operation interrupted."}
++        # The stored row is masked, final_response is not: both spell the same text.
++        placeholders = {"", summary.strip(), redact_assistant_reply(summary).strip(), "Operation interrupted."}
+         # Compaction can rewrite a continue's saved prefix. Never borrow the earlier run's answer.
+         messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+         if prior:
 diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
 index 7cebcac0..cdba2a9f 100644
 --- a/agent/turn_api_call.py
@@ -83,6 +104,91 @@ index 7cebcac0..cdba2a9f 100644
              "display_metadata": {"interrupted": True},
          })
          final_response = _partial
+diff --git a/gateway/delivery_ledger.py b/gateway/delivery_ledger.py
+index dcd770f3..719e1c2e 100644
+--- a/gateway/delivery_ledger.py
++++ b/gateway/delivery_ledger.py
+@@ -20,7 +20,8 @@ import os
+ import re
+ import threading
+ import time
+-from typing import Any, Dict, List, Optional
++from functools import partial
++from typing import Any, Callable, Dict, List, Optional
+ 
+ from gateway.dead_targets import classify_dead_error, refused_for_good
+ from hermes_constants import get_process_hermes_home
+@@ -223,6 +224,14 @@ def _owner_alive(pid: Any, started_at: Any) -> bool:
+         return True
+ 
+ 
++def settled_redactor() -> Callable[[str], str]:
++    """The stored reply's scrub, for a row nothing will send again; an owed row keeps the exact text to
++    resend. The config is read here, before the store's write transaction."""
++    from agent.redact import redact_sensitive_text
++    from agent.redact_phone_policy import chat_keeps_phone_numbers
++    return partial(redact_sensitive_text, keep_phone_numbers=chat_keeps_phone_numbers())
++
++
+ def compute_obligation_id(session_key: str, message_ref: str, content: str) -> str:
+     """Stable id: same turn + same content re-records idempotently, while distinct threads/topics on one
+     chat never collide (session_key carries platform/chat/thread; ``message_ref`` = inbound message id)."""
+@@ -262,8 +271,9 @@ def mark_attempting(obligation_id: str) -> None:
+ 
+ 
+ def mark_delivered(obligation_id: str) -> None:
++    redact = settled_redactor()
+     with _DB_LOCK, _store() as store:
+-        store.coordination.mark_obligation_delivered(obligation_id=obligation_id)
++        store.coordination.mark_obligation_delivered(obligation_id=obligation_id, redact=redact)
+ 
+ 
+ def mark_failed(obligation_id: str, error: str = "") -> None:
+@@ -278,8 +288,9 @@ def mark_refused(obligation_id: str, result: Any, error: str = "") -> bool:
+     if not refused_for_good(result):
+         mark_failed(obligation_id, error)
+         return False
++    redact = settled_redactor()
+     with _DB_LOCK, _store() as store:
+-        store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error)
++        store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error, redact=redact)
+     logger.warning("obligation %s: refused for good, not redelivering: %s", obligation_id, error)
+     return True
+ 
+@@ -350,6 +361,7 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
+     ``'default'`` on claim or adoption (the caller only accepts such rows when it is not multiplexed),
+     because the runtime sweep matches profiles exactly and could otherwise never claim it."""
+     now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
++    redact = settled_redactor()
+     with _DB_LOCK, _store() as store:
+         # Owners are probed between the owner read and the sweep's write; an owner left out counts as live.
+         dead = frozenset(owner for owner in store.coordination.list_obligation_owners()
+@@ -358,7 +370,7 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
+             now=now,
+             deliverable_platforms=None if deliverable_platforms is None else frozenset(deliverable_platforms),
+             deliverable_targets=None if deliverable_targets is None else frozenset(deliverable_targets),
+-            owner=OwnerStamp(pid=pid, started_at=started), dead_owners=dead)
++            owner=OwnerStamp(pid=pid, started_at=started), dead_owners=dead, redact=redact)
+     return [_claimed_dict(row) for row in claimed]
+ 
+ 
+@@ -379,6 +391,7 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
+     if started is None:  # PID alone cannot distinguish this process from a stale row left after PID
+         return []        # reuse; runtime replay is optional, so fail closed (startup recovery remains).
+     owner = OwnerStamp(pid=pid, started_at=started)
++    redact = settled_redactor()
+     with _DB_LOCK, _store() as store:
+         # Deadlines are computed between the candidate read and the claim, which takes a row only while
+         # it is as the read saw it; a row with no deadline is left alone.
+@@ -393,7 +406,7 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
+                 due.append(RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at,
+                                     last_error=row.last_error, attempts=row.attempts, not_before=not_before))
+         claimed = store.coordination.sweep_failed_obligations_for_runtime(
+-            platform, now=now, profile=profile, owner=owner, due=due)
++            platform, now=now, profile=profile, owner=owner, due=due, redact=redact)
+     return [_claimed_dict(row) for row in claimed]
+ 
+ 
 diff --git a/gateway/mirror.py b/gateway/mirror.py
 index 6f54bce1..392a414d 100644
 --- a/gateway/mirror.py
@@ -113,6 +219,21 @@ index 8489d00b..6426c265 100644
                                     source_label="webhook", thread_id=thread_id, role="user")
              logger.log(logging.INFO if ok else logging.DEBUG,
                         "[webhook] Route '%s' delivery %smirrored into %s:%s session", route, "" if ok else "not ",
+diff --git a/gateway/run_profile_reconcile.py b/gateway/run_profile_reconcile.py
+index 45152960..48c8d31e 100644
+--- a/gateway/run_profile_reconcile.py
++++ b/gateway/run_profile_reconcile.py
+@@ -908,7 +908,9 @@ def purge_profile_identity_verb(runner):
+         try:
+             db_counts: dict[str, dict[str, int]] = {}
+             if (routing := getattr(store, "_routing_persistence", None)) is not None:
+-                db_counts["routing"] = routing.profile_identity.purge_profile(name).as_dict()
++                from gateway.delivery_ledger import settled_redactor
++                db_counts["routing"] = routing.profile_identity.purge_profile(
++                    name, redact=settled_redactor()).as_dict()
+             dropped = store.purge_profile_routing(name)
+             return {"ok": True, "dropped": dropped, "db": db_counts}
+         except Exception as exc:
 diff --git a/gateway/run_turn.py b/gateway/run_turn.py
 index 574d1658..b9a31a32 100644
 --- a/gateway/run_turn.py
@@ -166,15 +287,289 @@ index 4790fb77..3d1d341b 100644
                              skip_db=agent_persisted,
                          )
                  else:
+diff --git a/hermes_cli/goals/progress.py b/hermes_cli/goals/progress.py
+index 23741640..e41250bd 100644
+--- a/hermes_cli/goals/progress.py
++++ b/hermes_cli/goals/progress.py
+@@ -83,6 +83,8 @@ def reconcile(state: GoalState, response: str, data: dict) -> None:
+     updates = data.get("updates")
+     if not isinstance(updates, list):
+         return
++    from agent.redact_phone_policy import redact_assistant_reply
++
+     lines = response.splitlines()
+     for row in updates:
+         if not isinstance(row, list) or len(row) != 3:
+@@ -92,7 +94,7 @@ def reconcile(state: GoalState, response: str, data: dict) -> None:
+             continue
+         if type(line) is not int or not 1 <= line <= len(lines) or status not in ("open", "done"):
+             continue
+-        quote = lines[line - 1].strip()
++        quote = redact_assistant_reply(lines[line - 1]).strip()
+         if quote and quote != "[… omitted …]":
+             state.evidence[criteria[index]] = [status, report_excerpt(quote, 480)]
+ 
+diff --git a/hermes_cli/profile_identity.py b/hermes_cli/profile_identity.py
+index d5d3eb30..79832719 100644
+--- a/hermes_cli/profile_identity.py
++++ b/hermes_cli/profile_identity.py
+@@ -114,6 +114,7 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
+             file=sys.stderr)
+         return False
+ 
++    from gateway.delivery_ledger import settled_redactor
+     from hermes_cli.profiles import get_profile_dir
+     from hermes_constants import get_default_hermes_root
+     from persistence_assembly import open_persistence, profile_scope, store_exists, store_location
+@@ -125,7 +126,7 @@ def _purge_profile_identity(canon: str, live_mux: bool) -> bool:
+         store = None
+         try:
+             store = open_persistence(scope)
+-            store.profile_identity.purge_profile(canon)
++            store.profile_identity.purge_profile(canon, redact=settled_redactor())
+         except Exception as exc:
+             purged = False
+             print(
+diff --git a/persistence/authority/coordination.py b/persistence/authority/coordination.py
+index a27b1be3..e7649f51 100644
+--- a/persistence/authority/coordination.py
++++ b/persistence/authority/coordination.py
+@@ -632,28 +632,28 @@ class CoordinationRepository(SubagentLedger, Protocol):
+         """State ``attempting``, ``updated_at`` now, error cleared."""
+         ...
+ 
+-    def mark_obligation_delivered(self, *, obligation_id: str) -> None:
+-        """State ``delivered``, ``updated_at`` now, error cleared."""
++    def mark_obligation_delivered(self, *, obligation_id: str, redact: Optional[Callable[[str], str]] = None) -> None:
++        """State ``delivered``, ``updated_at`` now, error cleared; the content becomes ``redact(content)`` when given."""
+         ...
+ 
+     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
+         """State ``failed``, ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
+         ...
+ 
+-    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
+-        """State ``abandoned`` (terminal: no sweep claims it, retention prunes it), ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
++    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '', redact: Optional[Callable[[str], str]] = None) -> None:
++        """State ``abandoned`` (terminal: no sweep claims it, retention prunes it), ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL; the content becomes ``redact(content)`` when given."""
+         ...
+ 
+     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
+         """An ``attempting`` row stamped exactly to ``owner`` returns to ``failed`` with one attempt refunded (not below 0) and the error; ``owner.started_at`` None is False with no store access."""
+         ...
+ 
+-    def sweep_recoverable_obligations(self, *, now: Optional[float] = None, deliverable_platforms: Optional[frozenset[str]] = None, deliverable_targets: Optional[frozenset[tuple[str, str]]] = None, owner: OwnerStamp, dead_owners: frozenset[RecordedOwner]) -> tuple[ClaimedObligation, ...]:
+-        """One write: the sweep loop, with ``dead_owners`` as the owner probe (a stamp not in the set counts as live); exhausted rows abandoned, a flood row inside its wait adopted, else a claim guarded on the previous owner."""
++    def sweep_recoverable_obligations(self, *, now: Optional[float] = None, deliverable_platforms: Optional[frozenset[str]] = None, deliverable_targets: Optional[frozenset[tuple[str, str]]] = None, owner: OwnerStamp, dead_owners: frozenset[RecordedOwner], redact: Optional[Callable[[str], str]] = None) -> tuple[ClaimedObligation, ...]:
++        """One write: the sweep loop, with ``dead_owners`` as the owner probe (a stamp not in the set counts as live); exhausted rows abandoned (content through ``redact`` when given), a flood row inside its wait adopted, else a claim guarded on the previous owner."""
+         ...
+ 
+-    def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None, profile: Optional[str] = None, owner: OwnerStamp, due: Sequence[RetryDue]) -> tuple[ClaimedObligation, ...]:
+-        """``owner.started_at`` None returns () without store access; one write over ``due`` in order, each row re-checked unchanged (state, platform, profile, exact owner, ``updated_at``, ``last_error``, ``attempts``), exhausted abandoned, not yet due skipped, else claimed with the reconnect (or flood) marker."""
++    def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None, profile: Optional[str] = None, owner: OwnerStamp, due: Sequence[RetryDue], redact: Optional[Callable[[str], str]] = None) -> tuple[ClaimedObligation, ...]:
++        """``owner.started_at`` None returns () without store access; one write over ``due`` in order, each row re-checked unchanged (state, platform, profile, exact owner, ``updated_at``, ``last_error``, ``attempts``), exhausted abandoned (content through ``redact`` when given), not yet due skipped, else claimed with the reconnect (or flood) marker."""
+         ...
+ 
+     # ── reads ──
+diff --git a/persistence/housekeeping/profile_identity.py b/persistence/housekeeping/profile_identity.py
+index b2bf7eb4..ccf8a595 100644
+--- a/persistence/housekeeping/profile_identity.py
++++ b/persistence/housekeeping/profile_identity.py
+@@ -14,7 +14,7 @@ from __future__ import annotations
+ 
+ import re
+ from dataclasses import dataclass, fields
+-from typing import Mapping, Optional, Protocol, runtime_checkable
++from typing import Callable, Mapping, Optional, Protocol, runtime_checkable
+ 
+ from ..core.errors import Conflict
+ 
+@@ -114,6 +114,7 @@ class ProfileIdentityRepository(Protocol):
+         """Rewrite what the profile's store says about where it lives, after its home moved (a copy to another machine), in one write. Every occurrence of each ``old`` prefix of *prefixes* becomes its ``new`` prefix in every stored copy of a message (its content and the ``api_content`` the model replays), in the form it is stored: structured (list/dict) content is decoded, its strings rewritten and re-encoded, so a Windows or non-ASCII path escaped inside JSON matches too. Each ``old`` home of *homes* stamped in a frozen config credential reference (its ``home`` and ``profile``) becomes its ``new`` home. Literal, case-sensitive replacement; a pair whose sides are empty or equal is skipped. Returns the number of message rows and receipts changed. Idempotent once no ``old`` remains."""
+         ...
+ 
+-    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
+-        """Settle ``profile``'s identity in one write: delete its routing entries (every routing scope), heartbeat rows, topic-mode rows and topic bindings (owner tag OR key namespace); mark its non-terminal delivery obligations ``abandoned``; never touch session rows. *routes_only*: only the routing entries and topic rows (what a rekey onto ``profile`` would collide with), never heartbeats or obligations, whose ``profile`` names the transport and can be another agent's. An empty stripped name returns empty counts with no write. Idempotent: a second purge counts zero."""
++    def purge_profile(self, profile: str, *, routes_only: bool = False,
++                      redact: Optional[Callable[[str], str]] = None) -> ProfilePurgeCounts:
++        """Settle ``profile``'s identity in one write: delete its routing entries (every routing scope), heartbeat rows, topic-mode rows and topic bindings (owner tag OR key namespace); mark its non-terminal delivery obligations ``abandoned``, their content through ``redact`` when given; never touch session rows. *routes_only*: only the routing entries and topic rows (what a rekey onto ``profile`` would collide with), never heartbeats or obligations, whose ``profile`` names the transport and can be another agent's. An empty stripped name returns empty counts with no write. Idempotent: a second purge counts zero."""
+         ...
+diff --git a/persistence/sqlite/gateway/_delivery_ledger.py b/persistence/sqlite/gateway/_delivery_ledger.py
+index af0a3fc6..235d2306 100644
+--- a/persistence/sqlite/gateway/_delivery_ledger.py
++++ b/persistence/sqlite/gateway/_delivery_ledger.py
+@@ -153,8 +153,15 @@ class DeliveryObligationVerbs:
+             self._obligation_write(_do)
+ 
+     # Sets one row's state and error whatever its owner; the error keeps its first 500 characters.
+-    def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
++    def _update_state(self, obligation_id: str, state: str, error: str = "",
++                      redact: Optional[Callable[[str], str]] = None) -> None:
+         def _do(conn):
++            if redact is not None:
++                row = conn.execute(
++                    "SELECT content FROM delivery_obligations WHERE obligation_id=?", (obligation_id,)).fetchone()
++                if row is not None:
++                    conn.execute("UPDATE delivery_obligations SET content=? WHERE obligation_id=?",
++                                 (redact(row[0]), obligation_id))
+             conn.execute(
+                 """UPDATE delivery_obligations
+                    SET state=?, updated_at=?, last_error=?
+@@ -166,14 +173,16 @@ class DeliveryObligationVerbs:
+     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
+         self._update_state(obligation_id, "attempting")
+ 
+-    def mark_obligation_delivered(self, *, obligation_id: str) -> None:
+-        self._update_state(obligation_id, "delivered")
++    def mark_obligation_delivered(self, *, obligation_id: str,
++                                  redact: Optional[Callable[[str], str]] = None) -> None:
++        self._update_state(obligation_id, "delivered", redact=redact)
+ 
+     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
+         self._update_state(obligation_id, "failed", error=error)
+ 
+-    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
+-        self._update_state(obligation_id, "abandoned", error=error)
++    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '',
++                                  redact: Optional[Callable[[str], str]] = None) -> None:
++        self._update_state(obligation_id, "abandoned", error=error, redact=redact)
+ 
+     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
+         """Return an unsent runtime claim to ``failed`` without spending an attempt, fail-closed to the exact
+@@ -198,8 +207,9 @@ class DeliveryObligationVerbs:
+     def sweep_recoverable_obligations(self, *, now: Optional[float] = None,
+                                       deliverable_platforms: Optional[frozenset[str]] = None,
+                                       deliverable_targets: Optional[frozenset[tuple[str, str]]] = None,
+-                                      owner: OwnerStamp,
+-                                      dead_owners: frozenset[RecordedOwner]) -> tuple[ClaimedObligation, ...]:
++                                      owner: OwnerStamp, dead_owners: frozenset[RecordedOwner],
++                                      redact: Optional[Callable[[str], str]] = None,
++                                      ) -> tuple[ClaimedObligation, ...]:
+         """Claim undelivered rows of dead owners: each claim re-stamps the owner, moves the row to ``attempting`` and
+         spends an attempt, guarded on the previous owner stamp. Exhausted or stale rows become ``abandoned``; a
+         flood row inside its wait is adopted without spending an attempt; rows of a platform or target the caller
+@@ -221,7 +231,8 @@ class DeliveryObligationVerbs:
+                 if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
+                     conn.execute(
+                         """UPDATE delivery_obligations
+-                           SET state='abandoned', updated_at=? WHERE obligation_id=?""", (now, oid))
++                           SET state='abandoned', updated_at=?, content=? WHERE obligation_id=?""",
++                        (now, redact(content) if redact else content, oid))
+                     continue
+                 if ((deliverable_platforms is not None and platform not in deliverable_platforms)
+                         or (deliverable_targets is not None
+@@ -266,7 +277,9 @@ class DeliveryObligationVerbs:
+     # candidate read saw it.
+     def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None,
+                                              profile: Optional[str] = None, owner: OwnerStamp,
+-                                             due: Sequence[RetryDue]) -> tuple[ClaimedObligation, ...]:
++                                             due: Sequence[RetryDue],
++                                             redact: Optional[Callable[[str], str]] = None,
++                                             ) -> tuple[ClaimedObligation, ...]:
+         """Claim this process's failed rows that are due for another send, for one adapter: only rows stamped to
+         this exact process instance and profile, every update guarded by the prior owner stamp and ``failed``
+         state. Claimed rows always carry a marker: the reconnect one, or the flood one."""
+@@ -298,9 +311,10 @@ class DeliveryObligationVerbs:
+                 if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
+                     conn.execute(
+                         """UPDATE delivery_obligations
+-                           SET state='abandoned', updated_at=?
++                           SET state='abandoned', content=?, updated_at=?
+                            WHERE obligation_id=? AND state='failed'
+-                             AND owner_pid IS ? AND owner_started_at IS ?""", owner_guard)
++                             AND owner_pid IS ? AND owner_started_at IS ?""",
++                        (redact(content) if redact else content, *owner_guard))
+                     continue
+                 if now < item.not_before:
+                     continue  # the platform's wait or the backoff has not passed
+diff --git a/persistence/sqlite/housekeeping/profile_identity.py b/persistence/sqlite/housekeeping/profile_identity.py
+index dc3380d5..1d0fab6e 100644
+--- a/persistence/sqlite/housekeeping/profile_identity.py
++++ b/persistence/sqlite/housekeeping/profile_identity.py
+@@ -6,7 +6,7 @@ from __future__ import annotations
+ 
+ import json
+ import time
+-from typing import Mapping, Optional
++from typing import Callable, Mapping, Optional
+ 
+ from persistence.housekeeping.profile_identity import (
+     ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace, rehome_text,
+@@ -302,7 +302,8 @@ class SQLiteProfileIdentityRepository:
+             self._store.holder()._execute_write(_do)
+         return ProfileRekeyCounts(**counts)
+ 
+-    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
++    def purge_profile(self, profile: str, *, routes_only: bool = False,
++                      redact: Optional[Callable[[str], str]] = None) -> ProfilePurgeCounts:
+         name = (profile or "").strip()
+         counts: dict[str, int] = {}
+         if not name:
+@@ -329,11 +330,17 @@ class SQLiteProfileIdentityRepository:
+                 by_profile = ("adapter_profile = ? OR "
+                               if "adapter_profile" in topic_columns.get("delivery_obligations", set())
+                               else "")
+-                params = (time.time(), name, ns_len, ns) if by_profile else (time.time(), ns_len, ns)
++                where = (f"WHERE ({by_profile}substr(session_key, 1, ?) = ?) "
++                         "AND state NOT IN ('delivered', 'abandoned')")
++                params = (name, ns_len, ns) if by_profile else (ns_len, ns)
++                if redact is not None:
++                    for oid, content in conn.execute(
++                            f"SELECT obligation_id, content FROM delivery_obligations {where}", params).fetchall():
++                        conn.execute("UPDATE delivery_obligations SET content=? WHERE obligation_id=?",
++                                     (redact(content), oid))
+                 counts["delivery_obligations"] = conn.execute(
+-                    "UPDATE delivery_obligations SET state='abandoned', updated_at=? "
+-                    f"WHERE ({by_profile}substr(session_key, 1, ?) = ?) "
+-                    "AND state NOT IN ('delivered', 'abandoned')", params).rowcount
++                    f"UPDATE delivery_obligations SET state='abandoned', updated_at=? {where}",
++                    (time.time(), *params)).rowcount
+             if "profile_name" in topic_columns.get("telegram_dm_topic_mode", set()):
+                 counts["telegram_dm_topic_mode"] = conn.execute(
+                     "DELETE FROM telegram_dm_topic_mode WHERE profile_name = ?", (name,)).rowcount
+diff --git a/tests/agent/subagents/test_delegate_interrupted_partial_output.py b/tests/agent/subagents/test_delegate_interrupted_partial_output.py
+index 98e847de..e53df0ac 100644
+--- a/tests/agent/subagents/test_delegate_interrupted_partial_output.py
++++ b/tests/agent/subagents/test_delegate_interrupted_partial_output.py
+@@ -5,7 +5,10 @@ placeholder as ``error`` — never a partial result that reads as an empty stop.
+ """
+ from types import SimpleNamespace
+ 
++import pytest
++
+ from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
++from tests.fixtures.secret_redaction import TEXT
+ 
+ 
+ def test_interrupted_child_entry_carries_its_partial_output():
+@@ -58,3 +61,18 @@ def test_a_continue_stopped_before_its_turn_does_not_report_the_earlier_answer()
+     assert summary() == "new partial"
+     del result["current_turn_user_idx"]
+     assert summary() == "Operation interrupted."
++
++
++@pytest.mark.parametrize("partial", [TEXT, "half of the answer"], ids=["secret", "plain"])
++def test_partial_answer_masked_in_its_row_is_not_repeated_as_the_error(stored_as, partial):
++    """The stopped turn returns the text as streamed, while its stored row is masked."""
++    result = {"final_response": partial, "api_calls": 1, "completed": False, "interrupted": True,
++              "messages": [{"role": "user", "content": "kickoff"},
++                           {"role": "assistant", "content": stored_as(partial)}]}
++    child = SimpleNamespace(model="m", session_estimated_cost_usd=0.0, session_cost_status="unknown",
++                            session_prompt_tokens=1, session_completion_tokens=1, _delegate_role="leaf")
++
++    entry = _build_result_entry(child, result, 0, 1.0, _SchemaOutcome(None, None, [], 0))
++
++    assert (entry["status"], entry["summary"]) == ("interrupted", partial)
++    assert "error" not in entry
 diff --git a/tests/agent/test_close_interrupted_tool_sequence.py b/tests/agent/test_close_interrupted_tool_sequence.py
-index 8ecd9a38..d1321b44 100644
+index 8ecd9a38..31e528d6 100644
 --- a/tests/agent/test_close_interrupted_tool_sequence.py
 +++ b/tests/agent/test_close_interrupted_tool_sequence.py
 @@ -13,6 +13,7 @@ transcript is alternation-safe.
  """
  
  from agent.message_sanitization import close_interrupted_tool_sequence
-+from tests.fixtures.secret_redaction import SECRET, TEXT
++from tests.fixtures.secret_redaction import TEXT
  
  
  def _tool_tail():
@@ -191,10 +586,10 @@ index 8ecd9a38..d1321b44 100644
 +    assert messages[-1]["content"] == stored_as(TEXT)
 diff --git a/tests/agent/test_codex_stored_secret_redaction.py b/tests/agent/test_codex_stored_secret_redaction.py
 new file mode 100644
-index 00000000..16d89cdc
+index 00000000..8df25d64
 --- /dev/null
 +++ b/tests/agent/test_codex_stored_secret_redaction.py
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,98 @@
 +"""Secrets in Codex replies are masked in the stored rows and kept as sent in the live turn."""
 +
 +import copy
@@ -274,6 +669,25 @@ index 00000000..16d89cdc
 +    assert result["final_response"] == texts[1]
 +    assert [(row["content"] or "").strip() for row in rows] == texts
 +    assert [_item_texts(row) for row in rows] == [[text] for text in texts]
++
++
++def test_only_a_rewritten_message_item_loses_its_id(stored_as):
++    from agent.redact_phone_policy import redact_message_items
++
++    def item(item_id, text):
++        return {"type": "message", "id": item_id, "role": "assistant", "status": "completed", "phase": "final_answer",
++                "content": [{"type": "output_text", "text": text}]}
++
++    items = [item("msg_secret", TEXT), item("msg_plain", "nothing to hide")]
++    original = copy.deepcopy(items)
++
++    stored = redact_message_items(items)
++
++    expected = item("msg_secret", stored_as(TEXT))
++    if stored_as(TEXT) != TEXT:
++        del expected["id"]
++    assert stored == [expected, original[1]]
++    assert items == original
 diff --git a/tests/agent/test_continuation_ceiling_wedge.py b/tests/agent/test_continuation_ceiling_wedge.py
 index bffd721d..31dca4a1 100644
 --- a/tests/agent/test_continuation_ceiling_wedge.py
@@ -386,14 +800,14 @@ index bffd721d..31dca4a1 100644
 +    assert result["final_response"] == _joined(parts)
 +    assert rows == [part.strip() for part in parts]
 diff --git a/tests/agent/test_iteration_summary_reasoning_details.py b/tests/agent/test_iteration_summary_reasoning_details.py
-index 13b0f4a7..c8ee719d 100644
+index 13b0f4a7..fcf5440b 100644
 --- a/tests/agent/test_iteration_summary_reasoning_details.py
 +++ b/tests/agent/test_iteration_summary_reasoning_details.py
 @@ -16,6 +16,7 @@ from agent.anthropic_thinking_replay import remember_rejected_thinking
  from agent.chat_completion_helpers import _build_api_kwargs_for_mode, _iteration_summary_api_messages
  from agent.prompt_cache_boundary import register_stable_prefix
  from run_agent import AIAgent
-+from tests.fixtures.secret_redaction import SECRET, TEXT
++from tests.fixtures.secret_redaction import TEXT
  
  _HISTORY: list[dict] = [
      {"role": "user", "content": "q"},
@@ -412,14 +826,14 @@ index 13b0f4a7..c8ee719d 100644
 +    assert agent._handle_max_iterations(history, 60) == TEXT
 +    assert history[-1]["content"] == stored_as(TEXT)
 diff --git a/tests/agent/test_reasoning_only_stop_persistence.py b/tests/agent/test_reasoning_only_stop_persistence.py
-index 9df50333..cbe087bf 100644
+index 9df50333..13b442db 100644
 --- a/tests/agent/test_reasoning_only_stop_persistence.py
 +++ b/tests/agent/test_reasoning_only_stop_persistence.py
 @@ -13,6 +13,7 @@ from __future__ import annotations
  from unittest.mock import MagicMock, patch
  
  import pytest
-+from tests.fixtures.secret_redaction import SECRET, TEXT
++from tests.fixtures.secret_redaction import TEXT
  
  REASONING = "嗯，长度合适。Let me check the file first."
  
@@ -465,7 +879,7 @@ index 9df50333..cbe087bf 100644
 +    assert result["messages"][-1]["api_content"] == stored_as(TEXT)
 +    assert not result["messages"][-1].get("content")
 diff --git a/tests/agent/test_reply_line_before_silence.py b/tests/agent/test_reply_line_before_silence.py
-index 8efcf063..42105f23 100644
+index 8efcf063..2c7e7426 100644
 --- a/tests/agent/test_reply_line_before_silence.py
 +++ b/tests/agent/test_reply_line_before_silence.py
 @@ -10,10 +10,13 @@ receipt. Without that flag (cron, CLI, machinery or unaddressed turns) the marke
@@ -478,7 +892,7 @@ index 8efcf063..42105f23 100644
  from tests.agent import test_empty_response_recovery_persistence as _recovery
  from tests.agent import test_hold_stream_exits as _held_exits
  from tests.fixtures.storage_read import conversation
-+from tests.fixtures.secret_redaction import SECRET, TEXT
++from tests.fixtures.secret_redaction import TEXT
  
  real_loop = _recovery.real_loop
  held = _held_exits.held
@@ -536,7 +950,7 @@ index cda6a192..7fbe719b 100644
 +    assert user["api_content"].endswith(correction)
 +    assert user["api_content"].count(SECRET) == 1 + (stored_as(TEXT) == TEXT)
 diff --git a/tests/agent/test_transform_llm_output_persistence.py b/tests/agent/test_transform_llm_output_persistence.py
-index c0b8f40e..fef11deb 100644
+index c0b8f40e..9d1241b4 100644
 --- a/tests/agent/test_transform_llm_output_persistence.py
 +++ b/tests/agent/test_transform_llm_output_persistence.py
 @@ -7,13 +7,14 @@ next turn's replay kept the raw model text.
@@ -553,7 +967,7 @@ index c0b8f40e..fef11deb 100644
  from tests.fixtures.storage_read import transcript_rows
 -from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 +from tests.gateway.fixtures.storage_handles import close_storage_handles
-+from tests.fixtures.secret_redaction import SECRET, TEXT
++from tests.fixtures.secret_redaction import TEXT
  
  
  def _rewriting_hook(calls):
@@ -644,14 +1058,14 @@ index c0b8f40e..fef11deb 100644
 +
 +    assert row == {"role": "assistant", "content": stored_as(TEXT), "api_content": "last piece"}
 diff --git a/tests/agent/test_turn_api_call_interrupt.py b/tests/agent/test_turn_api_call_interrupt.py
-index 17fd7f8c..b01c8ca4 100644
+index 17fd7f8c..53f20edd 100644
 --- a/tests/agent/test_turn_api_call_interrupt.py
 +++ b/tests/agent/test_turn_api_call_interrupt.py
 @@ -11,6 +11,7 @@ from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED
  from agent.turn_api_call import handle_api_interrupt
  from agent.turn_retry_state import TurnRetryState
  from run_agent import AIAgent
-+from tests.fixtures.secret_redaction import SECRET, TEXT
++from tests.fixtures.secret_redaction import TEXT
  
  
  def _bare_agent(streamed: str) -> AIAgent:
@@ -682,6 +1096,205 @@ index fe731b37..045071ed 100644
  from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_contradictory_platform_marks
  from tests._fixtures.pooled_hooks import (
      flush_pooled_report,
+diff --git a/tests/contracts/_reference/authority/coordination_obligations.py b/tests/contracts/_reference/authority/coordination_obligations.py
+index 889b5830..3efa9efb 100644
+--- a/tests/contracts/_reference/authority/coordination_obligations.py
++++ b/tests/contracts/_reference/authority/coordination_obligations.py
+@@ -6,7 +6,7 @@ Rows live in the scope store's ``delivery_obligations`` table keyed by obligatio
+ from __future__ import annotations
+ 
+ import time
+-from collections.abc import Sequence
++from collections.abc import Callable, Sequence
+ from typing import Any, Optional
+ 
+ from persistence.authority.coordination import (
+@@ -89,22 +89,25 @@ class ObligationLedger:
+             "created_at": now, "updated_at": now, "owner_pid": None, "owner_started_at": None,
+             "last_error": None, "adapter_profile": _profile(adapter_profile)}
+ 
+-    def _update_state(self, obligation_id: str, state: str, error: str = "") -> None:
++    def _update_state(self, obligation_id: str, state: str, error: str = "",
++                      redact: Optional[Callable[[str], str]] = None) -> None:
+         row = self._obligations().get(obligation_id)
+         if row is not None:
++            if redact is not None:
++                row["content"] = redact(row["content"])
+             row.update(state=state, updated_at=time.time(), last_error=error[:500] if error else None)
+ 
+     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
+         self._update_state(obligation_id, "attempting")
+ 
+-    def mark_obligation_delivered(self, *, obligation_id: str) -> None:
+-        self._update_state(obligation_id, "delivered")
++    def mark_obligation_delivered(self, *, obligation_id: str, redact: Optional[Callable[[str], str]] = None) -> None:
++        self._update_state(obligation_id, "delivered", redact=redact)
+ 
+     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
+         self._update_state(obligation_id, "failed", error)
+ 
+-    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
+-        self._update_state(obligation_id, "abandoned", error)
++    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '', redact: Optional[Callable[[str], str]] = None) -> None:
++        self._update_state(obligation_id, "abandoned", error, redact=redact)
+ 
+     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
+         if owner.started_at is None:
+@@ -115,14 +118,14 @@ class ObligationLedger:
+         row.update(state="failed", attempts=max(0, row["attempts"] - 1), updated_at=time.time(), last_error=error[:500] if error else None)
+         return True
+ 
+-    def sweep_recoverable_obligations(self, *, now: Optional[float] = None, deliverable_platforms: Optional[frozenset[str]] = None, deliverable_targets: Optional[frozenset[tuple[str, str]]] = None, owner: OwnerStamp, dead_owners: frozenset[RecordedOwner]) -> tuple[ClaimedObligation, ...]:
++    def sweep_recoverable_obligations(self, *, now: Optional[float] = None, deliverable_platforms: Optional[frozenset[str]] = None, deliverable_targets: Optional[frozenset[tuple[str, str]]] = None, owner: OwnerStamp, dead_owners: frozenset[RecordedOwner], redact: Optional[Callable[[str], str]] = None) -> tuple[ClaimedObligation, ...]:
+         now = now if now is not None else time.time()
+         claimed: list[ClaimedObligation] = []
+         for row in [row for row in self._obligations().values() if row["state"] in ("pending", "attempting", "failed")]:
+             if RecordedOwner(row["owner_pid"], row["owner_started_at"]) not in dead_owners:
+                 continue
+             if _exhausted(row, now):
+-                row.update(state="abandoned", updated_at=now)
++                row.update(state="abandoned", updated_at=now, content=redact(row["content"]) if redact else row["content"])
+                 continue
+             if ((deliverable_platforms is not None and row["platform"] not in deliverable_platforms)
+                     or (deliverable_targets is not None and (row["platform"], row["adapter_profile"]) not in deliverable_targets)):
+@@ -147,7 +150,7 @@ class ObligationLedger:
+                    adapter_profile=profile, state="attempting", last_error=None if flood_row else row["last_error"])
+         return claimed
+ 
+-    def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None, profile: Optional[str] = None, owner: OwnerStamp, due: Sequence[RetryDue]) -> tuple[ClaimedObligation, ...]:
++    def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None, profile: Optional[str] = None, owner: OwnerStamp, due: Sequence[RetryDue], redact: Optional[Callable[[str], str]] = None) -> tuple[ClaimedObligation, ...]:
+         now = now if now is not None else time.time()
+         if owner.started_at is None:
+             return ()
+@@ -161,7 +164,7 @@ class ObligationLedger:
+                     or row["attempts"] != item.attempts):
+                 continue
+             if _exhausted(row, now):
+-                row.update(state="abandoned", updated_at=now)
++                row.update(state="abandoned", updated_at=now, content=redact(row["content"]) if redact else row["content"])
+                 continue
+             if now < item.not_before:
+                 continue
+diff --git a/tests/contracts/_reference/housekeeping/profile_identity.py b/tests/contracts/_reference/housekeeping/profile_identity.py
+index b2890666..1ccbe30d 100644
+--- a/tests/contracts/_reference/housekeeping/profile_identity.py
++++ b/tests/contracts/_reference/housekeeping/profile_identity.py
+@@ -8,7 +8,7 @@ from __future__ import annotations
+ import copy
+ import dataclasses
+ import time
+-from typing import Any, Mapping, Optional
++from typing import Callable, Any, Mapping, Optional
+ 
+ from persistence.housekeeping.profile_identity import (
+     ProfileIdentityCollision, ProfilePurgeCounts, ProfileRekeyCounts, profile_namespace, rehome_text,
+@@ -229,17 +229,18 @@ class InMemoryProfileIdentityRepository:
+             del bindings[key]
+         return {"telegram_dm_topic_mode": len(doomed_modes), "telegram_dm_topic_bindings": len(doomed_bindings)}
+ 
+-    def _purge_obligations(self, name: str, ns: str) -> dict[str, int]:
++    def _purge_obligations(self, name: str, ns: str, redact: Optional[Callable[[str], str]] = None) -> dict[str, int]:
+         if (rows := self._obligations()) is None:
+             return {}
+         unfinished = [row for row in rows.values() if row["state"] not in ("delivered", "abandoned") and (
+             row.get("adapter_profile") == name or (isinstance(row.get("session_key"), str) and row["session_key"].startswith(ns)))]
+         now = time.time()
+         for row in unfinished:
+-            row.update(state="abandoned", updated_at=now)
++            row.update(state="abandoned", updated_at=now, content=redact(row["content"]) if redact else row["content"])
+         return {"delivery_obligations": len(unfinished)}
+ 
+-    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
++    def purge_profile(self, profile: str, *, routes_only: bool = False,
++                      redact: Optional[Callable[[str], str]] = None) -> ProfilePurgeCounts:
+         name = (profile or "").strip()
+         if not name:
+             return ProfilePurgeCounts()
+@@ -255,7 +256,7 @@ class InMemoryProfileIdentityRepository:
+         beats = [key for key, row in heartbeats.items() if row.get("profile") == name]
+         for key in beats:
+             del heartbeats[key]
+-        return ProfilePurgeCounts(gateway_routing=routed, gateway_heartbeats=len(beats), **self._purge_obligations(name, ns), **self._purge_topics(name, ns))
++        return ProfilePurgeCounts(gateway_routing=routed, gateway_heartbeats=len(beats), **self._purge_obligations(name, ns, redact), **self._purge_topics(name, ns))
+ 
+     def rehome_paths(self, prefixes: Mapping[str, str], homes: Optional[Mapping[str, str]] = None) -> int:
+         from tests.contracts._reference.conversation.transcript_store import transcripts_of
+diff --git a/tests/contracts/authority/test_delivery_ledger_contract.py b/tests/contracts/authority/test_delivery_ledger_contract.py
+index 8ec3e33a..449c3605 100644
+--- a/tests/contracts/authority/test_delivery_ledger_contract.py
++++ b/tests/contracts/authority/test_delivery_ledger_contract.py
+@@ -175,3 +175,37 @@ def test_runtime_sweep_claims_due_unchanged_rows_of_this_owner(backend, scope_a,
+         OBLIGATION_RECONNECTED_MARKER, True, "send_path_degraded", 1)
+     assert claimed["o-flood"].marker == OBLIGATION_FLOOD_MARKER
+     assert {row.last_error for row in coord.list_owned_failed_obligations(owner=ME)} == {"boom"}
++
++
++def _settle_delivered(coord, clock, redact):
++    coord.mark_obligation_delivered(obligation_id="o-1", **redact)
++
++
++def _settle_abandoned(coord, clock, redact):
++    coord.mark_obligation_abandoned(obligation_id="o-1", error="blocked", **redact)
++
++
++def _settle_by_recoverable_sweep(coord, clock, redact):
++    clock[0] += 24 * 3600 + 1
++    assert coord.sweep_recoverable_obligations(owner=OLD, dead_owners=frozenset({RecordedOwner(22, 222)}), **redact) == ()
++
++
++def _settle_by_runtime_sweep(coord, clock, redact):
++    coord.mark_obligation_failed(obligation_id="o-1", error="boom")
++    (c,) = coord.list_runtime_retry_candidates("telegram", owner=ME)
++    due = [RetryDue(obligation_id="o-1", updated_at=c.updated_at, last_error=c.last_error, attempts=c.attempts, not_before=0)]
++    clock[0] += 24 * 3600 + 1
++    assert coord.sweep_failed_obligations_for_runtime("telegram", owner=ME, due=due, **redact) == ()
++
++
++@pytest.mark.parametrize("settle", [_settle_delivered, _settle_abandoned, _settle_by_recoverable_sweep, _settle_by_runtime_sweep])
++@pytest.mark.parametrize("redact, stored", [({}, "reply"), ({"redact": lambda text: f"<{text}>"}, "<reply>")], ids=["plain", "redact"])
++def test_a_settled_row_keeps_redact_of_its_content(backend, scope_a, clock, settle, redact, stored):
++    coord = backend.open(scope_a).coordination
++    record(coord, "o-1", owner=ME)
++    settle(coord, clock, redact)
++    assert coord.list_pending_obligation_sessions() == frozenset()
++    # No verb reads a settled row's content; a crash-left reply is a no-op only when this session already ledgered it.
++    coord.record_crash_left_reply(obligation_id="o-probe", session_key="sk-o-1", platform="telegram", chat_id="42",
++                                  thread_id=None, content=stored, since=0)
++    assert coord.list_pending_obligation_sessions() == frozenset()
+diff --git a/tests/contracts/housekeeping/test_profile_identity_contract.py b/tests/contracts/housekeeping/test_profile_identity_contract.py
+index 5151c196..824fcf72 100644
+--- a/tests/contracts/housekeeping/test_profile_identity_contract.py
++++ b/tests/contracts/housekeeping/test_profile_identity_contract.py
+@@ -369,3 +369,29 @@ def test_rehome_paths_reaches_every_stored_copy_in_the_form_it_is_stored(backend
+     assert rows[0].api_content == "[context]\n@image:/cloud/w/images/a.png"
+     assert rows[1].content == [{"type": "text", "text": f"see /cloud/w/images/My Pics/b.png, /cloud/w/images/e.png; not /mnt/mirror{accented}d.png"},
+                                {"type": "image_url", "image_url": {"url": "/cloud/w/images/c.png"}}]
++
++
++@pytest.mark.parametrize("routes_only", [False, True], ids=["full", "routes-only"])
++@pytest.mark.parametrize("redact", [None, lambda text: f"<{text}>"], ids=["plain", "redact"])
++def test_purge_redacts_only_the_replies_it_abandons(backend, scope_a, redact, routes_only):
++    store_a = backend.open(scope_a)
++    mine, other = profile_namespace(OLD), profile_namespace(BYSTANDER)
++    rows = {"pending": (mine + "p", OLD), "attempting": (mine + "a", OLD), "failed": (mine + "f", OLD), "keyed": (mine + "k", None),
++            "tagged": (f"{NS}:dm:42", OLD), "delivered": (mine + "d", OLD), "abandoned": (mine + "x", OLD), "other": (other + "o", BYSTANDER)}
++    for oid, (session_key, profile) in rows.items():
++        record_reply(store_a, oid, session_key, profile)
++    store_a.coordination.mark_obligation_attempting(obligation_id="attempting")
++    store_a.coordination.mark_obligation_failed(obligation_id="failed", error="boom")
++    store_a.coordination.mark_obligation_delivered(obligation_id="delivered")
++    store_a.coordination.mark_obligation_abandoned(obligation_id="abandoned")
++    given = {} if redact is None else {"redact": redact}
++
++    counts = store_a.profile_identity.purge_profile(OLD, routes_only=routes_only, **given)
++
++    assert (counts.as_dict().get("delivery_obligations") or 0) == (0 if routes_only else 5)
++    rewritten = {"pending", "attempting", "failed", "keyed", "tagged"} if redact and not routes_only else set()
++    for oid, (session_key, _) in rows.items():
++        # A crash-left reply is a no-op only when this session already ledgered exactly this content.
++        store_a.coordination.record_crash_left_reply(obligation_id="probe-" + oid, session_key=session_key, platform=NS, chat_id="42",
++                                                     thread_id=None, content="<reply>" if oid in rewritten else "reply", since=0)
++        assert RecordedOwner(None, None) not in store_a.coordination.list_obligation_owners(), oid
 diff --git a/tests/fixtures/db_agent.py b/tests/fixtures/db_agent.py
 new file mode 100644
 index 00000000..c7ffc35f
@@ -751,15 +1364,102 @@ index 00000000..7923ace4
 +    assert (SECRET not in redact_assistant_reply(TEXT)) is request.param
 +    assert (redact_assistant_reply(TEXT) == TEXT) is not request.param
 +    return redact_assistant_reply
+diff --git a/tests/gateway/test_delivery_ledger.py b/tests/gateway/test_delivery_ledger.py
+index 9f653042..93bacd8a 100644
+--- a/tests/gateway/test_delivery_ledger.py
++++ b/tests/gateway/test_delivery_ledger.py
+@@ -12,6 +12,7 @@ id stability, and the startup redelivery sweep's contract:
+ import os
+ import threading
+ import time
++from types import SimpleNamespace
+ from unittest.mock import AsyncMock, MagicMock, patch
+ 
+ import pytest
+@@ -20,6 +21,7 @@ from gateway import delivery_ledger as dl
+ from gateway.run import GatewayRunner
+ from persistence.authority.coordination import OBLIGATION_RETENTION_SECONDS
+ from persistence_assembly import profile_scope
++from tests.fixtures.secret_redaction import TEXT
+ from tests.fixtures.storage_holder import raw_holder
+ from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+ 
+@@ -361,6 +363,66 @@ class TestRuntimeFailedSweep:
+         assert _row("ob-1")["state"] == "abandoned"
+ 
+ 
++class TestSettledRowsAreStoredMasked:
++    """An owed row keeps the exact text to resend; a row nothing will send again is masked."""
++
++    @pytest.mark.parametrize("state", ["pending", "attempting", "failed"])
++    @pytest.mark.asyncio
++    async def test_owed_row_stays_raw_until_it_is_resent(self, stored_as, state):
++        _record(content=TEXT)
++        if state == "attempting":
++            dl.mark_attempting("ob-1")
++        elif state == "failed":
++            dl.mark_failed("ob-1", "503 Service Unavailable")
++        _orphan("ob-1")
++        assert (_row("ob-1")["state"], _row("ob-1")["content"]) == (state, TEXT)
++        adapter = TestGatewayRedeliverySweep._adapter()
++
++        assert await TestGatewayRedeliverySweep._runner(adapter)._redeliver_pending_obligations() == 1
++
++        assert adapter.send.call_args.kwargs["content"].endswith(TEXT)
++        assert (_row("ob-1")["state"], _row("ob-1")["content"]) == ("delivered", stored_as(TEXT))
++
++    def test_runtime_claim_resends_the_raw_text(self, stored_as):
++        _record(platform="telegram", content=TEXT)
++        dl.mark_failed("ob-1", "send_path_degraded")
++
++        assert [row["content"] for row in dl.sweep_failed_for_runtime("telegram")] == [TEXT]
++        assert _row("ob-1")["content"] == TEXT
++
++    def test_refused_for_good_is_masked(self, stored_as):
++        _record(content=TEXT)
++
++        assert dl.mark_refused("ob-1", SimpleNamespace(raw_response={"permanent": True}), "blocked") is True
++
++        assert (_row("ob-1")["state"], _row("ob-1")["content"]) == ("abandoned", stored_as(TEXT))
++
++    @pytest.mark.parametrize("spent", ["attempts", "age"])
++    @pytest.mark.parametrize("sweep", ["startup", "runtime"])
++    def test_row_abandoned_by_a_sweep_is_masked(self, stored_as, sweep, spent):
++        _record(platform="telegram", content=TEXT)
++        dl.mark_failed("ob-1", "send_path_degraded")
++        if spent == "attempts":
++            _execute("UPDATE delivery_obligations SET attempts=?", (dl.MAX_ATTEMPTS,))
++        else:
++            _execute("UPDATE delivery_obligations SET created_at=?", (time.time() - dl.STALE_AFTER_SECONDS - 1,))
++
++        if sweep == "startup":
++            _orphan("ob-1")
++            assert dl.sweep_recoverable() == []
++        else:
++            assert dl.sweep_failed_for_runtime("telegram") == []
++
++        assert (_row("ob-1")["state"], _row("ob-1")["content"]) == ("abandoned", stored_as(TEXT))
++
++    def test_text_without_a_secret_is_stored_as_sent(self, stored_as):
++        text = "  the final answer\nsecond line  "
++        _record(content=text)
++        dl.mark_delivered("ob-1")
++
++        assert _row("ob-1")["content"] == text
++
++
+ class TestPrune:
+     def test_old_delivered_rows_pruned(self):
+         _record()
 diff --git a/tests/gateway/test_failure_writer_ownership.py b/tests/gateway/test_failure_writer_ownership.py
-index 08880393..a90604ed 100644
+index 08880393..04c590f6 100644
 --- a/tests/gateway/test_failure_writer_ownership.py
 +++ b/tests/gateway/test_failure_writer_ownership.py
 @@ -10,6 +10,7 @@ from persistence_assembly import close_stores_under, store_location
  from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
  from tests.fixtures.storage_read import conversation, transcript_rows
  from tests.fixtures.storage_seed import seed_messages, seed_session
-+from tests.fixtures.secret_redaction import SECRET, TEXT
++from tests.fixtures.secret_redaction import TEXT
  
  
  def test_compacted_failure_notice_uses_current_turn_not_storage_offset():
@@ -844,8 +1544,44 @@ index e1745794..c6746e87 100644
 +    session_id, message = store.messages.append.call_args.args
 +    assert (session_id, message.role) == ("sess_dm", role)
 +    assert message.content == (stored_as(TEXT) if role == "assistant" else TEXT)
+diff --git a/tests/gateway/test_profile_identity_purge.py b/tests/gateway/test_profile_identity_purge.py
+index 8e1dea37..d646e2d3 100644
+--- a/tests/gateway/test_profile_identity_purge.py
++++ b/tests/gateway/test_profile_identity_purge.py
+@@ -16,6 +16,8 @@ from types import SimpleNamespace
+ 
+ import pytest
+ 
++from persistence.authority.coordination import OwnerStamp
++from tests.fixtures.secret_redaction import TEXT
+ from tests.fixtures.storage_holder import raw_holder
+ 
+ 
+@@ -125,3 +127,22 @@ def test_purge_verb_drops_routing_identity_and_reports_ok(tmp_path):
+             "SELECT COUNT(*) AS n FROM gateway_heartbeats WHERE profile = ?", ("gone",))["n"] == 0
+     finally:
+         db.close()
++
++
++def test_purge_verb_stores_the_abandoned_reply_masked(tmp_path, stored_as):
++    from gateway.run_profile_reconcile import purge_profile_identity_verb
++    store = _make_store(tmp_path)
++    db = _state_db()
++    db.coordination.record_delivery_obligation(
++        obligation_id="ob-1", session_key="agent:gone:mattermost:dm:chatA", platform="mattermost", chat_id="chatA",
++        thread_id=None, content=TEXT, adapter_profile="gone", owner=OwnerStamp(pid=1, started_at=1))
++    db.close()
++
++    assert purge_profile_identity_verb(_runner_stub(store))({"name": "gone"})["ok"] is True
++
++    db = _state_db()
++    try:
++        row = raw_holder(db)._read_one("SELECT state, content FROM delivery_obligations WHERE obligation_id=?", ("ob-1",))
++        assert (row["state"], row["content"]) == ("abandoned", stored_as(TEXT))
++    finally:
++        db.close()
 diff --git a/tests/gateway/test_proxy_mode.py b/tests/gateway/test_proxy_mode.py
-index 4149ebf2..e46721f8 100644
+index 4149ebf2..6179e3cf 100644
 --- a/tests/gateway/test_proxy_mode.py
 +++ b/tests/gateway/test_proxy_mode.py
 @@ -1,5 +1,6 @@
@@ -859,7 +1595,7 @@ index 4149ebf2..e46721f8 100644
  from gateway.platforms.base import resolve_proxy_url
  from gateway.run import GatewayRunner
  from gateway.session import SessionSource
-+from tests.fixtures.secret_redaction import SECRET, TEXT
++from tests.fixtures.secret_redaction import TEXT
  
  def _make_runner(proxy_url=None):
      """Create a minimal GatewayRunner for proxy tests."""
@@ -914,3 +1650,74 @@ index 479fecb2..99e9f828 100644
      @pytest.mark.asyncio
      async def test_route_without_opt_in_never_touches_the_target_transcript(self, homes):
          default_home, _ = homes
+diff --git a/tests/hermes_cli/test_goal_progress.py b/tests/hermes_cli/test_goal_progress.py
+index eb6e3a4f..995b8079 100644
+--- a/tests/hermes_cli/test_goal_progress.py
++++ b/tests/hermes_cli/test_goal_progress.py
+@@ -1,5 +1,6 @@
+ from hermes_cli.goals.manager import GoalState
+ from hermes_cli.goals.progress import reconcile, progress_prompt
++from tests.fixtures.secret_redaction import TEXT
+ 
+ 
+ def test_evidence_survives_restart_and_reopens_on_contradiction():
+@@ -39,3 +40,11 @@ def test_no_invented_scope_or_evidence_and_no_recreation_after_clear():
+     localized = GoalState(goal="Straße prüfen und Bericht schreiben")
+     reconcile(localized, "OK", {"criteria": ["Straße prüfen", "bericht schreiben"]})
+     assert localized.subgoals == ["Straße prüfen", "Bericht schreiben"]
++
++
++def test_cited_line_with_a_key_is_stored_masked(stored_as):
++    state = GoalState(goal="File PRs and record demos")
++    reconcile(state, f"{TEXT}\nTwo recordings left.", {"criteria": ["File PRs", "record demos"],
++                                                      "updates": [[1, "done", 1], [2, "open", 2]]})
++    assert state.evidence == {"File PRs": ["done", stored_as(TEXT)],
++                              "record demos": ["open", "Two recordings left."]}
+diff --git a/tests/hermes_cli/test_profile_identity_purge_cmd.py b/tests/hermes_cli/test_profile_identity_purge_cmd.py
+index 0c16c3ae..00b8b987 100644
+--- a/tests/hermes_cli/test_profile_identity_purge_cmd.py
++++ b/tests/hermes_cli/test_profile_identity_purge_cmd.py
+@@ -11,6 +11,9 @@ from pathlib import Path
+ import pytest
+ 
+ from hermes_cli import profile_cmd
++from persistence.authority.coordination import OwnerStamp
++from tests.fixtures.secret_redaction import TEXT
++from tests.fixtures.storage_holder import raw_holder
+ 
+ 
+ @pytest.fixture()
+@@ -75,3 +78,20 @@ def test_purge_identity_refuses_a_same_name_profile_created_after_the_delete(pro
+         # The recreated profile still owns its routing key.
+         assert set(check.routing.load_routing_entries(routing_scope=scope)) == {
+             "agent:gone:feishu:dm:chatA"}
++
++
++def test_offline_purge_stores_the_abandoned_reply_masked(profile_env, stored_as):
++    from hermes_cli.profile_identity import _purge_profile_identity
++    from persistence_assembly import open_persistence, profile_scope
++
++    scope = profile_scope(home=profile_env / ".hermes")
++    with open_persistence(scope) as db:
++        db.coordination.record_delivery_obligation(
++            obligation_id="ob-1", session_key="agent:gone:mattermost:dm:chatA", platform="mattermost", chat_id="chatA",
++            thread_id=None, content=TEXT, adapter_profile="gone", owner=OwnerStamp(pid=1, started_at=1))
++
++    assert _purge_profile_identity("gone", False) is True
++
++    with open_persistence(scope) as db:
++        row = raw_holder(db)._read_one("SELECT state, content FROM delivery_obligations WHERE obligation_id=?", ("ob-1",))
++        assert (row["state"], row["content"]) == ("abandoned", stored_as(TEXT))
+diff --git a/tests/hermes_cli/test_profile_identity_store_errors.py b/tests/hermes_cli/test_profile_identity_store_errors.py
+index cec738ab..8560ce3e 100644
+--- a/tests/hermes_cli/test_profile_identity_store_errors.py
++++ b/tests/hermes_cli/test_profile_identity_store_errors.py
+@@ -23,7 +23,7 @@ def root(tmp_path, monkeypatch):
+     return home
+ 
+ 
+-def _disk_io_error(*_args):
++def _disk_io_error(*_args, **_kwargs):
+     with translated():
+         raise sqlite3.OperationalError("disk I/O error")
+ 

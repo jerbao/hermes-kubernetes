@@ -138,10 +138,14 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 - **Secrets in stored replies** (`0050`). A stopped, cut or rewritten reply is
   stored with its secrets masked, like an ordinary reply. This includes the
   Codex copy of the text and the copies that `hermes send` and a webhook route
-  leave in the chat. The delivered text does not change. Each stored piece is
-  masked on its own, so a key split between two pieces of a cut reply, or
-  between two parts of a Codex message, is not recognized. The Responses API
-  store is not covered.
+  leave in the chat, and the reply lines kept as evidence for `/goal`. The
+  delivered text does not change. A reply waiting to be delivered keeps its
+  exact text, so it can be sent again after a crash; it is masked once it is
+  delivered or given up. Each stored piece is masked on its own, so a key split
+  between two pieces of a cut reply, or between two parts of a Codex message,
+  is not recognized. The Responses API store is not covered, nor are hosted
+  rooms that run outside the gateway (`dashboard.sessions: legacy`, an
+  attach-only host or an old desktop backend).
 - **Shorter Kanban output** (`0044`). `kanban_show` no longer returns the body
   and comments twice.
 
