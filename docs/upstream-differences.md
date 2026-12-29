@@ -132,6 +132,9 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 - **Session limits on resume** (`0033`, `0037`). `chat -c <title>
   --create-if-missing` keeps its `--max-turns` and `--run-budget`; with
   `--update-limits`, a resumed session accepts new limits.
+- **Rewritten replies** (`0049`). When a `pre_verify` hook asks for the whole
+  reply again, only the rewrite stays in the chat. The first reply comes back
+  if the turn ends without a rewrite.
 - **Shorter Kanban output** (`0044`). `kanban_show` no longer returns the body
   and comments twice.
 
