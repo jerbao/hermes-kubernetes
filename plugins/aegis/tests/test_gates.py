@@ -1371,6 +1371,26 @@ class GoneSessionFolder(Tmp):
         self.verdicts(case, (False, "unresolved"))
         self.verdicts(case, (True, "ok"), folder=self.repo)
 
+    def test_too_many_cds_are_named_in_the_refusal_even_for_a_scratch_target(self):
+        scratch = self.dir / "scratch"
+        scratch.mkdir()
+        os.environ["AEGIS_SCRATCH_DIRS"] = str(scratch)  # Tmp restores the environment
+        cds = "cd /n1; cd /n2; cd /n3; cd /n4; cd /n5"
+        ((tool, args),) = self.in_repo(f"{cds}; rm -rf {scratch}/a.py")
+        v = self.check(tool, args)
+        self.assertEqual((v.allow, v.reason), (False, "unresolved"), v.message)
+        self.assertIn("too many cd", v.message)
+
+    def test_an_escaped_cd_as_a_value_is_not_a_cd_to_skip_from_the_parent_folder(self):
+        command = f"x=\\cd; $x {self.repo.name}; $x /missing-x; rm -rf src"
+        case = [("terminal", {"command": command, "workdir": str(self.dir)})]
+        self.verdicts(case, (False, "unresolved"))
+
+    def test_an_escaped_cd_as_a_value_is_not_a_cd_to_skip_in_a_target(self):
+        self.src("src/cd/x.py")
+        case = self.in_repo("x=\\cd; $x /missing-x; rm -rf src/$x")
+        self.verdicts(case, (False, "unresolved"))
+
     def test_the_word_cd_as_a_value_or_in_a_target_is_not_a_cd_to_skip(self):
         self.src("src/cd/x.py")
         forms = [

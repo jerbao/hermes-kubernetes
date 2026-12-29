@@ -279,7 +279,7 @@ def _targets(plan: shell.Plan) -> tuple:
 
 
 # not a piece of a path (`my-cd/x`), nor a value (`x=cd`): `$x` may also be part of a target
-_CD = re.compile(r"""(?<![\w./=-])(?<!=["'])(?:cd|pushd|popd)(?![\w./-])""")
+_CD = re.compile(r"""(?<![\w./=-])(?<!=["'\\])(?:cd|pushd|popd)(?![\w./-])""")
 MAX_CDS = 4  # each one doubles the readings
 
 
@@ -361,7 +361,8 @@ def _check_shell(
             False,
             "A recursive delete (rm -r, mv, cp, find -delete or -exec, xargs, rsync --delete) "
             "whose target path could not be resolved (a variable, a command substitution, or a "
-            "cd into an unknown folder). Retry with the literal absolute path.",
+            "cd into an unknown folder), or a write in a command with too many cd while the session's "
+            "folder is deleted. Retry with the literal absolute path and without cd.",
             "unresolved",
         )
     scratch = facts.get("scratch") or []

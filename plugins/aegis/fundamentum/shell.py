@@ -1371,7 +1371,7 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
             part = Plan()
             _read_script(body, cwd, part)
             _keep(plan, part, body)
-    if _SHELL_HEREDOC.search(command):
+    if follow_home and _SHELL_HEREDOC.search(command):
         for body in bodies:
             if depth >= MAX_DEPTH:
                 plan.unresolved = True
@@ -1383,7 +1383,8 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
         plan.unresolved = True
         plan.pending.append(command)
         return plan, False
-    for sub in subs:
+    # read from `cwd` whatever the bodies do: the second reading would only repeat them, at every level
+    for sub in subs if follow_home else ():
         if depth >= MAX_DEPTH:
             plan.unresolved = True
         else:

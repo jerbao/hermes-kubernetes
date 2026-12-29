@@ -2,7 +2,9 @@
 
 import os
 import unittest
+from unittest import mock
 
+from fundamentum import shell
 from fundamentum.shell import _path, parse
 
 
@@ -235,3 +237,29 @@ class FunctionCdTest(unittest.TestCase):
             with self.subTest(command):
                 tools = [run.tool for run in parse(command, "/w").runs]
                 self.assertEqual((tools.count("f"), tools.count("rm")), (1, 1))
+
+
+class SecondReadingTest(unittest.TestCase):
+    CD = "f() { cd /w; }; f"  # a `cd` to the folder it is in: parse reads the command twice
+
+    def test_targets_inside_substitutions_and_shell_heredocs_stay_in_the_plan(self):
+        command = f"{self.CD}; echo $(rm -rf a); echo `rm -rf b`; bash <<E\nrm -rf c\nE\n"
+        self.assertIs(shell._parse(command, "/w", 0, True)[1], True)
+        paths = parse(command, "/w").request()["paths"]
+        for expected in ("/w/a", "/w/b", "/w/c"):
+            self.assertIn(expected, paths)
+
+    def test_the_work_grows_linearly_with_the_nesting_levels(self):
+        for name, nest in (
+            ("substitution", lambda inner, level: f"echo $({inner})"),
+            ("shell heredoc", lambda inner, level: f"bash <<E{level}\n{inner}\nE{level}"),
+        ):
+            with self.subTest(name):
+                command, calls = f"{self.CD}; rm -rf x", []
+                for level in range(3):
+                    command = f"{self.CD}; {nest(command, level)}"
+                    with mock.patch.object(shell, "_parse", wraps=shell._parse) as spy:
+                        parse(command, "/w")
+                    calls.append(spy.call_count)
+                self.assertGreater(calls[1], calls[0])
+                self.assertEqual(calls[2] - calls[1], calls[1] - calls[0], calls)
