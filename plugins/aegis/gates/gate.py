@@ -311,6 +311,11 @@ def _session_folder_gone(space: spaces.Lazy) -> bool:
     return bool(space.get().inspect(request(cwd=folder)).get("cwd_gone"))
 
 
+# a command longer than this is read once, from the real folder: the first reading, which spares short
+# commands that write nothing a trip to the terminal, would double a check that must end in time
+_LONG_COMMAND = 8000
+
+
 def _check_shell(
     args: dict,
     entries: set,
@@ -331,13 +336,16 @@ def _check_shell(
         else None
     )
     explicit = bool(workdir and (workdir == "~" or workdir.startswith(("/", "~/"))))
-    draft = parse(command, workdir if explicit else _SOMEWHERE)
-    if draft.empty():
+    once = not explicit and len(command) > _LONG_COMMAND
+    draft = None if once else parse(command, workdir if explicit else _SOMEWHERE)
+    if draft is not None and draft.empty():
         return ALLOW  # writes nothing: no need to ask the terminal anything
     cwd = (
         workdir if explicit else posixpath.normpath(posixpath.join(space.get().cwd, workdir or "."))
     )
     plan = draft if explicit else parse(command, cwd)
+    if once and plan.empty():
+        return ALLOW
     if explicit and plan.moves_cwd and _session_folder_gone(space):
         _add_skipped_cds(plan, command, cwd, parse)
     folder = cwd if explicit else space.get().cwd  # a relative workdir may exist when this does not
@@ -347,7 +355,11 @@ def _check_shell(
     if (
         facts.get("cwd_gone")
         and not explicit
-        and (plan.unresolved or plan.moves_cwd or _targets(plan) != _targets(draft))
+        and (
+            plan.unresolved
+            or plan.moves_cwd
+            or _targets(plan) != _targets(draft or parse(command, _SOMEWHERE))
+        )
     ):
         return Verdict(False, CWD_GONE, "cwd_gone")
     writes = shell.resolve(plan, facts)

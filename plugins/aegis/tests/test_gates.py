@@ -1583,6 +1583,83 @@ class ExplicitWorkdirReadsOnce(Tmp):
                 self.assertEqual(parse.call_count, reads, parse.call_args_list)
 
 
+class LongCommandReadsOnce(Tmp):
+    """Without an absolute workdir, a long command is read only from the real folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.src("src/app.py", "a = 1\n").parent.parent
+        git_baseline(self.repo)
+
+    def long(self, command, size=gate._LONG_COMMAND + 1):
+        return f"{command}\n#".ljust(size, "x")
+
+    def run_shell(self, command, folder=None):
+        space = workspace.Lazy(lambda: workspace.LocalWorkspace(str(folder or self.repo)))
+        parse = mock.Mock(wraps=shell.parse)
+        entries = evidence.seen("s", "")
+        v = gate._check_shell({"command": command}, entries, space=space, parse=parse)
+        return v, parse
+
+    def test_a_long_write_is_read_once_and_judged_like_the_short_one(self):
+        command = self.long("rm -rf src")
+        for expected in ((False, "uncovered"), (True, "ok")):
+            with self.subTest(expected=expected):
+                short, _ = self.run_shell("rm -rf src")
+                v, parse = self.run_shell(command)
+                self.assertEqual((v.allow, v.reason), expected, v.message)
+                self.assertEqual(v, short)
+                self.assertEqual(parse.call_args_list, [mock.call(command, str(self.repo))])
+            evidence.record("s", "t", "codegraph", str(self.repo))
+
+    def test_a_long_read_only_command_passes_without_inspecting(self):
+        with mock.patch.object(workspace.LocalWorkspace, "inspect") as inspect:
+            v, _ = self.run_shell(self.long("ls src"))
+        self.assertEqual(v, gate.ALLOW)
+        inspect.assert_not_called()
+
+    def test_a_short_read_only_command_does_not_ask_for_the_folder(self):
+        space = mock.Mock()
+        self.assertEqual(gate._check_shell({"command": "ls src"}, set(), space=space), gate.ALLOW)
+        space.get.assert_not_called()
+
+    def test_the_length_limit_is_the_last_command_read_twice(self):
+        for size, reads in ((gate._LONG_COMMAND, 2), (gate._LONG_COMMAND + 1, 1)):
+            command = self.long("rm -rf src", size)
+            with self.subTest(size=size):
+                self.assertEqual(len(command), size)
+                _, parse = self.run_shell(command)
+                self.assertEqual(parse.call_count, reads)
+
+    def test_a_long_relative_write_is_refused_when_the_folder_is_gone(self):
+        v, _ = self.run_shell(self.long("rm -rf src"), folder=self.repo / "gone")
+        self.assertEqual((v.allow, v.reason), (False, "cwd_gone"), v.message)
+
+    def test_a_long_absolute_write_is_judged_as_usual_when_the_folder_is_gone(self):
+        command = self.long(f"rm -rf {self.repo}/src")
+        v, _ = self.run_shell(command, folder=self.repo / "gone")
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        v, _ = self.run_shell(command, folder=self.repo / "gone")
+        self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
+
+    def test_without_the_folder_a_long_command_is_refused_even_when_it_only_reads(self):
+        def down():
+            raise workspace.ProbeError("terminal down")
+
+        unrecorded = lambda: workspace.RemoteWorkspace(None, mock.Mock())  # noqa: E731
+        for factory in (down, unrecorded):
+            for command, expected in (
+                (self.long("ls src"), (False, "error")),
+                (self.long("rm -rf src"), (False, "error")),
+                ("ls src", (True, "ok")),
+            ):
+                with self.subTest(factory=factory.__name__, command=command[:10], n=len(command)):
+                    space = workspace.Lazy(factory)
+                    v = gate.check("terminal", {"command": command}, "s", "t", workspace=space)
+                    self.assertEqual((v.allow, v.reason), expected, v.message)
+
+
 class LookupCalls(unittest.TestCase):
     def test_questions_use_the_research_model_and_the_caller_can_override(self):
         # Covers: setdefault of model/backup_model in _ask. Breaks: removing it, or overriding the caller's.
