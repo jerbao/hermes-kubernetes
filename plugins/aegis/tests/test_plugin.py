@@ -1289,6 +1289,60 @@ class GateStall(Env):
                         contextlib.nullcontext(),
                     )
 
+    def assert_only_the_edited_repo_is_stale(self, other, args, edited):
+        plugin._CHECKS["s"] = {str(self.repo): False, str(other): False}
+        self.assertIsNone(plugin.pre_tool_call("terminal", args, "s", "t", tool_call_id="c"))
+        self.assertNotIn(("s", "t", "c"), plugin._PENDING)
+        plugin.post_tool_call("terminal", args, "s", "t", "ok", tool_call_id="c")
+        self.assertEqual(plugin._CHECKS["s"], {str(r): r == edited for r in (self.repo, other)})
+
+    def explore(self, *repos):
+        for repo in repos:  # lets gates "on" allow the edit
+            evidence.record("s", "t", "codegraph", str(repo))
+
+    def test_past_the_snapshot_limit_a_relative_edit_marks_the_session_repo_stale(self):
+        other, here = self.stale_pair()
+        self.explore(self.repo)
+        self.fill_snapshot_slots()
+        for gates in ("off", "shadow", "on"):
+            self.mode(gates=gates, verify="on")
+            with self.subTest(gates=gates), here:
+                self.assert_only_the_edited_repo_is_stale(
+                    other, {"command": "sed -i s/1/1/ m.py"}, self.repo
+                )
+
+    def test_past_the_snapshot_limit_an_edit_marks_the_repo_of_its_workdir_or_cd(self):
+        other, here = self.stale_pair()
+        self.explore(self.repo, other)
+        self.fill_snapshot_slots()
+        sed = "sed -i s/1/1/ m.py"
+        for gates in ("off", "shadow", "on"):
+            self.mode(gates=gates, verify="on")
+            for args in (
+                {"command": sed, "workdir": str(other)},
+                {"command": sed, "workdir": "../other"},
+                {"command": f"cd ../other && {sed}"},
+            ):
+                with self.subTest(gates=gates, args=args), here:
+                    self.assert_only_the_edited_repo_is_stale(other, args, other)
+
+    def test_with_every_check_slot_taken_a_relative_edit_marks_the_session_repo_stale(self):
+        other, here = self.stale_pair()
+        self.jam()
+        for gates in ("off", "shadow"):
+            self.mode(gates=gates, verify="on")
+            with self.subTest(gates=gates), here:
+                self.assert_only_the_edited_repo_is_stale(
+                    other, {"command": "sed -i s/1/1/ m.py"}, self.repo
+                )
+
+    def test_without_a_snapshot_a_command_with_nothing_to_note_never_reaches_the_terminal(self):
+        self.mode(verify="on")
+        host = mock.Mock(return_value=workspace.LocalWorkspace(str(self.repo)))
+        with mock.patch.object(plugin, "_WORKSPACE", host):
+            plugin.post_tool_call("terminal", {"command": "ls"}, "s", "t", "ok")
+        host.assert_not_called()
+
     def test_a_jam_recorded_meanwhile_does_not_cut_short_a_call_already_waiting(self):
         self.mode(gates="on")
         slots = self.fill_slots()

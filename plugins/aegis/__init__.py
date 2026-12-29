@@ -63,7 +63,7 @@ STALLED = (
     f"Aegis gates: the check did not finish in {GATE_WAIT_SECONDS:.0f} s, so the call was not allowed. "
     "The terminal host is slow or the command is too long: split the command, and do not repeat it as it is."
 )
-# checks running at once; with gates on, the next one waits for a slot, unless _JAM holds them all
+# checks running at once; with gates on, a call to check waits for a slot, unless _JAM holds them all
 MAX_STUCK_GATES = 3
 BUSY = (
     "Aegis gates: the checks of earlier calls left no time to check this one, so it was not allowed. "
@@ -469,24 +469,31 @@ def _note_checks(
         if tool_name == "terminal" and isinstance(args.get("command"), str)
         else None
     )
-    plan = shell.parse(command, before["cwd"] if before else None) if command else None
-    edited: List[str] = []
-    if tool_name in gate.EDIT_TOOLS and isinstance(args.get("path"), str):
-        edited = [args["path"]]
-    elif plan:
-        edited = plan.files + moved  # moved: what it really wrote
-    elif tool_name == "agent_integrate":
-        edited = moved
-    edited = [p for p in edited if gate._is_source(p)]  # docs and data do not make a test run stale
-    # where each check ran, `cd` followed; None is a `cd` we cannot follow, or no known cwd at all
-    ran = [r.cwd for r in verify.checks(plan)] if plan else []
+
+    def read(cwd: str) -> Tuple[List[str], List[Optional[str]]]:
+        """Source files edited, and where each check ran (`cd` followed; None: one we cannot follow)."""
+        plan = shell.parse(command, cwd) if command else None
+        edited: List[str] = []
+        if tool_name in gate.EDIT_TOOLS and isinstance(args.get("path"), str):
+            edited = [args["path"]]
+        elif plan:
+            edited = plan.files + moved  # moved: what it really wrote
+        elif tool_name == "agent_integrate":
+            edited = moved
+        # docs and data do not make a test run stale
+        return [p for p in edited if gate._is_source(p)], [
+            r.cwd for r in (verify.checks(plan) if plan else [])
+        ]
+
+    # with no known cwd, "/" only tells whether there is anything to note, without the terminal
+    edited, ran = read(before["cwd"] if before else "/")
     if not edited and not ran:
         return
     try:
         host = before["host"] if before else _space(task_id).get()
         cwd = before["cwd"] if before else _run_dir(host, args.get("workdir"))
-        if not before and command:  # parsed above with no cwd, where a `cd` cannot be followed
-            ran = [r.cwd for r in verify.checks(shell.parse(command, cwd))]
+        if not before and command:
+            edited, ran = read(cwd)
         ran = [d if d.startswith(("/", "~")) else posixpath.join(cwd, d) for d in ran if d]
         dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ran
         repos = host.inspect({"cwd": cwd, "repos": dirs}).get("repos") or {}

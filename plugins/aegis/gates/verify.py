@@ -48,7 +48,7 @@ def changed(before: Optional[Snapshot], after: Optional[Snapshot]) -> List[str]:
     """Source files whose fingerprint differs, including ones that appeared or went back to clean."""
     if before is None or after is None:
         return []
-    # "": not listed, so clean; None: listed and gone
+    # "": not listed, so clean; None: listed, and missing or unreadable
     return sorted(p for p in set(before) | set(after) if before.get(p, "") != after.get(p, ""))
 
 
