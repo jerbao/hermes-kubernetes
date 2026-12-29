@@ -169,6 +169,19 @@ def test_live_bot_survives_one_wrong_answer_from_the_host(mesh, host, monkeypatc
     assert mesh.has_live_agents() is True
 
 
+@pytest.mark.parametrize("at", range(1, FLAKY_CALLS + 1))
+@pytest.mark.parametrize("name", ["role", "profile_name"])
+def test_unread_failure_survives_one_wrong_answer_from_the_host(mesh, host, monkeypatch, name, at):
+    host.profile = "p1"
+    _dead_bot(mesh, host)
+    calls, disarm = _fail_once(monkeypatch, host, name, at)
+    mesh.has_live_agents(or_unread_failure=True)
+    assert len(calls) < FLAKY_CALLS
+    disarm()
+
+    assert mesh.has_live_agents(or_unread_failure=True) is True
+
+
 @pytest.mark.parametrize(
     "fields",
     [{"session_key": "session:s1"}, {"owner_profile": "elsewhere"}],
@@ -383,6 +396,14 @@ def test_unread_failure_stays_active_until_it_is_delivered(mesh, host):
 
     assert mesh.deliver_urgent() == 1
     assert "lima failed" in mesh.injected[0][1]
+
+
+def test_unread_failure_reads_the_mailbox_once_per_pass(mesh, host, monkeypatch):
+    _dead_bot(mesh, host)
+    reads = _spy_reads(monkeypatch)
+
+    assert mesh.has_live_agents(or_unread_failure=True) is True
+    assert reads.count("messages") == 1
 
 
 def test_conversation_idle_after_a_failure_sees_the_next_one(mesh, host):

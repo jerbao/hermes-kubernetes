@@ -1078,8 +1078,10 @@ class Mesh:
                 self.reconcile(team)
                 state = team.read()
                 found |= any(r["status"] in LIVE_STATUSES for r in state["agents"].values())
-            if or_unread_failure and not found:
-                found = self._unread_failure(team, state)
+                if or_unread_failure and not found:
+                    found = self._unread_failure(team, state)
+            elif or_unread_failure:
+                found = True  # not idle and nobody alive: only an unread failure is left
         return found
 
     def _unread_failure(self, team: Team, state: dict) -> bool:
