@@ -822,6 +822,7 @@
         "apps/desktop/src/app/session/hooks/use-message-stream/index.ts",
         "apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx",
         "apps/desktop/src/app/session/hooks/use-prompt-actions/index.stop.test.tsx",
+        "apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.test.ts",
         "apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.ts",
         "apps/desktop/src/app/types.ts",
         "apps/desktop/src/lib/chat-messages/types.ts",
@@ -829,6 +830,7 @@
         "apps/docs/content/en/user-guide/features/hooks.md",
         "ui-tui/src/app/createGatewayEventHandler.ts",
         "ui-tui/src/app/turnController.ts",
+        "ui-tui/src/__tests__/createGatewayEventHandler.replaced.test.ts",
         "ui-tui/src/__tests__/createGatewayEventHandler.test.ts",
         "tests/acp_adapter/test_history_replay.py",
         "tests/agent/test_shell_hooks.py",
@@ -839,7 +841,7 @@
         "tests/hermes_cli/test_cli_init.py",
         "tests/hermes_cli/test_gateway_agent.py",
         "tests/hermes_cli/test_gateway_tools_notify.py",
-        "tests/hermes_cli/test_plugins.py",
+        "tests/hermes_cli/test_plugins_pre_verify.py",
         "tests/tui_gateway/test_stream_segment_identity.py"
       ],
       "native_tests": [
@@ -852,7 +854,7 @@
         "tests/hermes_cli/test_cli_init.py",
         "tests/hermes_cli/test_gateway_agent.py",
         "tests/hermes_cli/test_gateway_tools_notify.py",
-        "tests/hermes_cli/test_plugins.py",
+        "tests/hermes_cli/test_plugins_pre_verify.py",
         "tests/tui_gateway/test_stream_segment_identity.py"
       ]
     }
