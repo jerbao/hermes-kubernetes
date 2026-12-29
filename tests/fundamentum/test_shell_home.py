@@ -2,6 +2,7 @@
 
 import os
 import shlex
+import threading
 import unittest
 from unittest import mock
 
@@ -267,7 +268,7 @@ class SecondReadingTest(unittest.TestCase):
 
 
 def clear_caches():
-    for name in ("_nested", "_tokens"):
+    for name in ("_tokens",):
         getattr(getattr(shell, name, None), "cache_clear", lambda: None)()
 
 
@@ -317,3 +318,81 @@ class NestedReadingCacheTest(unittest.TestCase):
         self.assertEqual(paths, ["/a/src", "/b/src"])
         for folder in ("/c", "/d"):
             self.assertEqual(parse(script, folder).request()["paths"], [f"{folder}/src"])
+
+    def test_many_short_nested_shells_do_not_make_the_innermost_text_be_read_again(self):
+        reads = []
+        for shorts in (0, 40):
+            # one innermost text per variant: neither can answer for the other
+            inner = command = f"rm -rf inner{shorts}"
+            for level in range(shell.MAX_DEPTH):
+                others = "".join(f"; sh -c 'echo {level}-{i}'" for i in range(shorts))
+                command = f"f() {{ cd /w; }}; cd /a; f; sh -c {shlex.quote(command)}{others}"
+            clear_caches()
+            with mock.patch.object(shell, "_parse", wraps=shell._parse) as spy:
+                parse(command, "/w")
+            reads.append(sum(call.args[0] == inner for call in spy.call_args_list))
+        self.assertGreater(reads[0], 0)
+        self.assertEqual(reads[1], reads[0], reads)
+
+    def test_no_reading_is_kept_after_the_outermost_parse(self):
+        command = "sh -c 'rm -rf a'; sh -c 'rm -rf b'"
+        parse(command, "/w")
+        self.assertFalse(hasattr(shell._reading, "plans"))
+        real, seen = shell._read, []
+
+        def fail_on_the_second_nested_text(text, cwd, depth):
+            if text == "rm -rf b":
+                seen.append(len(shell._reading.plans))
+                raise RuntimeError("boom")
+            return real(text, cwd, depth)
+
+        with mock.patch.object(shell, "_read", fail_on_the_second_nested_text):
+            with self.assertRaisesRegex(RuntimeError, "boom"):
+                parse(command, "/w")
+        self.assertEqual(seen, [1])  # it failed with a reading already kept
+        self.assertFalse(hasattr(shell._reading, "plans"))
+        self.assertEqual(parse(command, "/w").request()["paths"], ["/w/a", "/w/b"])
+
+    def test_threads_reading_at_the_same_time_keep_their_own_readings(self):
+        commands = [f"cd /d{i}; sh -c 'rm -rf x{i}'; sh -c 'rm -rf src'" for i in range(4)]
+        expected = [parse(command, "/w") for command in commands]
+        together = threading.Barrier(len(commands), timeout=10)
+        real, kept, got = shell._parse, [], [None] * len(commands)
+
+        def meet(text, cwd, depth, follow_home):
+            if not depth:  # every thread is inside its outermost parse here
+                together.wait()
+                kept.append(shell._reading.plans)
+                together.wait()
+            return real(text, cwd, depth, follow_home)
+
+        def read(i):
+            got[i] = parse(commands[i], "/w")
+
+        with mock.patch.object(shell, "_parse", meet):
+            threads = [threading.Thread(target=read, args=(i,)) for i in range(len(commands))]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(20)
+        self.assertEqual(got, expected)
+        self.assertEqual(len({id(plans) for plans in kept}), len(commands))
+
+
+class UniqueTest(unittest.TestCase):
+    def test_add_after_a_direct_append_does_not_repeat(self):
+        for first in ((), ("a",)):
+            with self.subTest(first=first):
+                items = shell._Unique()
+                items.add(*first)
+                items.append("b")
+                items.add("b", "c")
+                self.assertEqual(items, [*first, "b", "c"])
+                items.append("d")
+                items.add("d")
+                self.assertEqual(items, [*first, "b", "c", "d"])
+
+    def test_one_made_from_a_list_does_not_repeat_what_it_already_has(self):
+        items = shell._Unique(["a", "b"])
+        items.add("b", "c", "a")
+        self.assertEqual(items, ["a", "b", "c"])

@@ -16,6 +16,7 @@ import functools
 import itertools
 import posixpath
 import re
+import threading
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
@@ -257,12 +258,12 @@ class Args:
 class _Unique(list):
     """A list without repeats: ``add`` does not search it, so a long command stays linear."""
 
-    def __init__(self, items=()):
-        super().__init__(items)
-        self._known = set(self)
+    _known: Optional[Set[str]] = None
 
     def add(self, *items: str) -> None:
-        if len(self._known) != len(self):  # changed by other means
+        if not items:
+            return
+        if self._known is None or len(self._known) != len(self):  # new, or changed by other means
             self._known = set(self)
         for item in items:
             if item not in self._known:
@@ -1364,13 +1365,24 @@ def _strip_heredocs(command: str):
 
 # `parse` may read a command twice; the lists are shared, so callers must not change them
 _tokens = functools.lru_cache(maxsize=32)(tokenize)
+# the nested texts read so far in the outermost `parse` of this thread: a level may read its text
+# several times, and without this the work multiplies at every level
+_reading = threading.local()
 
 
 def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     """What ``command`` writes, read from the command line alone. ``cwd`` must be absolute."""
-    if not depth:
-        return _read(command, cwd, depth)
-    plan = _nested(command, cwd, depth)
+    plans = getattr(_reading, "plans", None)
+    if plans is None:
+        _reading.plans = {}
+        try:
+            return _read(command, cwd, depth)
+        finally:
+            del _reading.plans
+    key = (command, cwd, depth)
+    if key not in plans:
+        plans[key] = _read(command, cwd, depth)
+    plan = plans[key]
     # a function body tells its Runs apart by identity, so each use gets its own
     return replace(plan, runs=[run._replace() for run in plan.runs])
 
@@ -1383,10 +1395,6 @@ def _read(command: str, cwd: Optional[str], depth: int) -> Plan:
         extra.runs.clear()
         plan.merge(extra)
     return plan
-
-
-# a level may read its nested text several times: uncached, the work multiplies at every level
-_nested = functools.lru_cache(maxsize=32)(_read)
 
 
 def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> Tuple[Plan, bool]:

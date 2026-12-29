@@ -337,7 +337,7 @@ def _check_shell(
     cwd = (
         workdir if explicit else posixpath.normpath(posixpath.join(space.get().cwd, workdir or "."))
     )
-    plan = parse(command, cwd)
+    plan = draft if explicit else parse(command, cwd)
     if explicit and plan.moves_cwd and _session_folder_gone(space):
         _add_skipped_cds(plan, command, cwd, parse)
     folder = cwd if explicit else space.get().cwd  # a relative workdir may exist when this does not

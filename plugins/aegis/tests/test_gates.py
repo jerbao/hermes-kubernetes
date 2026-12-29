@@ -1377,6 +1377,9 @@ class GoneSessionFolder(Tmp):
         self.verdicts(cases, (False, "unresolved"))
         self.verdicts(cases, (True, "ok"), folder=self.repo)
 
+    def test_a_cd_that_fails_from_an_absolute_workdir_is_still_refused(self):
+        self.verdicts(self.in_repo("cd /nao-existe; rm -rf src"), (False, "uncovered"))
+
     def test_more_than_four_cds_are_unresolved_when_the_folder_is_gone(self):
         case = self.in_repo("cd /n1; cd /n2; cd /n3; cd /n4; cd /n5; rm -rf src")
         self.verdicts(case, (False, "unresolved"))
@@ -1564,6 +1567,20 @@ class GoneSessionFolder(Tmp):
             (True, "ok"),
             folder=self.repo,
         )
+
+
+class ExplicitWorkdirReadsOnce(Tmp):
+    def test_an_absolute_workdir_reads_the_command_once_and_no_workdir_twice(self):
+        repo = self.src().parent
+        git_baseline(repo)
+        space = workspace.Lazy(lambda: workspace.LocalWorkspace(str(repo)))
+        for args, reads in (({"workdir": str(repo)}, 1), ({}, 2)):
+            with self.subTest(**args):
+                parse = mock.Mock(wraps=shell.parse)
+                gate._check_shell(
+                    {"command": "rm -rf src", **args}, set(), space=space, parse=parse
+                )
+                self.assertEqual(parse.call_count, reads, parse.call_args_list)
 
 
 class LookupCalls(unittest.TestCase):
