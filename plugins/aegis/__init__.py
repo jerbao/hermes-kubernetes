@@ -63,7 +63,12 @@ STALLED = (
     f"Aegis gates: the check did not finish in {GATE_WAIT_SECONDS:.0f} s, so the call was not allowed. "
     "The terminal host is slow or the command is too long: split the command, and do not repeat it as it is."
 )
-MAX_STUCK_GATES = 3  # checks still hung on the terminal host before new ones are not even started
+MAX_STUCK_GATES = 3  # checks running at once; the next one waits for one of them to end
+BUSY = (
+    f"Aegis gates: {MAX_STUCK_GATES} earlier checks were still running after {GATE_WAIT_SECONDS:.0f} s, so this "
+    "call was not checked and not allowed. Send fewer calls at once, and try again when the earlier ones end."
+)
+_SLOT_POLL = 0.02  # seconds between looks for a free slot
 MAX_SEARCHES_PER_TURN = (
     8  # cap granular search_files calls in a single turn before forcing read_file/codegraph
 )
@@ -136,12 +141,12 @@ def _gate_call(
     mode: str,
     watch: bool,
     allowed: threading.Event,
-    refused: threading.Event,
+    record: threading.Lock,
 ) -> Optional[Dict[str, str]]:
     space = _space(task_id)
     if mode != "off":
         verdict = gate.check(tool_name, args, session_id, turn_id, workspace=space, fork=_in_fork())
-        if not verdict.allow and not refused.is_set():
+        if not verdict.allow and record.acquire(blocking=False):
             refusals.refusal(
                 "aegis",
                 "block" if mode == "on" else "would_block",
@@ -176,6 +181,17 @@ def _gate_call(
             while len(_PENDING) > 256:
                 _PENDING.pop(next(iter(_PENDING)))
     return None
+
+
+def _start_gate(worker: threading.Thread) -> bool:
+    """Start ``worker`` if fewer than MAX_STUCK_GATES checks are running."""
+    with _LOCK:
+        _GATE_WORKERS[:] = [w for w in _GATE_WORKERS if w.is_alive()]
+        if len(_GATE_WORKERS) >= MAX_STUCK_GATES:
+            return False
+        worker.start()
+        _GATE_WORKERS.append(worker)
+        return True
 
 
 def pre_tool_call(
@@ -222,51 +238,51 @@ def pre_tool_call(
         and isinstance(args, dict)
         and _mode("verify") == "on"
     )
-    if mode == "off" and not watch:
+    checked = mode != "off" and gate.applies(tool_name, args)
+    if not checked and not watch:
         return None
-    with _LOCK:
-        _GATE_WORKERS[:] = [w for w in _GATE_WORKERS if w.is_alive()]
-        jammed = len(_GATE_WORKERS) >= MAX_STUCK_GATES
-    if not jammed:
-        box: Dict[str, Any] = {}
-        allowed = threading.Event()  # the verdict is in; only the snapshot for `verify` is left
-        refused = threading.Event()  # refused by the deadline: a late verdict is not recorded again
+    must_check = checked and mode == "on"
+    deadline = time.monotonic() + GATE_WAIT_SECONDS
+    box: Dict[str, Any] = {}
+    allowed = threading.Event()  # the verdict is in; only the snapshot for `verify` is left
+    record = threading.Lock()  # taken by whoever records the refusal, so one call gets one line
 
-        def work() -> None:
-            try:
-                box["r"] = _gate_call(
-                    tool_name,
-                    args,
-                    session_id,
-                    turn_id,
-                    task_id,
-                    tool_call_id,
-                    mode,
-                    watch,
-                    allowed,
-                    refused,
-                )
-            except BaseException as exc:  # re-raised below, so Hermes treats it as before
-                box["e"] = exc
+    def work() -> None:
+        try:
+            box["r"] = _gate_call(
+                tool_name,
+                args,
+                session_id,
+                turn_id,
+                task_id,
+                tool_call_id,
+                mode,
+                watch,
+                allowed,
+                record,
+            )
+        except BaseException as exc:  # re-raised below, so Hermes treats it as before
+            box["e"] = exc
 
-        worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
-        worker.start()
-        with _LOCK:
-            _GATE_WORKERS.append(worker)
-        worker.join(GATE_WAIT_SECONDS)
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
+    while not (started := _start_gate(worker)) and must_check and time.monotonic() < deadline:
+        time.sleep(_SLOT_POLL)
+    if started:
+        worker.join(max(0.0, deadline - time.monotonic()))
         if "e" in box:
             raise box["e"]
         if "r" in box:
             return box["r"]
     # Answer before Hermes' own 30 s: past them it blocks every later call of the agent while the hook runs.
     audit.write("gates", {"ev": "stalled", "tool": tool_name, "s": session_id, "t": turn_id})
-    if jammed or mode != "on" or allowed.is_set():
+    if not must_check or allowed.is_set():
         return None
-    refused.set()
-    refusals.refusal(
-        "aegis", "block", tool_name, "stalled", mode=mode, session=session_id, call=tool_call_id
-    )
-    return {"action": "block", "message": STALLED}
+    if record.acquire(blocking=False):
+        reason = "stalled" if started else "busy"
+        refusals.refusal(
+            "aegis", "block", tool_name, reason, mode=mode, session=session_id, call=tool_call_id
+        )
+    return {"action": "block", "message": STALLED if started else BUSY}
 
 
 # -- post_tool_call: record evidence, then look at what a command really changed ---------------

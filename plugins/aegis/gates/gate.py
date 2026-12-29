@@ -155,6 +155,13 @@ def request(**fields: Any) -> Dict[str, Any]:
     }
 
 
+def applies(tool: str, args: Any) -> bool:
+    """False when ``check`` allows the call whatever it holds, so there is nothing to wait for."""
+    if tool == "process_manage" and isinstance(args, dict):
+        return args.get("action") in ("submit", "write")
+    return tool in EDIT_TOOLS + ("terminal", "execute_code", "process_manage")
+
+
 def check(
     tool: str,
     args: Any,
@@ -166,7 +173,7 @@ def check(
     """The verdict for one tool call. ``workspace`` defaults to this machine. ``fork``: the call
     comes from a detached fork, which also counts what it looked at itself."""
     try:
-        if tool not in EDIT_TOOLS + ("terminal", "execute_code", "process_manage"):
+        if not applies(tool, args):
             return ALLOW
         if not isinstance(args, dict):
             return Verdict(False, "Aegis gates: invalid arguments; call blocked.", "bad_input")
@@ -184,8 +191,6 @@ def check(
                 parse=shell.parse_code,
             )
         if tool == "process_manage":
-            if args.get("action") not in ("submit", "write"):
-                return ALLOW
             args = {"command": args.get("data", "")}  # stdin of a shell is a shell command
         return _check_shell(args, entries, space, session=session, turn=turn)
     except spaces.ProbeError as exc:

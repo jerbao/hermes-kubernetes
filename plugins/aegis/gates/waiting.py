@@ -222,6 +222,7 @@ def run(
     Hermes' own deadline for the call (None: none), so only time bounds the looks; the next look's pause and
     duration are counted before it starts."""
     started, previous, last, attempts = clock(), None, None, 0
+    detail = ""  # for the agent only: the log gets no message text
     pause = seconds  # every look waits the agent's own N again (0 for a loop that sleeps itself)
     while True:
         if not sleep(pause):
@@ -246,7 +247,8 @@ def run(
             why = "unparsed"
             break
         if attempts > 1 and data.get("error") and "exit_code" not in data:
-            why, result = "blocked", last  # a hook refused this look: it never ran
+            why, result = "blocked", last  # this look never ran: keep the last output, say why
+            detail = f": {data['error']}"
             break
         again, why = decide(output, code, previous, ask)
         if not again:
@@ -260,4 +262,5 @@ def run(
         "gates",
         {"ev": "wait", "attempts": attempts, "why": why, "sec": elapsed, "s": session, "t": turn},
     )
-    return _annotate(result, f"aegis: waited {elapsed} s over {attempts} attempt(s); reason: {why}")
+    note = f"aegis: waited {elapsed} s over {attempts} attempt(s); reason: {why}{detail}"
+    return _annotate(result, note)

@@ -435,6 +435,18 @@ class Run(Env):
         self.assertNotIn("error", data)
         self.assertIn("reason: blocked", data["aegis"])
 
+    def test_a_later_look_refused_by_a_hook_tells_the_agent_why_and_not_the_log(self):
+        refusal = json.dumps({"error": "blocked by a hook"})
+        out = self.wait(
+            lambda step: result("progress 1"),
+            lambda step: refusal,
+            ask=fake_ask({"finished": 0.1}),
+        )
+        self.assertTrue(json.loads(out)["aegis"].endswith("reason: blocked: blocked by a hook"))
+        (event,) = self.events("gates")
+        self.assertEqual((event["ev"], event["why"]), ("wait", "blocked"))
+        self.assertNotIn("blocked by a hook", json.dumps(event))
+
     def test_a_first_look_with_only_an_error_comes_back_as_it_came(self):
         refusal = json.dumps({"error": "blocked by a hook"})
         out = self.wait(lambda step: refusal, ask=fake_ask({"finished": 0.9}))

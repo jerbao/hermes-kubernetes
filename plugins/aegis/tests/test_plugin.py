@@ -751,16 +751,13 @@ class GateStall(Env):
                 self.edit()
         self.assertEqual(self.events("gates"), [])
 
-    def test_three_stuck_gate_workers_stop_the_next_check(self):
-        # Covers: with MAX_STUCK_GATES hung checks the next one is not even started and the call passes.
-        # Breaks: a new worker on every call, even with the table full of stuck checks.
-        self.mode(gates="on")
+    def jam(self):
+        """Fill every slot with a hung check; ``release`` frees them all."""
         release = threading.Event()
-        stuck = []
-        for _ in range(plugin.MAX_STUCK_GATES):
-            worker = threading.Thread(target=lambda: release.wait(30), daemon=True)
-            worker.start()
-            stuck.append(worker)
+        stuck = [
+            threading.Thread(target=release.wait, args=(30,), daemon=True)
+            for _ in range(plugin.MAX_STUCK_GATES)
+        ]
 
         def cleanup():
             release.set()
@@ -768,18 +765,221 @@ class GateStall(Env):
                 worker.join(5)
 
         self.addCleanup(cleanup)
+        for worker in stuck:
+            worker.start()
         plugin._GATE_WORKERS[:] = stuck
+        return stuck, release
+
+    def test_three_stuck_gate_workers_stop_the_next_check(self):
+        # Covers: with every slot taken until the deadline the next call is refused, unchecked.
+        # Breaks: a call passing without a check, or a new worker on top of the full table.
+        self.mode(gates="on")
+        self.jam()
         with (
             mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
             mock.patch.object(plugin.gate, "check") as check,
         ):
             out = self.edit()
-        self.assertIsNone(out)
+        self.assertEqual(out, {"action": "block", "message": plugin.BUSY})
         check.assert_not_called()
         events = self.events("gates")
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0]["ev"], "stalled")
         self.assertEqual(events[0]["tool"], "write_file")
+        self.assertEqual([(r["ev"], r["reason"]) for r in self.refusals()], [("block", "busy")])
+
+    def edit_while_a_slot_opens(self, verdict):
+        """The slots are freed only after the hook was turned away once."""
+        self.mode(gates="on")
+        stuck, release = self.jam()
+        real = plugin._start_gate
+        turned_away = []
+
+        def start(worker):
+            started = real(worker)
+            if not started:
+                turned_away.append(worker)
+                release.set()
+                for held in stuck:
+                    held.join(5)
+            return started
+
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 15.0),
+            mock.patch.object(plugin, "_start_gate", side_effect=start),
+            mock.patch.object(plugin.gate, "check", return_value=verdict) as check,
+        ):
+            out = self.edit()
+        self.assertEqual(len(turned_away), 1)
+        check.assert_called_once()
+        self.assertEqual(self.stalls(), [])
+        return out
+
+    def test_a_slot_that_opens_during_the_wait_lets_an_allowed_call_through(self):
+        self.assertIsNone(self.edit_while_a_slot_opens(plugin.gate.ALLOW))
+        self.assertEqual(self.refusals(), [])
+
+    def test_a_slot_that_opens_during_the_wait_gives_the_real_refusal(self):
+        verdict = plugin.gate.Verdict(False, "no", "uncovered")
+        self.assertEqual(self.edit_while_a_slot_opens(verdict), verdict.as_hook())
+        self.assertEqual(
+            [(r["ev"], r["reason"]) for r in self.refusals()], [("block", "uncovered")]
+        )
+
+    def test_the_wait_for_a_slot_and_the_check_share_one_deadline(self):
+        # A fake clock spends all but 0.2 s of the deadline waiting for the slot.
+        self.mode(gates="on")
+        stuck, release = self.jam()
+        check_stuck, entered, _ = self.hold(plugin.gate.ALLOW)
+        now = [0.0]
+
+        def sleep(_seconds):
+            now[0] = 29.8
+            release.set()
+            for held in stuck:
+                held.join(5)
+
+        clock = mock.Mock(monotonic=lambda: now[0], sleep=sleep)
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 30.0),
+            mock.patch.object(plugin, "time", clock),
+            mock.patch.object(plugin.gate, "check", side_effect=check_stuck),
+        ):
+            started = time.monotonic()
+            out = self.edit()
+            elapsed = time.monotonic() - started
+        self.assertTrue(entered.wait(5), "the worker never reached the check")
+        self.assertEqual(out, {"action": "block", "message": plugin.STALLED})
+        self.assertLess(elapsed, 15.0)  # a second full deadline would be 30 s
+
+    def test_a_call_the_gate_does_not_look_at_never_waits_for_a_slot(self):
+        self.mode(gates="on")
+        stuck, _ = self.jam()
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin, "_start_gate", wraps=plugin._start_gate) as start,
+        ):
+            for tool, args in (
+                ("read_file", {"path": str(self.repo / "m.py")}),
+                ("process_manage", {"action": "poll", "session_id": "p"}),
+            ):
+                with self.subTest(tool=tool):
+                    self.assertIsNone(plugin.pre_tool_call(tool, args, "s", "t"))
+        start.assert_not_called()
+        self.assertEqual(plugin._GATE_WORKERS, stuck)
+        self.assertEqual(self.events("gates"), [])
+        self.assertEqual(self.refusals(), [])
+
+    def command_with_full_slots(self):
+        self.jam()
+        clock = mock.Mock(wraps=time)
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin, "time", clock),
+            mock.patch.object(plugin.gate, "check") as check,
+            mock.patch.object(plugin.verify, "snapshot") as snapshot,
+        ):
+            self.assertIsNone(self.command())
+        clock.sleep.assert_not_called()
+        check.assert_not_called()
+        snapshot.assert_not_called()
+        self.assertEqual(self.refusals(), [])
+
+    def test_shadow_gates_do_not_wait_for_a_slot(self):
+        self.mode(gates="shadow")
+        self.command_with_full_slots()
+
+    def test_a_snapshot_alone_does_not_wait_for_a_slot(self):
+        self.mode(gates="off", verify="on")
+        self.command_with_full_slots()
+
+    def test_simultaneous_calls_all_get_a_verdict_within_the_limit(self):
+        self.mode(gates="on")
+        calls = 8
+        verdict = plugin.gate.Verdict(False, "no", "uncovered")
+        lock, go = threading.Lock(), threading.Event()
+        running, peak, entered, turned_away = [0], [0], [0], set()
+
+        def settle():  # under lock: every call is either in the check or waiting for a slot
+            if entered[0] + len(turned_away) >= calls:
+                go.set()
+
+        def check(*_a, **_k):
+            with lock:
+                running[0] += 1
+                entered[0] += 1
+                peak[0] = max(peak[0], running[0])
+                settle()
+            go.wait(10)
+            with lock:
+                running[0] -= 1
+            return verdict
+
+        real = plugin._start_gate
+
+        def start(worker):
+            started = real(worker)
+            if not started:
+                with lock:
+                    turned_away.add(worker)
+                    settle()
+            return started
+
+        out = [None] * calls
+
+        def call(i):
+            out[i] = self.edit()
+
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 15.0),
+            mock.patch.object(plugin, "_start_gate", side_effect=start),
+            mock.patch.object(plugin.gate, "check", side_effect=check),
+        ):
+            threads = [threading.Thread(target=call, args=(i,)) for i in range(calls)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual(out, [verdict.as_hook()] * calls)
+        self.assertEqual(peak[0], plugin.MAX_STUCK_GATES)
+        self.assertEqual(self.stalls(), [])
+        self.assertEqual([r["reason"] for r in self.refusals()], ["uncovered"] * calls)
+
+    def test_a_refusal_the_worker_recorded_at_the_deadline_is_not_recorded_again(self):
+        # The other order (the hook records first) is test_a_late_refusal_is_not_recorded_twice.
+        self.mode(gates="on")
+        written, release = threading.Event(), threading.Event()
+        record, start = plugin.refusals.refusal, plugin._start_gate
+        hook = threading.current_thread()
+
+        def refusal(*a, **k):
+            record(*a, **k)
+            if threading.current_thread() is not hook:
+                written.set()
+                release.wait(30)  # recorded, but the verdict has not reached the hook
+
+        def start_then_wait(worker):
+            started = start(worker)
+            self.assertTrue(written.wait(10), "the worker never recorded")
+            return started
+
+        verdict = plugin.gate.Verdict(False, "no", "uncovered")
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin, "_start_gate", side_effect=start_then_wait),
+            mock.patch.object(plugin.refusals, "refusal", side_effect=refusal),
+            mock.patch.object(plugin.gate, "check", return_value=verdict),
+        ):
+            try:
+                out = self.edit()
+            finally:
+                release.set()
+                for worker in plugin._GATE_WORKERS:
+                    worker.join(5)
+        self.assertEqual(out, {"action": "block", "message": plugin.STALLED})
+        self.assertEqual(
+            [(r["ev"], r["reason"]) for r in self.refusals()], [("block", "uncovered")]
+        )
 
     def test_finished_gate_workers_leave_the_table(self):
         # Covers: workers that finished leave _GATE_WORKERS on the next call.

@@ -382,6 +382,23 @@ class Gate(Tmp):
         with mock.patch.object(gate.evidence, "seen", side_effect=RuntimeError("boom")):
             self.assertEqual(self.check("write_file", {"path": "x.py"}).reason, "error")
 
+    def test_applies_agrees_with_check(self):
+        for tool, args in (
+            ("web_search", {"query": "x"}),
+            ("read_file", "not a dict"),
+            ("process_manage", {"action": "poll"}),
+            ("process_manage", {}),
+        ):
+            with self.subTest(tool=tool, args=args):
+                self.assertFalse(gate.applies(tool, args))
+                self.assertEqual(self.check(tool, args), gate.ALLOW)
+        for action in ("submit", "write"):
+            self.assertTrue(gate.applies("process_manage", {"action": action}))
+        for args in ("not a dict", None):
+            with self.subTest(args=args):
+                self.assertTrue(gate.applies("process_manage", args))
+                self.assertEqual(self.check("process_manage", args).reason, "bad_input")
+
     def test_other_tools_pass_and_the_hook_shape(self):
         self.assertTrue(self.check("web_search", {"query": "x"}).allow)
         self.assertIsNone(gate.ALLOW.as_hook())
