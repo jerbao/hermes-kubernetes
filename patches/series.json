@@ -867,7 +867,7 @@
     },
     {
       "path": "patches/0050-redact-stored-replies.patch",
-      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the webhook mirror, the Codex message items, the goal evidence and a delivery ledger row once it is settled; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
+      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items, the goal evidence and a delivery ledger row once it is settled; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
       "files": [
         "agent/message_sanitization.py",
         "agent/persisted_turn_receipt.py",
@@ -876,7 +876,6 @@
         "agent/turn_api_call.py",
         "gateway/delivery_ledger.py",
         "gateway/mirror.py",
-        "gateway/platforms/webhook.py",
         "gateway/run_profile_reconcile.py",
         "gateway/run_turn.py",
         "gateway/run_turn_persistence.py",
@@ -908,7 +907,6 @@
         "tests/gateway/test_mirror.py",
         "tests/gateway/test_profile_identity_purge.py",
         "tests/gateway/test_proxy_mode.py",
-        "tests/gateway/test_webhook_adapter.py",
         "tests/hermes_cli/test_goal_progress.py",
         "tests/hermes_cli/test_profile_identity_purge_cmd.py",
         "tests/hermes_cli/test_profile_identity_store_errors.py"
@@ -933,7 +931,6 @@
         "tests/gateway/test_mirror.py",
         "tests/gateway/test_profile_identity_purge.py",
         "tests/gateway/test_proxy_mode.py",
-        "tests/gateway/test_webhook_adapter.py",
         "tests/hermes_cli/test_goal_progress.py",
         "tests/hermes_cli/test_profile_identity_purge_cmd.py",
         "tests/hermes_cli/test_profile_identity_store_errors.py",

@@ -203,22 +203,6 @@ index 6f54bce1..392a414d 100644
          _append_to_sqlite(session_id, {
              "role": role, "content": message_text, "timestamp": datetime.now().isoformat(),
              "mirror": True, "mirror_source": source_label,
-diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
-index 8489d00b..6426c265 100644
---- a/gateway/platforms/webhook.py
-+++ b/gateway/platforms/webhook.py
-@@ -1296,8 +1296,10 @@ class WebhookAdapter(BasePlatformAdapter):
-             return
-         route = delivery.get("route") or "webhook"
-         try:
-+            from agent.redact_phone_policy import redact_assistant_reply
-             from gateway.mirror import mirror_to_session
--            ok = mirror_to_session(platform_name, chat_id, f"[Webhook delivery: {route}]\n{content}",
-+            ok = mirror_to_session(platform_name, chat_id,
-+                                   f"[Webhook delivery: {route}]\n{redact_assistant_reply(content)}",
-                                    source_label="webhook", thread_id=thread_id, role="user")
-             logger.log(logging.INFO if ok else logging.DEBUG,
-                        "[webhook] Route '%s' delivery %smirrored into %s:%s session", route, "" if ok else "not ",
 diff --git a/gateway/run_profile_reconcile.py b/gateway/run_profile_reconcile.py
 index 45152960..48c8d31e 100644
 --- a/gateway/run_profile_reconcile.py
@@ -1618,38 +1602,6 @@ index 4149ebf2..6179e3cf 100644
 +
 +    assert result["final_response"] == TEXT
 +    assert result["messages"][-1]["content"] == stored_as(TEXT)
-diff --git a/tests/gateway/test_webhook_adapter.py b/tests/gateway/test_webhook_adapter.py
-index 479fecb2..99e9f828 100644
---- a/tests/gateway/test_webhook_adapter.py
-+++ b/tests/gateway/test_webhook_adapter.py
-@@ -28,6 +28,7 @@ from aiohttp.test_utils import TestClient, TestServer
- 
- from gateway.config import Platform, PlatformConfig
- from gateway.platforms.base import SendResult
-+from tests.fixtures.secret_redaction import TEXT
- from tests.waiting import async_wait_until
- from gateway.platforms.webhook import (
-     WebhookAdapter,
-@@ -919,6 +920,19 @@ class TestCrossPlatformDeliveryMirror:
-             ("user", "[Webhook delivery: ambush-nfl]\nHenderson OUT Wednesday")]
-         assert self._transcript(default_home, "dm-default") == []
- 
-+    @pytest.mark.asyncio
-+    async def test_mirrored_text_is_masked_while_the_chat_gets_it_as_sent(self, stored_as):
-+        adapter = self._attach_target(_make_adapter())
-+        target = adapter.gateway_runner._authorization_adapter(None)
-+        delivery = {"deliver": "telegram", "route": "ambush-nfl", "mirror": True,
-+                    "deliver_extra": {"chat_id": self._CHAT}}
-+        with patch("gateway.mirror.mirror_to_session", return_value=True) as mirror:
-+            assert (await adapter._deliver_cross_platform("telegram", TEXT, delivery)).success is True
-+        assert target.send.await_args.args == (self._CHAT, TEXT)
-+        mirror.assert_called_once()
-+        assert mirror.call_args.args == ("telegram", self._CHAT, f"[Webhook delivery: ambush-nfl]\n{stored_as(TEXT)}")
-+        assert mirror.call_args.kwargs["role"] == "user"
-+
-     @pytest.mark.asyncio
-     async def test_route_without_opt_in_never_touches_the_target_transcript(self, homes):
-         default_home, _ = homes
 diff --git a/tests/hermes_cli/test_goal_progress.py b/tests/hermes_cli/test_goal_progress.py
 index eb6e3a4f..995b8079 100644
 --- a/tests/hermes_cli/test_goal_progress.py
