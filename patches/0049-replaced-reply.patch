@@ -1,3 +1,17 @@
+diff --git a/acp_adapter/gateway_server.py b/acp_adapter/gateway_server.py
+index 5ff737ce..386a4904 100644
+--- a/acp_adapter/gateway_server.py
++++ b/acp_adapter/gateway_server.py
+@@ -1296,7 +1296,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+             self._close_segment(aid)
+             text = _text(payload)
+             self._end_message(sid)
+-            if not payload.get("already_streamed") and text.strip():
++            # ``replaced``: a reply being taken back, never one to deliver.
++            if not payload.get("already_streamed") and not payload.get("replaced") and text.strip():
+                 self._segments.setdefault(aid, []).append(text)
+                 if self._conn:
+                     await self._conn.session_update(session_id=editor_id, update=self._chunk(sid, text + "\n\n"))
 diff --git a/acp_adapter/history.py b/acp_adapter/history.py
 index 1aa1af20..56af35de 100644
 --- a/acp_adapter/history.py
@@ -67,10 +81,19 @@ index 8425c41f..1b9cfa5d 100644
  
  
 diff --git a/agent/stream_delivery.py b/agent/stream_delivery.py
-index 9808019a..cb7b47a9 100644
+index 9808019a..e209ccda 100644
 --- a/agent/stream_delivery.py
 +++ b/agent/stream_delivery.py
-@@ -358,6 +358,63 @@ class StreamDeliveryMixin:
+@@ -13,6 +13,8 @@ from session_rules.turns import (
+     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
+ )
+ from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
++from agent.message_sanitization import _sanitize_surrogates
++from agent.redact_phone_policy import redact_assistant_reply
+ from agent.stream_diag import note_first_output
+ 
+ # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
+@@ -358,6 +360,63 @@ class StreamDeliveryMixin:
                                record=[visible] if clarify_content else undelivered_parts or [visible],
                                asks_clarify=asks_clarify)
  
@@ -83,7 +106,6 @@ index 9808019a..cb7b47a9 100644
 +        streamed = self._interim_visible_and_streamed(visible)[1]
 +        pieces = [self._interim_assistant_visible_text({"content": text}) for text in fragments]
 +        if pieces:
-+            from agent.redact_phone_policy import redact_assistant_reply
 +            visible = redact_assistant_reply(fence_recalled_context(reply))
 +        if not visible or not streamed:
 +            return visible or ""
@@ -92,17 +114,18 @@ index 9808019a..cb7b47a9 100644
 +            self._emit_interim_assistant_message(assistant_msg)
 +            return ""
 +        try:
-+            cb(visible, fragments=pieces, complete=self._reply_fully_streamed(assistant_msg))
++            unseen = bool(pieces) and getattr(self, "_fragment_unseen", False) is True
++            cb(visible, fragments=pieces, complete=not unseen and self._reply_fully_streamed(assistant_msg))
 +            return visible
 +        except Exception:
 +            logger.debug("retract_reply_callback error", exc_info=True)
 +            return ""
 +
 +    def _reply_fully_streamed(self, assistant_msg: dict[str, Any]) -> bool:
-+        """Whether the user saw all of a reply. The stored text may be redacted, so the streamed one is
-+        redacted the same way first."""
-+        from agent.redact_phone_policy import redact_assistant_reply
-+        streamed = self._strip_think_blocks(getattr(self, "_current_streamed_assistant_text", "") or "").strip()
++        """Whether the user saw all of a reply. The stored text is sanitized and may be redacted, so the
++        streamed one goes through the same steps first."""
++        streamed = _sanitize_surrogates(
++            self._strip_think_blocks(getattr(self, "_current_streamed_assistant_text", "") or "").strip())
 +        normalize = self._normalize_interim_visible_text
 +        return normalize(fence_recalled_context(redact_assistant_reply(streamed))) == normalize(
 +            self._interim_assistant_visible_text(assistant_msg))
@@ -157,7 +180,7 @@ index 8de65b12..4d80c744 100644
      _pending_verification_response = _sg.pending_verification_response
      _pending_verification_response_previewed = _sg.pending_verification_response_previewed
 diff --git a/agent/turn_finalizer.py b/agent/turn_finalizer.py
-index b2e80fff..00f086fc 100644
+index b2e80fff..5a3723f9 100644
 --- a/agent/turn_finalizer.py
 +++ b/agent/turn_finalizer.py
 @@ -18,9 +18,10 @@ from agent.interrupt_control import interrupted_during_api_call_reason
@@ -190,7 +213,7 @@ index b2e80fff..00f086fc 100644
              stamp_message_timestamp(_tail)
              _tail.pop(_DB_PERSISTED_MARKER, None)
              agent._db_flush_scan_prefix = None
-@@ -609,6 +610,89 @@ def settle_held_final(agent, result: Any) -> None:
+@@ -609,6 +610,92 @@ def settle_held_final(agent, result: Any) -> None:
      result.update(final_response=final, response_transformed=transformed, pre_transform_response=None)
  
  
@@ -212,12 +235,15 @@ index b2e80fff..00f086fc 100644
 +        and not result.get("failed") and exit_reason.startswith("text_response(")
 +    )
 +    superseded = rewritten or (budget_spent and _stored_again(replaced[-1][0][-1], result))
-+    for rows, _ in replaced if superseded else replaced[:-1]:
-+        for msg in rows:
-+            _hide_stored_reply(agent, msg, result.get("messages") or ())
-+    if result.get("last_reasoning"):
-+        result["last_reasoning"] = _last_turn_reasoning(
-+            [m for m in result.get("messages") or () if m.get("display_kind") != "hidden"])
++    hidden = [msg for rows, _ in (replaced if superseded else replaced[:-1]) for msg in rows]
++    for msg in hidden:
++        _hide_stored_reply(agent, msg, result.get("messages") or ())
++    if hidden and result.get("last_reasoning"):
++        # Only the replaced replies: a hidden user row is still the turn boundary.
++        ids, uids = {id(m) for m in hidden}, {message_uid_or_none(m) for m in hidden} - {None}
++        result["last_reasoning"] = _last_turn_reasoning([
++            m for m in result.get("messages") or ()
++            if id(m) not in ids and not (m.get("role") == "assistant" and message_uid_or_none(m) in uids)])
 +    unseen = replaced[-1][1]
 +    # A spent budget already returns the replaced reply as the final (``_resolve_budget_fallback``).
 +    if not rewritten and unseen and not budget_spent:
@@ -352,6 +378,21 @@ index 28d91861..757085d7 100644
          append_message(messages, final_msg)
          verdict = _continue(_kanban_nudge, "_kanban_stop_synthetic")
          logger.info(
+diff --git a/agent/turn_truncation.py b/agent/turn_truncation.py
+index 69a0a19f..afe657e0 100644
+--- a/agent/turn_truncation.py
++++ b/agent/turn_truncation.py
+@@ -323,6 +323,10 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
+         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
+         interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
+         append_message(messages, interim_msg)
++        # The next request resets the streamed text, so what the user saw of this fragment is read now.
++        agent._fragment_unseen = (
++            bool(st.truncated_response_parts) and getattr(agent, "_fragment_unseen", False) is True
++        ) or not agent._reply_fully_streamed(interim_msg)
+         st.truncated_response_parts.append((_interim_content, st.is_stub))
+         if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
+             # This path skips the response intake: a real partial reply is the response boundary for
 diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts b/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts
 index c102733e..7c5d69d9 100644
 --- a/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts
@@ -402,7 +443,7 @@ index 11ae65fc..5821e418 100644
    hydrateFromStoredSession: (
      attempts?: number,
 diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/index.ts b/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
-index b95f7675..f5be4254 100644
+index b95f7675..0e39a699 100644
 --- a/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
 +++ b/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
 @@ -822,7 +822,13 @@ export function useMessageStream({
@@ -420,17 +461,47 @@ index b95f7675..f5be4254 100644
        if (stamp) {
          const admitted = admitSegmentSeal(segmentCursorsRef.current.get(sessionId), stamp)
          segmentCursorsRef.current.set(sessionId, admitted.cursor)
-@@ -841,11 +847,37 @@ export function useMessageStream({
+@@ -840,11 +846,65 @@ export function useMessageStream({
+ 
          const authoritativeText = renderMediaTags(text).trim()
  
++        const streamId = state.streamId
++
          if (!authoritativeText) {
 -          return state
-+          // The rewrite is stored: a Stop no longer brings the replaced reply back.
-+          return replaced === false ? { ...state, retractedReply: undefined } : state
++          if (replaced !== false) {
++            return state
++          }
++
++          // The rewrite is stored: a Stop no longer brings the replaced reply back. The interim message
++          // that seals the rewrite is optional, so a bubble still open is sealed here.
++          const open = state.messages.find(m => streamId && m.id === streamId)
++
++          if (!open || !chatMessageText(open).trim()) {
++            return { ...state, retractedReply: undefined }
++          }
++
++          return {
++            ...state,
++            messages: state.messages.map(m =>
++              m === open
++                ? {
++                    ...m,
++                    parts: completeOpenTimelineParts(m.parts, occurredAt),
++                    completedAt: occurredAt,
++                    pending: false,
++                    interim: true
++                  }
++                : m
++            ),
++            streamId: null,
++            retractedReply: undefined,
++            interimBoundaryPending: true,
++            sawAssistantPayload: true
++          }
          }
  
-         const streamId = state.streamId
- 
+-        const streamId = state.streamId
 +        if (replaced) {
 +          // The bubble stays open: the reply that replaces this text streams into it.
 +          const live = state.messages.find(m => streamId && m.id === streamId)
@@ -455,11 +526,10 @@ index b95f7675..f5be4254 100644
 +            messages: state.messages.map(m => (m === live ? { ...m, parts: kept } : m))
 +          }
 +        }
-+
+ 
          const replaceTextPart = (shown: ChatMessagePart[]) => {
            // The row being sealed may have been put in the store by something other than this stream.
-           const parts = withStringText(shown)
-@@ -938,6 +970,7 @@ export function useMessageStream({
+@@ -938,6 +998,7 @@ export function useMessageStream({
            ...state,
            messages: nextMessages,
            streamId: null,
@@ -467,7 +537,7 @@ index b95f7675..f5be4254 100644
            interimBoundaryPending: true,
            sawAssistantPayload: state.sawAssistantPayload || Boolean(authoritativeText)
          }
-@@ -1294,6 +1327,7 @@ export function useMessageStream({
+@@ -1294,6 +1355,7 @@ export function useMessageStream({
          return {
            ...state,
            messages: nextMessages,
@@ -475,7 +545,7 @@ index b95f7675..f5be4254 100644
            failedTurnMessageId: completionError ? (streamId ?? nextMessages.at(-1)?.id) : null,
            adoptedRunningTurn: false,
            heartbeatSettledStreamId: null,
-@@ -1382,6 +1416,7 @@ export function useMessageStream({
+@@ -1382,6 +1444,7 @@ export function useMessageStream({
          return {
            ...state,
            messages: nextMessages,
@@ -485,10 +555,10 @@ index b95f7675..f5be4254 100644
            pendingBranchGroup: null,
 diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx b/apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx
 new file mode 100644
-index 00000000..b5889f3e
+index 00000000..1b02cce1
 --- /dev/null
 +++ b/apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,213 @@
 +import type { GatewayEventName } from '@hermes/shared'
 +import { act, cleanup } from '@testing-library/react'
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -607,6 +677,88 @@ index 00000000..b5889f3e
 +    await interim(A, 0, true)
 +
 +    expect(texts()).toEqual([B])
++  })
++
++  describe.each([
++    ['without late reasoning', false],
++    ['with late reasoning', true]
++  ])('with interim messages off, after the empty release, %s', (_name, late) => {
++    async function releaseB() {
++      await start()
++      await delta(A)
++      await interim(A, 0, true)
++      await send('tool.start', { args: { command: 'ls' }, name: 'terminal', tool_id: 'call-1' })
++      await send('tool.complete', { name: 'terminal', result: 'ok', tool_id: 'call-1' })
++      await delta(B, 1)
++
++      if (late) {
++        await send('reasoning.delta', { text: 'Late thought.' })
++      }
++
++      await interim('', 1, false)
++    }
++
++    it('keeps B when a later reply C is replaced', async () => {
++      await releaseB()
++      await delta('Attempt C.', 2)
++      await flush()
++      await interim('Attempt C.', 2, true)
++      await delta('Final answer.', 3)
++      await send('message.complete', { text: 'Final answer.' })
++
++      expect(texts()).toEqual([B, 'Final answer.'])
++    })
++
++    it('shows B once and does not glue the next reply to it', async () => {
++      await releaseB()
++      await delta('Next reply.', 2)
++      await flush()
++      await send('message.complete', { text: 'Next reply.' })
++
++      expect(texts()).toEqual([B, 'Next reply.'])
++    })
++  })
++
++  it('adds no blank or duplicate bubble for an empty release after an ordinary interim', async () => {
++    await start()
++    await delta(A)
++    await interim(A, 0)
++    await interim('', 1, false)
++
++    expect(texts()).toEqual([A])
++  })
++
++  it('neither creates nor closes a bubble for a release with none open', async () => {
++    await start()
++    await interim('', 0, false)
++
++    expect(stream.state().messages).toEqual([])
++    expect(stream.state().interimBoundaryPending).toBe(false)
++  })
++
++  it('does not close a bubble that has no text', async () => {
++    await start()
++    await send('tool.start', { args: { command: 'ls' }, name: 'terminal', tool_id: 'call-1' })
++    const before = stream.state()
++    await interim('', 0, false)
++
++    expect(stream.state().streamId).toBe(before.streamId)
++    expect(before.streamId).toBeTruthy()
++    expect(stream.state().messages).toEqual(before.messages)
++    expect(stream.state().interimBoundaryPending).toBe(false)
++  })
++
++  it('does not duplicate the released reply when a previewed completion repeats it', async () => {
++    await start()
++    await delta(B)
++    await interim('', 0, false)
++    // Precondition: the release closed the bubble.
++    expect(stream.state().streamId).toBeNull()
++    expect(assistants().map(m => m.interim)).toEqual([true])
++    await send('message.complete', { response_previewed: true, text: B })
++
++    expect(texts()).toEqual([B])
++    expect(assistants()).toHaveLength(1)
 +  })
 +
 +  it('still seals the reply when the interim is not marked replaced', async () => {
@@ -1117,6 +1269,36 @@ index 6ec1c3eb..cc4ddf1e 100644
          # The final can repeat the interim it sealed, or arrive empty after it (Codex's app-server).
          text = str(payload.get("text") or "")
          if not text.strip() or text.strip() in turn.shown:
+diff --git a/tests/acp_adapter/test_gateway_delivery_shapes.py b/tests/acp_adapter/test_gateway_delivery_shapes.py
+index 8a92ad43..4e66da00 100644
+--- a/tests/acp_adapter/test_gateway_delivery_shapes.py
++++ b/tests/acp_adapter/test_gateway_delivery_shapes.py
+@@ -139,3 +139,25 @@ async def test_midstream_steer_starts_a_new_editor_reply(monkeypatch, tmp_path,
+         assert first["turn_id"] == tail["turn_id"] == followup["turn_id"]
+         assert first["segment"] == tail["segment"] == followup["segment"] - 1
+         assert followup["offset"] == 0
++
++
++@pytest.mark.asyncio
++async def test_a_replaced_reply_is_not_delivered_and_its_return_is_delivered_once():
++    """``already_streamed`` false: the user never saw the whole reply, and it is still being taken back."""
++    agent = GatewayACPAgent()
++    agent._conn = AsyncMock()
++
++    async def interim(text, replaced):
++        await agent._project({"type": "message.interim", "session_id": "s", "admission_id": "a1",
++                              "payload": {"text": text, "already_streamed": False, "replaced": replaced}})
++
++    await interim(FINAL, True)
++    assert editor_text(agent._conn) == ""
++    assert not agent._segments.get("a1")
++
++    await interim(FINAL, False)
++    assert editor_text(agent._conn) == FINAL + "\n\n"
++
++    await interim("", False)
++    assert editor_text(agent._conn) == FINAL + "\n\n"
++    assert agent._segments["a1"] == [FINAL]
 diff --git a/tests/acp_adapter/test_history_replay.py b/tests/acp_adapter/test_history_replay.py
 index 8d7a77fc..9a35233d 100644
 --- a/tests/acp_adapter/test_history_replay.py
@@ -1154,7 +1336,7 @@ index 49e2a2b0..27895889 100644
          assert shell_hooks.wire._parse_response("pre_tool_call", "") is None
          assert shell_hooks.wire._parse_response("pre_tool_call", "   ") is None
 diff --git a/tests/agent/test_verification_continuation_budget.py b/tests/agent/test_verification_continuation_budget.py
-index 28543cb9..ad7b76ab 100644
+index 28543cb9..3676bdfb 100644
 --- a/tests/agent/test_verification_continuation_budget.py
 +++ b/tests/agent/test_verification_continuation_budget.py
 @@ -1,11 +1,20 @@
@@ -1167,7 +1349,7 @@ index 28543cb9..ad7b76ab 100644
  import pytest
  
 +from agent.redact_phone_policy import redact_assistant_reply
-+from agent.turn_finalizer import _close_transcript_tail
++from agent.turn_finalizer import _close_transcript_tail, settle_replaced_replies
 +from agent.turn_stop_gates import _append_interim_answer
 +from agent.verification_evidence import mark_workspace_edited, record_terminal_result
 +from gateway.reply_delivery import settle_local_reply
@@ -1178,7 +1360,7 @@ index 28543cb9..ad7b76ab 100644
  
  
  def _response(content="composed report"):
-@@ -209,3 +218,456 @@ def test_streamed_interim_then_different_summary_not_marked_previewed(agent, mon
+@@ -209,3 +218,577 @@ def test_streamed_interim_then_different_summary_not_marked_previewed(agent, mon
      # CRITICAL: response_previewed must be False — the interim narration was
      # NOT the final response, so the CLI must render the summary.
      assert result["response_previewed"] is False
@@ -1635,6 +1817,127 @@ index 28543cb9..ad7b76ab 100644
 +    _append_interim_answer(agent, {"role": "assistant", "content": "rewritten"}, [], None, "flush failed")
 +
 +    assert calls == ([("restore", "", [])] if replaced else [])
++
++
++def _thinking(text, reasoning, *, finish_reason="stop", streamed=None):
++    """A step that streams ``streamed`` (all of ``text`` by default) and answers ``text``."""
++    def step(agent):
++        agent._fire_stream_delta(text if streamed is None else streamed)
++        response = _response(text)
++        response.choices[0].finish_reason = finish_reason
++        response.choices[0].message.reasoning = reasoning
++        return response
++
++    return step
++
++
++def test_a_hidden_user_row_still_bounds_last_reasoning(agent, monkeypatch):
++    history = [{"role": "user", "content": "before"},
++               {"role": "assistant", "content": "old answer", "reasoning": "old thought"}]
++    _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(
++        agent, monkeypatch, script=(_thinking("rejected", "judged thought"), "rewritten"),
++        conversation_history=history, persist_user_display_kind="hidden")
++
++    # Preconditions: this turn's user row is hidden, and the earlier thought is in the transcript.
++    assert [m.get("display_kind") for m in result["messages"] if m["role"] == "user"] == [None, "hidden"]
++    assert "old thought" in [m.get("reasoning") for m in result["messages"]]
++    assert result["last_reasoning"] is None
++
++
++def test_the_rewrite_held_hidden_keeps_its_reasoning(agent, session_db, monkeypatch):
++    _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(
++        agent, monkeypatch, hold_silence_reply=True,
++        script=(_thinking("rejected", "judged thought"), _thinking("rewritten", "rewrite thought")))
++
++    assert [k for _, k in _assistant_rows(result["messages"])] == ["hidden", "hidden"]
++    assert result["last_reasoning"] == "rewrite thought"
++
++
++def test_last_reasoning_leaves_out_a_re_inserted_copy_of_the_replaced_reply(agent):
++    rejected = {"role": "assistant", "content": "rejected", "reasoning": "judged thought", "message_uid": "u1"}
++    # Compaction carried the reply over as another object with the same uid.
++    result = {"messages": [{"role": "user", "content": "go"}, dict(rejected),
++                           {"role": "assistant", "content": "rewritten"}],
++              "final_response": "rewritten", "completed": True, "last_reasoning": "judged thought",
++              "turn_exit_reason": "text_response(finish_reason=stop)"}
++    agent._replaced_replies = [([rejected], "")]
++
++    settle_replaced_replies(agent, result)
++
++    assert result["last_reasoning"] is None
++
++
++def _completeness_recorder(agent):
++    calls = []
++
++    def retract(text, *, fragments=(), restore=False, complete=True):
++        if not restore:
++            calls.append((list(fragments), complete))
++
++    agent.retract_reply_callback = retract
++    return calls
++
++
++_CUT = _thinking("first half, ", None, finish_reason="length", streamed="first ")
++_WHOLE_FIRST = ("first half, ", "length")
++_NEXT_REPLIES = pytest.mark.parametrize("second, fragments", [
++    ((("third part, ", "length"), "fourth part."), ["third part,"]),
++    (("third reply",), []),
++], ids=["continued", "single"])
++
++
++@pytest.mark.parametrize("first, complete", [(_CUT, False), (_WHOLE_FIRST, True)], ids=["cut-fragment", "whole"])
++def test_a_continued_reply_is_complete_only_if_every_fragment_streamed_whole(agent, monkeypatch, first, complete):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(first, "second half.", "rewritten"), max_iterations=3)
++
++    assert calls == [(["first half,"], complete)]
++
++
++def test_a_later_whole_fragment_does_not_clear_an_earlier_cut_one(agent, monkeypatch):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(_CUT, ("middle, ", "length"), "second half.", "rewritten"),
++                    max_iterations=4)
++
++    assert calls == [(["first half,", "middle,"], False)]
++
++
++@_NEXT_REPLIES
++def test_a_cut_fragment_does_not_taint_the_next_reply_of_the_turn(agent, monkeypatch, second, fragments):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(_CUT, "second half.", *second, "rewritten"),
++                    nudges=2, max_iterations=6)
++
++    assert calls == [(["first half,"], False), (fragments, True)]
++
++
++@_NEXT_REPLIES
++def test_a_cut_fragment_does_not_taint_the_next_turn(agent, monkeypatch, second, fragments):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(_CUT, "second half.", "rewritten"), max_iterations=3)
++    _replacing_turn(agent, monkeypatch, script=(*second, "rewritten again"), max_iterations=3)
++
++    assert calls == [(["first half,"], False), (fragments, True)]
++
++
++@pytest.mark.parametrize("script", [
++    ("odd \ud800 reply", "rewritten"),
++    (("odd \ud800 half, ", "length"), "second half.", "rewritten"),
++], ids=["single", "continued"])
++def test_a_lone_surrogate_in_the_stream_does_not_make_the_reply_incomplete(agent, monkeypatch, script):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=script, max_iterations=3)
++
++    assert [complete for _, complete in calls] == [True]
 diff --git a/tests/gateway/test_api_server_turn_boundary.py b/tests/gateway/test_api_server_turn_boundary.py
 index 826c3f83..9206ed4f 100644
 --- a/tests/gateway/test_api_server_turn_boundary.py
@@ -2349,10 +2652,10 @@ index 0f4c9c2e..8546bcfc 100644
      so a resuming client can rebuild BOTH bubbles."""
 diff --git a/ui-tui/src/__tests__/createGatewayEventHandler.replaced.test.ts b/ui-tui/src/__tests__/createGatewayEventHandler.replaced.test.ts
 new file mode 100644
-index 00000000..1631ae08
+index 00000000..93a7142a
 --- /dev/null
 +++ b/ui-tui/src/__tests__/createGatewayEventHandler.replaced.test.ts
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,436 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest'
 +
 +import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
@@ -2679,6 +2982,74 @@ index 00000000..1631ae08
 +  })
 +
 +  describe.each([
++    ['without late reasoning', false],
++    ['with late reasoning', true]
++  ])('with interim messages off, after the empty release, %s', (_name, late) => {
++    const run = () => {
++      const appended: Msg[] = []
++      const onEvent = createGatewayEventHandler(buildCtx(appended))
++      const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++      const delta = (text: string) => send('message.delta', { text })
++
++      const replaced = (text: string) => send('message.interim', { already_streamed: true, replaced: true, text })
++
++      send('message.start')
++      delta('attempt A')
++      replaced('attempt A')
++      send('tool.start', { name: 'search', tool_id: 'call-1' })
++      send('tool.complete', { name: 'search', summary: 'listed files', tool_id: 'call-1' })
++      delta('reply B')
++
++      if (late) {
++        send('reasoning.delta', { text: 'late thought', verbose: true })
++        // Precondition: B left the live stream for a segment.
++        expect(getTurnState().streaming).toBe('')
++      }
++
++      send('message.interim', { already_streamed: false, replaced: false, text: '' })
++
++      const replies = () => appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)
++
++      return { delta, replaced, replies, send }
++    }
++
++    it('keeps B when a later reply C is replaced', () => {
++      const t = run()
++      t.delta('attempt C')
++      t.replaced('attempt C')
++      t.delta('final answer')
++      t.send('message.complete', { text: 'final answer' })
++
++      expect(t.replies()).toEqual(['reply B', 'final answer'])
++    })
++
++    it('shows B once and does not glue the next reply to it', () => {
++      const t = run()
++      t.delta('reply B, extended')
++      expect(getTurnState().streaming).toBe('reply B, extended')
++      t.send('message.complete', { text: 'reply B, extended' })
++
++      expect(t.replies()).toEqual(['reply B', 'reply B, extended'])
++    })
++  })
++
++  it('adds no blank or duplicate segment for an empty release after an ordinary interim', () => {
++    const appended: Msg[] = []
++    const onEvent = createGatewayEventHandler(buildCtx(appended))
++    const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++
++    send('message.start')
++    send('message.delta', { text: 'let me check' })
++    send('message.interim', { already_streamed: true, text: 'let me check' })
++    send('message.interim', { already_streamed: false, replaced: false, text: '' })
++    expect(getTurnState().streamSegments.map(m => m.text)).toEqual(['let me check'])
++    send('message.delta', { text: 'done' })
++    send('message.complete', { text: 'done' })
++
++    expect(appended.filter(m => m.role === 'assistant').map(m => m.text)).toEqual(['let me check', 'done'])
++  })
++
++  describe.each([
 +    ['as streamed', 'first attempt'],
 +    ['redacted in the frame', 'first ***']
 +  ])('a reply late reasoning split in two, %s', (_name, frameText) => {
@@ -2744,7 +3115,7 @@ index e7368551..b1cdf214 100644
        case 'message.complete': {
          // `/usage` on the shared gateway reads this admission's committed result.
 diff --git a/ui-tui/src/app/turnController.ts b/ui-tui/src/app/turnController.ts
-index 23f57311..86d113d2 100644
+index 23f57311..8f5d40a2 100644
 --- a/ui-tui/src/app/turnController.ts
 +++ b/ui-tui/src/app/turnController.ts
 @@ -1,4 +1,9 @@
@@ -2801,7 +3172,7 @@ index 23f57311..86d113d2 100644
        appendMessage(msg)
      }
  
-@@ -879,6 +897,53 @@ class TurnController {
+@@ -879,6 +897,57 @@ class TurnController {
      }
    }
  
@@ -2847,7 +3218,11 @@ index 23f57311..86d113d2 100644
 +      this.recordInterimMessage(payload.text)
 +    }
 +
-+    if (payload?.replaced === false) {
++    if (payload?.replaced === false && !this.interrupted) {
++      // The interim message that seals the stored rewrite is optional: seal it here too.
++      this.flushStreamingSegment()
++      this.lateSealed = []
++      this.interimBoundaryIndex = this.segmentMessages.length
 +      this.retractedReply = ''
 +    }
 +  }
@@ -2855,7 +3230,7 @@ index 23f57311..86d113d2 100644
    recordInterimMessage(text: string) {
      if (this.interrupted) {
        return
-@@ -902,6 +967,7 @@ class TurnController {
+@@ -902,6 +971,7 @@ class TurnController {
      // segment survives message.complete's finalTail dedupe because
      // interimBoundaryIndex marks it as interim-sealed.
      this.flushStreamingSegment()
@@ -2863,7 +3238,7 @@ index 23f57311..86d113d2 100644
      this.interimBoundaryIndex = this.segmentMessages.length
    }
  
-@@ -963,6 +1029,10 @@ class TurnController {
+@@ -963,6 +1033,10 @@ class TurnController {
  
      if (!this.activeReasoningText.trim() && this.pendingSegmentTools.length) {
        this.flushStreamingSegment()
@@ -2874,7 +3249,7 @@ index 23f57311..86d113d2 100644
      }
  
      this.reasoningText += text
-@@ -1061,6 +1131,7 @@ class TurnController {
+@@ -1061,6 +1135,7 @@ class TurnController {
      }
  
      this.flushStreamingSegment()
@@ -2882,7 +3257,7 @@ index 23f57311..86d113d2 100644
      this.closeReasoningSegment()
      this.pruneTransient()
      this.endReasoningPhase()
-@@ -1146,6 +1217,8 @@ class TurnController {
+@@ -1146,6 +1221,8 @@ class TurnController {
    }
  
    startMessage() {

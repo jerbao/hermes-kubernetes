@@ -423,9 +423,10 @@
     },
     {
       "path": "patches/0049-replaced-reply.patch",
-      "sha256": "7773a1ff0ca28c18ec3fc1c88f9e1066623f0673d50b05b65dabcc558e2261df",
+      "sha256": "7671ea0ff2093892f73b26f5599fbce437651249ac3569a0f43ea1645c7d579e",
       "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
       "native_tests": [
+        "tests/acp_adapter/test_gateway_delivery_shapes.py",
         "tests/acp_adapter/test_history_replay.py",
         "tests/agent/test_shell_hooks.py",
         "tests/agent/test_verification_continuation_budget.py",
@@ -565,6 +566,7 @@
     "tests/hermes_cli/test_web_delegation_routing.py",
     "tests/agent/test_subagent_lifecycle.py",
     "tests/agent/test_usage_pricing.py",
+    "tests/acp_adapter/test_gateway_delivery_shapes.py",
     "tests/acp_adapter/test_history_replay.py",
     "tests/agent/test_shell_hooks.py",
     "tests/agent/test_verification_continuation_budget.py",
