@@ -1,6 +1,7 @@
 """A path that climbs above the home keeps its ``~``: only the terminal knows where it lands."""
 
 import os
+import shlex
 import unittest
 from unittest import mock
 
@@ -263,3 +264,56 @@ class SecondReadingTest(unittest.TestCase):
                     calls.append(spy.call_count)
                 self.assertGreater(calls[1], calls[0])
                 self.assertEqual(calls[2] - calls[1], calls[1] - calls[0], calls)
+
+
+def clear_caches():
+    for name in ("_nested", "_tokens"):
+        getattr(getattr(shell, name, None), "cache_clear", lambda: None)()
+
+
+class NestedReadingCacheTest(unittest.TestCase):
+    def test_the_reads_of_nested_shells_do_not_multiply_per_level(self):
+        command, calls = "ls", []
+        for _ in range(shell.MAX_DEPTH):
+            command = f"f() {{ cd /w; }}; cd /a; f; sh -c {shlex.quote(command)}"
+            clear_caches()
+            with mock.patch.object(shell, "_parse", wraps=shell._parse) as spy:
+                parse(command, "/w")
+            calls.append(spy.call_count)
+        self.assertGreater(calls[1], calls[0])
+        self.assertEqual(calls[2] - calls[1], calls[1] - calls[0], calls)
+
+    def test_a_repeated_nested_script_has_the_runs_of_two_separate_readings(self):
+        # the trailing space makes a second text that reads the same: it cannot share the first reading
+        for command in (
+            "sh -c 'pytest'; sh -c '{}'",
+            "f() {{ sh -c 'pytest'; sh -c '{}'; }}; f",
+            "f() {{ sh -c 'pytest'; }}; g() {{ sh -c '{}'; }}; f; g",
+            "f() {{ sh -c 'pytest'; }}; sh -c '{}'; f",
+        ):
+            with self.subTest(command):
+                counts = []
+                for second in ("pytest", "pytest "):
+                    clear_caches()
+                    runs = parse(command.format(second), "/w").runs
+                    counts.append(sum(run.tool == "pytest" for run in runs))
+                self.assertEqual(counts, [2, 2])
+
+    def test_changing_a_returned_plan_does_not_change_the_next_reading(self):
+        command = "sh -c 'echo > out; rm -rf src; cp a b; cp -r d e; rm $X; find t -delete; pytest'"
+        clear_caches()
+        expected = parse(command, "/w")
+        plan = parse(command, "/w")
+        self.assertEqual(plan, expected)
+        for name in ("files", "args", "copies", "trees", "pending", "roots", "runs"):
+            self.assertTrue(getattr(plan, name), name)
+            getattr(plan, name).clear()
+        self.assertEqual(parse(command, "/w"), expected)
+
+    def test_the_same_nested_script_resolves_against_each_folder(self):
+        script = "sh -c 'rm -rf src'"
+        clear_caches()
+        paths = parse(f"cd /a; {script}; cd /b; {script}", "/w").request()["paths"]
+        self.assertEqual(paths, ["/a/src", "/b/src"])
+        for folder in ("/c", "/d"):
+            self.assertEqual(parse(script, folder).request()["paths"], [f"{folder}/src"])

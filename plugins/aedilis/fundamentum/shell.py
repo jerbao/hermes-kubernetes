@@ -16,7 +16,7 @@ import functools
 import itertools
 import posixpath
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, List, Mapping, NamedTuple, Optional, Set, Tuple
 
 MAX_DEPTH = 3
@@ -1368,6 +1368,14 @@ _tokens = functools.lru_cache(maxsize=32)(tokenize)
 
 def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     """What ``command`` writes, read from the command line alone. ``cwd`` must be absolute."""
+    if not depth:
+        return _read(command, cwd, depth)
+    plan = _nested(command, cwd, depth)
+    # a function body tells its Runs apart by identity, so each use gets its own
+    return replace(plan, runs=[run._replace() for run in plan.runs])
+
+
+def _read(command: str, cwd: Optional[str], depth: int) -> Plan:
     plan, home_cd = _parse(command, cwd, depth, True)
     if home_cd:
         # that `cd` may not run (`false && cd /x`, `cd /x | cat`): also read the caller as not moved
@@ -1375,6 +1383,10 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
         extra.runs.clear()
         plan.merge(extra)
     return plan
+
+
+# a level may read its nested text several times: uncached, the work multiplies at every level
+_nested = functools.lru_cache(maxsize=32)(_read)
 
 
 def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> Tuple[Plan, bool]:
