@@ -60,7 +60,7 @@ def _fingerprint(path, max_bytes):
     try:
         info = os.stat(path)
         if not stat.S_ISREG(info.st_mode):  # opening a FIFO waits for a writer, maybe forever
-            return None
+            return "special:%o:%d" % (stat.S_IFMT(info.st_mode), info.st_rdev)
         if info.st_size > max_bytes:
             return "big:%d:%d" % (info.st_size, info.st_mtime_ns)
         with open(path, "rb") as fh:

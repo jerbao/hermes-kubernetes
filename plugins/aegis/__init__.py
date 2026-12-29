@@ -63,10 +63,13 @@ STALLED = (
     f"Aegis gates: the check did not finish in {GATE_WAIT_SECONDS:.0f} s, so the call was not allowed. "
     "The terminal host is slow or the command is too long: split the command, and do not repeat it as it is."
 )
-MAX_STUCK_GATES = 3  # checks running at once; the next one waits for one of them to end
+MAX_STUCK_GATES = (
+    3  # checks running at once; the next one waits for a slot, unless _JAM holds them all
+)
 BUSY = (
     "Aegis gates: the checks of earlier calls left no time to check this one, so it was not allowed. "
-    "Send fewer calls at once, and try again when the earlier ones end."
+    "Send fewer calls at once, and try again once, after the earlier ones end; if it is refused again, "
+    "split the command or tell the user."
 )
 _SLOT_POLL = 0.02  # seconds between looks for a free slot
 MAX_SEARCHES_PER_TURN = (
@@ -161,7 +164,10 @@ def _gate_call(
         if mode == "on" and not verdict.allow:
             return verdict.as_hook()
     allowed.set()
-    if watch and _leave_gate():
+    if watch:
+        room = _leave_gate()
+        if not room:
+            audit.write("verify", {"ev": "snapshot_skipped", "s": session_id, "t": turn_id})
         try:
             host = space.get()
             workdir = args.get("workdir") if isinstance(args.get("workdir"), str) else ""
@@ -173,7 +179,9 @@ def _gate_call(
                 else posixpath.normpath(posixpath.join(host.cwd, workdir or "."))
             )
             shot = (
-                verify.snapshot(cwd, workspace=host) if workdir or tool_name == "terminal" else None
+                verify.snapshot(cwd, workspace=host)
+                if room and (workdir or tool_name == "terminal")
+                else None
             )
             pending = {"cwd": cwd, "host": host, "shot": shot}
         except workspace.ProbeError:
@@ -281,7 +289,8 @@ def pre_tool_call(
     worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
     started = _start_gate(worker)
     holders = list(_GATE_WORKERS)
-    while not started and must_check and not (_JAM and _GATE_WORKERS == _JAM):
+    jammed = bool(_JAM) and holders == _JAM  # read once: a call already waiting keeps its deadline
+    while not started and must_check and not jammed:
         if time.monotonic() >= deadline:
             if _GATE_WORKERS == holders:
                 _JAM[:] = holders

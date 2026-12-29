@@ -71,14 +71,17 @@ class FingerprintTests(unittest.TestCase):
             self.fail(f"_fingerprint blocked on {path}")
         return out[0]
 
-    def test_what_is_not_a_regular_file_has_no_fingerprint(self):
+    def test_what_is_not_a_regular_file_is_described_without_being_opened(self):
         fifo, link = os.path.join(self.root, "fifo.py"), os.path.join(self.root, "link.py")
         os.mkfifo(fifo)
         os.symlink(fifo, link)
         for path in (fifo, link, self.root):
             for max_bytes in (0, 10000):  # a directory has a size too: not "big"
                 with self.subTest(path=path, max_bytes=max_bytes):
-                    self.assertIsNone(self.fingerprint(path, max_bytes))
+                    self.assertRegex(self.fingerprint(path, max_bytes), r"^special:")
+
+    def test_a_missing_path_has_no_fingerprint(self):
+        self.assertIsNone(self.fingerprint(os.path.join(self.root, "gone.py"), 10000))
 
     def test_a_regular_file_is_hashed_and_a_big_one_is_described(self):
         path = os.path.join(self.root, "a.py")

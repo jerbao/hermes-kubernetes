@@ -20,7 +20,7 @@ from ..fundamentum import terminal as spaces
 MAX_FILES = 3000
 MAX_HASH_BYTES = 2_000_000
 
-Snapshot = Dict[str, Optional[str]]  # absolute path -> fingerprint (None: deleted)
+Snapshot = Dict[str, Optional[str]]  # absolute path -> fingerprint (None: missing or unreadable)
 
 
 def snapshot(

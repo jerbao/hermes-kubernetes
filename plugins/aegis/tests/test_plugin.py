@@ -543,6 +543,11 @@ class Compaction(Env):
 class GateStall(Env):
     """The gate check runs in a worker: a hung terminal must not hold the turn forever."""
 
+    def setUp(self):
+        super().setUp()
+        plugin._CHECKS.clear()
+        self.addCleanup(plugin._CHECKS.clear)
+
     def test_a_stuck_check_refuses_the_call_and_records_a_stall(self):
         # Covers: the check does not answer in time; the call is refused and the audit marks 'stalled'.
         # Breaks: a pre_tool_call that hangs the turn (or Hermes) waiting for the check.
@@ -1133,6 +1138,105 @@ class GateStall(Env):
         )
         for _ in range(2):
             self.assertEqual(self.edit_with_clock(), (None, 0, 1))
+
+    def test_a_tracked_source_swapped_for_a_link_to_a_device_is_a_change(self):
+        git_baseline(self.repo)
+        path = self.repo / "m.py"
+        before = verify.snapshot(str(self.repo))
+        path.unlink()
+        path.symlink_to("/dev/null")
+        after = verify.snapshot(str(self.repo), track=before)
+        self.assertEqual(verify.changed(before, after), [str(path)])
+
+    def fill_snapshot_slots(self):
+        plugin._SNAPSHOT_WORKERS[:] = [self.hung()[0] for _ in range(plugin.MAX_STUCK_GATES)]
+
+    def test_past_the_snapshot_limit_the_check_still_counts_for_the_repo_it_ran_in(self):
+        other = self.dir / "other"
+        (other / "sub").mkdir(parents=True)
+        (other / "sub" / "m.py").write_text("x = 1\n")
+        git_baseline(self.repo)
+        git_baseline(other)
+        self.mode(verify="on")
+        here = workspace.LocalWorkspace(str(self.repo))  # the session sits in the first repo
+        self.fill_snapshot_slots()
+        for command in ("pytest", "cd sub && pytest"):
+            with (
+                self.subTest(command=command),
+                mock.patch.object(plugin, "_WORKSPACE", lambda _task: here),
+            ):
+                plugin._CHECKS["s"] = {str(self.repo): True, str(other): True}
+                args = {"command": command, "workdir": str(other)}
+                self.assertIsNone(plugin.pre_tool_call("terminal", args, "s", "t"))
+                plugin.post_tool_call("terminal", args, "s", "t", "ok")
+                self.assertEqual(plugin._CHECKS["s"], {str(self.repo): True, str(other): False})
+
+    def skipped_snapshots(self):
+        return [e for e in self.events("verify") if e["ev"] == "snapshot_skipped"]
+
+    def test_each_command_past_the_snapshot_limit_leaves_one_skipped_line(self):
+        self.mode(verify="on")
+        self.fill_snapshot_slots()
+        for n in (1, 2):
+            self.assertIsNone(self.command())
+            self.assertEqual(
+                self.skipped_snapshots(), [{"ev": "snapshot_skipped", "s": "s", "t": "t"}] * n
+            )
+
+    def test_with_a_free_snapshot_slot_nothing_is_marked_skipped(self):
+        self.mode(verify="on")
+        self.fill_snapshot_slots()
+        plugin._SNAPSHOT_WORKERS.pop()
+        self.assertIsNone(self.command())
+        self.assertEqual(self.skipped_snapshots(), [])
+
+    def test_a_jam_recorded_meanwhile_does_not_cut_short_a_call_already_waiting(self):
+        self.mode(gates="on")
+        slots = self.fill_slots()
+        real = plugin._start_gate
+        tries, looked = {}, threading.Condition()
+
+        def start(worker):
+            started = real(worker)
+            with looked:
+                name = threading.current_thread().name
+                tries[name] = tries.get(name, 0) + 1
+                looked.notify_all()
+            return started
+
+        def waits_for(count):
+            with looked:
+                self.assertTrue(
+                    looked.wait_for(
+                        lambda: tries.get("early", 0) >= count or not early.is_alive(), 10
+                    )
+                )
+
+        out = []
+        early = threading.Thread(target=lambda: out.append(self.edit()), name="early", daemon=True)
+        busy = {"action": "block", "message": plugin.BUSY}
+        with (
+            mock.patch.object(plugin, "_start_gate", side_effect=start),
+            mock.patch.object(plugin.gate, "check", return_value=plugin.gate.ALLOW),
+        ):
+            with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 15.0):
+                early.start()
+                waits_for(2)  # in the loop, its deadline already set
+            me = threading.current_thread().name
+            with mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2):
+                self.assertEqual(self.edit(), busy)  # outlasts its wait and records the jam
+                self.assertEqual(plugin._JAM, [worker for worker, _ in slots])
+                tries[me] = 0
+                self.assertEqual(self.edit(), busy)
+                self.assertEqual(tries[me], 1, "a call that found the jam waited")
+            waits_for(tries["early"] + 2)  # it looks again with the jam recorded
+            self.end(slots[0])
+            early.join(20)
+        self.assertEqual(out, [None])
+
+    def test_the_busy_message_asks_to_retry_only_once(self):
+        self.assertIn("try again once", plugin.BUSY)
+        self.assertIn("if it is refused again", plugin.BUSY)
 
     def test_finished_gate_workers_leave_the_table(self):
         # Covers: workers that finished leave _GATE_WORKERS on the next call.
