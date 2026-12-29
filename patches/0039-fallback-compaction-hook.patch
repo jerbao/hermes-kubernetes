@@ -132,7 +132,7 @@ index 514038fb..15cfdc55 100644
          agent, v, compressor=_compressor, request_pressure_tokens=request_pressure_tokens,
          provider_overflow_preflight=_provider_overflow_preflight,
 diff --git a/hermes_cli/plugins.py b/hermes_cli/plugins.py
-index 04424587..6c1deb79 100644
+index 04424587..dabc3d47 100644
 --- a/hermes_cli/plugins.py
 +++ b/hermes_cli/plugins.py
 @@ -191,6 +191,9 @@ VALID_HOOKS: set[str] = {
@@ -145,6 +145,39 @@ index 04424587..6c1deb79 100644
      # gateway_platform_event: normalized envelopes only, never raw SDK objects or adapter handles.
      # Kwargs: platform, event_type, payload (event_type-local; see hooks.md). New event types land
      # only together with real fire-sites.
+@@ -1498,13 +1501,20 @@ def _dispatch_pre_tool_call_hooks(
+     return (block_msg, details.modified_args)
+ 
+ 
++class PreVerifyNudge(str):
++    """A ``pre_verify`` continue message; ``replaces_reply`` when the next reply supersedes this one."""
++
++    replaces_reply: bool = False
++
++
+ def get_pre_verify_continue_message(
+     *, session_id: str = "", platform: str = "", model: str = "", coding: bool = False,
+     attempt: int = 0, final_response: str = "", changed_paths: Optional[list[str]] = None,
+ ) -> Optional[str]:
+     """Check ``pre_verify`` hooks for ``{"action": "continue", "message"}`` (or Claude-Code Stop
+     ``{"decision": "block", "reason"}``) to keep the turn going; first non-empty message wins, any
+-    other return lets the turn finish. ``coding``/``attempt`` let hooks scope and self-throttle."""
++    other return lets the turn finish. ``coding``/``attempt`` let hooks scope and self-throttle.
++    ``"replaces_reply": True`` asks for the whole reply again: the current one is hidden."""
+     hook_results = invoke_hook(
+         "pre_verify", session_id=session_id, platform=platform, model=model, coding=coding,
+         attempt=attempt, final_response=final_response, changed_paths=list(changed_paths or []),
+@@ -1515,7 +1525,9 @@ def get_pre_verify_continue_message(
+         action = str(result.get("action") or result.get("decision") or "").strip().lower()
+         message = result.get("message") or result.get("reason")
+         if action in ("continue", "block") and isinstance(message, str) and message.strip():
+-            return message.strip()
++            nudge = PreVerifyNudge(message.strip())
++            nudge.replaces_reply = result.get("replaces_reply") is True
++            return nudge
+     return None
+ 
+ 
 diff --git a/tests/agent/test_fallback_compaction_hook.py b/tests/agent/test_fallback_compaction_hook.py
 new file mode 100644
 index 00000000..6e6582b8

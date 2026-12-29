@@ -37,6 +37,7 @@ def verify(hooks, final_response, changed_paths=(), attempt=0):
 def test_reply_with_pending_term_and_no_ledger_continues_naming_the_term(hooks, term, reply):
     got = verify(hooks, reply, ["src/x.py"])
     assert got and got["action"] == "continue" and term in got["message"]
+    assert got["replaces_reply"] is True
 
 
 def test_next_attempt_does_not_insist(hooks):
