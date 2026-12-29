@@ -141,6 +141,18 @@ class FunctionCdTest(unittest.TestCase):
             ],
         )
 
+    def test_a_cd_after_a_subshell_cd_is_applied_once(self):
+        # bash ends in /p/repo
+        h = "h() { (cd /x && ls); "
+        self.lands(
+            "/p",
+            [
+                (h + "cd repo | cat; }; f() { cd repo; }; f; h", "/p/repo/src"),
+                (h + "false && cd repo; }; f() { cd repo; }; f; h", "/p/repo/src"),
+                (h + "cd repo; }; cd repo; h", "/p/repo/src"),
+            ],
+        )
+
     def test_a_function_with_a_subshell_body_does_not_move_the_caller(self):
         self.lands(
             "/w",
@@ -200,6 +212,20 @@ class FunctionCdTest(unittest.TestCase):
 
     def test_a_function_cd_to_another_folder_drops_the_cwd_of_the_next_check(self):
         for command in ("f() { cd /b; }; f; pytest", "f() { cd sub; }; f; pytest"):
+            with self.subTest(command):
+                self.assertIsNone(self.check_cwd(command))
+
+    def test_a_check_after_a_call_that_left_another_folder_has_no_cwd(self):
+        # bash runs pytest in /b: keeping /w would clear the mark of a repo that was not tested
+        t = "t() { pytest; }; "
+        for command in (
+            "cd /a; f() { cd /b || cd /w; }; cd /w; f; pytest",
+            "cd /a; f() { cd /b; false && cd /w; }; cd /w; f; pytest",
+            "cd /a; f() { cd /b; cd /w | cat; }; cd /w; f; pytest",
+            t + "f() { false && cd /w; }; cd /b; f; t",
+            t + "f() { cd /w | cat; }; cd /b; f; t",
+            t + "cd /a; f() { false && cd /w; }; cd /b; f; t",
+        ):
             with self.subTest(command):
                 self.assertIsNone(self.check_cwd(command))
 

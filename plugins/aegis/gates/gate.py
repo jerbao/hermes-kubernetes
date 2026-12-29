@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -198,7 +199,10 @@ def check(
 
 
 def _tree_message(tree: str, scratch: Sequence[str], space: Optional[spaces.Lazy]) -> str:
-    if space is None or (space.get().inspect(request(repos=[tree])).get("repos") or {}).get(tree):
+    # from "/": the path is absolute, and the session's folder may be gone or unknown
+    if space is None or (
+        space.get().inspect(request(cwd="/", repos=[tree])).get("repos") or {}
+    ).get(tree):
         return f"{tree}: {RECIPE}"
     where = ", ".join(scratch) or "none (AEGIS_SCRATCH_DIRS is empty)"
     return (
@@ -232,7 +236,7 @@ def _uncovered(
         return Verdict(False, f"{blocked[0]}: {RECIPE}", "uncovered")
     # asked only when about to block: outside a git repo neither CodeGraph nor a search can cover a file
     dirs = sorted({posixpath.dirname(p) for p in blocked})
-    repos = space.get().inspect(request(repos=dirs)).get("repos") or {}
+    repos = space.get().inspect(request(cwd="/", repos=dirs)).get("repos") or {}
     for path in blocked:
         if repos.get(posixpath.dirname(path)):
             return Verdict(False, f"{path}: {RECIPE}", "uncovered")
@@ -242,8 +246,6 @@ def _uncovered(
 def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verdict:
     paths = [args.get("path")]
     if tool == "patch" and args.get("patch"):
-        import re
-
         # Hermes picks V4A from the body, not from mode, and reads its headers line by line
         for line in str(args["patch"]).split("\n"):
             op = re.match(r"\*\*\*\s*(Update|Add|Delete|Move)\s+File:\s*(.+)", line)
@@ -276,6 +278,39 @@ def _targets(plan: shell.Plan) -> tuple:
     return plan.request(), plan.trees, plan.roots
 
 
+# not a piece of a path (`my-cd/x`), nor a value (`x=cd`): `$x` may also be part of a target
+_CD = re.compile(r"""(?<![\w./=-])(?<!=["'])(?:cd|pushd|popd)(?![\w./-])""")
+MAX_CDS = 4  # each one doubles the readings
+
+
+def _add_skipped_cds(plan: shell.Plan, command: str, cwd: str, parse: Any) -> None:
+    """Add to ``plan`` what ``command`` writes when any of its ``cd`` fails or never runs."""
+    found = list(_CD.finditer(command))
+    if not 0 < len(found) <= MAX_CDS:
+        plan.unresolved = plan.blind = True
+        return
+    for skipped in range(1, 2 ** len(found)):
+        text = command
+        for i in reversed(range(len(found))):
+            if skipped >> i & 1:
+                text = text[: found[i].start()] + ":" + text[found[i].end() :]
+        reading = parse(text, cwd)
+        plan.merge(reading)
+    # all were skipped and one is left: spelled so the search misses it (`c\d`)
+    if reading.moves_cwd:
+        plan.unresolved = plan.blind = True
+
+
+def _session_folder_gone(space: spaces.Lazy) -> bool:
+    try:
+        folder = space.get().cwd
+    except spaces.ProbeError:  # never recorded: an explicit workdir does not depend on it
+        return False
+    except FileNotFoundError:
+        return True
+    return bool(space.get().inspect(request(cwd=folder)).get("cwd_gone"))
+
+
 def _check_shell(
     args: dict,
     entries: set,
@@ -303,6 +338,8 @@ def _check_shell(
         workdir if explicit else posixpath.normpath(posixpath.join(space.get().cwd, workdir or "."))
     )
     plan = parse(command, cwd)
+    if explicit and plan.moves_cwd and _session_folder_gone(space):
+        _add_skipped_cds(plan, command, cwd, parse)
     folder = cwd if explicit else space.get().cwd  # a relative workdir may exist when this does not
     facts = space.get().inspect(request(cwd=folder, repos=[cwd, *plan.roots], **plan.request()))
     # Hermes runs the command in the nearest parent left, so a target that moves with the cwd is not the one checked

@@ -1247,6 +1247,25 @@ class StaleTestClaim(Env):
         subprocess.run(command, shell=True, cwd=self.repo, check=True, capture_output=True)
         plugin.post_tool_call("terminal", args, "s", "t", "ok")
 
+    def test_a_check_that_ran_elsewhere_keeps_the_mark(self):
+        a, b, w = self.dir / "a", self.other, self.repo
+        a.mkdir()
+        t = "t() { pytest; }; "
+        for command in (  # bash runs pytest in <b> in all of them
+            f"cd {a}; f() {{ cd {b} || cd {w}; }}; cd {w}; f; pytest",
+            f"cd {a}; f() {{ cd {b}; false && cd {w}; }}; cd {w}; f; pytest",
+            f"cd {a}; f() {{ cd {b}; cd {w} | cat; }}; cd {w}; f; pytest",
+            f"{t}f() {{ false && cd {w}; }}; cd {b}; f; t",
+            f"{t}f() {{ cd {w} | cat; }}; cd {b}; f; t",
+            f"{t}cd {a}; f() {{ false && cd {w}; }}; cd {b}; f; t",
+        ):
+            with self.subTest(command):
+                plugin._CHECKS.clear()
+                self.term("pytest")
+                self.write("m.py")
+                self.term(command)
+                self.assertEqual(self.answer(), self.ANSWER + verify.FLAG)
+
     def test_git_commit_after_a_passing_check_is_not_stale(self):
         (self.repo / "m.py").write_text("x = 2\n")
         self.term("pytest")

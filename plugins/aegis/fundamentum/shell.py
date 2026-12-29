@@ -12,6 +12,7 @@ where the command runs. ``scan`` does both against the local disk.
 
 from __future__ import annotations
 
+import functools
 import itertools
 import posixpath
 import re
@@ -1344,6 +1345,10 @@ def _strip_heredocs(command: str):
     return _HEREDOC.sub(cut, command), bodies
 
 
+# `parse` may read a command twice; the lists are shared, so callers must not change them
+_tokens = functools.lru_cache(maxsize=32)(tokenize)
+
+
 def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
     """What ``command`` writes, read from the command line alone. ``cwd`` must be absolute."""
     plan, home_cd = _parse(command, cwd, depth, True)
@@ -1373,7 +1378,7 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
             else:
                 plan.merge(parse(body, cwd, depth + 1))
     try:
-        tokens, subs = tokenize(command)
+        tokens, subs = _tokens(command)
     except ValueError:
         plan.unresolved = True
         plan.pending.append(command)
@@ -1540,6 +1545,8 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
                         refs.setdefault(name, set()).add(own_id)
                 if guessed[0]:
                     part.runs = [r._replace(cwd=None) for r in part.runs]
+                # before this call: its own `cd` does not blur the folder of its body
+                sure = not guessed[0]
                 for where, lst in calls:
                     if id(lst) in dirty:  # a function it calls changed after its end was computed
                         if not may_move(lst):
@@ -1570,7 +1577,7 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
                             absolute.add(own_id)
                     moved, current = end != where, end
                     # writes keep the replayed cwd (the gate must see the path); checks drop it (only a false flag)
-                    guessed[0] = guessed[0] or moved
+                    guessed[0] = guessed[0] or moved or where != defined.get(id(lst))
                 # a call is its body: only other commands are runs; past the budget calls are no longer
                 # followed (shortcut: a check only run through such a call stays unseen, a false flag; raise the budget if one shows up)
                 part.runs = [r for r in part.runs if not any(r is c for c in called)]
@@ -1598,7 +1605,7 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
                         lst,
                     ) in calls:  # each body Run enters the plan at most twice (known / unknown cwd)
                         # body cwds hold for a call from where it was defined; elsewhere they are unknown
-                        same = where == defined.get(id(lst))
+                        same = sure and where == defined.get(id(lst))
                         budget[0] += len(lst)
                         for r in lst:
                             if (id(r), same) not in emitted:
@@ -1638,8 +1645,10 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
             elif tok.text == ")" and saved:
                 current, flat = saved.pop(), flat_saved.pop()
                 own, was_absolute, was_unknown = marks.pop()  # a subshell's `cd` ends with it
-                if not was_absolute:
-                    absolute.discard(own)
+                if own in absolute and not was_absolute:
+                    home_cd = True
+                    if follow_home:
+                        absolute.discard(own)
                 if own in unknown and not was_unknown:
                     # the second reading keeps it: a later `cd` of the body may not run
                     home_cd = True

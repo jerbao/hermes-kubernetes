@@ -1282,11 +1282,15 @@ class GoneSessionFolder(Tmp):
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
             self.verdicts(bare, (False, "uncovered"), folder=self.dir)
             self.verdicts(bare, (False, "cwd_gone"), folder=self.gone)
-            for folder in (self.dir, self.gone):
+            # the folder is gone: if `cd <parent>` fails, the rm deletes <repo>/src
+            for folder, expected in (
+                (self.dir, (True, "ok")),
+                (self.gone, (False, "uncovered")),
+            ):
                 self.verdicts(guarded, (False, "uncovered"), folder=folder)
                 self.verdicts(
                     [("terminal", {"command": only_a_subshell, "workdir": repo})],
-                    (True, "ok"),
+                    expected,
                     folder=folder,
                 )
             self.verdicts(
@@ -1310,9 +1314,136 @@ class GoneSessionFolder(Tmp):
         with model, mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
             self.verdicts(bare, (False, "unresolved"), folder=self.dir)
             self.verdicts(bare, (False, "cwd_gone"), folder=self.gone)
-            for folder in (self.dir, self.gone):
-                self.verdicts(explicit, (False, "unresolved"), folder=folder)
+            # with the folder gone, the reading where `cd /` did not run finds the repo first
+            for folder, reason in ((self.dir, "unresolved"), (self.gone, "uncovered")):
+                self.verdicts(explicit, (False, reason), folder=folder)
                 self.verdicts(control, (False, "uncovered"), folder=folder)
+
+    def test_a_cd_after_a_subshell_cd_is_applied_once(self):
+        # bash ends in <repo>; self.dir has no source
+        h = "h() { (cd /usr/share && ls); "
+        forms = [
+            h + "cd repo | cat; }; f() { cd repo; }; f; h",
+            h + "false && cd repo; }; f() { cd repo; }; f; h",
+            h + "cd repo; }; cd repo; h",
+        ]
+        bare = [("terminal", {"command": f"{body}; rm -rf src"}) for body in forms]
+        explicit = [(tool, {**args, "workdir": str(self.dir)}) for tool, args in bare]
+        self.verdicts(bare, (False, "uncovered"), folder=self.dir)
+        for folder in (self.dir, self.gone):
+            self.verdicts(explicit, (False, "uncovered"), folder=folder)
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        for folder in (self.dir, self.gone):
+            self.verdicts(explicit, (True, "ok"), folder=folder)
+
+    def in_repo(self, *commands):
+        return [("terminal", {"command": c, "workdir": str(self.repo)}) for c in commands]
+
+    def test_a_skipped_cd_is_judged_when_the_folder_is_gone(self):
+        cases = self.in_repo(
+            "cd /nonexistent-aegis; rm -rf src",
+            "false && cd /; rm -rf src",
+            "if false; then cd /; fi; rm -rf src",
+            "pushd /nonexistent-aegis; rm -rf src",
+            # four is the most that is read; only the reading that skips all of them hits
+            "cd /n1; cd /n2; cd /n3; cd /n4; rm -rf src",
+        )
+        self.verdicts(cases, (False, "uncovered"))
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(cases, (True, "ok"))
+
+    def test_a_cd_the_search_misses_is_unresolved_when_the_folder_is_gone(self):
+        cases = self.in_repo(
+            "false && cd /; c\\d /nao-existe; rm -rf src",
+            "c\\d /nao-existe; cd /n2; rm -rf src",
+            "false && cd /; c''d /nao-existe; rm -rf src",
+            "c''d /nao-existe; cd /n2; rm -rf src",
+            'false && cd /; "pu"shd /nao-existe; rm -rf src',
+            '"pu"shd /nao-existe; cd /n2; rm -rf src',
+            "sh -c 'cd /; true'; c\\d /nao-existe; rm -rf src",
+            "echo cd; c\\d /nao-existe; rm -rf src",
+        )
+        self.verdicts(cases, (False, "unresolved"))
+        self.verdicts(cases, (True, "ok"), folder=self.repo)
+
+    def test_more_than_four_cds_are_unresolved_when_the_folder_is_gone(self):
+        case = self.in_repo("cd /n1; cd /n2; cd /n3; cd /n4; cd /n5; rm -rf src")
+        self.verdicts(case, (False, "unresolved"))
+        self.verdicts(case, (True, "ok"), folder=self.repo)
+
+    def test_the_word_cd_as_a_value_or_in_a_target_is_not_a_cd_to_skip(self):
+        self.src("src/cd/x.py")
+        forms = [
+            "x=cd; $x /nao-existe; rm -rf src/$x",
+            "x=cd; $x /nao-existe; rm -rf src/${x}",
+            "x=cd; $x /nao-existe; rm -rf src/$x/x.py",
+            "x='cd'; $x /nao-existe; rm -rf src/$x",
+            'x="cd"; $x /nao-existe; rm -rf src/$x',
+            "x=popd; y=cd; $y /nao-existe; rm -rf src/${y}",
+        ]
+        forms += [f"false && cd /; {c}" for c in forms[:2]]
+        self.verdicts(self.in_repo(*forms), (False, "unresolved"))
+
+    def test_cd_as_a_piece_of_a_path_does_not_count_as_a_cd(self):
+        scratch = self.dir / "scratch"
+        scratch.mkdir()
+        os.environ["AEGIS_SCRATCH_DIRS"] = str(scratch)  # Tmp restores the environment
+        paths = " ".join(
+            f"{scratch}/{p}" for p in ("my-cd/x", "cd/x", "cd-x/y", "a.cd/x", "my_cd/x", "b/cd.py")
+        )
+        self.verdicts(self.in_repo(f"cd /nonexistent-aegis; rm -rf {paths}"), (True, "ok"))
+
+    def test_a_skipped_cd_does_not_block_what_writes_no_source(self):
+        scratch = self.dir / "scratch"
+        scratch.mkdir()
+        (scratch / "a.py").write_text("x = 1\n")
+        os.environ["AEGIS_SCRATCH_DIRS"] = str(scratch)  # Tmp restores the environment
+        self.verdicts(
+            self.in_repo(
+                "cd /nonexistent-aegis && ls",
+                f"cd /nonexistent-aegis; rm -rf {scratch}/a.py",
+            ),
+            (True, "ok"),
+        )
+
+    def test_a_skipped_cd_is_not_judged_when_the_folder_exists(self):
+        self.verdicts(
+            self.in_repo("cd /nonexistent-aegis; rm -rf src"), (True, "ok"), folder=self.repo
+        )
+
+    def unrecorded(self, command):
+        def run(command, timeout, stdin=None):
+            done = subprocess.run(
+                ["sh", "-c", command],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                input=stdin,
+                cwd="/",
+            )
+            return done.returncode, done.stdout
+
+        space = workspace.Lazy(lambda: workspace.RemoteWorkspace(None, run))
+        args = {"command": command, "workdir": str(self.repo)}
+        return gate.check("terminal", args, "s", "t", workspace=space)
+
+    def test_a_session_without_a_recorded_folder_does_not_error_on_a_cd(self):
+        v = self.unrecorded("cd /nonexistent-aegis; rm -rf src")
+        self.assertNotEqual(v.reason, "error", v.message)
+
+    def test_a_session_without_a_recorded_folder_can_still_say_uncovered(self):
+        v = self.unrecorded(f"rm -rf {self.repo}/src")
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+
+    def test_a_local_session_standing_in_a_deleted_folder_counts_as_gone(self):
+        self.gone.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.gone)
+        self.gone.rmdir()  # os.getcwd() now raises FileNotFoundError
+        args = {"command": "cd /nonexistent-aegis; rm -rf src", "workdir": str(self.repo)}
+        space = workspace.Lazy(workspace.LocalWorkspace)
+        v = gate.check("terminal", args, "s", "t", workspace=space)
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
 
     def test_a_cd_to_its_own_folder_that_does_not_run_leaves_the_caller_where_it_is(self):
         def forms(own, repo):
