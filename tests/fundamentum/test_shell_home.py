@@ -379,6 +379,63 @@ class NestedReadingCacheTest(unittest.TestCase):
         self.assertEqual(len({id(plans) for plans in kept}), len(commands))
 
 
+class SecondReadingNeedTest(unittest.TestCase):
+    def reads(self, command):
+        clear_caches()
+        with mock.patch.object(shell, "_parse", wraps=shell._parse) as spy:
+            plan = parse(command, "/w")
+        return plan, [call.args[3] for call in spy.call_args_list]
+
+    def test_a_relative_cd_that_stays_adds_no_reading_at_any_level(self):
+        # `cd x` alone is the control: its caller has two folders, which is what multiplies the reads
+        commands = ["ls", "ls"]
+        for level in range(shell.MAX_DEPTH):
+            commands = [
+                f"f() {{ {body}; }}; cd y; f; sh -c {shlex.quote(command)}"
+                for body, command in zip(("cd .; cd x", "cd x"), commands)
+            ]
+            with self.subTest(level=level):
+                follows, control = (self.reads(command)[1] for command in commands)
+                self.assertNotIn(False, follows)
+                self.assertEqual(len(follows), len(control))
+
+    def test_an_absolute_or_unknown_cd_that_stays_is_read_twice(self):
+        # `cd sub` after it: the body does not end where it was defined, which would ask by itself
+        for command in (
+            "f() { cd /w; cd sub; }; f",
+            'cd "$A"; f() { cd "$X"; }; f',
+        ):
+            with self.subTest(command):
+                self.assertIn(False, self.reads(command)[1])
+
+    def test_a_cd_that_may_not_run_keeps_both_destinations(self):
+        for cd, call in (
+            ("false && cd /w", "f"),
+            ("cd /w | cat", "f"),
+        ):
+            with self.subTest(cd):
+                command = f"f() {{ {cd}; cd sub; }}; g() {{ cd /b; }}; cd /a; g; {call}; rm -rf src"
+                plan, follows = self.reads(command)
+                self.assertIn(False, follows)
+                paths = plan.request()["paths"]
+                self.assertIn("/w/sub/src", paths)
+                self.assertIn("/b/sub/src", paths)  # bash: the caller was in /b
+
+    def test_a_kept_reading_is_not_reused_at_the_depth_limit(self):
+        text = "sh -c 'ls'"
+        deep = text
+        for _ in range(shell.MAX_DEPTH - 1):
+            deep = f"sh -c {shlex.quote(deep)}"
+        shallow = f"sh -c {shlex.quote(text)}"
+        clear_caches()
+        self.assertFalse(parse(shallow, "/w").unresolved)
+        with mock.patch.object(shell, "_read", wraps=shell._read) as spy:
+            plan = parse(f"{shallow}; sh -c {shlex.quote(deep)}", "/w")
+        depths = [call.args[2] for call in spy.call_args_list if call.args[0] == text]
+        self.assertEqual(depths, [1, shell.MAX_DEPTH])
+        self.assertTrue(plan.unresolved)
+
+
 class UniqueTest(unittest.TestCase):
     def test_add_after_a_direct_append_does_not_repeat(self):
         for first in ((), ("a",)):

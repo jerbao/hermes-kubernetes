@@ -1548,7 +1548,6 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
                     and part.moves_cwd
                     and any(w in ("cd", "pushd") for w in words)
                 )
-                home_cd = home_cd or stays
                 if owners and (
                     current != before or (stays and follow_home)
                 ):  # how a body's `cd` lands decides where it moves a caller
@@ -1564,8 +1563,10 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
                     )
                     if target is None or "$" in target or "`" in target:
                         unknown.add(id(bodies[owners[-1][0]]))
+                        home_cd = home_cd or stays
                     elif target.startswith(("/", "~")):
                         absolute.add(id(bodies[owners[-1][0]]))
+                        home_cd = home_cd or stays
                 if defines:
                     pending = rest[0]
                     part.runs.clear()
