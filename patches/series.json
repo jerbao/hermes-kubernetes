@@ -867,14 +867,19 @@
     },
     {
       "path": "patches/0050-redact-stored-replies.patch",
-      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row and the proxy reply; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
+      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items and a secret split by a cut; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
       "files": [
         "agent/message_sanitization.py",
         "agent/persisted_turn_receipt.py",
+        "agent/redact_phone_policy.py",
         "agent/turn_api_call.py",
+        "agent/turn_context.py",
+        "agent/turn_tool_round.py",
+        "gateway/mirror.py",
         "gateway/run_turn.py",
         "gateway/run_turn_persistence.py",
         "tests/agent/test_close_interrupted_tool_sequence.py",
+        "tests/agent/test_codex_stored_secret_redaction.py",
         "tests/agent/test_continuation_ceiling_wedge.py",
         "tests/agent/test_iteration_summary_reasoning_details.py",
         "tests/agent/test_reasoning_only_stop_persistence.py",
@@ -882,20 +887,26 @@
         "tests/agent/test_steer.py",
         "tests/agent/test_transform_llm_output_persistence.py",
         "tests/agent/test_turn_api_call_interrupt.py",
+        "tests/conftest.py",
         "tests/gateway/test_failure_writer_ownership.py",
+        "tests/gateway/test_mirror.py",
         "tests/gateway/test_proxy_mode.py",
+        "tests/fixtures/db_agent.py",
         "tests/fixtures/secret_redaction.py"
       ],
       "native_tests": [
         "tests/agent/test_close_interrupted_tool_sequence.py",
+        "tests/agent/test_codex_stored_secret_redaction.py",
         "tests/agent/test_continuation_ceiling_wedge.py",
         "tests/agent/test_iteration_summary_reasoning_details.py",
         "tests/agent/test_reasoning_only_stop_persistence.py",
         "tests/agent/test_reply_line_before_silence.py",
+        "tests/agent/test_run_agent_codex_responses.py",
         "tests/agent/test_steer.py",
         "tests/agent/test_transform_llm_output_persistence.py",
         "tests/agent/test_turn_api_call_interrupt.py",
         "tests/gateway/test_failure_writer_ownership.py",
+        "tests/gateway/test_mirror.py",
         "tests/gateway/test_proxy_mode.py"
       ]
     }

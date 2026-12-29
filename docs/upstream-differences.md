@@ -136,8 +136,10 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   reply again, only the rewrite stays in the chat. The first reply comes back
   if the turn ends without a rewrite.
 - **Secrets in stored replies** (`0050`). A stopped, cut or rewritten reply is
-  stored with its secrets masked, like an ordinary reply. The delivered text
-  does not change.
+  stored with its secrets masked, like an ordinary reply. This includes a key
+  split between two pieces of a cut reply, the Codex copy of the text and the
+  copy that `hermes send` leaves in the chat. The delivered text does not
+  change. The Responses API store is not covered.
 - **Shorter Kanban output** (`0044`). `kanban_show` no longer returns the body
   and comments twice.
 

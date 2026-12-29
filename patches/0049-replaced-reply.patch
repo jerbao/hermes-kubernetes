@@ -283,7 +283,7 @@ index 9808019a..03d08ff4 100644
          """Lazily create the single-writer guard fields (#65991).
  
 diff --git a/agent/turn_final_response.py b/agent/turn_final_response.py
-index 8de65b12..65b9dafe 100644
+index 8de65b12..7d0ea89d 100644
 --- a/agent/turn_final_response.py
 +++ b/agent/turn_final_response.py
 @@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, Literal, Optional
@@ -294,34 +294,52 @@ index 8de65b12..65b9dafe 100644
  from agent.reasoning_promotion import answer_in_reasoning_capability, is_signed_thinking_block
  from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
  from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
-@@ -323,7 +324,7 @@ def finish_text_response(
+@@ -21,7 +22,7 @@ from agent.turn_empty_response import (
+     housekeeping_reply_line, recover_empty_response, take_housekeeping_reply_line,
+ )
+ from agent.turn_stop_gates import apply_stop_gates
+-from agent.turn_truncation import partial_result, repetition_copy
++from agent.turn_truncation import mask_closing_row, partial_result, repetition_copy
+ from agent.usage_anchor import release_discarded_reply
+ from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
+ 
+@@ -323,7 +324,13 @@ def finish_text_response(
          if _promoted:
              # Same sidecar as the final row: the wire copy must carry the promoted text, not only
              # ``reasoning_content``, or the continuation replays an empty assistant turn.
 -            interim_msg["api_content"] = final_response
 +            interim_msg["api_content"] = redact_assistant_reply(final_response)
++        else:
++            mask_closing_row(
++                agent, interim_msg, assistant_message,
++                [m for m in messages if isinstance(m, dict) and m.get("_length_continuation_fragment")],
++                truncated_response_parts or (),
++            )
          append_message(messages, interim_msg)
          agent._emit_interim_assistant_message(interim_msg)
          append_message(messages, {
-@@ -341,6 +342,8 @@ def finish_text_response(
+@@ -341,6 +348,9 @@ def finish_text_response(
  
      codex_ack_continuations = 0
  
 +    _fragments = [m for m in messages if isinstance(m, dict) and m.get("_length_continuation_fragment")]
-+    _fragment_texts = [text for text, _ in truncated_response_parts or ()]
++    _fragment_parts = list(truncated_response_parts or ())
++    _fragment_texts = [text for text, _ in _fragment_parts]
      final_response, _joined = _absorb_continuation_fragments(final_response, truncated_response_parts, messages)
      if _joined:
          truncated_response_parts, length_continue_retries = [], 0
-@@ -369,7 +372,7 @@ def finish_text_response(
+@@ -369,7 +379,9 @@ def finish_text_response(
      if _promoted:
          # Replay sidecar only: ``content`` stays empty so the row is never mistaken for a
          # real reply; ``build_api_messages`` substitutes ``api_content`` on the wire.
 -        final_msg["api_content"] = final_response
 +        final_msg["api_content"] = redact_assistant_reply(final_response)
++    else:
++        mask_closing_row(agent, final_msg, assistant_message, _fragments, _fragment_parts)
  
      # Dropped tool-call recovery (seen with Claude via gateways): finish_reason="tool_calls" with empty
      # tool_calls would end the turn unstarted; re-prompt (max 3 CONSECUTIVE stalls).
-@@ -419,7 +422,7 @@ def finish_text_response(
+@@ -419,7 +431,7 @@ def finish_text_response(
          conversation_history=conversation_history,
          pending_verification_response=_pending_verification_response,
          pending_verification_response_previewed=_pending_verification_response_previewed,
@@ -330,7 +348,7 @@ index 8de65b12..65b9dafe 100644
      )
      _pending_verification_response = _sg.pending_verification_response
      _pending_verification_response_previewed = _sg.pending_verification_response_previewed
-@@ -439,9 +442,9 @@ def finish_text_response(
+@@ -439,9 +451,9 @@ def finish_text_response(
          )
      if _transformed:
          if _promoted:
@@ -561,7 +579,7 @@ index 28d91861..757085d7 100644
          verdict = _continue(_kanban_nudge, "_kanban_stop_synthetic")
          logger.info(
 diff --git a/agent/turn_truncation.py b/agent/turn_truncation.py
-index 69a0a19f..21b06fe6 100644
+index 69a0a19f..de0f06cc 100644
 --- a/agent/turn_truncation.py
 +++ b/agent/turn_truncation.py
 @@ -19,6 +19,7 @@ from agent.error_classifier import FailoverReason
@@ -572,7 +590,74 @@ index 69a0a19f..21b06fe6 100644
  from agent.repetition_guard import is_repetition_dominated
  from agent.turn_api_call import stop_thinking_spinner
  from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
-@@ -96,7 +97,9 @@ def collapse_continuation_trail(
+@@ -45,6 +46,66 @@ _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
+     "/new to continue in a fresh one."
+ )
+ 
++def mask_secrets_across_cuts(agent: Any, rows: list[dict[str, Any]], parts: list[tuple[Any, bool]]) -> None:
++    """Mask a secret that a length cut split over several stored rows: no piece matches a secret
++    pattern alone. ``parts`` holds each row's raw ``(text, is_partial_stub)``. A row already flushed
++    is marked for an in-place rewrite."""
++    from agent.context_compressor import _DB_PERSISTED_MARKER
++    from agent.conversation_loop import _continuation_overlap_length
++    from session_rules.turns import flatten_message_text
++
++    if len(rows) < 2 or len(rows) != len(parts):
++        return
++    texts: list[str] = []
++    previous_was_stub = False
++    for raw, is_stub in parts:
++        text = agent._strip_think_blocks(flatten_message_text(raw) or "")
++        if previous_was_stub and text:
++            text = text[_continuation_overlap_length("".join(texts)[-len(text):], text):]
++        texts.append(text)
++        previous_was_stub = is_stub
++    whole = redact_assistant_reply("".join(texts))
++    split = [
++        redact_assistant_reply("".join(texts[:i])) + redact_assistant_reply("".join(texts[i:])) != whole
++        for i in range(1, len(texts))
++    ]
++    start = 0
++    while start < len(split):
++        if not split[start]:
++            start += 1
++            continue
++        end = start + 1
++        while end < len(split) and split[end]:
++            end += 1
++        masked = redact_assistant_reply("".join(texts[start:end + 1]))
++        last, kept = texts[end], 0
++        while kept < min(len(masked), len(last)) and masked[-1 - kept] == last[-1 - kept]:
++            kept += 1
++        cut = len(masked) - kept
++        contents = [redact_assistant_reply(masked[:cut]), *[""] * (end - start - 1), masked[cut:]]
++        for row, content in zip(rows[start:end + 1], contents):
++            content = content.strip() or "***"
++            if row.get("content") != content:
++                row["content"] = content
++                # The items repeat the text; without them the replay is built from ``content``.
++                row.pop("codex_message_items", None)
++                row.pop(_DB_PERSISTED_MARKER, None)
++                agent._db_flush_scan_prefix = None
++        start = end
++
++
++def mask_closing_row(agent: Any, row: dict[str, Any], assistant_message: Any, fragments: Any = (), parts: Any = ()) -> None:
++    """Mask a secret split between ``row`` and the cut rows before it: the length ``fragments``,
++    or the Codex ``incomplete`` rows of this turn."""
++    raw = getattr(assistant_message, "content", None)
++    if parts:
++        mask_secrets_across_cuts(agent, [*fragments, row], [*parts, (raw, False)])
++    cut_rows = getattr(agent, "_codex_cut_rows", ())
++    agent._codex_cut_rows = ()
++    if isinstance(cut_rows, tuple) and cut_rows:
++        mask_secrets_across_cuts(agent, [*(r for r, _ in cut_rows), row], [*((t, False) for _, t in cut_rows), (raw, False)])
++
++
+ def collapse_continuation_trail(
+     agent: Any, messages: list[dict[str, Any]], current_turn_user_idx: Any, *,
+     finish_reason: str, parts: Optional[list[str]] = None,
+@@ -96,7 +157,9 @@ def collapse_continuation_trail(
          from agent.turn_finalizer import apply_llm_output_transform
          partial, _, _ = apply_llm_output_transform(agent, partial, turn_id=getattr(agent, "_current_turn_id", "") or "")
      if partial:
@@ -583,7 +668,7 @@ index 69a0a19f..21b06fe6 100644
      agent._session_messages = messages
      return partial
  
-@@ -323,6 +326,10 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
+@@ -323,7 +386,15 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
          interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
          interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
          append_message(messages, interim_msg)
@@ -592,8 +677,27 @@ index 69a0a19f..21b06fe6 100644
 +            bool(st.truncated_response_parts) and getattr(agent, "_fragment_unseen", False) is True
 +        ) or not agent._reply_fully_streamed(interim_msg)
          st.truncated_response_parts.append((_interim_content, st.is_stub))
++        mask_secrets_across_cuts(
++            agent, [m for m in messages if isinstance(m, dict) and m.get("_length_continuation_fragment")],
++            st.truncated_response_parts,
++        )
          if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
              # This path skips the response intake: a real partial reply is the response boundary for
+             # every correction its request carried, even if the continuation then stalls (EDGE-031).
+@@ -659,6 +730,13 @@ def continue_codex_incomplete(
+                 else:
+                     last_msg[_key] = interim_msg[_key]
+         else:
++            cut_rows = getattr(agent, "_codex_cut_rows", ())
++            cut_rows = cut_rows if isinstance(cut_rows, tuple) else ()
++            if interim_has_content:
++                mask_closing_row(agent, interim_msg, assistant_message)
++                # Only a cut can split a secret; a finished commentary message starts a new text.
++                was_cut = _codex_finish_reason(response) == "incomplete"
++                agent._codex_cut_rows = (*cut_rows, (interim_msg, assistant_message.content)) if was_cut else ()
+             append_message(messages, interim_msg)
+             agent._emit_interim_assistant_message(interim_msg)
+ 
 diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts b/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts
 index c102733e..7c5d69d9 100644
 --- a/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts
