@@ -697,7 +697,7 @@ def pre_verify(
     changed_paths: Any = None,
     attempt: int = 0,
     **_: Any,
-) -> Optional[Dict[str, str]]:
+) -> Optional[Dict[str, Any]]:
     mode = _mode("gaps")
     if mode == "off" or attempt or not isinstance(final_response, str) or not changed_paths:
         return None
@@ -723,7 +723,9 @@ def pre_verify(
         return p >= gaps.CUT
 
     hit = _run(work, mode, GAPS_WAIT_SECONDS + 8.0)
-    return {"action": "continue", "message": gaps.message()} if hit else None
+    if not hit:
+        return None
+    return {"action": "continue", "message": gaps.message(), "replaces_reply": True}
 
 
 # -- slash commands --------------------------------------------------------------------------

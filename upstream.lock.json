@@ -70,7 +70,7 @@
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "sha256": "c3a120b448d5c634c80d4a28a70e975fe76fe7e73fdbda3bb085776e23f02012",
+      "sha256": "36cbeb25ccf321df0a2b846c7d4eb361a0291f03d98b010ff31a8ebc44840fa3",
       "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
@@ -308,7 +308,7 @@
     },
     {
       "path": "patches/0039-fallback-compaction-hook.patch",
-      "sha256": "e6f43f2bfcc7e8bd81f9f5dc242a5538e5a6bbe7030bb13812611dadd6d4aa55",
+      "sha256": "58b65607f0f076233a1d64e7a848fe371abbfbe885b760d8529b2ba8281932a3",
       "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch, dropped when the primary is restored first",
       "native_tests": [
         "tests/agent/test_engine_preflight_wire.py",
@@ -420,6 +420,25 @@
       "sha256": "ca5c02323dcf0ddcb6b44559984d748445fb5d4a2231e7ab50d4a15b6ae15f2d",
       "description": "Desktop imports the pins an earlier build of this distribution left in hermes.desktop.unsentPins into the upstream pinIntents journal, once per gateway, so a pin the gateway never confirmed is still sent after the update",
       "native_tests": []
+    },
+    {
+      "path": "patches/0049-replaced-reply.patch",
+      "sha256": "59dfdd9d212ae47990ab98b2991a8c0b88f17450003c9a45cf104898a2fcec0b",
+      "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
+      "native_tests": [
+        "tests/acp_adapter/test_gateway_delivery_shapes.py",
+        "tests/acp_adapter/test_history_replay.py",
+        "tests/agent/test_shell_hooks.py",
+        "tests/agent/test_verification_continuation_budget.py",
+        "tests/gateway/test_api_server_turn_boundary.py",
+        "tests/gateway/test_local_viewer_events_turn.py",
+        "tests/hermes_cli/test_cli_copy_command.py",
+        "tests/hermes_cli/test_cli_init.py",
+        "tests/hermes_cli/test_gateway_agent.py",
+        "tests/hermes_cli/test_gateway_tools_notify.py",
+        "tests/hermes_cli/test_plugins_pre_verify.py",
+        "tests/tui_gateway/test_stream_segment_identity.py"
+      ]
     }
   ],
   "native_tests": [
@@ -546,6 +565,18 @@
     "tests/agent/subagents/test_delegation_route_fields.py",
     "tests/hermes_cli/test_web_delegation_routing.py",
     "tests/agent/test_subagent_lifecycle.py",
-    "tests/agent/test_usage_pricing.py"
+    "tests/agent/test_usage_pricing.py",
+    "tests/acp_adapter/test_gateway_delivery_shapes.py",
+    "tests/acp_adapter/test_history_replay.py",
+    "tests/agent/test_shell_hooks.py",
+    "tests/agent/test_verification_continuation_budget.py",
+    "tests/gateway/test_api_server_turn_boundary.py",
+    "tests/gateway/test_local_viewer_events_turn.py",
+    "tests/hermes_cli/test_cli_copy_command.py",
+    "tests/hermes_cli/test_cli_init.py",
+    "tests/hermes_cli/test_gateway_agent.py",
+    "tests/hermes_cli/test_gateway_tools_notify.py",
+    "tests/hermes_cli/test_plugins_pre_verify.py",
+    "tests/tui_gateway/test_stream_segment_identity.py"
   ]
 }

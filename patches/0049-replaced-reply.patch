@@ -1,0 +1,3722 @@
+diff --git a/acp_adapter/gateway_reply.py b/acp_adapter/gateway_reply.py
+index e5c6537e..a54cf549 100644
+--- a/acp_adapter/gateway_reply.py
++++ b/acp_adapter/gateway_reply.py
+@@ -1,6 +1,6 @@
+ """How a gateway turn's reply reaches the editor: ``messageId`` grouping, exactly-once final text, tool and
+ permission bubbles closed. Mixed into ``GatewayACPAgent``, whose state
+-(``_conn``, ``_streamed``, ``_segments``, ``_tool_args``, ``_message_ids``, ``_cut``) it reads and updates."""
++(``_conn``, ``_streamed``, ``_segments``, ``_kept``, ``_tool_args``, ``_message_ids``, ``_cut``) it reads and updates."""
+ from __future__ import annotations
+ 
+ import logging
+@@ -104,6 +104,7 @@ class GatewayReplyMixin:
+         text = _text(payload)
+         streamed = self._streamed.pop(aid, "")
+         shown = self._segments.pop(aid, [])
++        self._kept.pop(aid, None)
+         cut = self._cut.pop(aid, None)
+         # Local interrupt status is metadata; ACP carries it in stop_reason.
+         if not text or (payload.get("outcome") == "cancelled"
+diff --git a/acp_adapter/gateway_server.py b/acp_adapter/gateway_server.py
+index 5ff737ce..1b89f8d1 100644
+--- a/acp_adapter/gateway_server.py
++++ b/acp_adapter/gateway_server.py
+@@ -89,6 +89,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+         self._streamed = {}
+         # Admission -> closed reply segments already shown (interim commentary, pre-tool deltas).
+         self._segments = {}
++        # Admission -> the reply taken back that this editor was shown whole.
++        self._kept = {}
+         self._changed = asyncio.Condition()
+         self._failure = None
+         # Connection generation: a waiter whose transport was replaced reports that transport's
+@@ -319,6 +321,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+         # ``messageId`` closes too: the next reply must not reuse it.
+         self._streamed.clear()
+         self._segments.clear()
++        self._kept.clear()
+         self._message_ids.clear()
+         self._cut.clear()
+         async with self._changed:
+@@ -1296,7 +1299,19 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+             self._close_segment(aid)
+             text = _text(payload)
+             self._end_message(sid)
+-            if not payload.get("already_streamed") and text.strip():
++            # ``replaced``: a reply being taken back, never one to deliver. One shown whole stays on the
++            # editor's screen, so it is not sent again when it comes back. ``already_streamed`` is what the
++            # agent sent: this editor may have joined late or lost frames.
++            if payload.get("replaced"):
++                self._kept.pop(aid, None)
++                from agent.redact_phone_policy import redact_assistant_reply
++                # The frame's text is redacted, the deltas are not.
++                seen = "".join(redact_assistant_reply("".join(self._segments.get(aid, []))).split())
++                if payload.get("already_streamed") and aid not in self._cut and seen.endswith("".join(text.split())):
++                    self._kept[aid] = text
++                    self._segments.setdefault(aid, []).append(text)
++            shown = payload.get("replaced") is False and text == self._kept.get(aid)
++            if not (payload.get("already_streamed") or payload.get("replaced") or shown) and text.strip():
+                 self._segments.setdefault(aid, []).append(text)
+                 if self._conn:
+                     await self._conn.session_update(session_id=editor_id, update=self._chunk(sid, text + "\n\n"))
+@@ -1306,6 +1321,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+                 # A retry's terminal receipt claimed this reply; it is shown once, from there.
+                 self._streamed.pop(aid, None)
+                 self._segments.pop(aid, None)
++                self._kept.pop(aid, None)
+                 return
+             self._settling.add(aid)
+             try:
+diff --git a/acp_adapter/history.py b/acp_adapter/history.py
+index 1aa1af20..56af35de 100644
+--- a/acp_adapter/history.py
++++ b/acp_adapter/history.py
+@@ -136,11 +136,12 @@ def _history_replay_updates(history: list[dict[str, Any]]):
+         if role == "user":
+             yield from _user_history_updates(message)
+         elif role == "assistant":
+-            thought = _history_reasoning_text(message)
+-            if thought:
+-                yield acp.update_agent_thought_text(thought)
+-            if (chunk := _history_message_chunk(role, message)) is not None:
+-                yield chunk
++            if message.get("display_kind") != "hidden":
++                thought = _history_reasoning_text(message)
++                if thought:
++                    yield acp.update_agent_thought_text(thought)
++                if (chunk := _history_message_chunk(role, message)) is not None:
++                    yield chunk
+             tool_calls = message.get("tool_calls")
+             for tool_call in tool_calls if isinstance(tool_calls, list) else ():
+                 if not isinstance(tool_call, dict):
+diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
+index 0fb51447..1438fdb4 100644
+--- a/agent/conversation_loop.py
++++ b/agent/conversation_loop.py
+@@ -1822,7 +1822,7 @@ def run_conversation(
+     addresses, after every history rewrite including post-turn micro-compaction.
+     """
+     from agent.turn_context import export_current_turn_boundary
+-    from agent.turn_finalizer import fence_result_reply, settle_held_final
++    from agent.turn_finalizer import fence_result_reply, settle_held_final, settle_replaced_replies
+     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
+     from agent import turn_tool_tally
+     from agent.interrupt_control import begin_turn_steering
+@@ -1834,6 +1834,8 @@ def run_conversation(
+ 
+     preload_turn_completion_modules()
+     agent._hold_silence_reply = hold_silence_reply is True
++    agent._replaced_replies = []
++    agent._held_rewrite = None
+     begin_turn_steering(agent)
+     turn_tool_tally.reset(agent)
+     agent._voice_review_reasoning = None
+@@ -1869,6 +1871,7 @@ def run_conversation(
+     from agent.primary_auth_fallback import lead_failed_turn_with_primary_auth
+     lead_failed_turn_with_primary_auth(agent, result)
+     settle_held_final(agent, result)
++    settle_replaced_replies(agent, result)
+     result = export_current_turn_boundary(agent, result, user_message)
+     if isinstance(result, dict):
+         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
+diff --git a/agent/shell_hooks/wire.py b/agent/shell_hooks/wire.py
+index 8425c41f..1b9cfa5d 100644
+--- a/agent/shell_hooks/wire.py
++++ b/agent/shell_hooks/wire.py
+@@ -90,7 +90,10 @@ def _parse_pre_verify(data: dict[str, Any]) -> Optional[dict[str, Any]]:
+     action = str(data.get("action") or data.get("decision") or "").strip().lower()
+     message = data.get("message") or data.get("reason")
+     if action in {"continue", "block"} and isinstance(message, str) and message.strip():
+-        return {"action": "continue", "message": message.strip()}
++        directive: dict[str, Any] = {"action": "continue", "message": message.strip()}
++        if data.get("replaces_reply") is True:
++            directive["replaces_reply"] = True
++        return directive
+     return None
+ 
+ 
+diff --git a/agent/stream_delivery.py b/agent/stream_delivery.py
+index 9808019a..3731555c 100644
+--- a/agent/stream_delivery.py
++++ b/agent/stream_delivery.py
+@@ -13,6 +13,8 @@ from session_rules.turns import (
+     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
+ )
+ from agent.history_commentary import COMMENTARY_WITHHELD, commentary_items, visible_commentary
++from agent.message_sanitization import _sanitize_surrogates
++from agent.redact_phone_policy import redact_assistant_reply
+ from agent.stream_diag import note_first_output
+ 
+ # Model-only compaction frames a reply must never open with: the handoff and the merged carrier's header.
+@@ -172,18 +174,25 @@ class StreamDeliveryMixin:
+             logger.debug("%s plugin hook enqueue failed", label or event, exc_info=True)
+ 
+     def _reset_stream_delivery_tracking(self) -> None:
+-        """Reset tracking for text delivered during the current model response.
+-
+-        Flushes the think scrubber's benign tail first, routed through the context scrubber (a span
+-        straddling the boundary must still be caught), then the context scrubber's own tail.
+-        """
+-        think_scrubber = getattr(self, "_stream_think_scrubber", None)
+-        ctx_scrubber = getattr(self, "_stream_context_scrubber", None)
++        """Reset tracking for text delivered during the current model response."""
+         # Inline <think> text is forwarded to the reasoning pane only while no native reasoning delta
+         # arrived for this model response (#89647).
+         self._native_reasoning_streamed = False
+         # Next stream re-reads plugins.stream_reasoning_deltas (config edits land per request).
+         self._stream_reasoning_hooks_enabled = None
++        self._flush_stream_tails()
++        # A hold the finished reply never settled (a tool-call response) is dropped: its text reaches
++        # the display as that response's interim message instead.
++        if (hold := _handoff_hold(self)) is not None:
++            hold.reset()
++        self._current_streamed_assistant_text = ""
++
++    def _flush_stream_tails(self) -> None:
++        """Deliver what the stream scrubbers still hold: the think scrubber's benign tail first, routed
++        through the context scrubber (a span straddling the boundary must still be caught), then the
++        context scrubber's own tail."""
++        think_scrubber = getattr(self, "_stream_think_scrubber", None)
++        ctx_scrubber = getattr(self, "_stream_context_scrubber", None)
+ 
+         def deliver(tail: str) -> None:
+             # Recorded only once shown (as ``_fire_stream_delta``): a held tail must not become an
+@@ -206,11 +215,6 @@ class StreamDeliveryMixin:
+             deliver(ctx_scrubber.feed(think_tail) if think_tail and ctx_scrubber is not None else think_tail)
+         if ctx_scrubber is not None:
+             deliver(ctx_scrubber.flush())
+-        # A hold the finished reply never settled (a tool-call response) is dropped: its text reaches
+-        # the display as that response's interim message instead.
+-        if (hold := _handoff_hold(self)) is not None:
+-            hold.reset()
+-        self._current_streamed_assistant_text = ""
+ 
+     @property
+     def _current_streamed_assistant_text(self) -> str:
+@@ -358,6 +362,64 @@ class StreamDeliveryMixin:
+                               record=[visible] if clarify_content else undelivered_parts or [visible],
+                               asks_clarify=asks_clarify)
+ 
++    def _retract_streamed_reply(self, assistant_msg: dict[str, Any], fragments: Any = (), reply: str = "") -> str:
++        """Take a reply the next one replaces off the screen. Returns its text when the user is left
++        without it (dropped, or never streamed), "" when it stays on screen: a client that cannot drop
++        text gets the ordinary interim seal. ``fragments`` are the earlier texts of a length-continued
++        ``reply`` as the model sent them: the stored rows may be redacted, the streamed text is not."""
++        visible = self._interim_assistant_visible_text(assistant_msg)
++        streamed = self._interim_visible_and_streamed(visible)[1]
++        pieces = [self._interim_assistant_visible_text({"content": text}) for text in fragments]
++        if pieces:
++            visible = redact_assistant_reply(fence_recalled_context(reply))
++        if not visible or not streamed:
++            return visible or ""
++        cb = getattr(self, "retract_reply_callback", None)
++        if cb is None:
++            self._emit_interim_assistant_message(assistant_msg)
++            return ""
++        try:
++            unseen = bool(pieces) and getattr(self, "_fragment_unseen", False) is True
++            cb(visible, fragments=pieces, complete=self._reply_fully_streamed(assistant_msg) and not unseen)
++            return visible
++        except Exception:
++            logger.debug("retract_reply_callback error", exc_info=True)
++            return ""
++
++    def _reply_fully_streamed(self, assistant_msg: dict[str, Any]) -> bool:
++        """Whether the user saw all of a reply. The stored text is sanitized and may be redacted, so the
++        streamed one goes through the same steps first."""
++        self._flush_stream_tails()
++        streamed = _sanitize_surrogates(
++            self._strip_think_blocks(getattr(self, "_current_streamed_assistant_text", "") or "").strip())
++        normalize = self._normalize_interim_visible_text
++        return normalize(fence_recalled_context(redact_assistant_reply(streamed))) == normalize(
++            self._interim_assistant_visible_text(assistant_msg))
++
++    def _release_retracted_reply(self) -> None:
++        """Tell clients the rewrite is in, so a Stop no longer brings the retracted reply back. Not part
++        of the interim message: that one is optional."""
++        cb = getattr(self, "retract_reply_callback", None)
++        if cb is None:
++            return
++        try:
++            cb("", restore=True)
++        except Exception:
++            logger.debug("retract_reply_callback error", exc_info=True)
++
++    def _restore_retracted_reply(self, text: str) -> None:
++        """Show again a reply whose replacement never came. A silence hold delivers it at its settlement."""
++        if getattr(self, "_hold_silence_reply", False) is True:
++            return
++        cb = getattr(self, "retract_reply_callback", None)
++        if cb is None:
++            self._deliver_interim(text, already_streamed=False, record=[text])
++            return
++        try:
++            cb(text, restore=True)
++        except Exception:
++            logger.debug("retract_reply_callback error", exc_info=True)
++
+     def _ensure_stream_writer_state(self) -> None:
+         """Lazily create the single-writer guard fields (#65991).
+ 
+diff --git a/agent/turn_final_response.py b/agent/turn_final_response.py
+index 8de65b12..4d80c744 100644
+--- a/agent/turn_final_response.py
++++ b/agent/turn_final_response.py
+@@ -341,6 +341,8 @@ def finish_text_response(
+ 
+     codex_ack_continuations = 0
+ 
++    _fragments = [m for m in messages if isinstance(m, dict) and m.get("_length_continuation_fragment")]
++    _fragment_texts = [text for text, _ in truncated_response_parts or ()]
+     final_response, _joined = _absorb_continuation_fragments(final_response, truncated_response_parts, messages)
+     if _joined:
+         truncated_response_parts, length_continue_retries = [], 0
+@@ -419,7 +421,7 @@ def finish_text_response(
+         conversation_history=conversation_history,
+         pending_verification_response=_pending_verification_response,
+         pending_verification_response_previewed=_pending_verification_response_previewed,
+-        effective_task_id=effective_task_id,
++        effective_task_id=effective_task_id, reply_fragments=_fragments, fragment_texts=_fragment_texts,
+     )
+     _pending_verification_response = _sg.pending_verification_response
+     _pending_verification_response_previewed = _sg.pending_verification_response_previewed
+diff --git a/agent/turn_finalizer.py b/agent/turn_finalizer.py
+index b2e80fff..5a3723f9 100644
+--- a/agent/turn_finalizer.py
++++ b/agent/turn_finalizer.py
+@@ -18,9 +18,10 @@ from agent.interrupt_control import interrupted_during_api_call_reason
+ from agent.turn_failure_copy import exit_reason_failure, stamp_failure
+ from agent.context_compressor import _DB_PERSISTED_MARKER
+ from session_rules.recovery import trailing_tool_run_has_receipt
+-from session_rules.turns import flatten_message_text
++from session_rules.turns import flatten_message_text, message_uid_or_none
+ from agent.message_metadata import append_message, stamp_message_timestamp
+ from agent.message_sanitization import _sanitize_surrogates
++from agent.redact_phone_policy import redact_assistant_reply
+ from agent.review_signals import build_review_signals, skill_review_due
+ from agent.served_model import result_model_fields
+ 
+@@ -284,7 +285,7 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
+         # (#65919 §7)
+         _tail = messages[-1] if messages else None
+         if not isinstance(_tail, dict) or _tail.get("role") != "assistant":
+-            append_message(messages, {"role": "assistant", "content": final_response})
++            append_message(messages, {"role": "assistant", "content": redact_assistant_reply(final_response)})
+         elif (
+             _tail.get("content") != final_response
+             and _assistant_row_missing_visible_text(_tail)
+@@ -292,7 +293,7 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
+         ):
+             # Pure tool-call turn or stream-recovered blank (#95514): fill the persisted
+             # blank row's content rather than append a second row.
+-            _tail["content"] = final_response
++            _tail["content"] = redact_assistant_reply(final_response)
+             stamp_message_timestamp(_tail)
+             _tail.pop(_DB_PERSISTED_MARKER, None)
+             agent._db_flush_scan_prefix = None
+@@ -609,6 +610,92 @@ def settle_held_final(agent, result: Any) -> None:
+     result.update(final_response=final, response_transformed=transformed, pre_transform_response=None)
+ 
+ 
++def settle_replaced_replies(agent, result: Any) -> None:
++    """Hide the replies a ``pre_verify`` hook asked to replace, once their rewrite exists. A turn that
++    ends without one (interrupt, provider error, empty rewrite, spent budget) keeps the last of them
++    visible, and shows it again when it was taken off the screen."""
++    replaced, agent._replaced_replies = getattr(agent, "_replaced_replies", None) or [], []
++    held, agent._held_rewrite = getattr(agent, "_held_rewrite", None), None
++    if not replaced or not isinstance(result, dict):
++        return
++    exit_reason = str(result.get("turn_exit_reason"))
++    has_final = bool(str(result.get("final_response") or "").strip())
++    budget_spent = exit_reason.startswith("max_iterations_reached")
++    # Another gate may have held the rewrite: "stored" is in the transcript whatever ends the turn,
++    # "pending" reaches the user only as the budget fallback.
++    rewritten = held == "stored" or (held == "pending" and budget_spent and has_final) or bool(
++        has_final and result.get("completed")
++        and not result.get("failed") and exit_reason.startswith("text_response(")
++    )
++    superseded = rewritten or (budget_spent and _stored_again(replaced[-1][0][-1], result))
++    hidden = [msg for rows, _ in (replaced if superseded else replaced[:-1]) for msg in rows]
++    for msg in hidden:
++        _hide_stored_reply(agent, msg, result.get("messages") or ())
++    if hidden and result.get("last_reasoning"):
++        # Only the replaced replies: a hidden user row is still the turn boundary.
++        ids, uids = {id(m) for m in hidden}, {message_uid_or_none(m) for m in hidden} - {None}
++        result["last_reasoning"] = _last_turn_reasoning([
++            m for m in result.get("messages") or ()
++            if id(m) not in ids and not (m.get("role") == "assistant" and message_uid_or_none(m) in uids)])
++    unseen = replaced[-1][1]
++    # A spent budget already returns the replaced reply as the final (``_resolve_budget_fallback``).
++    if not rewritten and unseen and not budget_spent:
++        agent._restore_retracted_reply(unseen)
++
++
++def _stored_again(msg: dict[str, Any], result: dict[str, Any]) -> bool:
++    """Whether the budget fallback stored the replaced reply ``msg`` a second time, as the turn's final."""
++    messages = [m for m in result.get("messages") or () if isinstance(m, dict)]
++    uid = message_uid_or_none(msg)
++    own = [i for i, m in enumerate(messages) if m is msg or (uid and message_uid_or_none(m) == uid)]
++    final = redact_assistant_reply(str(result.get("final_response") or "")).strip()
++    return bool(own and final) and any(
++        m.get("role") == "assistant" and isinstance(m.get("_row_id"), int)
++        and str(m.get("content") or "").strip() == final
++        for m in messages[own[-1] + 1:]
++    )
++
++
++_SILENCE_HOLD_KEYS = ("pending_silence_turn", "silence_admission_id")
++
++
++def _hide_stored_reply(agent, msg: dict[str, Any], messages: Any = ()) -> None:
++    """Hide one reply in memory and in the store. Compaction re-inserts a carried reply as a copy with a
++    new row id and the same uid, so every live copy is addressed. The silence hold is dropped too: its
++    settlement shows each row it still owns."""
++    from agent.agent_init_session import agent_interface
++    from agent.session_persistence import _persist_lock
++    uid = message_uid_or_none(msg)
++    copies = [msg, *(
++        m for m in messages
++        if uid and isinstance(m, dict) and m is not msg and m.get("role") == "assistant"
++        and message_uid_or_none(m) == uid
++    )]
++    for copy in copies:
++        copy["display_kind"] = "hidden"
++        if copy.get("display_metadata"):
++            copy["display_metadata"] = {
++                k: v for k, v in copy["display_metadata"].items() if k not in _SILENCE_HOLD_KEYS}
++    with _persist_lock(agent):
++        store = agent_interface(agent)
++        row_ids = dict.fromkeys(rid for m in copies if isinstance(rid := m.get("_row_id"), int))
++        if not row_ids or store is None:
++            return
++        log = logging.getLogger("run_agent")
++        try:
++            hidden = [
++                store.messages.merge_message_display_metadata(
++                    agent.session_id, row_id, display_kind="hidden",
++                    display_metadata=dict.fromkeys(_SILENCE_HOLD_KEYS))
++                for row_id in row_ids]
++        except Exception:
++            log.warning(
++                "could not hide the replaced reply for session=%s", agent.session_id or "none", exc_info=True)
++            return
++        if not any(hidden):
++            log.warning("no live row of the replaced reply to hide for session=%s", agent.session_id or "none")
++
++
+ def fence_result_reply(result: Any) -> None:
+     """Strip echoed ``<memory-context>`` spans from ``final_response``/``pre_transform_response`` (#81312).
+     A non-streamed reply reaches adapters (email bodies included) only through ``final_response``;
+diff --git a/agent/turn_stop_gates.py b/agent/turn_stop_gates.py
+index 28d91861..757085d7 100644
+--- a/agent/turn_stop_gates.py
++++ b/agent/turn_stop_gates.py
+@@ -118,13 +118,21 @@ def _late_lsp_verdicts(agent) -> Optional[str]:
+             + body)
+ 
+ 
+-def _append_interim_answer(agent, final_msg, messages, conversation_history, flush_fail_msg: str) -> None:
++def _append_interim_answer(
++    agent, final_msg, messages, conversation_history, flush_fail_msg: str, *, emit: bool = True,
++) -> None:
+     """Real content: persist and emit as interim so the user sees the attempted answer;
+     only the nudge is flagged synthetic (#65919). A held turn's answer (typed hidden) is not shown
+     and flushes with the turn instead, so a budget fallback can still publish it as the rewrite."""
+-    agent._emit_interim_assistant_message(final_msg)
++    stored = final_msg.get("display_kind") != "hidden"
++    if stored:
++        agent._held_rewrite = "stored"
++    if emit:
++        agent._emit_interim_assistant_message(final_msg)
++        if stored and getattr(agent, "_replaced_replies", None):
++            agent._release_retracted_reply()
+     append_message(messages, final_msg)
+-    if final_msg.get("display_kind") == "hidden":
++    if not stored:
+         return
+     try:
+         agent._flush_messages_to_session_db(messages, conversation_history)
+@@ -136,6 +144,7 @@ def apply_stop_gates(
+     agent: Any, final_msg: dict[str, Any], *, final_response: Any, messages: list[dict[str, Any]],
+     conversation_history: Any, pending_verification_response: Any,
+     pending_verification_response_previewed: Any, effective_task_id: Optional[str] = None,
++    reply_fragments: Any = (), fragment_texts: Any = (),
+ ) -> StopGateVerdict:
+     """Run late-LSP → finite-turn background completions → verify-on-stop → pre_verify hook →
+     kanban stop guard, in that order. Nudges
+@@ -210,10 +219,23 @@ def apply_stop_gates(
+     if _verify_nudge2:
+         agent._pre_verify_nudges = _attempt + 1
+         final_msg["finish_reason"] = "verify_hook_continue"
++        _replaces = (
++            getattr(_verify_nudge2, "replaces_reply", False) is True
++            and getattr(agent, "_hold_stream", False) is not True
++        )
++        _unseen = agent._retract_streamed_reply(final_msg, fragment_texts, final_response) if _replaces else ""
++        # Stored visible: only a finished rewrite hides it (``settle_replaced_replies``).
+         _append_interim_answer(
+-            agent, final_msg, messages, conversation_history, "pre_verify interim flush failed"
++            agent, final_msg, messages, conversation_history, "pre_verify interim flush failed",
++            emit=not _replaces,
+         )
+-        verdict = _continue(_verify_nudge2, "_pre_verify_synthetic")
++        if _replaces:
++            agent._held_rewrite = None
++            agent._replaced_replies = [
++                *(getattr(agent, "_replaced_replies", None) or []), ([*reply_fragments, final_msg], _unseen)]
++        verdict = _continue(str(_verify_nudge2), "_pre_verify_synthetic")
++        if _unseen:
++            verdict.pending_verification_response_previewed = False
+         logger.debug("pre_verify nudge issued (attempt %d)", agent._pre_verify_nudges)
+         return verdict
+ 
+@@ -222,6 +244,8 @@ def apply_stop_gates(
+         agent._kanban_stop_nudges = getattr(agent, "_kanban_stop_nudges", 0) + 1
+         final_msg["finish_reason"] = "kanban_terminal_required"
+         final_msg["_kanban_stop_synthetic"] = True
++        if getattr(agent, "_held_rewrite", None) != "stored":
++            agent._held_rewrite = "pending"  # scaffolding: this row is never stored
+         append_message(messages, final_msg)
+         verdict = _continue(_kanban_nudge, "_kanban_stop_synthetic")
+         logger.info(
+diff --git a/agent/turn_truncation.py b/agent/turn_truncation.py
+index 69a0a19f..afe657e0 100644
+--- a/agent/turn_truncation.py
++++ b/agent/turn_truncation.py
+@@ -323,6 +323,10 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
+         interim_msg = agent._build_assistant_message(assistant_message, st.finish_reason)
+         interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
+         append_message(messages, interim_msg)
++        # The next request resets the streamed text, so what the user saw of this fragment is read now.
++        agent._fragment_unseen = (
++            bool(st.truncated_response_parts) and getattr(agent, "_fragment_unseen", False) is True
++        ) or not agent._reply_fully_streamed(interim_msg)
+         st.truncated_response_parts.append((_interim_content, st.is_stub))
+         if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
+             # This path skips the response intake: a real partial reply is the response boundary for
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts b/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts
+index c102733e..7c5d69d9 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts
+@@ -59,6 +59,7 @@ export function terminalCompletionState(
+     return {
+       ...state,
+       messages: replaceTurnWithContentRefused(state.messages, occurredAt),
++      retractedReply: undefined,
+       adoptedRunningTurn: false,
+       heartbeatSettledStreamId: null,
+       streamId: null,
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
+index ed51bc38..26bdeeaa 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts
+@@ -233,6 +233,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
+       awaitingResponse: true,
+       sawAssistantPayload: false,
+       interrupted: false,
++      retractedReply: undefined,
+       interimBoundaryPending: false,
+       // Backend accepted the turn — the no-payload settle gate below may
+       // now treat a running=false heartbeat as a real turn end.
+@@ -300,8 +301,8 @@ export function handleMessageStreamEvent(ctx: GatewayEventContext): boolean {
+       flushQueuedDeltas(sessionId)
+       const text = coerceGatewayText(payload?.text)
+ 
+-      if (text) {
+-        finalizeInterimAssistantMessage(sessionId, text, occurredAt, segmentStamp(payload))
++      if (text || payload?.replaced === false) {
++        finalizeInterimAssistantMessage(sessionId, text, occurredAt, segmentStamp(payload), payload?.replaced ?? undefined)
+       }
+     }
+ 
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/types.ts b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/types.ts
+index 11ae65fc..5821e418 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/types.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/types.ts
+@@ -40,7 +40,8 @@ export interface GatewayEventDeps {
+     sessionId: string,
+     text: string,
+     occurredAt?: number,
+-    stamp?: null | SegmentStamp
++    stamp?: null | SegmentStamp,
++    replaced?: boolean
+   ) => void
+   hydrateFromStoredSession: (
+     attempts?: number,
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/index.ts b/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
+index b95f7675..0e39a699 100644
+--- a/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/index.ts
+@@ -822,7 +822,13 @@ export function useMessageStream({
+   )
+ 
+   const finalizeInterimAssistantMessage = useCallback(
+-    (sessionId: string, text: string, occurredAt = Date.now() / 1000, stamp?: null | SegmentStamp) => {
++    (
++      sessionId: string,
++      text: string,
++      occurredAt = Date.now() / 1000,
++      stamp?: null | SegmentStamp,
++      replaced?: boolean
++    ) => {
+       if (stamp) {
+         const admitted = admitSegmentSeal(segmentCursorsRef.current.get(sessionId), stamp)
+         segmentCursorsRef.current.set(sessionId, admitted.cursor)
+@@ -840,11 +846,65 @@ export function useMessageStream({
+ 
+         const authoritativeText = renderMediaTags(text).trim()
+ 
++        const streamId = state.streamId
++
+         if (!authoritativeText) {
+-          return state
++          if (replaced !== false) {
++            return state
++          }
++
++          // The rewrite is stored: a Stop no longer brings the replaced reply back. The interim message
++          // that seals the rewrite is optional, so a bubble still open is sealed here.
++          const open = state.messages.find(m => streamId && m.id === streamId)
++
++          if (!open || !chatMessageText(open).trim()) {
++            return { ...state, retractedReply: undefined }
++          }
++
++          return {
++            ...state,
++            messages: state.messages.map(m =>
++              m === open
++                ? {
++                    ...m,
++                    parts: completeOpenTimelineParts(m.parts, occurredAt),
++                    completedAt: occurredAt,
++                    pending: false,
++                    interim: true
++                  }
++                : m
++            ),
++            streamId: null,
++            retractedReply: undefined,
++            interimBoundaryPending: true,
++            sawAssistantPayload: true
++          }
+         }
+ 
+-        const streamId = state.streamId
++        if (replaced) {
++          // The bubble stays open: the reply that replaces this text streams into it.
++          const live = state.messages.find(m => streamId && m.id === streamId)
++
++          if (!live) {
++            return state
++          }
++
++          const current = currentResponseParts(live.parts)
++          const retracted = current.filter(part => part.type === 'text')
++
++          const kept = [
++            ...live.parts.slice(0, live.parts.length - current.length),
++            ...current.filter(part => part.type !== 'text')
++          ]
++
++          return {
++            ...state,
++            retractedReply: retracted.length
++              ? { at: kept.length, messageId: live.id, parts: retracted }
++              : state.retractedReply,
++            messages: state.messages.map(m => (m === live ? { ...m, parts: kept } : m))
++          }
++        }
+ 
+         const replaceTextPart = (shown: ChatMessagePart[]) => {
+           // The row being sealed may have been put in the store by something other than this stream.
+@@ -938,6 +998,7 @@ export function useMessageStream({
+           ...state,
+           messages: nextMessages,
+           streamId: null,
++          retractedReply: replaced === false ? undefined : state.retractedReply,
+           interimBoundaryPending: true,
+           sawAssistantPayload: state.sawAssistantPayload || Boolean(authoritativeText)
+         }
+@@ -1294,6 +1355,7 @@ export function useMessageStream({
+         return {
+           ...state,
+           messages: nextMessages,
++          retractedReply: undefined,
+           failedTurnMessageId: completionError ? (streamId ?? nextMessages.at(-1)?.id) : null,
+           adoptedRunningTurn: false,
+           heartbeatSettledStreamId: null,
+@@ -1382,6 +1444,7 @@ export function useMessageStream({
+         return {
+           ...state,
+           messages: nextMessages,
++          retractedReply: undefined,
+           failedTurnMessageId: standalone ? state.failedTurnMessageId : streamId,
+           streamId: null,
+           pendingBranchGroup: null,
+diff --git a/apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx b/apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx
+new file mode 100644
+index 00000000..1b02cce1
+--- /dev/null
++++ b/apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx
+@@ -0,0 +1,213 @@
++import type { GatewayEventName } from '@hermes/shared'
++import { act, cleanup } from '@testing-library/react'
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++
++import { chatMessageText } from '@/lib/chat-messages'
++import { clearSessionTodos } from '@/store/todos'
++
++import { type MessageStreamHarness, renderMessageStream } from './test-harness'
++
++const SID = 'session-1'
++const A = 'First attempt, to be judged.'
++const B = 'Rewritten reply.'
++
++let stream: MessageStreamHarness
++
++const send = (type: GatewayEventName, payload: Record<string, unknown> = {}) =>
++  act(() => stream.handleEvent({ payload, session_id: SID, type }))
++
++// Stamps as tui_gateway/stream_segments.py emits them.
++const delta = (text: string, segment = 0) => send('message.delta', { offset: 0, segment, text, turn_id: 't1' })
++
++const interim = (text: string, segment = 0, replaced?: boolean) =>
++  send('message.interim', { already_streamed: true, replaced, segment, text, turn_id: 't1' })
++
++// Waits out the delta flush floor, so the text is really in the transcript.
++const flush = () => act(() => new Promise<void>(resolve => setTimeout(resolve, 120)))
++
++const assistants = () => stream.state().messages.filter(m => m.role === 'assistant' && !m.hidden)
++const texts = () => assistants().map(chatMessageText)
++const partsOf = (type: string) => assistants().flatMap(m => m.parts.filter(p => p.type === type))
++
++async function start() {
++  stream = renderMessageStream(SID)
++  await send('message.start', { turn_id: 't1' })
++}
++
++describe('useMessageStream message.interim replaced', () => {
++  beforeEach(() => clearSessionTodos(SID))
++
++  afterEach(() => {
++    cleanup()
++    clearSessionTodos(SID)
++  })
++
++  it('drops the streamed reply and shows only its replacement, once, in one bubble', async () => {
++    await start()
++    await delta(A)
++    await flush()
++    expect(texts()).toEqual([A])
++
++    await interim(A, 0, true)
++    expect(texts().join('')).toBe('')
++
++    await delta(B, 1)
++    await send('message.complete', { text: B })
++
++    expect(texts()).toEqual([B])
++  })
++
++  it('keeps the tool call and reasoning that preceded the replaced reply', async () => {
++    await start()
++    await send('tool.start', { args: { command: 'ls' }, name: 'terminal', tool_id: 'call-1' })
++    await send('tool.complete', { name: 'terminal', result: 'ok', tool_id: 'call-1' })
++    await send('reasoning.delta', { text: 'Thinking it over.' })
++    await delta(A)
++    await flush()
++    await interim(A, 0, true)
++    await delta(B, 1)
++    await send('message.complete', { text: B })
++
++    expect(texts()).toEqual([B])
++    expect(partsOf('tool-call')).toMatchObject([{ result: 'ok', toolCallId: 'call-1' }])
++    expect(partsOf('reasoning')).toMatchObject([{ text: 'Thinking it over.' }])
++  })
++
++  it('keeps the text of an earlier sealed segment', async () => {
++    await start()
++    await delta('Let me check the files.')
++    await interim('Let me check the files.', 0)
++    await delta(A, 1)
++    await flush()
++    await interim(A, 1, true)
++    await delta(B, 2)
++    await send('message.complete', { text: B })
++
++    expect(texts()).toEqual(['Let me check the files.', B])
++  })
++
++  it('does not resurrect a reply still buffered when the replaced event arrives', async () => {
++    await start()
++
++    await act(() => {
++      stream.handleEvent({ payload: { text: A }, session_id: SID, type: 'message.delta' })
++      expect(texts().join('')).toBe('')
++      stream.handleEvent({
++        payload: { already_streamed: true, replaced: true, text: A },
++        session_id: SID,
++        type: 'message.interim'
++      })
++    })
++    await flush()
++    expect(texts().join('')).toBe('')
++
++    await delta(B, 1)
++    await send('message.complete', { text: B })
++
++    expect(texts()).toEqual([B])
++  })
++
++  it('ignores a redelivered replaced event once the replacement is streaming', async () => {
++    await start()
++    await delta(A)
++    await interim(A, 0, true)
++    await delta(B, 1)
++    await flush()
++    await interim(A, 0, true)
++
++    expect(texts()).toEqual([B])
++  })
++
++  describe.each([
++    ['without late reasoning', false],
++    ['with late reasoning', true]
++  ])('with interim messages off, after the empty release, %s', (_name, late) => {
++    async function releaseB() {
++      await start()
++      await delta(A)
++      await interim(A, 0, true)
++      await send('tool.start', { args: { command: 'ls' }, name: 'terminal', tool_id: 'call-1' })
++      await send('tool.complete', { name: 'terminal', result: 'ok', tool_id: 'call-1' })
++      await delta(B, 1)
++
++      if (late) {
++        await send('reasoning.delta', { text: 'Late thought.' })
++      }
++
++      await interim('', 1, false)
++    }
++
++    it('keeps B when a later reply C is replaced', async () => {
++      await releaseB()
++      await delta('Attempt C.', 2)
++      await flush()
++      await interim('Attempt C.', 2, true)
++      await delta('Final answer.', 3)
++      await send('message.complete', { text: 'Final answer.' })
++
++      expect(texts()).toEqual([B, 'Final answer.'])
++    })
++
++    it('shows B once and does not glue the next reply to it', async () => {
++      await releaseB()
++      await delta('Next reply.', 2)
++      await flush()
++      await send('message.complete', { text: 'Next reply.' })
++
++      expect(texts()).toEqual([B, 'Next reply.'])
++    })
++  })
++
++  it('adds no blank or duplicate bubble for an empty release after an ordinary interim', async () => {
++    await start()
++    await delta(A)
++    await interim(A, 0)
++    await interim('', 1, false)
++
++    expect(texts()).toEqual([A])
++  })
++
++  it('neither creates nor closes a bubble for a release with none open', async () => {
++    await start()
++    await interim('', 0, false)
++
++    expect(stream.state().messages).toEqual([])
++    expect(stream.state().interimBoundaryPending).toBe(false)
++  })
++
++  it('does not close a bubble that has no text', async () => {
++    await start()
++    await send('tool.start', { args: { command: 'ls' }, name: 'terminal', tool_id: 'call-1' })
++    const before = stream.state()
++    await interim('', 0, false)
++
++    expect(stream.state().streamId).toBe(before.streamId)
++    expect(before.streamId).toBeTruthy()
++    expect(stream.state().messages).toEqual(before.messages)
++    expect(stream.state().interimBoundaryPending).toBe(false)
++  })
++
++  it('does not duplicate the released reply when a previewed completion repeats it', async () => {
++    await start()
++    await delta(B)
++    await interim('', 0, false)
++    // Precondition: the release closed the bubble.
++    expect(stream.state().streamId).toBeNull()
++    expect(assistants().map(m => m.interim)).toEqual([true])
++    await send('message.complete', { response_previewed: true, text: B })
++
++    expect(texts()).toEqual([B])
++    expect(assistants()).toHaveLength(1)
++  })
++
++  it('still seals the reply when the interim is not marked replaced', async () => {
++    await start()
++    await delta(A)
++    await interim(A, 0)
++    await delta(B, 1)
++    await send('message.complete', { text: B })
++
++    expect(texts()).toEqual([A, B])
++    expect(assistants()[0].interim).toBe(true)
++  })
++})
+diff --git a/apps/desktop/src/app/session/hooks/use-prompt-actions/index.stop.test.tsx b/apps/desktop/src/app/session/hooks/use-prompt-actions/index.stop.test.tsx
+index 5a2df40e..191a3c0e 100644
+--- a/apps/desktop/src/app/session/hooks/use-prompt-actions/index.stop.test.tsx
++++ b/apps/desktop/src/app/session/hooks/use-prompt-actions/index.stop.test.tsx
+@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+ 
+ import { USER_STOP } from '@/api/pending-stops'
+ import { getLatestSessionMessages } from '@/hermes'
+-import { textPart } from '@/lib/chat-messages'
++import { chatMessageText, textPart } from '@/lib/chat-messages'
+ import {
+   $queuedPromptsBySession,
+   reconcileOwnerQueueHold,
+@@ -263,3 +263,165 @@ describe('main chat Stop', () => {
+     }
+   )
+ })
++
++describe('main chat Stop while a replaced reply is being rewritten', () => {
++  const send = (handle: HarnessHandle, type: string, payload: Record<string, unknown> = {}) =>
++    handle.handleEvent({ type, session_id: RUNTIME_SESSION_ID, payload } as never)
++
++  // Waits out the delta flush floor, so the text is really in the transcript.
++  const flush = () => new Promise(resolve => setTimeout(resolve, 120))
++
++  const delta = async (handle: HarnessHandle, text: string) => {
++    send(handle, 'message.delta', { text })
++    await flush()
++  }
++
++  const replace = (handle: HarnessHandle) =>
++    send(handle, 'message.interim', { already_streamed: true, replaced: true, text: 'still going' })
++
++  // What the turns under test added after the seeded transcript.
++  const replies = (handle: HarnessHandle) =>
++    handle
++      .state()
++      .messages.slice(seed.length)
++      .filter(m => m.role === 'assistant' && !m.hidden)
++
++  const shown = (handle: HarnessHandle) => replies(handle).map(chatMessageText).join('|')
++
++  const mount = async () => {
++    const handle = await mountRunning(vi.fn(async () => ({}) as never))
++    await flush()
++
++    return handle
++  }
++
++  it('shows the first reply again when nothing of the rewrite streamed', async () => {
++    const handle = await mount()
++    replace(handle)
++    expect(shown(handle)).toBe('')
++
++    await handle.cancelRun()
++
++    expect(shown(handle)).toBe('still going')
++  })
++
++  it('shows it after earlier tool calls and before the partial rewrite', async () => {
++    const handle = await mount()
++    send(handle, 'tool.start', { args: { command: 'ls' }, name: 'terminal', tool_id: 'call-1' })
++    send(handle, 'tool.complete', { name: 'terminal', result: 'ok', tool_id: 'call-1' })
++    await delta(handle, 'first attempt')
++    send(handle, 'message.interim', { already_streamed: true, replaced: true, text: 'first attempt' })
++    await delta(handle, 'rewrite so far')
++
++    await handle.cancelRun()
++
++    const parts = replies(handle)
++      .flatMap(m => m.parts)
++      .map(p => (p.type === 'text' ? p.text : p.type))
++
++    expect(parts).toEqual(['still going', 'tool-call', 'first attempt', 'rewrite so far'])
++  })
++
++  it('does not reuse it in the next turn', async () => {
++    const handle = await mount()
++    replace(handle)
++    send(handle, 'message.complete', { text: 'rewritten' })
++    send(handle, 'message.start')
++    await delta(handle, 'next answer')
++
++    await handle.cancelRun()
++
++    expect(shown(handle)).toBe('rewritten|next answer')
++  })
++
++  it('does not reuse it after the turn completed, even if the next message.start is missed', async () => {
++    const handle = await mount()
++    replace(handle)
++    send(handle, 'message.complete', { text: 'rewritten' })
++    await delta(handle, 'next answer')
++
++    await handle.cancelRun()
++
++    expect(shown(handle)).toBe('rewritten|next answer')
++  })
++
++  it('does not reuse it once the rewrite was sealed', async () => {
++    const handle = await mount()
++    replace(handle)
++    await delta(handle, 'rewritten')
++    send(handle, 'message.interim', { already_streamed: true, replaced: false, text: 'rewritten' })
++    await delta(handle, 'next part')
++
++    await handle.cancelRun()
++
++    expect(shown(handle)).toBe('rewritten|next part')
++  })
++
++  const sequence = (handle: HarnessHandle) =>
++    replies(handle)
++      .flatMap(m => m.parts)
++      .map(p => (p.type === 'text' ? p.text : p.type))
++
++  it.each([
++    ['without text', []],
++    ['after ordinary commentary', ['let me look']]
++  ])('shows it once, before a tool the rewrite called %s', async (_name, commentary) => {
++    const handle = await mount()
++    replace(handle)
++
++    for (const text of commentary) {
++      await delta(handle, text)
++      send(handle, 'message.interim', { already_streamed: true, text })
++    }
++
++    send(handle, 'tool.start', { args: { command: 'ls' }, name: 'terminal', tool_id: 'call-1' })
++    send(handle, 'tool.complete', { name: 'terminal', result: 'ok', tool_id: 'call-1' })
++
++    await handle.cancelRun()
++
++    expect(sequence(handle)).toEqual(['still going', ...commentary, 'tool-call'])
++  })
++
++  it('shows it on a refused Stop and again on the next one', async () => {
++    let refuse: ((error: Error) => void) | undefined
++
++    const handle = await mountRunning(
++      vi.fn((method: string) =>
++        method === 'session.interrupt' && !refuse
++          ? new Promise<never>((_resolve, reject) => (refuse = reject))
++          : Promise.resolve({} as never)
++      )
++    )
++
++    await flush()
++    replace(handle)
++
++    const first = handle.cancelRun()
++    await vi.waitFor(() => expect(refuse).toBeDefined())
++    expect(shown(handle)).toBe('still going')
++
++    refuse!(new Error('gateway unreachable'))
++    await first
++    expect(handle.state()).toMatchObject({ busy: true, interrupted: false })
++    expect(shown(handle)).toBe('')
++
++    await handle.cancelRun()
++
++    expect(shown(handle)).toBe('still going')
++  })
++
++  it('does not show it again once the empty release arrived, and adds nothing blank', async () => {
++    const handle = await mount()
++    replace(handle)
++    send(handle, 'message.interim', { already_streamed: false, replaced: false, text: '' })
++
++    await handle.cancelRun()
++
++    expect(shown(handle)).toBe('')
++    expect(
++      replies(handle)
++        .flatMap(m => m.parts)
++        .filter(p => p.type === 'text' && !p.text.trim())
++    ).toEqual([])
++  })
++})
+diff --git a/apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.test.ts b/apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.test.ts
+new file mode 100644
+index 00000000..a55122f7
+--- /dev/null
++++ b/apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.test.ts
+@@ -0,0 +1,41 @@
++import { describe, expect, it } from 'vitest'
++
++import type { ClientSessionState } from '@/app/types'
++import { chatMessageText, textPart } from '@/lib/chat-messages'
++import { createClientSessionState } from '@/lib/chat-runtime'
++
++import { revertStoppedTurn, stoppedTurnState } from './stop-turn'
++
++// A rewrite took "first reply" off the bubble; the gateway will refuse the first Stop.
++const before: ClientSessionState = {
++  ...createClientSessionState(),
++  busy: true,
++  streamId: 'a1',
++  messages: [{ id: 'a1', parts: [textPart('earlier ')], pending: true, role: 'assistant' }],
++  retractedReply: { at: 1, messageId: 'a1', parts: [textPart('first reply')] }
++}
++
++const note = { id: 's1', parts: [textPart('a note')], role: 'system' as const }
++
++const count = (state: ClientSessionState) =>
++  state.messages.map(chatMessageText).join('|').split('first reply').length - 1
++
++describe('a refused Stop after the transcript moved on', () => {
++  it.each([
++    ['a note was added', (messages: ClientSessionState['messages']) => [...messages, note]],
++    [
++      'the bubble changed',
++      (messages: ClientSessionState['messages']) =>
++        messages.map(m => ({ ...m, parts: [...m.parts, textPart(' more')] }))
++    ]
++  ])('shows the first reply once on the next Stop when %s', (_name, move) => {
++    const stopped = stoppedTurnState(before)
++    expect(count(stopped)).toBe(1)
++
++    const current = { ...stopped, messages: move(stopped.messages) }
++    const again = stoppedTurnState(revertStoppedTurn(current, before, stopped))
++
++    expect(count(again)).toBe(1)
++    expect(again.messages.length).toBe(current.messages.length)
++  })
++})
+diff --git a/apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.ts b/apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.ts
+index 205b52da..429dfe42 100644
+--- a/apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.ts
++++ b/apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.ts
+@@ -24,7 +24,8 @@ import { finalizeStoppedMessages } from './rewind'
+ export function stoppedTurnState(state: ClientSessionState): ClientSessionState {
+   return {
+     ...state,
+-    messages: finalizeStoppedMessages(state.messages, state.streamId),
++    messages: finalizeStoppedMessages(withRetractedReply(state), state.streamId),
++    retractedReply: undefined,
+     busy: false,
+     awaitingResponse: false,
+     streamId: null,
+@@ -36,6 +37,21 @@ export function stoppedTurnState(state: ClientSessionState): ClientSessionState
+   }
+ }
+ 
++/** The transcript with the reply a rewrite took off it back where it was, before what the rewrite added. */
++function withRetractedReply({ messages, retractedReply }: ClientSessionState): ClientSessionState['messages'] {
++  if (!retractedReply) {
++    return messages
++  }
++
++  const { at, messageId, parts } = retractedReply
++
++  return messages.map(message =>
++    message.id === messageId
++      ? { ...message, parts: [...message.parts.slice(0, at), ...parts, ...message.parts.slice(at)] }
++      : message
++  )
++}
++
+ /** One Stop of one session: the state it replaced and the state it wrote. */
+ export interface StopAttempt {
+   sessionId: string
+@@ -132,9 +148,19 @@ export function revertStoppedTurn(
+     return current
+   }
+ 
++  // The transcript may have moved on since: only the bubble Stop put the retracted reply into goes back.
++  const id = before.retractedReply?.messageId
++  const live = before.messages.find(message => message.id === id)
++  const written = stopped.messages.find(message => message.id === id)
++  const undoable = Boolean(live && written && current.messages.includes(written))
++
+   return {
+     ...current,
+-    messages: current.messages === stopped.messages ? before.messages : current.messages,
++    messages:
++      current.messages === stopped.messages
++        ? before.messages
++        : current.messages.map(message => (live && message === written ? live : message)),
++    retractedReply: undoable ? before.retractedReply : undefined,
+     busy: before.busy,
+     awaitingResponse: before.awaitingResponse,
+     streamId: before.streamId,
+diff --git a/apps/desktop/src/app/types.ts b/apps/desktop/src/app/types.ts
+index ab522862..18d2cb29 100644
+--- a/apps/desktop/src/app/types.ts
++++ b/apps/desktop/src/app/types.ts
+@@ -188,6 +188,8 @@ export interface ClientSessionState {
+   interrupted: boolean
+   /** True after message.interim finalized a bubble in the still-running turn. */
+   interimBoundaryPending: boolean
++  /** Text taken off a bubble for a rewrite, and where it was: a Stop before the rewrite ends shows it again. */
++  retractedReply?: { at: number; messageId: string; parts: ChatMessage['parts'] }
+   /** Stream bubble a running=false heartbeat settled before its turn's
+    *  message.complete arrived. The frame can be reordered behind the
+    *  heartbeat (#119569); when it lands it settles onto this bubble instead of
+diff --git a/apps/desktop/src/lib/chat-messages/types.ts b/apps/desktop/src/lib/chat-messages/types.ts
+index ad19fb1f..0b5c58e0 100644
+--- a/apps/desktop/src/lib/chat-messages/types.ts
++++ b/apps/desktop/src/lib/chat-messages/types.ts
+@@ -315,6 +315,8 @@ export type GatewayEventPayload = {
+   // message.complete — signals the final text was already previewed via
+   // interim_assistant_callback, so the UI can settle instead of duplicating.
+   response_previewed?: boolean
++  // message.interim — the turn's next reply replaces `text`: drop it instead of sealing it.
++  replaced?: boolean | null
+   // message.complete — a transform_llm_output hook rewrote the final text after streaming;
+   // it authoritatively replaces the current turn's streamed text even without a prefix match.
+   response_transformed?: MessageCompletePayload['response_transformed']
+diff --git a/apps/docs/content/en/user-guide/features/api-server.md b/apps/docs/content/en/user-guide/features/api-server.md
+index a0be19a2..10cae5fd 100644
+--- a/apps/docs/content/en/user-guide/features/api-server.md
++++ b/apps/docs/content/en/user-guide/features/api-server.md
+@@ -772,7 +772,7 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
+ | `GET` | `/api/sessions/{id}` | Read session metadata |
+ | `PATCH` | `/api/sessions/{id}` | Update title or `end_reason` |
+ | `DELETE` | `/api/sessions/{id}` | Delete a session |
+-| `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
++| `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network. A row with `display_kind: "hidden"` is not meant for display (for example a reply that a `pre_verify` hook asked to replace): skip it when you render the transcript |
+ | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
+ | `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn |
+ | `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error; the three tool events carry `tool_call_id` when the runtime supplies one, so pair a completion with its start by that id: parallel calls of one tool finish in any order), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
+diff --git a/apps/docs/content/en/user-guide/features/hooks.md b/apps/docs/content/en/user-guide/features/hooks.md
+index ea8ca940..4816bec5 100644
+--- a/apps/docs/content/en/user-guide/features/hooks.md
++++ b/apps/docs/content/en/user-guide/features/hooks.md
+@@ -919,6 +919,8 @@ return {"action": "continue", "message": "Run the formatter on your changes, the
+ 
+ The `message` is appended as a synthetic user turn and the loop runs again. The Claude-Code Stop shape (`{"decision": "block", "reason": "..."}`, where blocking the stop means *keep going*) is accepted too. A directive with no message — or any other return — lets the turn finish.
+ 
++Add `"replaces_reply": True` when `message` asks for the whole reply again. The desktop app and the TUI then drop the attempted answer's streamed text, and it is stored hidden once the rewritten reply is complete. If the turn ends without a rewrite (interrupt, provider error, empty reply), the attempted answer stays in the transcript and is shown again. Messaging platforms, the classic CLI, ACP editors and API streams cannot take back text they already streamed.
++
+ **Bounded:** consecutive continue directives in one turn are capped by `agent.max_verify_nudges` (default 3), so a hook that always says continue can never trap the loop. The attempted answer is kept in history but not surfaced to the user while the agent is being nudged.
+ 
+ **Make it idempotent:** the hook re-fires after each nudge, so gate on `attempt` (`if attempt: return None`) — otherwise it just nudges until the bound is hit.
+diff --git a/gateway/platforms/api_server_openai_routes.py b/gateway/platforms/api_server_openai_routes.py
+index c8678b3a..67b3e3d8 100644
+--- a/gateway/platforms/api_server_openai_routes.py
++++ b/gateway/platforms/api_server_openai_routes.py
+@@ -1630,7 +1630,8 @@ class OpenAICompatRoutesMixin:
+             messages = messages[start_index:]
+         for msg in messages:
+             role = msg.get("role")
+-            reasoning = msg.get("reasoning") if role == "assistant" else None
++            shown = role == "assistant" and msg.get("display_kind") != "hidden"
++            reasoning = msg.get("reasoning") if shown else None
+             if isinstance(reasoning, str) and reasoning.strip():
+                 # Precedes this message's function_call items, like the SSE writer closes a
+                 # thinking burst before the next tool item opens (#99552).
+diff --git a/gateway/run_turn_runner.py b/gateway/run_turn_runner.py
+index a791065d..9c9174c0 100644
+--- a/gateway/run_turn_runner.py
++++ b/gateway/run_turn_runner.py
+@@ -490,6 +490,28 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
+ 
+             ctx.seal_streamed_reply = seal_streamed_reply
+ 
++            def retract_streamed_reply(
++                text: str, *, fragments=(), restore: bool = False, complete: bool = True,
++            ) -> None:
++                nonlocal segment_has_deltas
++                if not ctx._run_still_current():
++                    return
++                if restore:
++                    self._publish_execution("message.interim", {
++                        "text": text, "already_streamed": False, "replaced": False})
++                    if text:  # an empty release leaves the streamed box open for its own boundary
++                        segment_has_deltas = False
++                    return
++                self._publish_execution("message.interim", {
++                    "text": text, "already_streamed": complete, "replaced": True})
++                segment_has_deltas = False
++                if stts is not None:
++                    stts.on_delta(None)
++                if stream_consumer is not None:
++                    stream_consumer.on_segment_break()
++
++            ctx.retract_streamed_reply = retract_streamed_reply
++
+         if delta_sinks or self._approval_owner is not None:
+             def stream_delta_cb(text: Optional[str]) -> None:
+                 nonlocal segment_has_deltas
+@@ -526,8 +548,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
+                 # unstreamed commentary so viewers seal the segment and advance TurnSegments.segment.
+                 # For unstreamed commentary (e.g. codex app-server without deltas), LocalSessionAdapter
+                 # publishes nothing, so count it as delivered only when a viewer or observer took it.
+-                payload = {"text": text, "already_streamed": bool(already_streamed)}
+-                published = self._publish_execution("message.interim", payload)
++                published = self._publish_execution(
++                    "message.interim", {"text": text, "already_streamed": bool(already_streamed)})
+                 segment_has_deltas = False
+                 if not already_streamed:
+                     unseen = not published
+@@ -688,6 +710,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
+         agent.step_callback = ctx._step_callback_sync if (ctx._hooks_ref.loaded_hooks or self._approval_owner is not None) else None
+         agent.stream_delta_callback = stream_delta_cb
+         agent.interim_assistant_callback = interim_assistant_cb if want_interim_messages else None
++        agent.retract_reply_callback = getattr(ctx, "retract_streamed_reply", None)
+         from gateway.run_turn_progress import local_viewer_turn
+         agent.status_callback, agent.notice_callback = ctx._status_callback_sync, (
+             self._local_notice_callback_sync if local_viewer_turn(self) else self._notice_callback_sync)
+@@ -745,6 +768,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
+             # Keep diagnostic observers installed; concrete sinks veto display.
+             agent.stream_delta_callback = None
+             agent.interim_assistant_callback = None
++            agent.retract_reply_callback = None
+             agent.clarify_context_callback = None
+             agent.thinking_progress = False
+         ctx.agent_holder[0] = agent  # interrupt support
+diff --git a/gateway/turn_context.py b/gateway/turn_context.py
+index 1daa3903..02d59613 100644
+--- a/gateway/turn_context.py
++++ b/gateway/turn_context.py
+@@ -116,6 +116,7 @@ class TurnContext:
+     _status_thread_metadata: Optional[dict] = None
+     # bound TurnRunner callbacks read via ctx
+     seal_streamed_reply: Optional[Callable[[], None]] = None
++    retract_streamed_reply: Optional[Callable[..., None]] = None
+     queued_held_reply: str = ""
+     progress_callback: Optional[Callable] = None
+     voice_ack_callback: Optional[Callable] = None
+diff --git a/hermes_cli/cli_commands_session_tools.py b/hermes_cli/cli_commands_session_tools.py
+index b06f59dc..33678d09 100644
+--- a/hermes_cli/cli_commands_session_tools.py
++++ b/hermes_cli/cli_commands_session_tools.py
+@@ -212,7 +212,8 @@ class CLICommandsSessionToolsMixin:
+         """Handle /copy [number] — copy assistant output to clipboard."""
+         from cli import _assistant_copy_text
+         arg = _command_arg(cmd_original)
+-        assistant = [m for m in self.conversation_history if m.get("role") == "assistant"]
++        assistant = [m for m in self.conversation_history
++                     if m.get("role") == "assistant" and m.get("display_kind") != "hidden"]
+         if not assistant:
+             return _cp(f"  {_t('copy.nothing_yet')}")
+         if arg:
+diff --git a/hermes_cli/cli_session_mixin.py b/hermes_cli/cli_session_mixin.py
+index 87239c07..ed3c563f 100644
+--- a/hermes_cli/cli_session_mixin.py
++++ b/hermes_cli/cli_session_mixin.py
+@@ -475,7 +475,7 @@ class CLISessionMixin:
+             if role == "tool":
+                 hidden_tool_messages += 1
+                 continue
+-            if role not in {"user", "assistant"}:
++            if role not in {"user", "assistant"} or msg.get("display_kind") == "hidden":
+                 continue
+             flush_tool_summary()
+             visible_index += 1
+diff --git a/hermes_cli/gateway_agent.py b/hermes_cli/gateway_agent.py
+index 9fdc124f..84afd42a 100644
+--- a/hermes_cli/gateway_agent.py
++++ b/hermes_cli/gateway_agent.py
+@@ -158,6 +158,7 @@ class _Turn:
+         self.unshown = []  # the segment's deltas no consumer took (``display.streaming: false``)
+         self.shown_before_card = ""  # what of them a job card's reply box printed (``_reply_before_card``)
+         self.seen, self.answered, self.gapped = set(), set(), False
++        self.retracted = ""  # the reply being rewritten, when the terminal already shows it
+         # Reasoning shown since the last boundary: the terminal's reasoning box is still open.
+         self.reasoned = False
+ 
+@@ -1207,11 +1208,23 @@ class GatewayAgent:
+         text, turn = payload.get("text"), self._turn
+         if turn is None:
+             return  # no turn to seal (the same guard as ``_close_segment``)
++        if payload.get("replaced"):
++            # The frame's text, not the deltas: a restore sends it again, redacted and joined the same way.
++            # A reply streamed only in part is not on the terminal: its restore prints it whole.
++            on_screen = payload.get("already_streamed") and turn.shown.strip() and not turn.gapped
++            turn.retracted = str(text or "").strip() if on_screen else ""
++            self._close_segment(starts)
++            return
+         stripped = str(text or "").strip()
++        if payload.get("replaced") is False and not stripped:
++            turn.retracted = ""  # the rewrite is stored: nothing to print
++            return
+         # ``already_streamed`` names the server's stream; after a replay gap this viewer dropped the
+         # live deltas, so the seal is the only copy it gets unless its own segment already holds it.
+         received = bool(payload.get("already_streamed")) and (
+             not turn.gapped or stripped in (turn.shown.strip(), turn.spoken.strip()))
++        # A terminal cannot take printed text back, so a restored reply is still on it.
++        received = received or bool(stripped and stripped == turn.retracted)
+         self._close_segment(starts)
+         if self.interim_assistant_callback is not None:
+             self.interim_assistant_callback(text, already_streamed=received)
+diff --git a/hermes_cli/gateway_tools_notify.py b/hermes_cli/gateway_tools_notify.py
+index 6ec1c3eb..cc4ddf1e 100644
+--- a/hermes_cli/gateway_tools_notify.py
++++ b/hermes_cli/gateway_tools_notify.py
+@@ -279,6 +279,8 @@ def viewer_turn_event(state, params, *, behind_own=False):
+     elif kind in ("message.interim", "message.complete"):
+         if kind == "message.complete":
+             state.viewer_turns.pop(admission, None)
++        if payload.get("replaced"):
++            return None
+         # The final can repeat the interim it sealed, or arrive empty after it (Codex's app-server).
+         text = str(payload.get("text") or "")
+         if not text.strip() or text.strip() in turn.shown:
+diff --git a/tests/acp_adapter/test_gateway_delivery_shapes.py b/tests/acp_adapter/test_gateway_delivery_shapes.py
+index 8a92ad43..ef1ea8a6 100644
+--- a/tests/acp_adapter/test_gateway_delivery_shapes.py
++++ b/tests/acp_adapter/test_gateway_delivery_shapes.py
+@@ -139,3 +139,180 @@ async def test_midstream_steer_starts_a_new_editor_reply(monkeypatch, tmp_path,
+         assert first["turn_id"] == tail["turn_id"] == followup["turn_id"]
+         assert first["segment"] == tail["segment"] == followup["segment"] - 1
+         assert followup["offset"] == 0
++
++
++@pytest.mark.asyncio
++async def test_a_replaced_reply_is_not_delivered_and_its_return_is_delivered_once():
++    """``already_streamed`` false: the user never saw the whole reply, and it is still being taken back."""
++    agent = GatewayACPAgent()
++    agent._conn = AsyncMock()
++
++    async def interim(text, replaced):
++        await agent._project({"type": "message.interim", "session_id": "s", "admission_id": "a1",
++                              "payload": {"text": text, "already_streamed": False, "replaced": replaced}})
++
++    await interim(FINAL, True)
++    assert editor_text(agent._conn) == ""
++    assert not agent._segments.get("a1")
++
++    await interim(FINAL, False)
++    assert editor_text(agent._conn) == FINAL + "\n\n"
++
++    await interim("", False)
++    assert editor_text(agent._conn) == FINAL + "\n\n"
++    assert agent._segments["a1"] == [FINAL]
++
++
++async def _editor_after(frames, agent=None):
++    """Run one admission through the live event pump and return what the editor was sent."""
++    agent = agent or GatewayACPAgent()
++    agent._gateway = gateway = Gateway()
++    agent._conn = AsyncMock()
++    agent._snapshots["s"] = {"replay_epoch": "e", "last_sequence": 0}
++    agent._event_task = asyncio.create_task(agent._events())
++    try:
++        # A replay gap re-attaches the session: the snapshot says this admission is still running.
++        gateway.rpc.side_effect = lambda method, **_params: (
++            {"session_id": "s", "replay_epoch": "e", "last_sequence": 0, "prompts": [],
++             "pending": [{"admission_id": "a1", "status": "started"}]}
++            if method == "session.resume" else {"admission_id": "a1"})
++        for kind, payload in frames:
++            gateway.publish("a1", kind, payload)
++        await asyncio.wait_for(agent.prompt([acp.text_block("x")], "s"), 5)
++        assert agent._failure is None
++        return editor_text(agent._conn)
++    finally:
++        agent._event_task.cancel()
++
++
++def _interim(text, already_streamed, **replaced):
++    return "message.interim", {"text": text, "already_streamed": already_streamed, **replaced}
++
++
++_DONE = ("message.complete", {"outcome": "completed", "text": ""})
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("deltas", [
++    [("message.delta", {"text": "REJECTED"})],
++    # A tool call splits the stream: no single segment equals the reply.
++    [("message.delta", {"text": "REJ"}),
++     ("tool.start", {"tool_call_id": "t1", "tool_name": "terminal", "args": {}}),
++     ("message.delta", {"text": "ECTED"})],
++], ids=["one-segment", "split-by-a-tool"])
++async def test_a_restored_reply_the_editor_saw_whole_is_not_sent_again(deltas):
++    text = await _editor_after([*deltas, _interim("REJECTED", True, replaced=True),
++                                _interim("REJECTED", False, replaced=False), _DONE])
++
++    assert text == "".join(p["text"] for k, p in deltas if k == "message.delta")
++    assert text.count("REJECTED") == 1
++
++
++@pytest.mark.asyncio
++async def test_a_restored_reply_the_editor_saw_in_part_is_delivered_whole():
++    text = await _editor_after([("message.delta", {"text": "REJ"}), _interim("REJECTED", False, replaced=True),
++                                _interim("REJECTED", False, replaced=False), _DONE])
++
++    assert text == "REJ" + "REJECTED\n\n"
++
++
++@pytest.mark.asyncio
++async def test_an_ordinary_interim_repeating_a_shown_text_is_still_delivered():
++    text = await _editor_after([("message.delta", {"text": "SAME"}), _interim("SAME", False), _DONE])
++
++    assert text == "SAME" + "SAME\n\n"
++
++
++def _delta(text):
++    return "message.delta", {"text": text}
++
++
++_TOOL = ("tool.start", {"tool_call_id": "t1", "tool_name": "terminal", "args": {}})
++_GAP = ("session.replay_gap", {})
++_SPLIT_BY_GAP = [_delta("REJ"), _GAP, _delta("ECTED"), _interim("REJECTED", True, replaced=True)]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("frames, seen", [
++    ([*_SPLIT_BY_GAP, _interim("REJECTED", False, replaced=False), _DONE], "REJ" + "REJECTED\n\n"),
++    ([*_SPLIT_BY_GAP, ("message.complete", {"outcome": "completed", "text": "REJECTED", "response_reused": True})],
++     "REJ" + "REJECTED"),
++    # The reply was lost in the gap; an older segment with the same text is not it.
++    ([_delta("Done."), _TOOL, _GAP, _delta("Done."), _interim("Done.", True, replaced=True),
++      _interim("Done.", False, replaced=False), _DONE], "Done." + "Done.\n\n"),
++    # Joined late: the agent streamed the whole reply, this editor got its tail.
++    ([_delta("CTED"), _interim("REJECTED", True, replaced=True), _interim("REJECTED", False, replaced=False),
++      _DONE], "CTED" + "REJECTED\n\n"),
++    # An older segment with the same text must not count as this reply.
++    ([_delta("Done."), _TOOL, _delta("Do"), _interim("Done.", False, replaced=True),
++      _interim("Done.", False, replaced=False), _DONE], "Done." + "Do" + "Done.\n\n"),
++    ([_delta("A1"), _interim("A1", True, replaced=True), _delta("A2"), _interim("A2", True, replaced=True),
++      _interim("A2", False, replaced=False), _DONE], "A1" + "A2"),
++], ids=["gap-restored", "gap-reused-final", "gap-old-equal-segment", "joined-late", "old-equal-segment", "two-replaced"])
++async def test_a_reply_taken_back_is_on_the_editor_exactly_as_needed(frames, seen):
++    assert await _editor_after(frames) == seen
++
++
++@pytest.mark.asyncio
++async def test_the_reply_taken_back_does_not_outlive_its_turn():
++    agent = GatewayACPAgent()
++
++    await _editor_after([_delta("REJECTED"), _interim("REJECTED", True, replaced=True), _DONE], agent)
++
++    assert agent._kept == {}
++
++
++# Obviously fake key, cut in two so neither delta alone is the whole secret.
++_HEAD, _TAIL = "The key is sk-proj-FAKEfake00", "00FAKEfake1111FAKE, rotate it."
++_RAW = _HEAD + _TAIL
++
++
++def _masked():
++    from agent.redact_phone_policy import redact_assistant_reply
++    masked = redact_assistant_reply(_RAW)
++    assert masked != _RAW
++    return masked
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("ending", ["restored", "reused-final"])
++async def test_a_masked_reply_taken_back_that_the_editor_saw_whole_is_on_it_once(ending):
++    masked = _masked()
++    tail = {"restored": [_interim(masked, False, replaced=False), _DONE],
++            "reused-final": [("message.complete",
++                              {"outcome": "completed", "text": masked, "response_reused": True})]}[ending]
++
++    text = await _editor_after([_delta(_HEAD), _delta(_TAIL), _interim(masked, True, replaced=True), *tail])
++
++    assert text == _RAW
++
++
++@pytest.mark.asyncio
++async def test_a_masked_reply_the_editor_saw_only_the_end_of_is_delivered_whole():
++    masked = _masked()
++
++    text = await _editor_after([_delta(_TAIL), _interim(masked, True, replaced=True),
++                                _interim(masked, False, replaced=False), _DONE])
++
++    assert text == _TAIL + masked + "\n\n"
++
++
++@pytest.mark.asyncio
++async def test_a_reconnect_forgets_the_reply_taken_back():
++    agent = GatewayACPAgent()
++    agent._conn = AsyncMock()
++    masked = _masked()
++
++    async def project(kind, payload):
++        await agent._project({"type": kind, "session_id": "s", "admission_id": "a1", "payload": payload})
++
++    for frame in (_delta(_HEAD), _delta(_TAIL), _interim(masked, True, replaced=True)):
++        await project(*frame)
++    assert agent._kept == {"a1": masked}
++
++    await agent._teardown()
++    assert agent._kept == {}
++
++    agent._conn = AsyncMock()
++    await project(*_interim(masked, False, replaced=False))
++    assert editor_text(agent._conn) == masked + "\n\n"
+diff --git a/tests/acp_adapter/test_history_replay.py b/tests/acp_adapter/test_history_replay.py
+index 8d7a77fc..9a35233d 100644
+--- a/tests/acp_adapter/test_history_replay.py
++++ b/tests/acp_adapter/test_history_replay.py
+@@ -16,3 +16,14 @@ def test_a_refused_row_projects_as_a_tagged_ask_and_its_notice():
+         ("user_message_chunk", "refused ask"), ("agent_message_chunk", CONTENT_REFUSED_NOTICE)]
+     tagged = [bool((u.field_meta or {}).get("hermes", {}).get("contentRefused")) for u in updates]
+     assert tagged == [False, False, True, False]
++
++
++def test_a_hidden_reply_replays_its_tool_calls_but_not_its_text_or_reasoning():
++    updates = list(_history_replay_updates([
++        {"role": "assistant", "content": "rejected", "reasoning": "rejected thought", "display_kind": "hidden",
++         "tool_calls": [{"id": "call-1", "function": {"name": "terminal", "arguments": "{}"}}]},
++        {"role": "assistant", "content": "rewritten"},
++    ]))
++    assert [u.session_update for u in updates] == ["tool_call", "agent_message_chunk"]
++    assert updates[0].tool_call_id == "call-1"
++    assert updates[1].content.text == "rewritten"
+diff --git a/tests/agent/test_shell_hooks.py b/tests/agent/test_shell_hooks.py
+index 49e2a2b0..27895889 100644
+--- a/tests/agent/test_shell_hooks.py
++++ b/tests/agent/test_shell_hooks.py
+@@ -58,6 +58,12 @@ class TestParseResponse:
+         approval prompt (#92553). It now yields the same shape Python plugins return."""
+         assert shell_hooks.wire._parse_response("pre_tool_call", stdout) == expected
+ 
++    @pytest.mark.parametrize("flag, passes", [("true", True), ('"true"', False), ("1", False), ("false", False)])
++    def test_pre_verify_passes_replaces_reply_only_for_the_boolean_true(self, flag, passes):
++        r = shell_hooks.wire._parse_response(
++            "pre_verify", f'{{"action": "continue", "message": "redo", "replaces_reply": {flag}}}')
++        assert r == {"action": "continue", "message": "redo", **({"replaces_reply": True} if passes else {})}
++
+     def test_empty_stdout_returns_none(self):
+         assert shell_hooks.wire._parse_response("pre_tool_call", "") is None
+         assert shell_hooks.wire._parse_response("pre_tool_call", "   ") is None
+diff --git a/tests/agent/test_verification_continuation_budget.py b/tests/agent/test_verification_continuation_budget.py
+index 28543cb9..6d230c95 100644
+--- a/tests/agent/test_verification_continuation_budget.py
++++ b/tests/agent/test_verification_continuation_budget.py
+@@ -1,11 +1,20 @@
+ """End-to-end regression coverage for verification budget exhaustion (#61631, #65919 §7)."""
+ 
++from contextlib import contextmanager, nullcontext
+ from types import SimpleNamespace
+ from unittest.mock import MagicMock, patch
+ 
+ import pytest
+ 
++from agent.redact_phone_policy import redact_assistant_reply
++from agent.turn_finalizer import _close_transcript_tail, settle_replaced_replies
++from agent.turn_stop_gates import _append_interim_answer
++from agent.verification_evidence import mark_workspace_edited, record_terminal_result
++from gateway.reply_delivery import settle_local_reply
++from hermes_cli import plugins
++from persistence_assembly import open_persistence, profile_scope
+ from run_agent import AIAgent
++from tests.fixtures.storage_read import transcript_rows
+ 
+ 
+ def _response(content="composed report"):
+@@ -209,3 +218,621 @@ def test_streamed_interim_then_different_summary_not_marked_previewed(agent, mon
+     # CRITICAL: response_previewed must be False — the interim narration was
+     # NOT the final response, so the CLI must render the summary.
+     assert result["response_previewed"] is False
++
++
++@contextmanager
++def _patched_pre_verify(directive, nudges):
++    with (
++        patch("hermes_cli.plugins.has_hook", side_effect=lambda name: name == "pre_verify"),
++        patch("agent.verify_hooks.max_verify_nudges", return_value=nudges),
++        patch("hermes_cli.plugins.invoke_hook",
++              side_effect=lambda name, **kw: [directive] if name == "pre_verify" and kw["attempt"] < nudges else []),
++    ):
++        yield
++
++
++def _replacing_turn(agent, monkeypatch, *, replaces_reply=True, max_iterations=2, script=("rejected", "rewritten"),
++                    nudges=1, hooks=None, **run_kwargs):
++    """``pre_verify`` nudges on the first ``nudges`` replies of ``script``. A step is a reply, a
++    ``(reply, finish_reason)`` pair or a callable that ends the call; the last step repeats."""
++    agent.max_iterations = agent.iteration_budget.max_total = max_iterations
++    steps = list(script)
++    sent, stored = [], []
++
++    def model_call(api_kwargs, *_a, **_kw):
++        sent.append([dict(m) for m in api_kwargs["messages"]])
++        if agent._session_db is not None:
++            stored.append(_assistant_rows(transcript_rows(agent._session_db, agent.session_id)))
++        agent._turn_file_mutation_paths = {"changed.py"}
++        step = steps.pop(0) if len(steps) > 1 else steps[0]
++        if callable(step):
++            return step(agent)
++        text, finish_reason = step if isinstance(step, tuple) else (step, "stop")
++        agent._fire_stream_delta(text)
++        response = _response(text)
++        response.choices[0].finish_reason = finish_reason
++        return response
++
++    agent.stored_at_call = stored
++    monkeypatch.setattr("agent.retry_utils.jittered_backoff", lambda *a, **k: 0.0)
++    agent._interruptible_api_call = agent._interruptible_streaming_api_call = model_call
++    agent._handle_max_iterations = MagicMock(return_value="replacement summary")
++    agent.stream_delta_callback = lambda _text: None
++    interim = []
++    agent.interim_assistant_callback = lambda text, **kw: interim.append((text, kw["already_streamed"]))
++    monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "0")
++    directive = {"action": "continue", "message": "redo it", "replaces_reply": replaces_reply}
++    with hooks or _patched_pre_verify(directive, nudges):
++        result = agent.run_conversation("edit changed.py", **run_kwargs)
++    agent._handle_max_iterations.assert_not_called()
++    return result, interim, sent
++
++
++def _retract_recorder(agent):
++    calls = []
++
++    def retract(text, *, fragments=(), restore=False, complete=True):
++        calls.append(("restore" if restore else "drop", text, list(fragments)))
++
++    agent.retract_reply_callback = retract
++    return calls
++
++
++def _interrupted(agent):
++    agent.interrupt()
++    raise InterruptedError("stop")
++
++
++def _bad_request(_agent):
++    error = RuntimeError("invalid request")
++    error.status_code = 400
++    raise error
++
++
++def _assistant_rows(messages):
++    return [(m["content"], m.get("display_kind")) for m in messages if m["role"] == "assistant"]
++
++
++@pytest.fixture
++def session_db(agent, tmp_path):
++    db = open_persistence(profile_scope(home=tmp_path))
++    agent._session_db = agent.persistence = db
++    yield db
++    db.close()
++
++
++def test_replaced_reply_is_hidden_and_only_the_rewrite_is_visible(agent, session_db, monkeypatch):
++    retracted = _retract_recorder(agent)
++
++    result, interim, sent = _replacing_turn(agent, monkeypatch)
++
++    assert result["final_response"] == "rewritten"
++    assert result["completed"] is True
++    assert retracted == [("drop", "rejected", [])]
++    assert interim == []
++    # Stored visible before the second call: a turn that dies there must not lose it.
++    assert agent.stored_at_call[1] == [("rejected", None)]
++    expected = [("rejected", "hidden"), ("rewritten", None)]
++    assert _assistant_rows(result["messages"]) == expected
++    assert _assistant_rows(transcript_rows(session_db, agent.session_id)) == expected
++    # Hidden from the user, not from the model.
++    assert [m["content"] for m in sent[1] if m["role"] == "assistant"] == ["rejected"]
++
++
++def test_without_replaces_reply_the_first_answer_is_an_ordinary_interim(agent, session_db, monkeypatch):
++    retracted = _retract_recorder(agent)
++
++    result, interim, _ = _replacing_turn(agent, monkeypatch, replaces_reply=False)
++
++    assert result["final_response"] == "rewritten"
++    assert retracted == []
++    assert interim == [("rejected", True)]
++    expected = [("rejected", None), ("rewritten", None)]
++    assert _assistant_rows(result["messages"]) == expected
++    assert _assistant_rows(transcript_rows(session_db, agent.session_id)) == expected
++
++
++def test_budget_exhausted_after_the_nudge_keeps_the_reply_visible_without_a_restore(agent, session_db, monkeypatch):
++    retracted = _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(agent, monkeypatch, max_iterations=1)
++
++    assert result["turn_exit_reason"] == "max_iterations_reached(1/1)"
++    # The reply is the final itself: a restore would paint it twice.
++    assert retracted == [("drop", "rejected", [])]
++    assert result["final_response"] == "rejected"
++    # The text left the screen, so the client must render the final again.
++    assert result["response_previewed"] is False
++    assert _assistant_rows(result["messages"]) == [("rejected", None)]
++    assert _assistant_rows(transcript_rows(session_db, agent.session_id)) == [("rejected", None)]
++
++
++def test_retract_without_a_callback_falls_back_to_the_interim(agent, session_db, monkeypatch):
++    result, interim, _ = _replacing_turn(agent, monkeypatch)
++
++    assert interim == [("rejected", True)]
++    assert result["final_response"] == "rewritten"
++
++
++def test_a_raising_retract_callback_does_not_break_the_turn(agent, session_db, monkeypatch):
++    agent.retract_reply_callback = MagicMock(side_effect=RuntimeError("client gone"))
++
++    result, _, _ = _replacing_turn(agent, monkeypatch)
++
++    agent.retract_reply_callback.assert_called_once_with("rejected", fragments=[], complete=True)
++    assert result["final_response"] == "rewritten"
++    assert result["completed"] is True
++
++
++@pytest.mark.parametrize("streamed, raises, calls, off_screen", [
++    ("rejected", None, 1, "rejected"),
++    ("", None, 0, "rejected"),
++    ("rejected", RuntimeError("client gone"), 1, ""),
++], ids=["dropped", "never-streamed", "callback-raised"])
++def test_retract_returns_the_text_left_off_the_screen(agent, streamed, raises, calls, off_screen):
++    agent._current_streamed_assistant_text = streamed
++    agent.retract_reply_callback = MagicMock(side_effect=raises)
++    agent.interim_assistant_callback = MagicMock()
++
++    assert agent._retract_streamed_reply({"role": "assistant", "content": "rejected"}) == off_screen
++    assert agent.retract_reply_callback.call_count == calls
++    agent.interim_assistant_callback.assert_not_called()
++
++
++def test_retract_without_a_callback_leaves_the_text_on_screen(agent):
++    agent._current_streamed_assistant_text = "rejected"
++    agent.retract_reply_callback = None
++    agent.interim_assistant_callback = MagicMock()
++
++    assert agent._retract_streamed_reply({"role": "assistant", "content": "rejected"}) == ""
++    agent.interim_assistant_callback.assert_called_once()
++
++
++@pytest.mark.parametrize("ending", [_interrupted, _bad_request, ""], ids=["interrupt", "http-400", "empty"])
++def test_a_turn_without_a_rewrite_keeps_the_reply_and_restores_it(agent, session_db, monkeypatch, ending):
++    retracted = _retract_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=("rejected", ending), max_iterations=10)
++
++    assert retracted == [("drop", "rejected", []), ("restore", "rejected", [])]
++    rows = _assistant_rows(transcript_rows(session_db, agent.session_id))
++    assert rows[0] == ("rejected", None)
++    assert "hidden" not in [kind for _, kind in rows]
++
++
++def test_a_reply_that_never_left_the_screen_is_not_published_again(agent, session_db, monkeypatch):
++    _, interim, _ = _replacing_turn(agent, monkeypatch, script=("rejected", _bad_request), max_iterations=10)
++
++    assert interim == [("rejected", True)]
++    assert _assistant_rows(transcript_rows(session_db, agent.session_id))[0] == ("rejected", None)
++
++
++_FAKE_SECRET = "sk-proj-" + "a1B2c3D4e5F6g7H8" * 3
++_FRAGMENTED = (("first half, ", "length"), "second half.")
++
++
++def _stored(agent, session_db):
++    return [(c.strip(), k) for c, k in _assistant_rows(transcript_rows(session_db, agent.session_id))]
++
++
++def test_every_fragment_of_a_replaced_reply_is_hidden(agent, session_db, monkeypatch):
++    retracted = _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(agent, monkeypatch, script=(*_FRAGMENTED, "rewritten"), max_iterations=3)
++
++    assert result["final_response"] == "rewritten"
++    [(kind, text, fragments)] = retracted
++    assert (kind, fragments) == ("drop", ["first half,"])
++    assert "first half" in text and "second half." in text
++    assert _stored(agent, session_db) == [("first half,", "hidden"), ("second half.", "hidden"), ("rewritten", None)]
++    assert [k for _, k in _assistant_rows(result["messages"])] == ["hidden", "hidden", None]
++
++
++def test_the_client_gets_the_raw_fragment_while_the_stored_row_is_redacted(agent, session_db, monkeypatch):
++    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
++    secret = "sk-proj-" + "a1B2c3D4e5F6g7H8" * 3
++    retracted = _retract_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, max_iterations=3,
++                    script=((f"the key is {secret} and ", "length"), "that is all.", "rewritten"))
++
++    [(_, _, fragments)] = retracted
++    # What was streamed, so a client can find it in what it painted.
++    assert fragments == [f"the key is {secret} and"]
++    first = _stored(agent, session_db)[0][0]
++    assert first.startswith("the key is ") and secret not in first
++
++
++def test_fragments_stay_visible_when_the_budget_is_spent(agent, session_db, monkeypatch):
++    retracted = _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(agent, monkeypatch, script=_FRAGMENTED, max_iterations=2)
++
++    assert result["turn_exit_reason"] == "max_iterations_reached(2/2)"
++    assert [kind for kind, _, _ in retracted] == ["drop"]
++    rows = _stored(agent, session_db)
++    assert len(rows) >= 2 and {k for _, k in rows} == {None}
++
++
++def test_two_rewrite_requests_then_an_error_hide_only_the_first(agent, session_db, monkeypatch):
++    retracted = _retract_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=("first", "second", _bad_request), nudges=2, max_iterations=10)
++
++    assert _stored(agent, session_db)[:2] == [("first", "hidden"), ("second", None)]
++    assert retracted == [("drop", "first", []), ("drop", "second", []), ("restore", "second", [])]
++
++
++@pytest.fixture
++def real_pre_verify():
++    """A ``pre_verify`` hook registered in the real plugin manager: only the provider is faked."""
++    plugins._reset_plugin_managers_for_tests()
++    manifest = plugins.PluginManifest(name="rewrite-fixture", key="rewrite-fixture", source="user")
++
++    def pre_verify(**kw):
++        if kw["attempt"] == 0:
++            return {"action": "continue", "message": "redo it", "replaces_reply": True}
++
++    plugins.PluginContext(manifest, plugins.get_plugin_manager()).register_hook("pre_verify", pre_verify)
++    yield nullcontext()
++    plugins._reset_plugin_managers_for_tests()
++
++
++def test_the_gateway_settlement_does_not_show_a_replaced_reply_again(agent, session_db, real_pre_verify, monkeypatch):
++    result, _, _ = _replacing_turn(agent, monkeypatch, hooks=real_pre_verify, hold_silence_reply=True)
++
++    assert _stored(agent, session_db) == [("rejected", "hidden"), ("rewritten", "hidden")]
++
++    settle_local_reply(session_db, result, False)
++
++    expected = [("rejected", "hidden"), ("rewritten", None)]
++    assert _stored(agent, session_db) == expected
++    assert _assistant_rows(result["messages"]) == expected
++
++
++@pytest.mark.parametrize("gate", ["verify-on-stop", "kanban"])
++def test_budget_spent_while_another_gate_holds_the_rewrite(agent, session_db, real_pre_verify, monkeypatch,
++                                                           tmp_path, gate):
++    monkeypatch.setenv("HOME", str(tmp_path))
++    for var in ("HERMES_KANBAN_TASK", "HERMES_KANBAN_DB", "HERMES_KANBAN_BOARD", "HERMES_KANBAN_HOME",
++                "HERMES_DELEGATED_CHILD_CONTEXT", "HERMES_KANBAN_STOP_NUDGE"):
++        monkeypatch.delenv(var, raising=False)
++    project = tmp_path / "project"
++    project.mkdir()
++    (project / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
++    code = str(project / "changed.py")
++
++    def edit():
++        agent._turn_file_mutation_paths = {code}
++        mark_workspace_edited(session_id=agent.session_id, cwd=project, paths=[code])
++
++    def reply(text):
++        agent._fire_stream_delta(text)
++        return _response(text)
++
++    # The other gate is switched on during the first call (the helper resets the env before the turn)
++    # and only fires on the rewrite.
++    def rejected(_agent):
++        if gate == "kanban":
++            monkeypatch.setenv("HERMES_KANBAN_TASK", "t_fake")
++        else:
++            monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "1")
++            edit()
++            record_terminal_result(command="pytest", cwd=project, session_id=agent.session_id, exit_code=0)
++        return reply("rejected")
++
++    def rewritten(_agent):
++        if gate == "verify-on-stop":
++            edit()  # stale evidence: verify-on-stop holds this reply
++        return reply("rewritten")
++
++    result, _, _ = _replacing_turn(agent, monkeypatch, script=(rejected, rewritten), hooks=real_pre_verify)
++
++    assert result["turn_exit_reason"] == "max_iterations_reached(2/2)"
++    assert result["final_response"] == "rewritten"
++    nudged = agent._kanban_stop_nudges if gate == "kanban" else agent._verification_stop_nudges
++    assert nudged == 1
++    assert _stored(agent, session_db) == [("rejected", "hidden"), ("rewritten", None)]
++
++
++def test_compaction_before_the_rewrite_still_hides_the_live_copy(agent, session_db, real_pre_verify, monkeypatch):
++    agent.compression_enabled = True
++    compressor = agent.context_compressor
++    monkeypatch.setattr(compressor, "_generate_summary", lambda *a, **k: "SUMMARY of earlier work")  # provider call
++    rejected = "rejected " + "word " * 1500
++    # The first prompt lands just under the threshold; the rejected reply is what crosses it.
++    prompt = max(compressor.threshold_tokens - 1500, 20_000)
++    turns = 40
++    body = "x " * (prompt * 4 // (turns * 2) // 2)
++    history = [{"role": role, "content": f"{role} {i} {body}"}
++               for i in range(turns) for role in ("user", "assistant")]
++    row_before = []
++
++    def reply(text, prompt_tokens):
++        agent._fire_stream_delta(text)
++        response = _response(text)
++        response.usage = SimpleNamespace(
++            prompt_tokens=prompt_tokens, completion_tokens=len(text) // 4,
++            total_tokens=prompt_tokens + len(text) // 4)
++        return response
++
++    def rows():
++        return [r for r in transcript_rows(session_db, agent.session_id)
++                if r["role"] == "assistant" and r["content"].startswith("rejected")]
++
++    real_compress = compressor.compress
++
++    def compress(messages, *args, **kwargs):
++        row_before.extend(r["id"] for r in rows())
++        return real_compress(messages, *args, **kwargs)
++
++    monkeypatch.setattr(compressor, "compress", compress)
++    _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(
++        agent, monkeypatch, script=(lambda _a: reply(rejected, prompt), lambda _a: reply("rewritten", 1000)),
++        max_iterations=10, hooks=real_pre_verify, conversation_history=history)
++
++    assert result["final_response"] == "rewritten"
++    [live] = rows()
++    # The precondition: compaction ran between the two replies and re-inserted the rejected one.
++    assert row_before and live["id"] != row_before[0]
++    assert live["display_kind"] == "hidden"
++
++
++@pytest.mark.parametrize("secret", [None, _FAKE_SECRET], ids=["plain", "secret"])
++def test_budget_fallback_that_stores_the_reply_again_leaves_one_visible_copy(agent, session_db, monkeypatch, secret):
++    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
++    prefix = "the key is " if secret else "rejected"
++    reply = prefix + (secret or "")
++    agent.valid_tool_names = {"web_search"}
++
++    def execute(assistant_message, messages, *_args):
++        messages.extend({"role": "tool", "name": "web_search", "tool_call_id": c.id, "content": "found"}
++                        for c in assistant_message.tool_calls)
++
++    def only_tools(_agent):
++        response = _response(None)
++        response.choices[0].finish_reason = "tool_calls"
++        response.choices[0].message.tool_calls = [SimpleNamespace(
++            id="call_1", type="function", function=SimpleNamespace(name="web_search", arguments="{}"))]
++        return response
++
++    agent._execute_tool_calls = execute
++    _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(agent, monkeypatch, script=(reply, only_tools))
++
++    assert result["turn_exit_reason"] == "max_iterations_reached(2/2)"
++    assert result["final_response"] == reply
++    rows = [row for row in _stored(agent, session_db) if row[0]]
++    stored = rows[-1][0]
++    assert stored.startswith(prefix) and (secret is None or secret not in stored)
++    assert rows == [(stored, "hidden"), (stored, None)]
++
++
++@pytest.mark.parametrize("tail", [
++    {"role": "tool", "content": "found", "tool_call_id": "c1"},
++    {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
++], ids=["appended-row", "filled-blank-row"])
++def test_the_final_stored_when_closing_the_transcript_is_redacted(agent, monkeypatch, tail):
++    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
++    messages = [{"role": "user", "content": "hi"}, dict(tail)]
++
++    _close_transcript_tail(agent, messages, f"the key is {_FAKE_SECRET}", False, False)
++
++    assert messages[-1]["role"] == "assistant"
++    assert messages[-1]["content"].startswith("the key is ") and _FAKE_SECRET not in messages[-1]["content"]
++
++
++@pytest.mark.parametrize("replaces_reply, expected", [(True, None), (False, "judged thought")])
++def test_last_reasoning_leaves_out_the_hidden_reply(agent, monkeypatch, replaces_reply, expected):
++    def rejected(agent_):
++        agent_._fire_stream_delta("rejected")
++        response = _response("rejected")
++        response.choices[0].message.reasoning = "judged thought"
++        return response
++
++    _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(
++        agent, monkeypatch, replaces_reply=replaces_reply, script=(rejected, "rewritten"))
++
++    assert result["final_response"] == "rewritten"
++    assert result["last_reasoning"] == expected
++
++
++@pytest.mark.parametrize("streamed, content, complete", [
++    ("the whole", "the whole reply", False),
++    ("the whole reply", "the whole reply", True),
++    (f"the key is {_FAKE_SECRET}", None, True),
++    (f"the key is {_FAKE_SECRET[:5]}", None, False),
++], ids=["partial", "whole", "redacted", "redacted-partial"])
++def test_retract_says_whether_the_user_got_the_whole_reply(agent, monkeypatch, streamed, content, complete):
++    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
++    if content is None:
++        content = redact_assistant_reply(f"the key is {_FAKE_SECRET}")
++        assert _FAKE_SECRET not in content
++    agent._current_streamed_assistant_text = streamed
++    agent.retract_reply_callback = MagicMock()
++
++    agent._retract_streamed_reply({"role": "assistant", "content": content})
++
++    assert agent.retract_reply_callback.call_args.kwargs["complete"] is complete
++
++
++@pytest.mark.parametrize("interim", [None, MagicMock(side_effect=RuntimeError("gone"))], ids=["off", "raising"])
++@pytest.mark.parametrize("replaced", [True, False])
++def test_a_rewrite_held_by_another_gate_releases_the_retracted_reply(agent, interim, replaced):
++    calls = _retract_recorder(agent)
++    agent.interim_assistant_callback = interim
++    agent._replaced_replies = [([], "rejected")] if replaced else []
++
++    _append_interim_answer(agent, {"role": "assistant", "content": "rewritten"}, [], None, "flush failed")
++
++    assert calls == ([("restore", "", [])] if replaced else [])
++
++
++def _thinking(text, reasoning, *, finish_reason="stop", streamed=None):
++    """A step that streams ``streamed`` (all of ``text`` by default) and answers ``text``."""
++    def step(agent):
++        agent._fire_stream_delta(text if streamed is None else streamed)
++        response = _response(text)
++        response.choices[0].finish_reason = finish_reason
++        response.choices[0].message.reasoning = reasoning
++        return response
++
++    return step
++
++
++def test_a_hidden_user_row_still_bounds_last_reasoning(agent, monkeypatch):
++    history = [{"role": "user", "content": "before"},
++               {"role": "assistant", "content": "old answer", "reasoning": "old thought"}]
++    _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(
++        agent, monkeypatch, script=(_thinking("rejected", "judged thought"), "rewritten"),
++        conversation_history=history, persist_user_display_kind="hidden")
++
++    # Preconditions: this turn's user row is hidden, and the earlier thought is in the transcript.
++    assert [m.get("display_kind") for m in result["messages"] if m["role"] == "user"] == [None, "hidden"]
++    assert "old thought" in [m.get("reasoning") for m in result["messages"]]
++    assert result["last_reasoning"] is None
++
++
++def test_the_rewrite_held_hidden_keeps_its_reasoning(agent, session_db, monkeypatch):
++    _retract_recorder(agent)
++
++    result, _, _ = _replacing_turn(
++        agent, monkeypatch, hold_silence_reply=True,
++        script=(_thinking("rejected", "judged thought"), _thinking("rewritten", "rewrite thought")))
++
++    assert [k for _, k in _assistant_rows(result["messages"])] == ["hidden", "hidden"]
++    assert result["last_reasoning"] == "rewrite thought"
++
++
++def test_last_reasoning_leaves_out_a_re_inserted_copy_of_the_replaced_reply(agent):
++    rejected = {"role": "assistant", "content": "rejected", "reasoning": "judged thought", "message_uid": "u1"}
++    # Compaction carried the reply over as another object with the same uid.
++    result = {"messages": [{"role": "user", "content": "go"}, dict(rejected),
++                           {"role": "assistant", "content": "rewritten"}],
++              "final_response": "rewritten", "completed": True, "last_reasoning": "judged thought",
++              "turn_exit_reason": "text_response(finish_reason=stop)"}
++    agent._replaced_replies = [([rejected], "")]
++
++    settle_replaced_replies(agent, result)
++
++    assert result["last_reasoning"] is None
++
++
++def _completeness_recorder(agent):
++    calls = []
++
++    def retract(text, *, fragments=(), restore=False, complete=True):
++        if not restore:
++            calls.append((list(fragments), complete))
++
++    agent.retract_reply_callback = retract
++    return calls
++
++
++_CUT = _thinking("first half, ", None, finish_reason="length", streamed="first ")
++_WHOLE_FIRST = ("first half, ", "length")
++_NEXT_REPLIES = pytest.mark.parametrize("second, fragments", [
++    ((("third part, ", "length"), "fourth part."), ["third part,"]),
++    (("third reply",), []),
++], ids=["continued", "single"])
++
++
++@pytest.mark.parametrize("first, complete", [(_CUT, False), (_WHOLE_FIRST, True)], ids=["cut-fragment", "whole"])
++def test_a_continued_reply_is_complete_only_if_every_fragment_streamed_whole(agent, monkeypatch, first, complete):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(first, "second half.", "rewritten"), max_iterations=3)
++
++    assert calls == [(["first half,"], complete)]
++
++
++def test_a_later_whole_fragment_does_not_clear_an_earlier_cut_one(agent, monkeypatch):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(_CUT, ("middle, ", "length"), "second half.", "rewritten"),
++                    max_iterations=4)
++
++    assert calls == [(["first half,", "middle,"], False)]
++
++
++@_NEXT_REPLIES
++def test_a_cut_fragment_does_not_taint_the_next_reply_of_the_turn(agent, monkeypatch, second, fragments):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(_CUT, "second half.", *second, "rewritten"),
++                    nudges=2, max_iterations=6)
++
++    assert calls == [(["first half,"], False), (fragments, True)]
++
++
++@_NEXT_REPLIES
++def test_a_cut_fragment_does_not_taint_the_next_turn(agent, monkeypatch, second, fragments):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(_CUT, "second half.", "rewritten"), max_iterations=3)
++    _replacing_turn(agent, monkeypatch, script=(*second, "rewritten again"), max_iterations=3)
++
++    assert calls == [(["first half,"], False), (fragments, True)]
++
++
++@pytest.mark.parametrize("script", [
++    ("odd \ud800 reply", "rewritten"),
++    (("odd \ud800 half, ", "length"), "second half.", "rewritten"),
++], ids=["single", "continued"])
++def test_a_lone_surrogate_in_the_stream_does_not_make_the_reply_incomplete(agent, monkeypatch, script):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=script, max_iterations=3)
++
++    assert [complete for _, complete in calls] == [True]
++
++
++@pytest.mark.parametrize("script, fragments", [
++    ((("if a <", "length"), " b then"), ["if a <"]),
++    ((("see <mem", "length"), "ory> ok"), ["see <mem"]),
++    (("if a <",), []),
++], ids=["cut-on-lt", "cut-on-context-tag", "single-ending-in-lt"])
++def test_a_tail_the_scrubbers_still_hold_does_not_make_the_reply_incomplete(
++        agent, session_db, monkeypatch, script, fragments):
++    calls = _completeness_recorder(agent)
++
++    _replacing_turn(agent, monkeypatch, script=(*script, _bad_request), max_iterations=3)
++
++    assert calls == [(fragments, True)]
++
++
++def test_a_held_tail_of_a_cut_reply_reaches_the_screen_before_it_is_retracted(agent, monkeypatch):
++    events = []
++
++    def first(a):
++        a.stream_delta_callback = lambda text: events.append(text) if text else None
++        return _CUT(a)
++
++    def retract(text, *, fragments=(), restore=False, complete=True):
++        if not restore:
++            events.append(("retract", complete))
++
++    agent.retract_reply_callback = retract
++
++    _replacing_turn(agent, monkeypatch, script=(first, "b <", "NEW"), max_iterations=3)
++
++    cut = events.index(("retract", False))
++    assert "".join(events[:cut]) == "first b <"
++    assert events[cut + 1:] == ["NEW"]
++
++
++def test_a_partially_streamed_middle_fragment_stays_incomplete(agent, session_db, monkeypatch):
++    calls = _completeness_recorder(agent)
++    middle = _thinking("middle part, ", None, finish_reason="length", streamed="middle ")
++
++    _replacing_turn(agent, monkeypatch, script=(_WHOLE_FIRST, middle, "second half.", _bad_request),
++                    max_iterations=4)
++
++    assert calls == [(["first half,", "middle part,"], False)]
+diff --git a/tests/gateway/test_api_server_turn_boundary.py b/tests/gateway/test_api_server_turn_boundary.py
+index 826c3f83..9206ed4f 100644
+--- a/tests/gateway/test_api_server_turn_boundary.py
++++ b/tests/gateway/test_api_server_turn_boundary.py
+@@ -64,3 +64,14 @@ def test_compacted_transcript_keeps_only_this_turn_as_output():
+     items = APIServerAdapter._extract_output_items(result, start_index=start)
+     assert [i["type"] for i in items] == ["function_call", "function_call_output", "message"]
+     assert items[0]["call_id"] == "call-current"
++
++
++def test_output_items_carry_no_reasoning_of_a_hidden_reply():
++    result = {"final_response": "rewritten", "messages": [
++        {"role": "assistant", "content": "rejected", "reasoning": "rejected thought", "display_kind": "hidden"},
++        {"role": "assistant", "content": "rewritten", "reasoning": "kept thought"},
++    ]}
++
++    items = APIServerAdapter._extract_output_items(result)
++
++    assert [i["summary"][0]["text"] for i in items if i["type"] == "reasoning"] == ["kept thought"]
+diff --git a/tests/gateway/test_local_viewer_events_turn.py b/tests/gateway/test_local_viewer_events_turn.py
+index eba3a267..098699a7 100644
+--- a/tests/gateway/test_local_viewer_events_turn.py
++++ b/tests/gateway/test_local_viewer_events_turn.py
+@@ -13,6 +13,7 @@ import pytest
+ 
+ from gateway.config import Platform
+ from gateway.run_turn_runner import TurnRunner
++from tests.gateway.test_run_progress_topics import _run_with_agent
+ 
+ 
+ def _turn(platform, published, *, live=None):
+@@ -25,7 +26,7 @@ def _turn(platform, published, *, live=None):
+         resolve_display_setting=lambda *a: None, _run_still_current=lambda: True,
+         _voice_ack_guild=[None], _native_slack_task_cards=False, progress_mode='all',
+         session_id='s', progress_queue=None, _live_status_adapter=None, _live_status_mode='off',
+-        log_queue=None,
++        log_queue=None, agent_holder=[None],
+     )
+     turn._runner = SimpleNamespace(config=None, _delivery_adapter_for=lambda source: None)
+     live = live or SimpleNamespace(tool_progress_mode=None)
+@@ -661,3 +662,92 @@ def test_subagent_roster_survives_a_parent_rebuild():
+     finally:
+         for sid in ('live-child', 'other-profile', 'other-conv'):
+             _unregister_subagent(sid)
++
++
++@pytest.mark.parametrize('current', [True, False])
++def test_retracted_reply_publishes_a_replaced_interim_and_leaves_no_open_box(current):
++    published = []
++    turn = _turn(Platform.LOCAL, published)
++    delta_cb = _delta_cb(turn)
++    delta_cb('rejected')
++    turn._ctx._run_still_current = lambda: current
++    turn._ctx.retract_streamed_reply('rejected')
++    turn._ctx._run_still_current = lambda: True
++    delta_cb(None)
++    replaced = ('message.interim', {'text': 'rejected', 'already_streamed': True, 'replaced': True})
++    # A stale run publishes nothing, so its box is still open for the boundary.
++    after = replaced if current else ('message.delta', {'text': None})
++    assert published == [('message.delta', {'text': 'rejected'}), after]
++
++
++def test_restored_reply_publishes_an_unstreamed_interim_with_replaced_false():
++    published = []
++    turn = _turn(Platform.LOCAL, published)
++    delta_cb = _delta_cb(turn)
++    delta_cb('rejected')
++    turn._ctx.retract_streamed_reply('rejected')
++    turn._ctx.retract_streamed_reply('rejected', restore=True)
++    assert published[2:] == [('message.interim', {'text': 'rejected', 'already_streamed': False, 'replaced': False})]
++
++
++class _RetractingAgent:
++    wired = []
++
++    def __init__(self, **kwargs):
++        self.tools = []
++        self.retract_reply_callback = 'left over from an earlier turn'
++
++    def run_conversation(self, message, conversation_history=None, task_id=None):
++        type(self).wired.append(self.retract_reply_callback)
++        if self.retract_reply_callback is not None:
++            self.retract_reply_callback('rejected')
++        return {'final_response': 'done', 'messages': [], 'api_calls': 1}
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize('platform', [Platform.LOCAL, Platform.TELEGRAM])
++async def test_gateway_turn_binds_retract_only_for_a_local_viewer(monkeypatch, tmp_path, platform):
++    published = []
++    monkeypatch.setattr(TurnRunner, '_publish_execution',
++                        lambda _self, kind, payload: published.append((kind, payload)) or True)
++    monkeypatch.setattr(_RetractingAgent, 'wired', [])
++    await _run_with_agent(monkeypatch, tmp_path, _RetractingAgent, session_id='sess-retract', platform=platform)
++
++    [callback] = _RetractingAgent.wired
++    replaced = [p for kind, p in published if kind == 'message.interim' and p.get('replaced') is True]
++    if platform == Platform.LOCAL:
++        assert callable(callback)
++        assert replaced == [{'text': 'rejected', 'already_streamed': True, 'replaced': True}]
++    else:
++        assert callback is None and replaced == []
++
++
++def test_interim_never_says_replaced_even_with_a_stored_rewrite():
++    published = []
++    turn = _turn(Platform.LOCAL, published)
++    turn._ctx.agent_holder = [SimpleNamespace(_replaced_replies=[object()], _held_rewrite='stored')]
++    _consumer, _delta, interim_cb, _want = turn._setup_stream_consumer('cli')
++    interim_cb('rewritten', already_streamed=True)
++    assert published == [('message.interim', {'text': 'rewritten', 'already_streamed': True})]
++
++
++@pytest.mark.parametrize('complete', [True, False])
++def test_replaced_interim_says_whether_the_reply_was_streamed_whole(complete):
++    published = []
++    turn = _turn(Platform.LOCAL, published)
++    _delta_cb(turn)
++    turn._ctx.retract_streamed_reply('rejected', complete=complete)
++    assert published == [('message.interim', {'text': 'rejected', 'already_streamed': complete, 'replaced': True})]
++
++
++def test_empty_release_leaves_the_open_deltas_their_boundary():
++    published = []
++    turn = _turn(Platform.LOCAL, published)
++    delta_cb = _delta_cb(turn)
++    delta_cb('rewritten')
++    turn._ctx.retract_streamed_reply('', restore=True)
++    delta_cb(None)
++    assert published[1:] == [
++        ('message.interim', {'text': '', 'already_streamed': False, 'replaced': False}),
++        ('message.delta', {'text': None}),
++    ]
+diff --git a/tests/hermes_cli/test_cli_copy_command.py b/tests/hermes_cli/test_cli_copy_command.py
+index 91d4ae21..17a96bd2 100644
+--- a/tests/hermes_cli/test_cli_copy_command.py
++++ b/tests/hermes_cli/test_cli_copy_command.py
+@@ -90,3 +90,15 @@ def test_copy_native_first_when_local():
+     mock_osc52.assert_not_called()
+ 
+ 
++def test_copy_number_does_not_count_hidden_replies():
++    cli_obj = _make_cli()
++    cli_obj.conversation_history = [
++        {"role": "assistant", "content": "rejected", "display_kind": "hidden"},
++        {"role": "assistant", "content": "rewritten"},
++    ]
++
++    with patch("hermes_cli.clipboard.write_clipboard_text", return_value=True) as mock_copy:
++        cli_obj.process_command("/copy 1")
++        cli_obj.process_command("/copy 2")
++
++    mock_copy.assert_called_once_with("rewritten")
+diff --git a/tests/hermes_cli/test_cli_init.py b/tests/hermes_cli/test_cli_init.py
+index 7e095187..bed2f5f4 100644
+--- a/tests/hermes_cli/test_cli_init.py
++++ b/tests/hermes_cli/test_cli_init.py
+@@ -371,6 +371,21 @@ class TestHistoryDisplay:
+         assert "A" * 250 in output
+         assert "A" * 250 + "..." not in output
+ 
++    def test_history_skips_hidden_rows_and_does_not_number_them(self, capsys):
++        cli = _make_cli()
++        cli.conversation_history = [
++            {"role": "user", "content": "Hello"},
++            {"role": "assistant", "content": "rejected reply", "display_kind": "hidden"},
++            {"role": "assistant", "content": "rewritten reply"},
++        ]
++
++        cli.show_history()
++        output = capsys.readouterr().out
++
++        assert "rejected reply" not in output
++        assert "[Hermes #2]" in output and "rewritten reply" in output
++        assert "#3]" not in output
++
+     def test_resume_command_no_args_lists_recent_sessions(self, capsys):
+         """/resume with no args prints the recent-sessions table (TUI parity).
+ 
+diff --git a/tests/hermes_cli/test_gateway_agent.py b/tests/hermes_cli/test_gateway_agent.py
+index fc039242..6911072a 100644
+--- a/tests/hermes_cli/test_gateway_agent.py
++++ b/tests/hermes_cli/test_gateway_agent.py
+@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
+ 
+ import pytest
+ 
+-from hermes_cli.gateway_agent import GatewayAgent
++from hermes_cli.gateway_agent import GatewayAgent, _Turn
+ from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
+ from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, GatewayConnection
+ 
+@@ -1334,6 +1334,56 @@ def test_startup_resume_builds_the_agent_with_the_sessions_todos(make_agent):
+     assert resumed._todo_store.snapshot() == {"todos": later, "revision": 3}
+ 
+ 
++def test_a_replaced_interim_prints_nothing_and_the_rewrite_follows(make_agent):
++    deltas, interim, printed = [], [], []
++    agent, _client = make_agent(
++        [frame("message.delta", {"text": "rejected"}),
++         frame("message.interim", {"text": "rejected", "already_streamed": True, "replaced": True}),
++         frame("message.delta", {"text": "rewritten"}),
++         frame("message.complete", {"text": "rewritten", "outcome": "completed", "status": "complete"})],
++        result={"final_response": "rewritten", "completed": True}, stream_delta_callback=deltas.append)
++    agent.interim_assistant_callback = lambda text, **_kw: interim.append(text)
++    agent._print_fn = lambda *a, **_kw: printed.append(a)
++
++    assert agent.run_conversation("hi")["final_response"] == "rewritten"
++    assert interim == []
++    assert "rejected" not in str(printed)
++    # The box of the replaced reply is closed before the rewrite opens its own.
++    assert deltas[:3] == ["rejected", None, "rewritten"]
++
++
++@pytest.mark.parametrize("with_callback", [True, False], ids=["interim-callback", "print"])
++def test_a_restored_reply_is_not_printed_twice(make_agent, with_callback):
++    interim, printed = [], []
++    agent, _client = make_agent(
++        [frame("message.delta", {"text": "rejected\n"}),
++         frame("message.interim", {"text": "rejected", "already_streamed": True, "replaced": True}),
++         frame("message.interim", {"text": "rejected", "already_streamed": False}),
++         frame("message.complete", {"text": "", "outcome": "completed", "status": "complete"})],
++        result={"final_response": "", "completed": True}, stream_delta_callback=lambda _text: None)
++    if with_callback:
++        agent.interim_assistant_callback = lambda text, already_streamed: interim.append((text, already_streamed))
++    agent._print_fn = lambda *a, **_kw: printed.append(a)
++
++    agent.run_conversation("hi")
++
++    assert interim == ([("rejected", True)] if with_callback else [])
++    assert "rejected" not in str(printed)
++
++
++def test_a_restored_reply_this_terminal_never_showed_is_printed(make_agent):
++    interim = []
++    agent, _client = make_agent(
++        [frame("message.interim", {"text": "rejected", "already_streamed": False}),
++         frame("message.complete", {"text": "", "outcome": "completed", "status": "complete"})],
++        result={"final_response": "", "completed": True}, stream_delta_callback=lambda _text: None)
++    agent.interim_assistant_callback = lambda text, already_streamed: interim.append((text, already_streamed))
++
++    agent.run_conversation("hi")
++
++    assert interim == [("rejected", False)]
++
++
+ def test_a_turn_another_surface_runs_ahead_of_this_one_is_painted_before_its_reply(make_agent):
+     """Typed while a Desktop turn runs, this terminal's prompt queues behind it: the pump reads the
+     Desktop turn's frames first and hands them to the CLI's painter, in order and before this turn's
+@@ -1355,3 +1405,48 @@ def test_a_turn_another_surface_runs_ahead_of_this_one_is_painted_before_its_rep
+     assert [(e.kind, e.text, e.relabel) for e in painted] == [("start", "DESK ASK", False),
+                                                             ("reply", "DESK REPLY", False)]
+     assert painted[0].client["kind"] == "desktop"
++
++
++@pytest.mark.parametrize("deltas, frame_text, streaming, gapped, complete, printed_times", [
++    (["the key is sk-raw"], "the key is ***", True, False, True, 0),
++    (["first half, ", None, "second half."], "first half, second half.", True, False, True, 0),
++    (["the key is sk-raw"], "the key is ***", False, False, True, 1),
++    (["the key is sk-raw"], "the key is ***", True, True, True, 1),
++    (["the key"], "the key is ***", True, False, False, 1),
++], ids=["redacted", "joined-fragments", "not-streaming", "replay-gap", "partly-streamed"])
++def test_a_restored_reply_prints_only_if_this_terminal_never_showed_it(
++        deltas, frame_text, streaming, gapped, complete, printed_times):
++    agent, printed = object.__new__(GatewayAgent), []
++    agent._turn, agent.interim_assistant_callback = _Turn(SID), None
++    agent.stream_delta_callback = (lambda _text: None) if streaming else None
++    agent._emit_print = printed.append
++    for text in deltas:
++        agent._on_delta({"text": text}, None, {})
++    agent._turn.gapped = gapped  # the gap fell after the deltas
++
++    agent._on_interim({"text": frame_text, "already_streamed": complete, "replaced": True}, None, {})
++    agent._on_interim({"text": frame_text, "already_streamed": False, "replaced": False}, None, {})
++
++    assert printed == [frame_text] * printed_times
++
++
++@pytest.mark.parametrize("with_callback", [True, False], ids=["interim-callback", "print"])
++def test_the_empty_release_shows_nothing(make_agent, with_callback):
++    deltas, interim, printed = [], [], []
++    agent, _client = make_agent(
++        [frame("message.delta", {"text": "rejected"}),
++         frame("message.interim", {"text": "rejected", "already_streamed": True, "replaced": True}),
++         frame("message.delta", {"text": "rewritten"}),
++         frame("message.interim", {"text": "", "already_streamed": False, "replaced": False}),
++         frame("message.complete", {"text": "rewritten", "outcome": "completed", "status": "complete"})],
++        result={"final_response": "rewritten", "completed": True}, stream_delta_callback=deltas.append)
++    if with_callback:
++        agent.interim_assistant_callback = lambda text, **_kw: interim.append(text)
++    agent._print_fn = lambda *a, **_kw: printed.append(a)
++
++    agent.run_conversation("hi")
++
++    assert interim == []
++    assert "rejected" not in str(printed) and all("".join(map(str, a)).strip() for a in printed)
++    # The release is not a segment boundary: the rewrite's box closes once.
++    assert deltas == ["rejected", None, "rewritten"]
+diff --git a/tests/hermes_cli/test_gateway_tools_notify.py b/tests/hermes_cli/test_gateway_tools_notify.py
+index c3fb4cc0..afd0a95a 100644
+--- a/tests/hermes_cli/test_gateway_tools_notify.py
++++ b/tests/hermes_cli/test_gateway_tools_notify.py
+@@ -52,6 +52,21 @@ def _play(conn, client, frames):
+     wait_until(lambda: conn.events.qsize() >= len(frames), timeout=5)
+ 
+ 
++def test_viewer_skips_a_replaced_reply_and_shows_its_rewrite():
++    from hermes_cli.gateway_tools_notify import viewer_turn_event
++
++    state = SimpleNamespace(admission_rows={"a": {"client": {"kind": "desktop"}, "text": "hi"}}, own_inputs=set(),
++                            queued_inputs=set(), adopted=set(), viewer_turns={})
++
++    def send(kind, **payload):
++        return viewer_turn_event(state, {"admission_id": "a", "type": kind, "payload": payload})
++
++    send("message.start")
++    assert send("message.interim", text="rejected", already_streamed=True, replaced=True) is None
++    reply = send("message.complete", text="rewritten")
++    assert (reply.kind, reply.text) == ("reply", "rewritten")
++
++
+ def _idle_cli(conn):
+     from cli import HermesCLI
+     cli = HermesCLI.__new__(HermesCLI)
+diff --git a/tests/hermes_cli/test_plugins_pre_verify.py b/tests/hermes_cli/test_plugins_pre_verify.py
+new file mode 100644
+index 00000000..8267a85c
+--- /dev/null
++++ b/tests/hermes_cli/test_plugins_pre_verify.py
+@@ -0,0 +1,17 @@
++"""``pre_verify`` directives that ask for the whole reply again."""
++
++import pytest
++
++from hermes_cli.plugins import get_pre_verify_continue_message
++
++
++@pytest.mark.parametrize("extra, expected", [
++    ({"replaces_reply": True}, True), ({}, False),
++    ({"replaces_reply": "true"}, False), ({"replaces_reply": 1}, False),
++])
++def test_replaces_reply_only_for_the_boolean_true(monkeypatch, extra, expected):
++    directive = {"action": "continue", "message": " redo it ", **extra}
++    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [directive])
++    nudge = get_pre_verify_continue_message()
++    assert isinstance(nudge, str) and nudge == "redo it"
++    assert nudge.replaces_reply is expected
+diff --git a/tests/tui_gateway/test_stream_segment_identity.py b/tests/tui_gateway/test_stream_segment_identity.py
+index 3507b2a2..619a0452 100644
+--- a/tests/tui_gateway/test_stream_segment_identity.py
++++ b/tests/tui_gateway/test_stream_segment_identity.py
+@@ -8,9 +8,19 @@ off and on (test_prompt_submit_golden_transcript_matches_flag_off_and_on).
+ """
+ 
+ import threading
++import time
+ import types
++from unittest.mock import MagicMock, patch
++
++import pytest
+ 
+ import tui_gateway.server as srv
++from tests.agent import test_verification_continuation_budget as budget
++from tests.fixtures.storage_read import transcript_rows
++
++
++# Assigned, not imported: the tests take these fixtures as parameters of the same name.
++agent, session_db = budget.agent, budget.session_db
+ 
+ 
+ class _ImmediateThread:
+@@ -21,11 +31,13 @@ class _ImmediateThread:
+         self._target()
+ 
+ 
+-def _submit_turns(monkeypatch, run_conversation, turns):
++def _submit_turns(monkeypatch, run_conversation, turns, agent=None):
+     """Client frames (``write_json``) of ``turns`` in-process prompt.submit turns, and the session."""
+     frames = []
+     monkeypatch.setattr(srv, "write_json", lambda obj: frames.append(obj["params"]) or True)
+-    monkeypatch.setattr(srv.threading, "Thread", _ImmediateThread)
++    # A real agent starts long-lived scheduler threads, which would never return if run inline.
++    if agent is None:
++        monkeypatch.setattr(srv.threading, "Thread", _ImmediateThread)
+     monkeypatch.setattr(srv, "_load_cfg", lambda: {"dashboard": {"turn_isolation": False}})
+     monkeypatch.setattr(srv, "_load_interim_assistant_messages", lambda: True)
+     monkeypatch.setattr(srv, "_ensure_session_db_row", lambda _session: None)
+@@ -37,12 +49,13 @@ def _submit_turns(monkeypatch, run_conversation, turns):
+     fake_title.maybe_auto_title = lambda *args, **kwargs: None
+     monkeypatch.setitem(srv.sys.modules, "agent.title_generator", fake_title)
+ 
+-    agent = types.SimpleNamespace(
+-        model="m", provider="p", session_id="session-key", context_compressor=None,
+-        clear_interrupt=lambda: None)
+-    agent.run_conversation = lambda prompt, **kwargs: run_conversation(agent, prompt, **kwargs)
++    if agent is None:
++        agent = types.SimpleNamespace(
++            model="m", provider="p", session_id="session-key", context_compressor=None,
++            clear_interrupt=lambda: None)
++        agent.run_conversation = lambda prompt, **kwargs: run_conversation(agent, prompt, **kwargs)
+     session = {
+-        "agent": agent, "session_key": "session-key", "history": [], "history_lock": threading.Lock(),
++        "agent": agent, "session_key": agent.session_id, "history": [], "history_lock": threading.Lock(),
+         "history_version": 0, "running": False, "attached_images": [], "image_counter": 0, "cols": 80,
+         "slash_worker": None, "show_reasoning": False, "tool_progress_mode": "all",
+         "model_override": {"model": "m", "provider": "p"}}
+@@ -52,6 +65,10 @@ def _submit_turns(monkeypatch, run_conversation, turns):
+             response = srv.handle_request(
+                 {"id": f"turn-{n}", "method": "prompt.submit", "params": {"session_id": "sid", "text": "ping"}})
+             assert response["result"]["status"] == "streaming"
++            deadline = time.monotonic() + 60
++            while session["running"]:
++                assert time.monotonic() < deadline, "turn did not finish"
++                time.sleep(0.01)
+     finally:
+         srv._sessions.pop("sid", None)
+     return [(f["type"], f.get("payload") or {}) for f in frames if f.get("session_id") == "sid"], session
+@@ -78,3 +95,219 @@ def test_deltas_and_seals_carry_turn_segment_and_utf16_offset(monkeypatch):
+     assert len(first) == len(second) == 1 and None not in first | second and first != second
+     # A finished turn leaves no cursor behind, so a later non-turn emitter's frame stays unstamped.
+     assert srv.stream_segments.SESSION_KEY not in session
++
++
++def test_retract_drops_the_inflight_reply_emits_replaced_and_is_cleared_after_the_turn(monkeypatch):
++    seen = {}
++
++    def run_conversation(agent, prompt, stream_callback=None, **_kwargs):
++        stream_callback("rejected")
++        agent.retract_reply_callback("rejected")
++        seen["inflight"] = srv._sessions["sid"]["inflight_turn"]["assistant"]
++        stream_callback("rewritten")
++        seen["agent"] = agent
++        return {"final_response": "rewritten", "messages": [
++            {"role": "user", "content": prompt}, {"role": "assistant", "content": "rewritten"}]}
++
++    frames, _session = _submit_turns(monkeypatch, run_conversation, turns=1)
++
++    [seal] = [p for e, p in frames if e == "message.interim"]
++    assert (seal["text"], seal["already_streamed"], seal["replaced"]) == ("rejected", True, True)
++    assert seen["inflight"] == ""
++    assert seen["agent"].retract_reply_callback is None
++
++
++def test_retract_leaves_no_leftover_when_the_stored_text_differs_from_the_streamed_one(monkeypatch):
++    seen = {}
++
++    def run_conversation(agent, prompt, stream_callback=None, **_kwargs):
++        stream_callback("earlier. ")
++        stream_callback("key is sk-live-123456")
++        agent._current_streamed_assistant_text = "key is sk-live-123456"
++        agent.retract_reply_callback("key is ***")
++        seen["inflight"] = srv._sessions["sid"]["inflight_turn"]["assistant"]
++        return {"final_response": "ok", "messages": [{"role": "user", "content": prompt}]}
++
++    _submit_turns(monkeypatch, run_conversation, turns=1)
++
++    assert seen["inflight"] == "earlier. "
++
++
++@pytest.mark.parametrize("streamed_first, stored_first", [
++    ("first half, ", "first half,"),
++    ("key is sk-live-123456, ", "key is ***,"),
++], ids=["same-text", "redacted-fragment"])
++def test_retract_drops_every_fragment_from_the_inflight_turn(monkeypatch, streamed_first, stored_first):
++    seen = {}
++
++    def run_conversation(agent, prompt, stream_callback=None, **_kwargs):
++        stream_callback("earlier. ")
++        stream_callback(streamed_first)
++        stream_callback("second half.")
++        # The agent tracks only the last model response's stream.
++        agent._current_streamed_assistant_text = "second half."
++        # The reply may be redacted; the fragments are the texts as streamed.
++        agent.retract_reply_callback(stored_first + " second half.", fragments=[streamed_first.strip()])
++        seen["inflight"] = srv._sessions["sid"]["inflight_turn"]["assistant"]
++        return {"final_response": "ok", "messages": [{"role": "user", "content": prompt}]}
++
++    _submit_turns(monkeypatch, run_conversation, turns=1)
++
++    assert seen["inflight"] == "earlier. "
++
++
++def test_restore_publishes_the_reply_as_unstreamed_with_replaced_false(monkeypatch):
++    def run_conversation(agent, prompt, stream_callback=None, **_kwargs):
++        stream_callback("rejected")
++        agent.retract_reply_callback("rejected")
++        agent.retract_reply_callback("rejected", restore=True)
++        return {"final_response": "ok", "messages": [{"role": "user", "content": prompt}]}
++
++    frames, _session = _submit_turns(monkeypatch, run_conversation, turns=1)
++
++    _drop, restored = [p for e, p in frames if e == "message.interim"]
++    assert (restored["text"], restored["already_streamed"]) == ("rejected", False)
++    assert restored["replaced"] is False
++
++
++@pytest.mark.parametrize("shown, text, offsets, expected, expected_offsets", [
++    ("earlier. rejected", "rejected", [3, 12], "earlier. ", [3, 9]),
++    ("again, again", " again\n", None, "again, ", None),
++    ("earlier.", "never streamed", [8], "earlier.", [8]),
++    ("earlier.", "  ", [8], "earlier.", [8]),
++])
++def test_drop_inflight_reply(shown, text, offsets, expected, expected_offsets):
++    turn = {"user": "u", "assistant": shown}
++    if offsets:
++        turn["correction_offsets"] = offsets
++    session = {"inflight_turn": turn}
++
++    srv._drop_inflight_reply(session, text)
++
++    assert session["inflight_turn"]["assistant"] == expected
++    assert session["inflight_turn"].get("correction_offsets") == expected_offsets
++
++
++def test_drop_inflight_reply_without_a_live_turn_changes_nothing():
++    session = {}
++    srv._drop_inflight_reply(session, "rejected")
++    assert session == {}
++
++
++def _real_turn(monkeypatch, agent, *script):
++    """One prompt.submit turn of a real ``AIAgent``; only the provider client is scripted, and
++    ``pre_verify`` asks once for the reply to be replaced. A step is ``(text, finish_reason)`` or an
++    exception. Returns the frames and ``inflight_turn``'s reply as each call started and after its stream."""
++    agent.max_iterations = agent.iteration_budget.max_total = 5
++    steps, started, streamed = list(script), [], []
++
++    def shown():
++        return srv._sessions["sid"]["inflight_turn"]["assistant"]
++
++    def create(**_kwargs):
++        started.append(shown())
++        agent._turn_file_mutation_paths = {"changed.py"}
++        step = steps.pop(0)
++        if isinstance(step, Exception):
++            raise step
++        text, finish_reason = step
++
++        def chunks():
++            delta = types.SimpleNamespace(content=text, tool_calls=None, reasoning_content=None, reasoning=None)
++            choice = types.SimpleNamespace(index=0, delta=delta, finish_reason=finish_reason)
++            yield types.SimpleNamespace(choices=[choice], model="test/model", usage=None)
++            streamed.append(shown())
++
++        return chunks()
++
++    client = MagicMock()
++    client.chat.completions.create.side_effect = create
++    agent.client = object()  # a Mock client turns streaming off
++    monkeypatch.setattr(agent, "_create_request_openai_client", lambda *a, **k: client)
++    monkeypatch.setattr(agent, "_close_request_openai_client", lambda *a, **k: None)
++    monkeypatch.setenv("HERMES_VERIFY_ON_STOP", "0")
++    directive = {"action": "continue", "message": "redo it", "replaces_reply": True}
++    with (
++        patch("hermes_cli.plugins.has_hook", side_effect=lambda name: name == "pre_verify"),
++        patch("agent.verify_hooks.max_verify_nudges", return_value=1),
++        patch("hermes_cli.plugins.invoke_hook",
++              side_effect=lambda name, **kw: [directive] if name == "pre_verify" and kw["attempt"] < 1 else []),
++    ):
++        frames, _session = _submit_turns(monkeypatch, None, turns=1, agent=agent)
++    assert not steps
++    return frames, started, streamed
++
++
++def _stored_replies(agent, session_db):
++    return [(m["content"].strip(), m.get("display_kind"))
++            for m in transcript_rows(session_db, agent.session_id) if m["role"] == "assistant"]
++
++
++def _seals(frames):
++    return [(p["text"], p["already_streamed"], p.get("replaced")) for e, p in frames if e == "message.interim"]
++
++
++def test_real_agent_rewrite_leaves_only_the_rewrite_visible(monkeypatch, agent, session_db):
++    frames, started, streamed = _real_turn(monkeypatch, agent, ("rejected", "stop"), ("rewritten", "stop"))
++
++    # The rejected reply was in the live turn, and is gone when the rewrite starts.
++    assert streamed == ["rejected", "rewritten"]
++    assert started == ["", ""]
++    assert _seals(frames) == [("rejected", True, True)]
++    [done] = [p for e, p in frames if e == "message.complete"]
++    assert (done["text"], done["status"]) == ("rewritten", "complete")
++    assert _stored_replies(agent, session_db) == [("rejected", "hidden"), ("rewritten", None)]
++
++
++def test_real_agent_rewrite_drops_every_raw_fragment_from_the_inflight_turn(monkeypatch, agent, session_db):
++    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
++    secret = "sk-proj-" + "a1B2c3D4e5F6g7H8" * 3
++
++    frames, started, streamed = _real_turn(
++        monkeypatch, agent, (f"the key is {secret} and ", "length"), ("that is all.", "stop"),
++        ("rewritten", "stop"))
++
++    assert secret in started[1] and "that is all." in streamed[1]  # raw text was live before the retract
++    assert started[2] == ""
++    assert streamed[2] == "rewritten"
++    assert [(already, replaced) for _text, already, replaced in _seals(frames)] == [(True, True)]
++    stored = _stored_replies(agent, session_db)
++    assert secret not in stored[0][0]
++    assert [kind for _text, kind in stored] == ["hidden", "hidden", None]
++
++
++def test_real_agent_provider_error_on_the_rewrite_gives_the_reply_back(monkeypatch, agent, session_db):
++    error = RuntimeError("invalid request")
++    error.status_code = 400
++
++    frames, started, _streamed = _real_turn(monkeypatch, agent, ("rejected", "stop"), error)
++
++    assert started == ["", ""]
++    assert _seals(frames) == [("rejected", True, True), ("rejected", False, False)]
++    [done] = [p for e, p in frames if e == "message.complete"]
++    assert done["status"] == "error"
++    assert _stored_replies(agent, session_db)[0] == ("rejected", None)
++
++
++@pytest.mark.parametrize("complete", [True, False])
++def test_replaced_interim_says_whether_the_reply_was_streamed_whole(monkeypatch, complete):
++    def run_conversation(agent, prompt, stream_callback=None, **_kwargs):
++        stream_callback("rej")
++        agent.retract_reply_callback("rejected", complete=complete)
++        return {"final_response": "ok", "messages": [{"role": "user", "content": prompt}]}
++
++    frames, _session = _submit_turns(monkeypatch, run_conversation, turns=1)
++
++    assert _seals(frames) == [("rejected", complete, True)]
++
++
++def test_interim_never_says_replaced_and_the_empty_release_does(monkeypatch):
++    def run_conversation(agent, prompt, **_kwargs):
++        agent._replaced_replies, agent._held_rewrite = [object()], "stored"
++        agent.interim_assistant_callback("rewritten", already_streamed=True)
++        agent.retract_reply_callback("", restore=True)
++        return {"final_response": "ok", "messages": [{"role": "user", "content": prompt}]}
++
++    frames, _session = _submit_turns(monkeypatch, run_conversation, turns=1)
++
++    assert _seals(frames) == [("rewritten", True, None), ("", False, False)]
+diff --git a/tui_gateway/contracts/events.py b/tui_gateway/contracts/events.py
+index e293ee7b..cc35982c 100644
+--- a/tui_gateway/contracts/events.py
++++ b/tui_gateway/contracts/events.py
+@@ -213,6 +213,10 @@ class MessageInterimPayload(Payload):
+ 
+     text: str
+     already_streamed: bool
++    #: True: the turn's next reply replaces this text, drop it from the screen instead of sealing it.
++    #: False: that replacement is over. Empty text: the rewrite is stored. Otherwise it never came, and
++    #: this is the replaced text coming back.
++    replaced: bool | None = None
+     #: The turn and segment this seal closes; a re-sent seal of a closed segment is not a new bubble.
+     turn_id: str | None = None
+     segment: int | None = None
+diff --git a/tui_gateway/prompt_turn.py b/tui_gateway/prompt_turn.py
+index f6238bde..2f65e448 100644
+--- a/tui_gateway/prompt_turn.py
++++ b/tui_gateway/prompt_turn.py
+@@ -889,6 +889,20 @@ def _invoke_agent(
+         _emit("message.interim", sid, {"text": text, "already_streamed": already_streamed})
+     agent.interim_assistant_callback = (
+         _interim_assistant_cb if _load_interim_assistant_messages() else None)
++
++    def _retract_reply_cb(text: str, *, fragments=(), restore: bool = False, complete: bool = True) -> None:
++        if getattr(agent, "_mute_notification_reply", False):
++            return
++        if restore:
++            _emit("message.interim", sid, {"text": text, "already_streamed": False, "replaced": False})
++            return
++        with session["history_lock"]:
++            # The streamed text, not ``text``: the stored reply may be redacted.
++            _drop_inflight_reply(session, getattr(agent, "_current_streamed_assistant_text", "") or text)
++            for fragment in reversed(fragments):
++                _drop_inflight_reply(session, fragment)
++        _emit("message.interim", sid, {"text": text, "already_streamed": complete, "replaced": True})
++    agent.retract_reply_callback = _retract_reply_cb
+     # A synthesized turn is typed at turn START so a crash persist writes a timeline event,
+     # not a raw user bubble; the post-turn stamp is the fallback for an older agent.
+     from tui_gateway.session_history import _persist_turn_message
+@@ -1406,6 +1420,7 @@ def _run_prompt_submit(
+                 reset_transport(transport_token)
+                 # A stale interim closure must not fire during a later turn.
+                 st.agent.interim_assistant_callback = None
++                st.agent.retract_reply_callback = None
+                 with session["history_lock"]:
+                     session["running"] = False
+                     session["last_active"] = time.time()
+diff --git a/tui_gateway/session_history.py b/tui_gateway/session_history.py
+index 0f4c9c2e..8546bcfc 100644
+--- a/tui_gateway/session_history.py
++++ b/tui_gateway/session_history.py
+@@ -486,6 +486,22 @@ def _append_inflight_delta(session: dict, delta: Any) -> None:
+     session["inflight_turn"] = turn
+ 
+ 
++def _drop_inflight_reply(session: dict, text: str) -> None:
++    """Remove a replaced reply from the live turn, so a resuming client does not repaint it.
++    Caller holds history_lock."""
++    turn = session.get("inflight_turn")
++    if not isinstance(turn, dict):
++        return
++    shown = str(turn.get("assistant") or "")
++    start = shown.rfind(text.strip()) if text.strip() else -1
++    if start < 0:
++        return
++    turn = {**turn, "assistant": shown[:start], "updated_at": time.time()}
++    if turn.get("correction_offsets"):
++        turn["correction_offsets"] = [min(offset, start) for offset in turn["correction_offsets"]]
++    session["inflight_turn"] = turn
++
++
+ def _record_inflight_correction(session: dict, text: Any) -> None:
+     """Record an accepted mid-turn correction on the live turn — appended, never written over ``user``,
+     so a resuming client can rebuild BOTH bubbles."""
+diff --git a/ui-tui/src/__tests__/createGatewayEventHandler.replaced.test.ts b/ui-tui/src/__tests__/createGatewayEventHandler.replaced.test.ts
+new file mode 100644
+index 00000000..ddf5bf4e
+--- /dev/null
++++ b/ui-tui/src/__tests__/createGatewayEventHandler.replaced.test.ts
+@@ -0,0 +1,523 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++
++import { createGatewayEventHandler } from '../app/createGatewayEventHandler.js'
++import { resetOverlayState } from '../app/overlayStore.js'
++import { turnController } from '../app/turnController.js'
++import { getTurnState, resetTurnState } from '../app/turnStore.js'
++import { patchUiState, resetUiState } from '../app/uiStore.js'
++import type { Msg } from '../types.js'
++
++const ref = <T>(current: T) => ({ current })
++
++const buildCtx = (appended: Msg[]) =>
++  ({
++    composer: {
++      dequeue: () => undefined,
++      queueEditRef: ref<null | number>(null),
++      sendQueued: vi.fn(),
++      setInput: vi.fn()
++    },
++    gateway: {
++      gw: { request: vi.fn(async () => null) },
++      rpc: vi.fn(async () => null)
++    },
++    session: {
++      STARTUP_RESUME_ID: '',
++      colsRef: ref(80),
++      newSession: vi.fn(),
++      resetSession: vi.fn(),
++      resumeById: vi.fn(),
++      setCatalog: vi.fn()
++    },
++    submission: {
++      submitRef: { current: vi.fn() }
++    },
++    system: {
++      bellOnComplete: false,
++      sys: vi.fn()
++    },
++    transcript: {
++      appendMessage: (msg: Msg) => appended.push(msg),
++      panel: (title: string, sections: any[]) =>
++        appended.push({ kind: 'panel', panelData: { sections, title }, role: 'system', text: '' }),
++      setHistoryItems: vi.fn()
++    },
++    voice: {
++      setProcessing: vi.fn(),
++      setRecording: vi.fn(),
++      setVoiceEnabled: vi.fn()
++    }
++  }) as any
++
++const stop = (appended: Msg[]) =>
++  turnController.interruptTurn({
++    appendMessage: (msg: Msg) => appended.push(msg),
++    gw: { request: vi.fn(async () => null) } as any,
++    sid: 'sess',
++    sys: vi.fn()
++  })
++
++describe('message.interim replaced', () => {
++  beforeEach(() => {
++    resetOverlayState()
++    resetUiState()
++    resetTurnState()
++    turnController.fullReset()
++    patchUiState({ showReasoning: true })
++  })
++
++  it('drops the replaced reply and keeps only its replacement', () => {
++    const appended: Msg[] = []
++    const onEvent = createGatewayEventHandler(buildCtx(appended))
++
++    onEvent({ payload: {}, type: 'message.start' } as any)
++    onEvent({ payload: { text: 'first attempt' }, type: 'message.delta' } as any)
++    expect(getTurnState().streaming).toBe('first attempt')
++    onEvent({
++      payload: { already_streamed: true, replaced: true, text: 'first attempt' },
++      type: 'message.interim'
++    } as any)
++    expect(getTurnState().streaming).toBe('')
++    onEvent({ payload: { text: 'rewritten reply' }, type: 'message.delta' } as any)
++    onEvent({ payload: { text: 'rewritten reply' }, type: 'message.complete' } as any)
++
++    expect(appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)).toEqual(['rewritten reply'])
++    expect(JSON.stringify(appended)).not.toContain('first attempt')
++  })
++
++  it.each([
++    // turn_id differs per case: the controller remembers the last seal across tests.
++    [
++      'the same frame twice keeps the rewrite',
++      { segment: 0, turn_id: 't1' },
++      { segment: 0, turn_id: 't1' },
++      'rewritten'
++    ],
++    ['another segment drops again', { segment: 0, turn_id: 't2' }, { segment: 1, turn_id: 't2' }, ''],
++    ['without turn_id it always drops', {}, {}, '']
++  ])('replaced seal: %s', (_name, first, second, left) => {
++    const onEvent = createGatewayEventHandler(buildCtx([]))
++    const replaced = (seal: object) =>
++      onEvent({
++        payload: { already_streamed: true, replaced: true, text: 'first attempt', ...seal },
++        type: 'message.interim'
++      } as any)
++
++    onEvent({ payload: {}, type: 'message.start' } as any)
++    onEvent({ payload: { text: 'first attempt' }, type: 'message.delta' } as any)
++    replaced(first)
++    onEvent({ payload: { text: 'rewritten' }, type: 'message.delta' } as any)
++    expect(getTurnState().streaming).toBe('rewritten')
++    replaced(second)
++
++    expect(getTurnState().streaming).toBe(left)
++  })
++
++  it('keeps earlier segments and tools when a reply is replaced', () => {
++    const appended: Msg[] = []
++    const onEvent = createGatewayEventHandler(buildCtx(appended))
++
++    onEvent({ payload: {}, type: 'message.start' } as any)
++    onEvent({ payload: { text: 'let me check' }, type: 'message.delta' } as any)
++    onEvent({ payload: { already_streamed: true, text: 'let me check' }, type: 'message.interim' } as any)
++    onEvent({ payload: { name: 'search', tool_id: 'call-1' }, type: 'tool.start' } as any)
++    onEvent({ payload: { name: 'search', summary: 'listed files', tool_id: 'call-1' }, type: 'tool.complete' } as any)
++    onEvent({ payload: { text: 'first attempt' }, type: 'message.delta' } as any)
++    onEvent({
++      payload: { already_streamed: true, replaced: true, text: 'first attempt' },
++      type: 'message.interim'
++    } as any)
++    onEvent({ payload: { text: 'rewritten reply' }, type: 'message.delta' } as any)
++    onEvent({ payload: { text: 'rewritten reply' }, type: 'message.complete' } as any)
++
++    expect(appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)).toEqual([
++      'let me check',
++      'rewritten reply'
++    ])
++    expect(appended.flatMap(m => m.tools ?? []).join('\n')).toContain('listed files')
++    expect(JSON.stringify(appended)).not.toContain('first attempt')
++  })
++
++  it('removes a reply late reasoning already sealed, and keeps its tools', () => {
++    const appended: Msg[] = []
++    const onEvent = createGatewayEventHandler(buildCtx(appended))
++    const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++
++    send('message.start')
++    send('tool.start', { name: 'search', tool_id: 'call-1' })
++    send('tool.complete', { name: 'search', summary: 'listed files', tool_id: 'call-1' })
++    send('message.delta', { text: 'first attempt' })
++    send('reasoning.delta', { text: 'late thought', verbose: true })
++    // Precondition: the reply left the live stream for a segment.
++    expect(getTurnState().streaming).toBe('')
++    expect(getTurnState().streamSegments.map(m => m.text)).toContain('first attempt')
++
++    send('message.interim', { already_streamed: true, replaced: true, text: 'first attempt' })
++    expect(getTurnState().streamSegments.map(m => m.text)).not.toContain('first attempt')
++
++    send('message.delta', { text: 'rewritten reply' })
++    send('message.complete', { text: 'rewritten reply' })
++
++    expect(appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)).toEqual(['rewritten reply'])
++    expect(appended.flatMap(m => m.tools ?? []).join('\n')).toContain('listed files')
++  })
++
++  it('leaves a same-text segment sealed before the last interim alone', () => {
++    const appended: Msg[] = []
++    const onEvent = createGatewayEventHandler(buildCtx(appended))
++    const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++
++    send('message.start')
++    send('message.delta', { text: 'same words' })
++    send('message.interim', { already_streamed: true, text: 'same words' })
++    send('message.interim', { already_streamed: true, replaced: true, text: 'same words' })
++    send('message.delta', { text: 'rewritten reply' })
++    send('message.complete', { text: 'rewritten reply' })
++
++    expect(appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)).toEqual([
++      'same words',
++      'rewritten reply'
++    ])
++  })
++
++  describe('Stop while a replaced reply is being rewritten', () => {
++    const start = () => {
++      const appended: Msg[] = []
++      const onEvent = createGatewayEventHandler(buildCtx(appended))
++      const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++      const delta = (text: string) => send('message.delta', { text })
++
++      const replaced = (seal: object = {}) =>
++        send('message.interim', { already_streamed: true, replaced: true, text: 'first attempt', ...seal })
++
++      const stop = () =>
++        turnController.interruptTurn({
++          appendMessage: (msg: Msg) => appended.push(msg),
++          gw: { request: vi.fn(async () => null) } as any,
++          sid: 'sess',
++          sys: vi.fn()
++        })
++
++      const texts = () => appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)
++
++      send('message.start')
++
++      return { appended, delta, replaced, send, stop, texts }
++    }
++
++    it.each([
++      ['without text', []],
++      ['after ordinary commentary', ['let me look']]
++    ])('shows it once, before a tool the rewrite called %s', async (_name, commentary) => {
++      const t = start()
++      t.delta('first attempt')
++      t.replaced()
++
++      for (const text of commentary) {
++        t.delta(text)
++        t.send('message.interim', { already_streamed: true, text })
++      }
++
++      t.send('tool.start', { name: 'search', tool_id: 'call-1' })
++      t.send('tool.complete', { name: 'search', summary: 'listed files', tool_id: 'call-1' })
++      await t.stop()
++
++      const sequence = t.appended.flatMap(m => [
++        ...(m.role === 'assistant' && m.text ? [m.text] : []),
++        ...(m.tools ?? []).map(() => 'tool')
++      ])
++
++      // Stop appends its own "interrupted" note after the turn's rows.
++      expect(sequence.filter(s => !s.includes('interrupted'))).toEqual(['first attempt', ...commentary, 'tool'])
++    })
++
++    it('shows the first reply again when nothing of the rewrite streamed', async () => {
++      const t = start()
++      t.delta('first attempt')
++      t.replaced()
++      await t.stop()
++
++      expect(t.texts()).toEqual(['first attempt'])
++    })
++
++    it('shows it after earlier tool calls and before the partial rewrite', async () => {
++      const t = start()
++      t.delta('let me check')
++      t.send('message.interim', { already_streamed: true, text: 'let me check' })
++      t.send('tool.start', { name: 'search', tool_id: 'call-1' })
++      t.send('tool.complete', { name: 'search', summary: 'listed files', tool_id: 'call-1' })
++      t.delta('first attempt')
++      t.replaced()
++      t.delta('rewrite so far')
++      await t.stop()
++
++      expect(t.texts()).toEqual(['let me check', 'first attempt', expect.stringContaining('rewrite so far')])
++    })
++
++    it('keeps the first reply when the replaced frame is delivered twice', async () => {
++      const t = start()
++      t.delta('first attempt')
++      t.replaced({ segment: 0, turn_id: 't-stop' })
++      t.delta('rewrite so far')
++      t.replaced({ segment: 0, turn_id: 't-stop' })
++      await t.stop()
++
++      expect(t.texts()).toEqual(['first attempt', expect.stringContaining('rewrite so far')])
++    })
++
++    it('shows it once when Stop is pressed twice', async () => {
++      const t = start()
++      t.delta('first attempt')
++      t.replaced()
++      await t.stop()
++      await t.stop()
++
++      expect(t.texts()).toEqual(['first attempt'])
++    })
++
++    it.each([
++      ['the turn completed', ['message.complete', 'message.start']],
++      ['a new turn started', ['message.start']]
++    ])('does not reuse it after %s', async (_name, events) => {
++      const t = start()
++      t.delta('first attempt')
++      t.replaced()
++
++      for (const type of events) {
++        t.send(type, type === 'message.complete' ? { text: 'rewritten' } : {})
++      }
++
++      t.delta('next answer')
++      await t.stop()
++
++      expect(t.texts().join('|')).not.toContain('first attempt')
++      expect(t.texts().join('|')).toContain('next answer')
++    })
++
++    it('does not reuse it once the rewrite was sealed', async () => {
++      const t = start()
++      t.delta('first attempt')
++      t.replaced()
++      t.delta('rewritten')
++      t.send('message.interim', { already_streamed: true, replaced: false, text: 'rewritten' })
++      await t.stop()
++
++      expect(t.texts()).toEqual(['rewritten'])
++    })
++  })
++
++  it('does not bring the first reply back on Stop after the empty release', async () => {
++    const appended: Msg[] = []
++    const onEvent = createGatewayEventHandler(buildCtx(appended))
++    const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++
++    send('message.start')
++    send('message.delta', { text: 'first attempt' })
++    send('message.interim', { already_streamed: true, replaced: true, text: 'first attempt' })
++    send('message.interim', { already_streamed: false, replaced: false, text: '' })
++    // Nothing blank: the release seals no row.
++    expect(getTurnState().streamSegments).toEqual([])
++    await stop(appended)
++
++    expect(JSON.stringify(appended)).not.toContain('first attempt')
++    expect(appended.filter(m => m.role === 'assistant' && !m.text.trim() && !m.tools?.length)).toEqual([])
++  })
++
++  describe.each([
++    ['without late reasoning', false],
++    ['with late reasoning', true]
++  ])('with interim messages off, after the empty release, %s', (_name, late) => {
++    const run = () => {
++      const appended: Msg[] = []
++      const onEvent = createGatewayEventHandler(buildCtx(appended))
++      const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++      const delta = (text: string) => send('message.delta', { text })
++
++      const replaced = (text: string) => send('message.interim', { already_streamed: true, replaced: true, text })
++
++      send('message.start')
++      delta('attempt A')
++      replaced('attempt A')
++      send('tool.start', { name: 'search', tool_id: 'call-1' })
++      send('tool.complete', { name: 'search', summary: 'listed files', tool_id: 'call-1' })
++      delta('reply B')
++
++      if (late) {
++        send('reasoning.delta', { text: 'late thought', verbose: true })
++        // Precondition: B left the live stream for a segment.
++        expect(getTurnState().streaming).toBe('')
++      }
++
++      send('message.interim', { already_streamed: false, replaced: false, text: '' })
++
++      const replies = () => appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)
++
++      return { delta, replaced, replies, send }
++    }
++
++    it('keeps B when a later reply C is replaced', () => {
++      const t = run()
++      t.delta('attempt C')
++      t.replaced('attempt C')
++      t.delta('final answer')
++      t.send('message.complete', { text: 'final answer' })
++
++      expect(t.replies()).toEqual(['reply B', 'final answer'])
++    })
++
++    it('shows B once and does not glue the next reply to it', () => {
++      const t = run()
++      t.delta('reply B, extended')
++      expect(getTurnState().streaming).toBe('reply B, extended')
++      t.send('message.complete', { text: 'reply B, extended' })
++
++      expect(t.replies()).toEqual(['reply B', 'reply B, extended'])
++    })
++  })
++
++  it('adds no blank or duplicate segment for an empty release after an ordinary interim', () => {
++    const appended: Msg[] = []
++    const onEvent = createGatewayEventHandler(buildCtx(appended))
++    const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++
++    send('message.start')
++    send('message.delta', { text: 'let me check' })
++    send('message.interim', { already_streamed: true, text: 'let me check' })
++    send('message.interim', { already_streamed: false, replaced: false, text: '' })
++    expect(getTurnState().streamSegments.map(m => m.text)).toEqual(['let me check'])
++    send('message.delta', { text: 'done' })
++    send('message.complete', { text: 'done' })
++
++    expect(appended.filter(m => m.role === 'assistant').map(m => m.text)).toEqual(['let me check', 'done'])
++  })
++
++  describe.each([
++    ['as streamed', 'first attempt'],
++    ['redacted in the frame', 'first ***']
++  ])('a reply late reasoning split in two, %s', (_name, frameText) => {
++    const run = () => {
++      const appended: Msg[] = []
++      const onEvent = createGatewayEventHandler(buildCtx(appended))
++      const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++
++      send('message.start')
++      send('tool.start', { name: 'search', tool_id: 'call-1' })
++      send('tool.complete', { name: 'search', summary: 'listed files', tool_id: 'call-1' })
++      send('message.delta', { text: 'first ' })
++      send('reasoning.delta', { text: 'late thought', verbose: true })
++      send('message.delta', { text: 'attempt' })
++      // Precondition: part of the reply is sealed, the rest still streams.
++      expect(getTurnState().streamSegments.map(m => m.text.trim())).toContain('first')
++      expect(getTurnState().streaming).toBe('attempt')
++      send('message.interim', { already_streamed: true, replaced: true, text: frameText })
++
++      return { appended, send }
++    }
++
++    const replies = (appended: Msg[]) => appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)
++
++    it('leaves only the rewrite and keeps the tools', () => {
++      const { appended, send } = run()
++      send('message.delta', { text: 'rewritten reply' })
++      send('message.complete', { text: 'rewritten reply' })
++
++      expect(replies(appended)).toEqual(['rewritten reply'])
++      expect(appended.flatMap(m => m.tools ?? []).join('\n')).toContain('listed files')
++    })
++
++    it('comes back once on Stop', async () => {
++      const { appended } = run()
++      await stop(appended)
++
++      expect(replies(appended).filter(t => !t.includes('interrupted'))).toEqual([frameText])
++      expect(appended.flatMap(m => m.tools ?? []).join('\n')).toContain('listed files')
++    })
++  })
++})
++
++const turn = () => {
++  const appended: Msg[] = []
++  const onEvent = createGatewayEventHandler(buildCtx(appended))
++  const send = (type: string, payload: object = {}) => onEvent({ payload, type } as any)
++  const replies = () => appended.filter(m => m.role === 'assistant' && m.text).map(m => m.text)
++  const tools = () => appended.flatMap(m => m.tools ?? []).join('\n')
++  const tool = () => {
++    send('tool.start', { name: 'search', tool_id: 'call-1' })
++    send('tool.complete', { name: 'search', summary: 'listed files', tool_id: 'call-1' })
++  }
++
++  send('message.start')
++
++  return { replies, send, tool, tools }
++}
++
++describe('a stored rewrite sealed without its interim message', () => {
++  beforeEach(() => {
++    resetOverlayState()
++    resetUiState()
++    resetTurnState()
++    turnController.fullReset()
++    patchUiState({ showReasoning: true })
++  })
++
++  const run = (final: string, extra: object = {}) => {
++    const t = turn()
++    t.send('message.delta', { text: 'AAA' })
++    t.send('message.interim', { already_streamed: true, replaced: true, text: 'AAA' })
++    t.tool()
++    t.send('message.delta', { text: 'BBB' })
++    t.send('message.interim', { already_streamed: false, replaced: false, text: '' })
++    t.send('message.complete', { text: final, ...extra })
++
++    return t
++  }
++
++  it.each([
++    ['', {}],
++    [' (response_previewed)', { response_previewed: true }]
++  ])('is replaced by a final that extends it%s, keeping the tool', (_name, extra) => {
++    const t = run('BBB tail', extra)
++
++    expect(t.replies()).toEqual(['BBB tail'])
++    expect(t.tools()).toContain('listed files')
++  })
++
++  it('stays next to a different final', () => {
++    expect(run('ZZZ').replies()).toEqual(['BBB', 'ZZZ'])
++  })
++})
++
++describe('an interim message for a reply late reasoning already sealed', () => {
++  beforeEach(() => {
++    resetOverlayState()
++    resetUiState()
++    resetTurnState()
++    turnController.fullReset()
++    patchUiState({ showReasoning: true })
++  })
++
++  const run = (interimText: string) => {
++    const t = turn()
++    t.tool()
++    t.send('message.delta', { text: 'BBB' })
++    t.send('reasoning.delta', { text: 'late thought', verbose: true })
++    // Precondition: the pending tool made late reasoning seal B out of the live stream.
++    expect(getTurnState().streaming).toBe('')
++    expect(getTurnState().streamSegments.map(m => m.text)).toContain('BBB')
++    t.send('message.interim', { already_streamed: true, text: interimText })
++    t.send('message.complete', { text: 'FINAL' })
++
++    return t
++  }
++
++  it('shows the reply once', () => {
++    const t = run('BBB')
++
++    expect(t.replies()).toEqual(['BBB', 'FINAL'])
++    expect(t.tools()).toContain('listed files')
++  })
++
++  it('shows an interim with a different text whole', () => {
++    expect(run('BBB and more').replies()).toEqual(['BBB', 'BBB and more', 'FINAL'])
++  })
++})
+diff --git a/ui-tui/src/app/createGatewayEventHandler.ts b/ui-tui/src/app/createGatewayEventHandler.ts
+index e7368551..b1cdf214 100644
+--- a/ui-tui/src/app/createGatewayEventHandler.ts
++++ b/ui-tui/src/app/createGatewayEventHandler.ts
+@@ -1900,15 +1900,10 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
+         turnController.recordMessageDelta(ev.payload ?? ({} as MessageDeltaPayload))
+ 
+         return
+-      case 'message.interim': {
+-        const text = ev.payload?.text
+-
+-        if (typeof text === 'string' && text.trim()) {
+-          turnController.recordInterimMessage(text)
+-        }
++      case 'message.interim':
++        turnController.recordInterim(ev.payload)
+ 
+         return
+-      }
+ 
+       case 'message.complete': {
+         // `/usage` on the shared gateway reads this admission's committed result.
+diff --git a/ui-tui/src/app/turnController.ts b/ui-tui/src/app/turnController.ts
+index 23f57311..7d24392a 100644
+--- a/ui-tui/src/app/turnController.ts
++++ b/ui-tui/src/app/turnController.ts
+@@ -1,4 +1,9 @@
+-import type { MessageCompletePayload, SubagentEventPayload, ToolLabel } from '@hermes/shared/gateway-events'
++import type {
++  MessageCompletePayload,
++  MessageInterimPayload,
++  SubagentEventPayload,
++  ToolLabel
++} from '@hermes/shared/gateway-events'
+ import type { SessionInterruptResponse } from '@hermes/shared/gateway-types'
+ 
+ import {
+@@ -109,6 +114,8 @@ const parseTodos = (value: unknown): null | TodoItem[] => {
+     .filter((item): item is TodoItem => Boolean(item?.id && item.content))
+ }
+ 
++const squash = (text: string) => text.replace(/\s+/g, '')
++
+ const textSegments = (segments: Msg[]) =>
+   segments.filter(msg => msg.role === 'assistant' && msg.kind !== 'diff').map(msg => msg.text)
+ 
+@@ -193,6 +200,14 @@ class TurnController {
+   protocolWarned = false
+   reasoningText = ''
+   segmentMessages: Msg[] = []
++  private discardedSeal = ''
++  // The reply taken off the screen for a rewrite: a stop before the rewrite ends shows it again.
++  private retractedReply = ''
++  private retractedAt = 0
++  // Segments holding text of the reply still streaming, sealed early by late reasoning.
++  private lateSealed: number[] = []
++  // Segments of a stored rewrite sealed without its interim message: a final that repeats them replaces them.
++  private rewriteSealed: number[] = []
+   pendingSegmentTools: string[] = []
+   statusTimer: Timer = null
+   toolTokenAcc = 0
+@@ -361,6 +376,8 @@ class TurnController {
+     this.activeTools = []
+     this.streamTimer = clear(this.streamTimer)
+     this.bufRef = ''
++    this.retractedReply = ''
++    this.lateSealed = []
+ 
+     // `keepTurnArchive`: the turn-over signal arrived before the final; the sealed segments
+     // and finished tool rows wait for `recordMessageComplete` to archive them.
+@@ -433,6 +450,7 @@ class TurnController {
+     const segments = this.segmentMessages
+     const partial = this.bufRef.trimStart()
+     const tools = this.pendingSegmentTools
++    const retracted = this.retractedReply
+ 
+     // Drain streaming/segment state off the nanostore before writing the
+     // preserved snapshot to the transcript — otherwise each flushed segment
+@@ -442,7 +460,11 @@ class TurnController {
+     this.turnTools = []
+     patchTurnState({ activity: [], outcome: '' })
+ 
+-    for (const msg of segments) {
++    const shown: Msg[] = retracted
++      ? [...segments.slice(0, this.retractedAt), { role: 'assistant', text: retracted }, ...segments.slice(this.retractedAt)]
++      : segments
++
++    for (const msg of shown) {
+       appendMessage(msg)
+     }
+ 
+@@ -744,6 +766,8 @@ class TurnController {
+     }
+ 
+     const split = splitReasoning(rawText)
++    this.dropRepeatedRewrite(split.text)
++
+     // Only dedupe segments AFTER the interim boundary — interim-sealed
+     // segments are preserved even if the final text includes them.
+     // Exception: when response_previewed is true, the final text is the
+@@ -849,6 +873,8 @@ class TurnController {
+       return
+     }
+ 
++    // Text after the seal is another reply, even when it starts the same way.
++    this.rewriteSealed = []
+     this.pruneTransient()
+     this.endReasoningPhase()
+ 
+@@ -879,6 +905,78 @@ class TurnController {
+     }
+   }
+ 
++  private sealedText(indices: number[]) {
++    return indices.map(i => this.segmentMessages[i]?.text ?? '').join('')
++  }
++
++  /** Take the text out of these segments; their tools stay. */
++  private blankSegments(indices: number[]) {
++    this.segmentMessages = this.segmentMessages.map((msg, i) =>
++      indices.includes(i) ? { ...msg, kind: 'trail', role: 'system', text: '' } : msg
++    )
++    patchTurnState({ streamSegments: this.segmentMessages })
++  }
++
++  private dropRepeatedRewrite(final: string) {
++    const rewrite = squash(this.sealedText(this.rewriteSealed))
++
++    if (rewrite && squash(final).startsWith(rewrite)) {
++      this.blankSegments(this.rewriteSealed)
++    }
++
++    this.rewriteSealed = []
++  }
++
++  /** Drop the streamed reply the turn's next one replaces; tools and reasoning stay.
++   *  `seal` names the segment: a second copy of the frame must not drop the replacement. */
++  discardStreamingReply(seal = '', reply = '') {
++    if (this.interrupted || (seal && seal === this.discardedSeal)) {
++      return
++    }
++
++    this.discardedSeal = seal
++    const streamed = this.visibleStream().trim()
++
++    // Late reasoning may already have sealed part of the reply into segments; their tools stay.
++    const sealed = this.lateSealed
++    this.lateSealed = []
++
++    if (sealed.length) {
++      this.retractedReply = reply || this.sealedText(sealed) + streamed
++      this.retractedAt = sealed[0]! + 1
++      this.blankSegments(sealed)
++    } else if (streamed) {
++      this.retractedReply = streamed
++      this.retractedAt = this.segmentMessages.length
++    }
++
++    this.streamTimer = clear(this.streamTimer)
++    this.bufRef = ''
++    patchTurnState({ streaming: '' })
++  }
++
++  recordInterim(payload?: MessageInterimPayload) {
++    if (payload?.replaced === true) {
++      this.discardStreamingReply(payload.turn_id ? `${payload.turn_id}:${payload.segment}` : '', payload.text?.trim())
++
++      return
++    }
++
++    if (typeof payload?.text === 'string' && payload.text.trim()) {
++      this.recordInterimMessage(payload.text)
++    }
++
++    if (payload?.replaced === false && !this.interrupted) {
++      // The interim message that seals the stored rewrite is optional: seal it here too.
++      const streamed = Boolean(this.visibleStream())
++      this.flushStreamingSegment()
++      this.rewriteSealed = [...this.lateSealed, ...(streamed ? [this.segmentMessages.length - 1] : [])]
++      this.lateSealed = []
++      this.interimBoundaryIndex = this.segmentMessages.length
++      this.retractedReply = ''
++    }
++  }
++
+   recordInterimMessage(text: string) {
+     if (this.interrupted) {
+       return
+@@ -893,7 +991,13 @@ class TurnController {
+     // If the streaming buffer hasn't caught up to the authoritative interim
+     // text (e.g. the backend didn't stream every token), sync it so the
+     // sealed segment matches what the user should see.
+-    if (this.bufRef.trimStart() !== authoritativeText) {
++    // Late reasoning may already have sealed the start of it: only the rest is still to seal.
++    const sealed = this.sealedText(this.lateSealed)
++
++    if (
++      this.bufRef.trimStart() !== authoritativeText &&
++      !(sealed && squash(sealed + this.visibleStream()) === squash(authoritativeText))
++    ) {
+       this.bufRef = authoritativeText
+     }
+ 
+@@ -902,6 +1006,7 @@ class TurnController {
+     // segment survives message.complete's finalTail dedupe because
+     // interimBoundaryIndex marks it as interim-sealed.
+     this.flushStreamingSegment()
++    this.lateSealed = []
+     this.interimBoundaryIndex = this.segmentMessages.length
+   }
+ 
+@@ -963,6 +1068,10 @@ class TurnController {
+ 
+     if (!this.activeReasoningText.trim() && this.pendingSegmentTools.length) {
+       this.flushStreamingSegment()
++
++      if (this.segmentMessages.at(-1)?.role === 'assistant') {
++        this.lateSealed.push(this.segmentMessages.length - 1)
++      }
+     }
+ 
+     this.reasoningText += text
+@@ -1061,6 +1170,7 @@ class TurnController {
+     }
+ 
+     this.flushStreamingSegment()
++    this.lateSealed = []
+     this.closeReasoningSegment()
+     this.pruneTransient()
+     this.endReasoningPhase()
+@@ -1146,6 +1256,9 @@ class TurnController {
+   }
+ 
+   startMessage() {
++    this.retractedReply = ''
++    this.lateSealed = []
++    this.rewriteSealed = []
+     $turnOutcome.set(null)
+     this.endReasoningPhase()
+     this.clearReasoning()
