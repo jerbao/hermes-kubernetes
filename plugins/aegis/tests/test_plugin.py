@@ -541,8 +541,8 @@ class Compaction(Env):
 class GateStall(Env):
     """The gate check runs in a worker: a hung terminal must not hold the turn forever."""
 
-    def test_a_stuck_check_lets_the_call_through_and_records_a_stall(self):
-        # Covers: the check does not answer in time; the call passes and the audit marks 'stalled'.
+    def test_a_stuck_check_refuses_the_call_and_records_a_stall(self):
+        # Covers: the check does not answer in time; the call is refused and the audit marks 'stalled'.
         # Breaks: a pre_tool_call that hangs the turn (or Hermes) waiting for the check.
         self.mode(gates="on")
         release = threading.Event()
@@ -570,7 +570,7 @@ class GateStall(Env):
             elapsed = time.monotonic() - started
             self.assertTrue(entered.wait(5), "the worker never reached the check")
         workers.extend(plugin._GATE_WORKERS)
-        self.assertIsNone(out)
+        self.assertEqual(out, {"action": "block", "message": plugin.STALLED})
         # The check was still running when the hook gave up: it did not wait for the verdict.
         self.assertTrue(workers and workers[0].is_alive(), "the hook waited for the stuck check")
         self.assertLess(elapsed, 20.0)  # nowhere near the 30 s Hermes allows the hook
@@ -580,6 +580,111 @@ class GateStall(Env):
         self.assertEqual(set(events[0]), {"ev", "tool", "s", "t"})
         self.assertEqual(
             (events[0]["tool"], events[0]["s"], events[0]["t"]), ("write_file", "s", "t")
+        )
+
+    def hold(self, result):
+        """A stand-in that hangs until cleanup, then answers ``result``."""
+        release, entered = threading.Event(), threading.Event()
+
+        def cleanup():
+            release.set()
+            for worker in plugin._GATE_WORKERS:
+                worker.join(5)
+
+        self.addCleanup(cleanup)
+
+        def stuck(*_a, **_k):
+            entered.set()
+            release.wait(30)
+            return result
+
+        return stuck, entered, release
+
+    def command(self):
+        return plugin.pre_tool_call(
+            "terminal", {"command": "true", "workdir": str(self.repo)}, "s", "t"
+        )
+
+    def stalls(self):
+        return [e["ev"] for e in self.events("gates") if e["ev"] == "stalled"]
+
+    def test_shadow_gates_let_a_stuck_check_through(self):
+        self.mode(gates="shadow")
+        stuck, entered, _ = self.hold(plugin.gate.ALLOW)
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin.gate, "check", side_effect=stuck),
+        ):
+            self.assertIsNone(self.edit())
+            self.assertTrue(entered.wait(5), "the worker never reached the check")
+        self.assertEqual(self.stalls(), ["stalled"])
+        self.assertEqual(self.refusals(), [])
+
+    def test_gates_off_lets_a_stuck_snapshot_through(self):
+        self.mode(gates="off", verify="on")
+        stuck, entered, _ = self.hold(None)
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 1.0),
+            mock.patch.object(plugin.verify, "snapshot", side_effect=stuck),
+        ):
+            self.assertIsNone(self.command())
+            self.assertTrue(entered.is_set(), "the worker never reached the snapshot")
+        self.assertEqual(self.refusals(), [])
+
+    def test_an_allowed_command_passes_when_only_the_snapshot_is_stuck(self):
+        self.mode(gates="on", verify="on")
+        stuck, entered, _ = self.hold(None)
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 1.0),
+            mock.patch.object(plugin.gate, "check", return_value=plugin.gate.ALLOW),
+            mock.patch.object(plugin.verify, "snapshot", side_effect=stuck),
+        ):
+            self.assertIsNone(self.command())
+            self.assertTrue(entered.is_set(), "the worker never reached the snapshot")
+        self.assertEqual(self.stalls(), ["stalled"])
+        self.assertEqual(self.refusals(), [])
+
+    def test_a_refusal_verdict_after_the_deadline_finds_the_call_already_refused(self):
+        self.mode(gates="on")
+        stuck, entered, release = self.hold(plugin.gate.Verdict(False, "late", "uncovered"))
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin.gate, "check", side_effect=stuck),
+        ):
+            out = self.edit()
+            self.assertTrue(entered.wait(5), "the worker never reached the check")
+            release.set()
+            for worker in plugin._GATE_WORKERS:
+                worker.join(5)
+        self.assertEqual(out, {"action": "block", "message": plugin.STALLED})
+
+    def test_a_refusal_by_deadline_is_recorded_as_stalled(self):
+        self.mode(gates="on")
+        stuck, _, _ = self.hold(plugin.gate.ALLOW)
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin.gate, "check", side_effect=stuck),
+        ):
+            plugin.pre_tool_call(
+                "write_file",
+                {"path": str(self.repo / "m.py"), "content": "y"},
+                "s",
+                "t",
+                tool_call_id="c1",
+            )
+        lines = self.refusals()
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(
+            {k: lines[0][k] for k in ("plugin", "ev", "tool", "reason", "mode", "s", "call")},
+            {
+                "plugin": "aegis",
+                "ev": "block",
+                "tool": "write_file",
+                "reason": "stalled",
+                "mode": "on",
+                "s": "s",
+                "call": "c1",
+            },
         )
 
     def test_a_normal_check_still_blocks_through_the_gate_worker(self):

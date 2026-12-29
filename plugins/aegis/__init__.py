@@ -57,8 +57,12 @@ FEATURES = (
 _MIDDLEWARE = threading.Event()  # set by register() once Hermes took the tool_execution middleware
 RESEARCH_WAIT_SECONDS = 6.0
 # Hermes gives pre_tool_call 30 s; past that it blocks the call, and keeps blocking the agent's later
-# calls while the hook still runs. The check answers (or is let through) before that.
+# calls while the hook still runs. The check answers (or the call is refused) before that.
 GATE_WAIT_SECONDS = 20.0
+STALLED = (
+    f"Aegis gates: the check did not finish in {GATE_WAIT_SECONDS:.0f} s, so the call was not allowed. "
+    "The terminal host is slow or the command is too long: retry, or split the command."
+)
 MAX_STUCK_GATES = 3  # checks still hung on the terminal host before new ones are not even started
 MAX_SEARCHES_PER_TURN = (
     8  # cap granular search_files calls in a single turn before forcing read_file/codegraph
@@ -131,6 +135,7 @@ def _gate_call(
     tool_call_id: str,
     mode: str,
     watch: bool,
+    allowed: threading.Event,
 ) -> Optional[Dict[str, str]]:
     space = _space(task_id)
     if mode != "off":
@@ -147,6 +152,7 @@ def _gate_call(
             )
         if mode == "on" and not verdict.allow:
             return verdict.as_hook()
+    allowed.set()
     if watch:
         try:
             host = space.get()
@@ -222,11 +228,20 @@ def pre_tool_call(
         jammed = len(_GATE_WORKERS) >= MAX_STUCK_GATES
     if not jammed:
         box: Dict[str, Any] = {}
+        allowed = threading.Event()  # the verdict is in; only the snapshot for `verify` is left
 
         def work() -> None:
             try:
                 box["r"] = _gate_call(
-                    tool_name, args, session_id, turn_id, task_id, tool_call_id, mode, watch
+                    tool_name,
+                    args,
+                    session_id,
+                    turn_id,
+                    task_id,
+                    tool_call_id,
+                    mode,
+                    watch,
+                    allowed,
                 )
             except BaseException as exc:  # re-raised below, so Hermes treats it as before
                 box["e"] = exc
@@ -240,11 +255,14 @@ def pre_tool_call(
             raise box["e"]
         if "r" in box:
             return box["r"]
-    # The terminal host did not answer in time. Hermes blocks the call when a pre_tool_call hook passes
-    # its own 30 s and then every later call of the agent while that hook is still running; letting
-    # this one through costs one unchecked call, not the whole agent.
+    # Answer before Hermes' own 30 s: past them it blocks every later call of the agent while the hook runs.
     audit.write("gates", {"ev": "stalled", "tool": tool_name, "s": session_id, "t": turn_id})
-    return None
+    if jammed or mode != "on" or allowed.is_set():
+        return None
+    refusals.refusal(
+        "aegis", "block", tool_name, "stalled", mode=mode, session=session_id, call=tool_call_id
+    )
+    return {"action": "block", "message": STALLED}
 
 
 # -- post_tool_call: record evidence, then look at what a command really changed ---------------
