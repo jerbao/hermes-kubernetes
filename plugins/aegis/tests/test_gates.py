@@ -1179,6 +1179,17 @@ class GoneSessionFolder(Tmp):
         self.verdicts([("terminal", {"command": f"cd {self.repo} && ls"})], (True, "ok"))
         self.assertEqual(self.probes, 0)
 
+    def test_the_request_is_built_once_when_no_target_can_move_with_the_folder(self):
+        case = {"command": "rm -rf src"}
+        with_workdir = {**case, "workdir": str(self.repo)}
+        for args, folder in ((case, self.repo), (with_workdir, self.gone)):
+            with mock.patch.object(
+                shell.Plan, "request", autospec=True, side_effect=shell.Plan.request
+            ) as built:
+                self.verdicts([("terminal", args)], (False, "uncovered"), folder=folder)
+            with self.subTest(folder=folder, **args):
+                self.assertEqual(built.call_count, 1)
+
     def test_another_users_home_is_not_an_absolute_path_when_the_folder_is_gone(self):
         self.verdicts([("write_file", {"path": "~aegis-nobody/a.py"})], (False, "cwd_gone"))
 

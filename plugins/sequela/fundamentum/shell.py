@@ -254,33 +254,54 @@ class Args:
     required: bool = True  # none of them exists: the tool's target is unknown
 
 
+class _Unique(list):
+    """A list without repeats: ``add`` does not search it, so a long command stays linear."""
+
+    def __init__(self, items=()):
+        super().__init__(items)
+        self._known = set(self)
+
+    def add(self, *items: str) -> None:
+        if len(self._known) != len(self):  # changed by other means
+            self._known = set(self)
+        for item in items:
+            if item not in self._known:
+                self._known.add(item)
+                self.append(item)
+
+
 @dataclass
 class Plan:
-    files: List[str] = field(default_factory=list)  # written, existing or not
+    files: _Unique = field(default_factory=_Unique)  # written, existing or not
     args: List[Args] = field(default_factory=list)
     copies: List[Tuple[str, List[str]]] = field(default_factory=list)  # (destination, sources)
-    trees: List[str] = field(default_factory=list)  # destinations that receive a whole tree
+    trees: _Unique = field(default_factory=_Unique)  # destinations that receive a whole tree
     unresolved: bool = False
-    pending: List[str] = field(default_factory=list)  # the pieces that made it unresolved
+    pending: _Unique = field(default_factory=_Unique)  # the pieces that made it unresolved
     blind: bool = False  # a recursive delete whose target path is unknown: it may land anywhere
     runs: List[Run] = field(default_factory=list)  # every command it runs, cd followed
     moves_cwd: bool = False  # it holds a cd, pushd or popd, which may fail or never run
-    roots: List[str] = field(default_factory=list)  # literal folders a find/rsync deletes under
+    roots: _Unique = field(default_factory=_Unique)  # literal folders a find/rsync deletes under
+
+    def __post_init__(self) -> None:
+        for name in ("files", "trees", "pending", "roots"):
+            if not isinstance(getattr(self, name), _Unique):
+                setattr(self, name, _Unique(getattr(self, name)))
 
     def empty(self) -> bool:
         return not (self.files or self.args or self.copies or self.trees or self.unresolved)
 
     def tree(self, raw: str, cwd: Optional[str]) -> None:
         path = _path(raw, cwd)
-        if path is not None and path not in self.trees:
-            self.trees.append(path)
+        if path is not None:
+            self.trees.add(path)
 
     def file(self, raw: str, cwd: Optional[str]) -> None:
         path = _path(raw, cwd)
         if path is None:
             self.unresolved = True
-        elif path not in self.files:
-            self.files.append(path)
+        else:
+            self.files.add(path)
 
     def tool(
         self, raws: List[str], cwd: Optional[str], recursive: bool = True, required: bool = True
@@ -299,8 +320,8 @@ class Plan:
 
     def delete_root(self, raw: str, cwd: Optional[str]) -> None:
         path = _path(raw, cwd)
-        if path is not None and path not in self.roots:
-            self.roots.append(path)
+        if path is not None:
+            self.roots.add(path)
         self.unresolved = True  # what it deletes below is only known when it runs
 
     def copy(self, dest: str, sources: List[str], cwd: Optional[str]) -> None:
@@ -311,17 +332,15 @@ class Plan:
             self.copies.append((path, sources))
 
     def merge(self, other: "Plan") -> None:
-        for path in other.files:
-            if path not in self.files:
-                self.files.append(path)
+        self.files.add(*other.files)
         self.args += other.args
         self.copies += other.copies
-        self.trees += [t for t in other.trees if t not in self.trees]
+        self.trees.add(*other.trees)
         self.unresolved = self.unresolved or other.unresolved
         self.blind = self.blind or other.blind
         self.moves_cwd = self.moves_cwd or other.moves_cwd
-        self.roots += [r for r in other.roots if r not in self.roots]
-        self.pending += [p for p in other.pending if p not in self.pending]
+        self.roots.add(*other.roots)
+        self.pending.add(*other.pending)
         self.runs += other.runs
 
     def request(self) -> Dict[str, List[str]]:
@@ -333,10 +352,8 @@ class Plan:
             wanted.append(dest)
             wanted += [posixpath.join(dest, posixpath.basename(s.rstrip("/"))) for s in sources]
         paths, globs = [], []
-        for path in wanted:
-            bucket = globs if _glob(path) else paths
-            if path not in bucket:
-                bucket.append(path)
+        for path in dict.fromkeys(wanted):
+            (globs if _glob(path) else paths).append(path)
         return {"paths": paths, "globs": globs}
 
 
@@ -1731,7 +1748,7 @@ def _segment(seg: List[Tok], cwd: Optional[str], plan: Plan, depth: int) -> Opti
 
 @dataclass
 class Writes:
-    targets: List[str] = field(default_factory=list)  # files written, realpaths; may not exist yet
+    targets: _Unique = field(default_factory=_Unique)  # files written, realpaths; may not exist yet
     trees: List[str] = field(
         default_factory=list
     )  # existing directories rewritten, that hold source
@@ -1739,8 +1756,7 @@ class Writes:
     unresolved: bool = False
 
     def add(self, path: str, exists: bool) -> None:
-        if path not in self.targets:
-            self.targets.append(path)
+        self.targets.add(path)
         if exists:
             self.existing.add(path)
 

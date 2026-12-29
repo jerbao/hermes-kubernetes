@@ -344,8 +344,11 @@ def _check_shell(
     facts = space.get().inspect(request(cwd=folder, repos=[cwd, *plan.roots], **plan.request()))
     # Hermes runs the command in the nearest parent left, so a target that moves with the cwd is not the one checked
     # (a cd that fails or never runs leaves the rest of the command in that parent too)
-    moves = plan.unresolved or _targets(plan) != _targets(draft)
-    if facts.get("cwd_gone") and not explicit and (moves or plan.moves_cwd):
+    if (
+        facts.get("cwd_gone")
+        and not explicit
+        and (plan.unresolved or plan.moves_cwd or _targets(plan) != _targets(draft))
+    ):
         return Verdict(False, CWD_GONE, "cwd_gone")
     writes = shell.resolve(plan, facts)
     verdict = _uncovered(
