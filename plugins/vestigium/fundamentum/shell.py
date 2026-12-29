@@ -122,6 +122,8 @@ def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
     """
     toks: List[Tok] = []
     subs: List[str] = []
+    room = _MAX_BRACES
+    named = False  # the command being read already has its name: what follows are arguments
     i, n = 0, len(command)
     while i < n:
         ch = command[i]
@@ -158,19 +160,85 @@ def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
             op = next(o for o in _OPERATORS if command.startswith(o, i))
             toks.append(Tok(op, True))
             i += len(op)
+            named = named and op not in _SEPARATORS
             continue
-        word, i = _word(command, i, subs)
-        toks.append(Tok(word))
+        word, i = _word(command, i, subs, named)
+        if not named:
+            text = word.replace("\0", "")
+            if _ASSIGN.fullmatch(text):  # the shell expands no braces in an assignment
+                word = text
+            elif text not in _KEYWORDS and text not in ("time", "-p", "coproc"):
+                named = True
+        if "\0" in word:
+            words = _braces(word, room)
+            room -= len(words) - 1
+            toks += map(Tok, words)
+        else:
+            toks.append(Tok(word))
     return toks, subs
 
 
-def _word(command: str, i: int, subs: List[str]) -> Tuple[str, int]:
+_BRACE = re.compile(r"\0([{,}])")
+_RANGE = re.compile(r"-?\w+\.\.-?\w+(?:\.\.-?\d+)?")
+_MAX_BRACES = 1024  # words the braces of one command may add
+_MAX_GROUPS = 64  # `{` in one word
+
+
+def _braces(word: str, room: int = _MAX_BRACES) -> List[str]:
+    """The words an unquoted ``{a,b}`` (marked by ``_word``) expands to, the last one last as in the
+    shell. A range reads as ``*``; past a limit, as a variable nobody knows."""
+    if word.count("\0{") > _MAX_GROUPS:
+        return ["${}"]
+    out: List[str] = []
+    todo = [word]
+    while todo:
+        word = todo.pop()
+        start = word.find("\0{")
+        if start < 0:
+            out.append(word.replace("\0", ""))
+            continue
+        depth, cuts, end = 0, [start], None  # the outermost group first, as the shell does
+        for mark in _BRACE.finditer(word, start):
+            depth += {"{": 1, ",": 0, "}": -1}[mark[1]]
+            if depth == 0:
+                end = mark.start()
+                break
+            if depth == 1 and mark[1] == ",":
+                cuts.append(mark.start())
+        if end is None:  # never closed: a plain `{`
+            todo.append(word[:start] + word[start + 1 :])
+            continue
+        choices = [word[a + 2 : b] for a, b in zip(cuts, cuts[1:] + [end])]
+        if len(choices) == 1:
+            rest = word[end + 2 :]
+            if "\0," in rest and "\0}" in rest:  # `{a},b}`: the shell may close it further on
+                choices = ["${}"]
+            else:
+                choices = ["*" if _RANGE.fullmatch(choices[0]) else "{" + choices[0] + "}"]
+        elif len(out) + len(todo) + len(choices) > room:
+            choices = ["${}"]
+        todo += [word[:start] + c + word[end + 2 :] for c in reversed(choices)]
+    return [w for w in out if w] or out[:1]
+
+
+def _word(command: str, i: int, subs: List[str], argument: bool = False) -> Tuple[str, int]:
+    """The word at ``i`` and the index after it; an unquoted ``{``, ``,`` or ``}`` follows a NUL."""
     out: List[str] = []
     n = len(command)
     while i < n:
         ch = command[i]
+        if ch in "?*+@!" and command.startswith("(", i + 1) and (out or argument):  # extglob
+            end = _balanced(command, i + 1, "(", ")")
+            subs.append(command[i + 2 : end - 1])  # `!(rm x)` may also be a negated subshell
+            out.append("*")
+            i = end
+            continue
         if ch in " \t\r" or ch in _OP_CHARS:
             break
+        if ch in "{,}":
+            out.append("\0" + ch)
+            i += 1
+            continue
         if ch == "\\":
             if command.startswith("\\\n", i):
                 i += 2
@@ -1795,6 +1863,9 @@ def resolve(plan: Plan, facts: Mapping[str, Any]) -> Writes:
                 info = paths.get(hit) or {}
                 if not info.get("dir"):
                     writes.add(hit, True)
+                elif recursive and not files_only and info.get("has_source"):
+                    if hit not in writes.trees:
+                        writes.trees.append(hit)
             return bool(hits)
         info = paths.get(path) or {}
         real = info.get("real") or path

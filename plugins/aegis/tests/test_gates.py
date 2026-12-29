@@ -1481,6 +1481,53 @@ class GoneSessionFolder(Tmp):
             (True, "ok"),
         )
 
+    def glob_repo(self):
+        for name in ("src/a.py", "src/b.py", "src/cd/x.py", "sub/c.py"):
+            self.src(name, "a = 1\n")
+        git_baseline(self.repo)
+
+    def test_a_glob_or_braces_over_a_source_folder_needs_codegraph(self):
+        self.glob_repo()
+        repo = self.repo
+        commands = [f"rm -rf {repo}/{t}" for t in ("s*", "??c", "{src,sub}", "s*/")]
+        commands.append(f"rm -f {repo}/src/{{a,b}}.py")
+        relative = ["rm -rf s*", "rm -rf ??c", "rm -rf {src,sub}", "rm -rf s*/"]
+        relative.append("rm -f src/{a,b}.py")
+        absolute = [("terminal", {"command": c}) for c in commands]
+        explicit = self.in_repo(*commands, *relative)
+        for folder in (repo, self.gone):
+            self.verdicts(absolute + explicit, (False, "uncovered"), folder=folder)
+        evidence.record("s", "t", "codegraph", str(repo))
+        for folder in (repo, self.gone):
+            self.verdicts(absolute + explicit[: len(commands)], (True, "ok"), folder=folder)
+
+    def test_a_glob_over_a_folder_without_source_or_without_recursion_passes(self):
+        self.src("docs/notes.txt")
+        repo = self.repo
+        cases = self.in_repo(f"rm -rf {repo}/d*", "rm -rf d*", f"rm -f {repo}/s*", "rm -f s*")
+        for folder in (repo, self.gone):
+            self.verdicts(cases, (True, "ok"), folder=folder)
+
+    def test_a_cd_the_parser_does_not_follow_is_unresolved_when_the_folder_is_gone(self):
+        self.glob_repo()
+        cases = self.in_repo(
+            "builtin cd src; rm a.py",
+            "eval 'cd src'; rm a.py",
+            "f() { eval 'cd src'; }; f; rm a.py",
+            "x='cd src'; $x; rm a.py",
+            "x='cd '; $x src; rm a.py",
+            'x="command cd"; $x src; rm a.py',
+            "x=\\cd; x=\\cd; $x src; rm a.py",
+            "cd /missing; rm -rf src/{cd,zz}",
+            "cd /missing; rm -rf src/'cd'",
+        )
+        self.verdicts(cases, (False, "unresolved"))
+
+    def test_a_plain_cd_before_a_delete_passes_in_an_explored_repo_with_the_folder_gone(self):
+        self.glob_repo()
+        evidence.record("s", "t", "codegraph", str(self.repo))
+        self.verdicts(self.in_repo("cd src && rm a.py"), (True, "ok"))
+
     def test_a_skipped_cd_is_not_judged_when_the_folder_exists(self):
         self.verdicts(
             self.in_repo("cd /nonexistent-aegis; rm -rf src"), (True, "ok"), folder=self.repo
@@ -1607,6 +1654,98 @@ class GoneSessionFolder(Tmp):
             [("terminal", {"command": "rm -rf src"}), ("write_file", {"path": "src/app.py"})],
             (True, "ok"),
             folder=self.repo,
+        )
+
+    def brace_tree(self):
+        for name in ("src/a.py", "src/b.py", "sub/c.py", "docs/notes.txt"):
+            self.src(name)
+        git_baseline(self.repo)
+        return str(self.repo)
+
+    def test_braces_and_bash_globs_are_refused_with_the_folder_alive_or_gone(self):
+        repo = self.brace_tree()
+        commands = [
+            c.replace("@/", f"{repo}/")
+            for c in (
+                "cp @/src/{b,a}.py",
+                "ln -sf /x @/src/{a,b}.py",
+                "cp -r @/sub/. @/{docs,src}",
+                "cp @/src/a.py{.bak,}",
+                "mv @/src/a.py{.bak,}",
+                "rm {-rf,@/src}",
+                "rm -rf @/s[[:alpha:]]c",
+                "rm -rf @/s[^x]c",
+            )
+        ]
+        # an extglob has a literal "@" of its own
+        commands += [f"rm -rf {repo}/@(src)", f"rm -rf {repo}/!(zz)"]
+        for folder in (self.repo, self.gone):
+            with self.subTest(folder=folder.name):
+                cases = [("terminal", {"command": c}) for c in commands]
+                self.verdicts(cases, (False, "uncovered"), folder)
+
+    def test_braces_that_write_no_existing_source_pass(self):
+        repo = self.brace_tree()
+        commands = (f"cp {repo}/src/a.py{{,.new}}", f"rm -rf {repo}/{{docs,none}}")
+        self.verdicts([("terminal", {"command": c}) for c in commands], (True, "ok"), self.repo)
+
+    def test_a_sourced_script_or_a_glob_command_may_move_the_gone_folder(self):
+        repo = self.brace_tree()
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(
+            [
+                ("terminal", {"command": c, "workdir": repo})
+                for c in ("source ./env.sh; rm a.py", ". ./env.sh; rm a.py", "c? src; rm a.py")
+            ],
+            (False, "unresolved"),
+        )
+
+    def test_a_command_that_may_be_a_cd_is_unresolved_when_the_folder_is_gone(self):
+        repo = self.brace_tree()
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(
+            self.in_repo(
+                "X=1 source x; rm a.py",
+                "X=1 . x; rm a.py",
+                "\\source x; rm a.py",
+                "'source' x; rm a.py",
+                "time source x; rm a.py",
+                "command -p . x; rm a.py",
+                "c[d] src; rm a.py",
+                "{c,x}d src; rm a.py",
+                "c@(d) src; rm a.py",
+                "X=1 c? src; rm a.py",
+                "builtin c? src; rm a.py",
+            ),
+            (False, "unresolved"),
+        )
+
+    def test_a_test_bracket_or_a_plain_cd_passes_when_the_folder_is_gone(self):
+        repo = self.brace_tree()
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(
+            self.in_repo(
+                "[ -f a.py ] && rm a.py",
+                "[[ -f a.py ]] && rm a.py",
+                "cd src && rm a.py",
+            ),
+            (True, "ok"),
+        )
+
+    def test_a_sourced_script_passes_when_the_folder_exists(self):
+        repo = self.brace_tree()
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(self.in_repo("source ./env.sh; rm a.py"), (True, "ok"), folder=self.repo)
+
+    def test_a_negated_subshell_after_a_keyword_is_still_judged(self):
+        repo = self.brace_tree()
+        commands = (
+            f"if !(rm -rf {repo}/src); then :; fi",
+            f"{{ !(rm -rf {repo}/src); }}",
+            f"time !(rm -rf {repo}/src)",
+        )
+        self.verdicts(
+            [("terminal", {"command": c}) for c in commands], (False, "uncovered"), self.repo
         )
 
 

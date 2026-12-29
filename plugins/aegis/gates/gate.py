@@ -286,12 +286,33 @@ def _targets(plan: shell.Plan) -> tuple:
 # not a piece of a path (`my-cd/x`), nor a value (`x=cd`): `$x` may also be part of a target
 _CD = re.compile(r"""(?<![\w./=-])(?<!=["'\\])(?:cd|pushd|popd)(?![\w./-])""")
 MAX_CDS = 4  # each one doubles the readings
+_CD_WORD = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
+_START = r"(?:^|[;&|(\n]|(?<!\S)(?:\{|!|if|then|elif|else|while|until|do)(?=\s))[ \t]*"
+_PLAIN_CD = re.compile(_START + r"(?:cd|pushd|popd)(?![\w./-])")
+# a variable, a glob, or a script read into this shell
+_UNKNOWN_COMMAND = re.compile(
+    _START + r"(?:[\"']?[$`]|[\w./-]+[*?]|(?:(?:builtin|command)\s+)?(?:source|\.)\s)"
+)
+
+
+def _hides_cd(plan: shell.Plan, command: str) -> bool:
+    """A ``cd`` the parser may not follow: in ``eval``, a variable, after ``builtin``, quoted..."""
+    plain = len(_PLAIN_CD.findall(command))
+    return (
+        plain != len(_CD.findall(command))
+        or plain != len(_CD_WORD.findall(re.sub(r"[\\\"']", "", command)))
+        or _UNKNOWN_COMMAND.search(command) is not None
+        or any(
+            run.tool in ("source", ".", "builtin") or re.search(r"[*?$`]|\[.", run.tool)
+            for run in plan.runs
+        )
+    )
 
 
 def _add_skipped_cds(plan: shell.Plan, command: str, cwd: str, parse: Any) -> None:
     """Add to ``plan`` what ``command`` writes when any of its ``cd`` fails or never runs."""
     found = list(_CD.finditer(command))
-    if not 0 < len(found) <= MAX_CDS:
+    if _hides_cd(plan, command) or not 0 < len(found) <= MAX_CDS:
         plan.unresolved = plan.blind = True
         return
     for skipped in range(1, 2 ** len(found)):
@@ -351,7 +372,7 @@ def _check_shell(
     plan = draft if explicit else parse(command, cwd)
     if once and plan.empty():
         return ALLOW
-    if explicit and plan.moves_cwd and _session_folder_gone(space):
+    if explicit and (plan.moves_cwd or _hides_cd(plan, command)) and _session_folder_gone(space):
         _add_skipped_cds(plan, command, cwd, parse)
     folder = cwd if explicit else space.get().cwd  # a relative workdir may exist when this does not
     facts = space.get().inspect(request(cwd=folder, repos=[cwd, *plan.roots], **plan.request()))

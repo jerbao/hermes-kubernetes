@@ -22,6 +22,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 
@@ -136,6 +137,14 @@ def _parents(path):
         path = parent
 
 
+def _python_glob(pattern):
+    """``pattern`` in the syntax of ``glob``, which lacks ``[^x]`` and ``[[:alpha:]]`` (read as ``?``)."""
+    pattern = re.sub(
+        r"\[[!^]?(?:[^\]\[/]|\[(?![:.=]))*(?:\[([:.=])[^\]/]*\1\][^\]\[/]*)+\]", "?", pattern
+    )
+    return pattern.replace("[^", "[!")
+
+
 def inspect(request):
     home = os.path.expanduser("~")
     cwd = os.path.expanduser(request.get("cwd") or os.getcwd())
@@ -158,9 +167,8 @@ def inspect(request):
     limit = int(request.get("max_globs") or 1000)
     globs = {}
     for pattern in request.get("globs") or ():
-        globs[pattern] = sorted(os.path.realpath(hit) for hit in glob.glob(absolute(pattern)))[
-            :limit
-        ]
+        hits = glob.glob(_python_glob(absolute(pattern)))
+        globs[pattern] = sorted(map(os.path.realpath, hits))[:limit]
         for hit in globs[pattern]:
             paths.setdefault(hit, describe(hit))
     roots = {}
