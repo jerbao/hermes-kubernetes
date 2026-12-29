@@ -424,7 +424,7 @@
     },
     {
       "path": "patches/0049-replaced-reply.patch",
-      "sha256": "8f46ed56795f66911b10e1bb2a20e1d35d60b4d6528030c2d5aeed532b8ddca8",
+      "sha256": "854e07ce0f0063c9a9afea32cf574b4c13cc4f6e684b277013068179764e2594",
       "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
       "native_tests": [
         "tests/acp_adapter/test_gateway_delivery_shapes.py",
@@ -443,8 +443,8 @@
     },
     {
       "path": "patches/0050-redact-stored-replies.patch",
-      "sha256": "164d7b7464175cf89ee54ad133175d15ce3b49d3cea2d9f34287ed274262e397",
-      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items and a secret split by a cut; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
+      "sha256": "775fa53c5075f6d57e41404c26378edd5e69b7ce855cbb7a1763fc5d53996b5c",
+      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the webhook mirror and the Codex message items; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
       "native_tests": [
         "tests/agent/test_close_interrupted_tool_sequence.py",
         "tests/agent/test_codex_stored_secret_redaction.py",
@@ -458,7 +458,8 @@
         "tests/agent/test_turn_api_call_interrupt.py",
         "tests/gateway/test_failure_writer_ownership.py",
         "tests/gateway/test_mirror.py",
-        "tests/gateway/test_proxy_mode.py"
+        "tests/gateway/test_proxy_mode.py",
+        "tests/gateway/test_webhook_adapter.py"
       ]
     }
   ],
@@ -612,6 +613,7 @@
     "tests/agent/test_turn_api_call_interrupt.py",
     "tests/gateway/test_failure_writer_ownership.py",
     "tests/gateway/test_mirror.py",
-    "tests/gateway/test_proxy_mode.py"
+    "tests/gateway/test_proxy_mode.py",
+    "tests/gateway/test_webhook_adapter.py"
   ]
 }

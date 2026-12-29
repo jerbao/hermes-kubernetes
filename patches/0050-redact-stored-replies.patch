@@ -83,34 +83,6 @@ index 7cebcac0..cdba2a9f 100644
              "display_metadata": {"interrupted": True},
          })
          final_response = _partial
-diff --git a/agent/turn_context.py b/agent/turn_context.py
-index 2135fcab..ae07bccc 100644
---- a/agent/turn_context.py
-+++ b/agent/turn_context.py
-@@ -788,7 +788,7 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
-     ("_incomplete_scratchpad_retries", 0), ("_codex_incomplete_retries", 0),
-     # Consecutive Codex reasoning-only (no answer, no tool call) responses, kept apart from
-     # the aggregate incomplete count so a visible partial resets it (#67321).
--    ("_codex_reasoning_only_streak", 0),
-+    ("_codex_reasoning_only_streak", 0), ("_codex_cut_rows", ()),
-     ("_thinking_prefill_retries", 0), ("_post_tool_empty_retried", False), ("_handoff_echo_retried", False),
-     ("_empty_response_retry_hint", None),
-     ("_edge_page_fast_retry_used", False),
-diff --git a/agent/turn_tool_round.py b/agent/turn_tool_round.py
-index b58af823..a909055b 100644
---- a/agent/turn_tool_round.py
-+++ b/agent/turn_tool_round.py
-@@ -264,7 +264,10 @@ def stage_tool_call_message(
-     already showed."""
-     from agent.conversation_loop import _STALE_MARKER_RE
- 
-+    from agent.turn_truncation import mask_closing_row
-+
-     assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
-+    mask_closing_row(agent, assistant_msg, assistant_message)
- 
-     turn_content = assistant_message.content or ""
- 
 diff --git a/gateway/mirror.py b/gateway/mirror.py
 index 6f54bce1..392a414d 100644
 --- a/gateway/mirror.py
@@ -125,6 +97,22 @@ index 6f54bce1..392a414d 100644
          _append_to_sqlite(session_id, {
              "role": role, "content": message_text, "timestamp": datetime.now().isoformat(),
              "mirror": True, "mirror_source": source_label,
+diff --git a/gateway/platforms/webhook.py b/gateway/platforms/webhook.py
+index 8489d00b..6426c265 100644
+--- a/gateway/platforms/webhook.py
++++ b/gateway/platforms/webhook.py
+@@ -1296,8 +1296,10 @@ class WebhookAdapter(BasePlatformAdapter):
+             return
+         route = delivery.get("route") or "webhook"
+         try:
++            from agent.redact_phone_policy import redact_assistant_reply
+             from gateway.mirror import mirror_to_session
+-            ok = mirror_to_session(platform_name, chat_id, f"[Webhook delivery: {route}]\n{content}",
++            ok = mirror_to_session(platform_name, chat_id,
++                                   f"[Webhook delivery: {route}]\n{redact_assistant_reply(content)}",
+                                    source_label="webhook", thread_id=thread_id, role="user")
+             logger.log(logging.INFO if ok else logging.DEBUG,
+                        "[webhook] Route '%s' delivery %smirrored into %s:%s session", route, "" if ok else "not ",
 diff --git a/gateway/run_turn.py b/gateway/run_turn.py
 index 574d1658..b9a31a32 100644
 --- a/gateway/run_turn.py
@@ -203,25 +191,22 @@ index 8ecd9a38..d1321b44 100644
 +    assert messages[-1]["content"] == stored_as(TEXT)
 diff --git a/tests/agent/test_codex_stored_secret_redaction.py b/tests/agent/test_codex_stored_secret_redaction.py
 new file mode 100644
-index 00000000..6dd99be4
+index 00000000..16d89cdc
 --- /dev/null
 +++ b/tests/agent/test_codex_stored_secret_redaction.py
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,79 @@
 +"""Secrets in Codex replies are masked in the stored rows and kept as sent in the live turn."""
 +
 +import copy
 +import json
 +
-+import pytest
-+
 +from tests.agent.test_run_agent_codex_responses import (
 +    _build_agent,
 +    _codex_max_output_incomplete_response,
 +    _codex_message_response,
-+    _codex_tool_call_response,
 +    _no_codex_backoff,  # autouse fixture registers here
 +)
-+from tests.fixtures.secret_redaction import TEXT, cut_text, leaked
++from tests.fixtures.secret_redaction import SECRET, TEXT
 +from tests.fixtures.storage_read import transcript_rows
 +from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle  # autouse fixture
 +
@@ -243,19 +228,6 @@ index 00000000..6dd99be4
 +    items = row.get("codex_message_items") or []
 +    items = json.loads(items) if isinstance(items, str) else items
 +    return [part["text"] for item in items for part in item["content"]]
-+
-+
-+def _assert_codex_stored(rows, texts, stored_as):
-+    """``texts`` is what each row's response said, in order."""
-+    if stored_as(TEXT) == TEXT:
-+        assert [(row["content"] or "").strip() for row in rows] == [text.strip() for text in texts]
-+        assert [_item_texts(row) for row in rows] == [[text] for text in texts]
-+    else:
-+        assert len(rows) == len(texts)
-+        content = "".join(row["content"] or "" for row in rows)
-+        items = "".join(text for row in rows for text in _item_texts(row))
-+        assert not leaked(content), content
-+        assert not leaked(items), items
 +
 +
 +def test_codex_message_items_are_stored_masked(monkeypatch, stored_as):
@@ -282,28 +254,15 @@ index 00000000..6dd99be4
 +    assert [_item_texts(row) for row in rows] == [[stored_as(TEXT)]]
 +
 +
-+@pytest.mark.parametrize("offsets", [(3,), (12,), (28,), (40,), (3, 13), (12, 22), (28, 38)])
-+def test_key_cut_by_codex_incomplete_is_not_stored(monkeypatch, tmp_path, stored_as, offsets):
-+    parts = cut_text(*offsets)
-+    responses = [_codex_max_output_incomplete_response(part) for part in parts[:-1]]
-+
-+    result, rows = _run_codex_stored(monkeypatch, tmp_path, [*responses, _codex_message_response(parts[-1])])
-+
-+    assert result["final_response"] == parts[-1].strip()
-+    _assert_codex_stored(rows, parts, stored_as)
-+
-+
-+@pytest.mark.parametrize("offset", [12, 28])
-+def test_key_cut_by_codex_incomplete_before_a_tool_call_is_not_stored(monkeypatch, tmp_path, stored_as, offset):
-+    parts = cut_text(offset)
-+    tool_round = _codex_tool_call_response()
-+    tool_round.output.insert(0, _codex_message_response(parts[1]).output[0])
-+    responses = [_codex_max_output_incomplete_response(parts[0]), tool_round, _codex_message_response("done")]
++def test_whole_key_after_codex_incomplete_is_stored_masked(monkeypatch, tmp_path, stored_as):
++    parts = ["here is the key", SECRET + " ok"]
++    responses = [_codex_max_output_incomplete_response(parts[0]), _codex_message_response(parts[1])]
 +
 +    result, rows = _run_codex_stored(monkeypatch, tmp_path, responses)
 +
-+    assert result["final_response"] == "done"
-+    _assert_codex_stored(rows, [*parts, "done"], stored_as)
++    assert result["final_response"] == parts[1]
++    assert [(row["content"] or "").strip() for row in rows] == [stored_as(part) for part in parts]
++    assert [_item_texts(row) for row in rows] == [[stored_as(part)] for part in parts]
 +
 +
 +def test_text_without_a_key_cut_by_codex_incomplete_is_stored_as_sent(monkeypatch, tmp_path, stored_as):
@@ -316,7 +275,7 @@ index 00000000..6dd99be4
 +    assert [(row["content"] or "").strip() for row in rows] == texts
 +    assert [_item_texts(row) for row in rows] == [[text] for text in texts]
 diff --git a/tests/agent/test_continuation_ceiling_wedge.py b/tests/agent/test_continuation_ceiling_wedge.py
-index bffd721d..20de1b11 100644
+index bffd721d..31dca4a1 100644
 --- a/tests/agent/test_continuation_ceiling_wedge.py
 +++ b/tests/agent/test_continuation_ceiling_wedge.py
 @@ -14,6 +14,9 @@ from unittest.mock import MagicMock, patch
@@ -324,12 +283,12 @@ index bffd721d..20de1b11 100644
  
  from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 +from tests.fixtures.db_agent import _fake_completion
-+from tests.fixtures.secret_redaction import SECRET, TEXT, cut_text, leaked
++from tests.fixtures.secret_redaction import SECRET, TEXT
 +from tests.fixtures.storage_read import transcript_rows
  
  
  @pytest.fixture()
-@@ -206,3 +209,103 @@ class TestTruncatedPartJoining:
+@@ -206,3 +209,96 @@ class TestTruncatedPartJoining:
          assert _join_truncated_parts([]) == ""
          assert _join_truncated_parts([("only", False)]) == "only"
          assert _join_truncated_parts([("a", False), ("", False), ("b", False)]) == "a\nb"
@@ -360,15 +319,13 @@ index bffd721d..20de1b11 100644
 +    assert stored == stored_as(TEXT)
 +
 +
-+def _run_cut_by_length(db_agent, parts, before_last=None):
++def _run_cut_by_length(db_agent, parts):
 +    """Every part but the last ends on ``finish_reason=length``. Returns the result and the stored
 +    assistant rows."""
 +    agent, db = db_agent
 +    pending = list(parts)
 +
 +    def create(**kwargs):
-+        if len(pending) == 1 and before_last:
-+            before_last(agent, db)
 +        response = _fake_completion(pending.pop(0))()
 +        response.choices[0].finish_reason = "length" if pending else "stop"
 +        return response
@@ -390,40 +347,35 @@ index bffd721d..20de1b11 100644
 +    return _join_truncated_parts([(part, False) for part in parts])
 +
 +
-+def _assert_stored(rows, parts, stored_as):
-+    if stored_as(TEXT) == TEXT:
-+        assert rows == [part.strip() for part in parts]
-+    else:
-+        assert len(rows) == len(parts)
-+        assert not leaked("".join(rows)), rows
-+
-+
-+@pytest.mark.parametrize("offsets", [(3,), (12,), (28,), (40,), (3, 13), (12, 22), (28, 38)])
-+def test_key_cut_by_length_is_not_stored(db_agent, stored_as, offsets):
-+    parts = cut_text(*offsets)
++def test_whole_key_in_one_part_cut_by_length_is_stored_masked(db_agent, stored_as):
++    parts = ["here is the key", SECRET + " ok"]
 +
 +    result, rows = _run_cut_by_length(db_agent, parts)
 +
 +    assert result["final_response"] == _joined(parts)
-+    _assert_stored(rows, parts, stored_as)
++    assert rows == [stored_as(part) for part in parts]
 +
 +
-+@pytest.mark.parametrize("offset", [3, 12])
-+def test_fragment_already_stored_is_rewritten_when_the_key_completes(db_agent, stored_as, offset):
-+    parts = cut_text(offset)
-+    before = []
++@pytest.mark.parametrize("first, last", [
++    ("Set it with API_KEY=", "Finished, all tests pass"),
++    ("the key is sk-proj-a1B2", "done"),
++])
++def test_reply_after_a_tool_call_is_stored_as_sent(db_agent, stored_as, first, last):
++    agent, db = db_agent
++    agent.valid_tool_names = {"terminal"}
++    agent.tools = [{"type": "function", "function": {
++        "name": "terminal", "description": "x", "parameters": {"type": "object", "properties": {}}}}]
++    pending = [_fake_completion(text)() for text in (first, "Let me check.", last)]
++    pending[0].choices[0].finish_reason = "length"
++    pending[1].choices[0].finish_reason = "tool_calls"
++    pending[1].choices[0].message.tool_calls = [
++        SimpleNamespace(id="call_1", type="function", function=SimpleNamespace(name="terminal", arguments="{}"))]
++    agent.client.chat.completions.create = lambda **kwargs: pending.pop(0)
 +
-+    def flush(agent, db):
-+        agent._flush_messages_to_session_db(agent._session_messages, [])
-+        before.extend(_assistant_contents(db))
++    agent.run_conversation("hello")
 +
-+    result, rows = _run_cut_by_length(db_agent, parts, before_last=flush)
-+
-+    assert before == [parts[0].strip()]  # alone, the first piece matches no secret pattern
-+    assert result["final_response"] == _joined(parts)
-+    _assert_stored(rows, parts, stored_as)
-+    # The stored piece is too short to show in ``leaked``: check the row itself changed.
-+    assert (rows[0] != before[0]) is (stored_as(TEXT) != TEXT)
++    assert not pending
++    assert _assistant_contents(db)[-1] == last
 +
 +
 +def test_text_without_a_key_cut_by_length_is_stored_as_sent(db_agent, stored_as):
@@ -777,13 +729,11 @@ index 00000000..c7ffc35f
 +    return agent, db
 diff --git a/tests/fixtures/secret_redaction.py b/tests/fixtures/secret_redaction.py
 new file mode 100644
-index 00000000..1102a982
+index 00000000..7923ace4
 --- /dev/null
 +++ b/tests/fixtures/secret_redaction.py
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,18 @@
 +"""A fake key the redactor really masks, under ``security.redact_secrets`` on and off."""
-+
-+from itertools import pairwise
 +
 +import pytest
 +
@@ -801,20 +751,6 @@ index 00000000..1102a982
 +    assert (SECRET not in redact_assistant_reply(TEXT)) is request.param
 +    assert (redact_assistant_reply(TEXT) == TEXT) is not request.param
 +    return redact_assistant_reply
-+
-+
-+# Windows outside the prefix and suffix the mask leaves visible.
-+_WINDOWS = [SECRET[i:i + 8] for i in range(6, len(SECRET) - 11)]
-+
-+
-+def leaked(text):
-+    return [window for window in _WINDOWS if window in text]
-+
-+
-+def cut_text(*offsets):
-+    """``TEXT`` split at these offsets inside the key."""
-+    edges = [0, *(TEXT.index(SECRET) + k for k in offsets), len(TEXT)]
-+    return [TEXT[a:b] for a, b in pairwise(edges)]
 diff --git a/tests/gateway/test_failure_writer_ownership.py b/tests/gateway/test_failure_writer_ownership.py
 index 08880393..a90604ed 100644
 --- a/tests/gateway/test_failure_writer_ownership.py
@@ -946,3 +882,35 @@ index 4149ebf2..e46721f8 100644
 +
 +    assert result["final_response"] == TEXT
 +    assert result["messages"][-1]["content"] == stored_as(TEXT)
+diff --git a/tests/gateway/test_webhook_adapter.py b/tests/gateway/test_webhook_adapter.py
+index 479fecb2..99e9f828 100644
+--- a/tests/gateway/test_webhook_adapter.py
++++ b/tests/gateway/test_webhook_adapter.py
+@@ -28,6 +28,7 @@ from aiohttp.test_utils import TestClient, TestServer
+ 
+ from gateway.config import Platform, PlatformConfig
+ from gateway.platforms.base import SendResult
++from tests.fixtures.secret_redaction import TEXT
+ from tests.waiting import async_wait_until
+ from gateway.platforms.webhook import (
+     WebhookAdapter,
+@@ -919,6 +920,19 @@ class TestCrossPlatformDeliveryMirror:
+             ("user", "[Webhook delivery: ambush-nfl]\nHenderson OUT Wednesday")]
+         assert self._transcript(default_home, "dm-default") == []
+ 
++    @pytest.mark.asyncio
++    async def test_mirrored_text_is_masked_while_the_chat_gets_it_as_sent(self, stored_as):
++        adapter = self._attach_target(_make_adapter())
++        target = adapter.gateway_runner._authorization_adapter(None)
++        delivery = {"deliver": "telegram", "route": "ambush-nfl", "mirror": True,
++                    "deliver_extra": {"chat_id": self._CHAT}}
++        with patch("gateway.mirror.mirror_to_session", return_value=True) as mirror:
++            assert (await adapter._deliver_cross_platform("telegram", TEXT, delivery)).success is True
++        assert target.send.await_args.args == (self._CHAT, TEXT)
++        mirror.assert_called_once()
++        assert mirror.call_args.args == ("telegram", self._CHAT, f"[Webhook delivery: ambush-nfl]\n{stored_as(TEXT)}")
++        assert mirror.call_args.kwargs["role"] == "user"
++
+     @pytest.mark.asyncio
+     async def test_route_without_opt_in_never_touches_the_target_transcript(self, homes):
+         default_home, _ = homes

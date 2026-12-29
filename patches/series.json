@@ -867,15 +867,14 @@
     },
     {
       "path": "patches/0050-redact-stored-replies.patch",
-      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items and a secret split by a cut; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
+      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the webhook mirror and the Codex message items; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
       "files": [
         "agent/message_sanitization.py",
         "agent/persisted_turn_receipt.py",
         "agent/redact_phone_policy.py",
         "agent/turn_api_call.py",
-        "agent/turn_context.py",
-        "agent/turn_tool_round.py",
         "gateway/mirror.py",
+        "gateway/platforms/webhook.py",
         "gateway/run_turn.py",
         "gateway/run_turn_persistence.py",
         "tests/agent/test_close_interrupted_tool_sequence.py",
@@ -891,6 +890,7 @@
         "tests/gateway/test_failure_writer_ownership.py",
         "tests/gateway/test_mirror.py",
         "tests/gateway/test_proxy_mode.py",
+        "tests/gateway/test_webhook_adapter.py",
         "tests/fixtures/db_agent.py",
         "tests/fixtures/secret_redaction.py"
       ],
@@ -907,7 +907,8 @@
         "tests/agent/test_turn_api_call_interrupt.py",
         "tests/gateway/test_failure_writer_ownership.py",
         "tests/gateway/test_mirror.py",
-        "tests/gateway/test_proxy_mode.py"
+        "tests/gateway/test_proxy_mode.py",
+        "tests/gateway/test_webhook_adapter.py"
       ]
     }
   ]
