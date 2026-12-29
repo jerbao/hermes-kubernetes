@@ -1,5 +1,5 @@
 diff --git a/agent/file_safety.py b/agent/file_safety.py
-index d37f98d9..1593f4cd 100644
+index ab6dfda0..79b5a73a 100644
 --- a/agent/file_safety.py
 +++ b/agent/file_safety.py
 @@ -28,6 +28,17 @@ from hermes_platform.host.facts import os_family
@@ -29,16 +29,16 @@ index d37f98d9..1593f4cd 100644
  
  
  def _hermes_home_path() -> Path:
-@@ -461,7 +472,7 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
+@@ -488,7 +499,7 @@ def _classify_resolved_write_denial(homes: set[str], resolved: str) -> Optional[
          return "credential"
  
-     for base in _credential_store_dirs():
+     for base in stores:
 -        for sub in HERMES_PROTECTED_SUBPATHS:
 +        for sub in (*HERMES_PROTECTED_SUBPATHS, *_PLUGIN_PROTECTED_SUBPATHS):
              with suppress(Exception):
-                 if deny_path_under(resolved, os.path.realpath(os.path.join(str(base), *sub.split("/")))):
+                 if deny_path_under(resolved, resolve_below(str(base), sub)):
                      return "credential"
-@@ -712,7 +723,7 @@ def classify_sandbox_mirror_target(path: str) -> Optional[dict]:
+@@ -700,7 +711,7 @@ def classify_sandbox_mirror_target(path: str) -> Optional[dict]:
      # Need at least: sandboxes / <backend> / <task> / home / .hermes / <thing>; inner_idx = the .hermes part.
      inner_idx = next(
          (i + 4 for i, part in enumerate(parts)

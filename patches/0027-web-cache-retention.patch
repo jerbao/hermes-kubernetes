@@ -1,8 +1,8 @@
 diff --git a/gateway/run.py b/gateway/run.py
-index e82fd9d3..24aa02f1 100644
+index 667e07a0..1faba97a 100644
 --- a/gateway/run.py
 +++ b/gateway/run.py
-@@ -2710,7 +2710,7 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
+@@ -2679,7 +2679,7 @@ def _resolve_hermes_bin() -> Optional[list[str]]:
      except Exception:
          pass
      import shutil
@@ -11,7 +11,7 @@ index e82fd9d3..24aa02f1 100644
      if hermes_bin:
          return [hermes_bin]
      return None
-@@ -3770,7 +3770,8 @@ class GatewayRunner(
+@@ -3737,7 +3737,8 @@ class GatewayRunner(
          ("compression", "proactive_prune_min_reclaim_tokens"),
          ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"),
          ("memory", "provider"), ("checkpoints", "enabled"), ("checkpoints", "max_snapshots"),
@@ -21,7 +21,7 @@ index e82fd9d3..24aa02f1 100644
  
      @staticmethod
      def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:
-@@ -3954,6 +3955,31 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
+@@ -3921,6 +3922,31 @@ def _housekeeping_channel_directory(adapters, loop) -> None:
              fut.result(timeout=30)
  
  
@@ -53,7 +53,7 @@ index e82fd9d3..24aa02f1 100644
  def _housekeeping_misfire_catch_up(cron_provider, adapters, loop) -> None:
      """External cron providers only: fire jobs whose time passed with no external fire delivered (dead
      loopback hop). No-op for the built-in ticker; enforces misfire_grace_minutes; CAS claim de-dupes."""
-@@ -4069,6 +4095,34 @@ def _housekeeping_checkpoint_prune() -> None:
+@@ -4036,6 +4062,34 @@ def _housekeeping_checkpoint_prune() -> None:
      ``git gc`` can block for tens of seconds on a large store."""
      from agent.checkpoints.maintenance import auto_prune_from_config
      auto_prune_from_config()
@@ -88,7 +88,7 @@ index e82fd9d3..24aa02f1 100644
  
  
  def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
-@@ -4120,6 +4174,12 @@ def _start_gateway_housekeeping(
+@@ -4087,6 +4141,12 @@ def _start_gateway_housekeeping(
      chores += [
          (5, "Channel directory refresh", lambda: adapters and _housekeeping_channel_directory(adapters, loop)),
          (60, "Media cache cleanup", housekeeping_media_caches),

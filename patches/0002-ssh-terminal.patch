@@ -1,5 +1,5 @@
 diff --git a/terminal_backends/credential_files.py b/terminal_backends/credential_files.py
-index a2e1d0b0..f2f47bf2 100644
+index 5d9a4ded..294ff102 100644
 --- a/terminal_backends/credential_files.py
 +++ b/terminal_backends/credential_files.py
 @@ -20,6 +20,7 @@ from terminal_backends.terminal_scope import bound_terminal_task
@@ -96,7 +96,7 @@ index a2e1d0b0..f2f47bf2 100644
  
  
  # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---
-@@ -429,6 +474,13 @@ def from_agent_visible_cache_path(container_path: str, container_base: str = "/r
+@@ -441,6 +486,13 @@ def from_agent_visible_cache_path(container_path: str, container_base: str = "/r
  _HOME_RELATIVE_BACKENDS = frozenset({"ssh", "daytona", "vercel_sandbox"})
  
  
@@ -110,7 +110,7 @@ index a2e1d0b0..f2f47bf2 100644
  def _terminal_backend() -> str:
      """Active ``TERMINAL_ENV`` through the per-turn terminal scope (a routed multiplex profile's
      backend, never the launch profile's process env)."""
-@@ -480,7 +532,7 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+@@ -492,7 +544,7 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
      _ensure_terminal_env_bridged()
      backend = _terminal_backend()
      if backend in _HOME_RELATIVE_BACKENDS:
@@ -119,7 +119,7 @@ index a2e1d0b0..f2f47bf2 100644
      elif backend not in ("docker", "modal"):
          try:
              from agent.terminal_env_registry import provider_flag
-@@ -499,20 +551,39 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
+@@ -511,20 +563,39 @@ def to_agent_visible_cache_path(host_path: str, container_base: str = "/root/.he
      return mapped if mapped is not None else host_path
  
  

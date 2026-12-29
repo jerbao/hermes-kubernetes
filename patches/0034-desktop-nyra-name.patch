@@ -37,10 +37,10 @@ index e6bc31ef..463fc167 100644
 +  assert.equal(renderer, template?.replace('${APP_NAME}', appName ?? ''))
 +})
 diff --git a/apps/desktop/electron/main.ts b/apps/desktop/electron/main.ts
-index dda9d6d7..9973cb0e 100644
+index 9446867f..de2f742e 100644
 --- a/apps/desktop/electron/main.ts
 +++ b/apps/desktop/electron/main.ts
-@@ -1433,7 +1433,7 @@ const BOOT_FAKE_STEP_MS = (() => {
+@@ -1446,7 +1446,7 @@ const BOOT_FAKE_STEP_MS = (() => {
    return Math.max(120, raw)
  })()
  
@@ -49,7 +49,7 @@ index dda9d6d7..9973cb0e 100644
  const HUD_WINDOW_TITLE = `${APP_NAME} HUD`
  
  // Native chrome follows the band the renderer draws, from the shell choice in the shared UI
-@@ -1778,12 +1778,11 @@ Menu.setApplicationMenu(null)
+@@ -1791,12 +1791,11 @@ Menu.setApplicationMenu(null)
  // Windows toast notifications silently no-op unless an AppUserModelID is set:
  // `new Notification().show()` returns without error and nothing appears. The
  // AUMID must match the installed Start Menu shortcut's AUMID, which
@@ -66,7 +66,7 @@ index dda9d6d7..9973cb0e 100644
  }
  
  // Seed the native About panel with the best-known Hermes version. This is
-@@ -11255,7 +11254,7 @@ function spawnSecondaryWindow({
+@@ -11167,7 +11166,7 @@ function spawnSecondaryWindow({
      height: SESSION_WINDOW_MIN_HEIGHT,
      minWidth: SESSION_WINDOW_MIN_WIDTH,
      minHeight: SESSION_WINDOW_MIN_HEIGHT,
@@ -75,7 +75,7 @@ index dda9d6d7..9973cb0e 100644
      ...nativeWindowFrameOptions('chat'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -11353,7 +11352,7 @@ function spawnBrowserWindow(tabId) {
+@@ -11265,7 +11264,7 @@ function spawnBrowserWindow(tabId) {
      height: BROWSER_WINDOW_HEIGHT,
      minWidth: BROWSER_WINDOW_MIN_WIDTH,
      minHeight: BROWSER_WINDOW_MIN_HEIGHT,
@@ -84,7 +84,7 @@ index dda9d6d7..9973cb0e 100644
      ...nativeWindowFrameOptions('browser'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('browser') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -11461,7 +11460,7 @@ function createInstanceWindow(
+@@ -11373,7 +11372,7 @@ function createInstanceWindow(
      ...nextInstanceBounds(source),
      minWidth: WINDOW_MIN_WIDTH,
      minHeight: WINDOW_MIN_HEIGHT,
@@ -93,7 +93,7 @@ index dda9d6d7..9973cb0e 100644
      ...nativeWindowFrameOptions('chat'),
      trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
      ...chatWindowSurfaceOptions(),
-@@ -12538,7 +12537,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
+@@ -12450,7 +12449,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
      ),
      minWidth: WINDOW_MIN_WIDTH,
      minHeight: WINDOW_MIN_HEIGHT,
@@ -103,7 +103,7 @@ index dda9d6d7..9973cb0e 100644
      // DWM frame (shadow, rounded corners, Aero Snap, resize borders) without a native overlay;
      // Linux/WSLg are frameless. Windows/Linux/WSLg paint min/max/close in the renderer.
 diff --git a/apps/desktop/index.html b/apps/desktop/index.html
-index 7eb0a797..5602d349 100644
+index 4fa17475..5c64f5a0 100644
 --- a/apps/desktop/index.html
 +++ b/apps/desktop/index.html
 @@ -14,7 +14,7 @@
@@ -160,11 +160,11 @@ index 0267ab74..cec0a219 100644
    const { exe, root } = makeDesktopRoot()
    const delays = []
 diff --git a/apps/desktop/src/main.tsx b/apps/desktop/src/main.tsx
-index 1c4aa8d5..d438930f 100644
+index 61b53697..04188a60 100644
 --- a/apps/desktop/src/main.tsx
 +++ b/apps/desktop/src/main.tsx
-@@ -106,7 +106,7 @@ if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE ===
- const winParam = new URLSearchParams(window.location.search).get('win')
+@@ -117,7 +117,7 @@ if (import.meta.env.MODE !== 'production' || import.meta.env.VITE_PERF_PROBE ===
+ }
  
  if (winParam === 'hud') {
 -  document.title = 'Hermes HUD'

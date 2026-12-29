@@ -1111,7 +1111,7 @@ index 4d85e1ee..ea347463 100644
      """Delete one installed desktop plugin folder from this host.
  
 diff --git a/hermes_cli/web_routers/desktop_plugins.py b/hermes_cli/web_routers/desktop_plugins.py
-index 164de947..d16c0a60 100644
+index b0523f2b..3cc8b642 100644
 --- a/hermes_cli/web_routers/desktop_plugins.py
 +++ b/hermes_cli/web_routers/desktop_plugins.py
 @@ -9,8 +9,9 @@ The routes answer only what the loader reads: the root, its plugin folders, and
@@ -1221,10 +1221,10 @@ index 0c2a481f..08849c21 100644
  def test_chat_upload_bodies_are_capped_before_parsing_only_on_the_webapp(surface, capped):
      """An image paste larger than the cap reaches ``/api/chat/image-upload``'s own handler on every
 diff --git a/tests/hermes_cli/test_webapp_desktop_plugins.py b/tests/hermes_cli/test_webapp_desktop_plugins.py
-index f49a7a98..b0d1d6f6 100644
+index 8b75dd94..c27311c4 100644
 --- a/tests/hermes_cli/test_webapp_desktop_plugins.py
 +++ b/tests/hermes_cli/test_webapp_desktop_plugins.py
-@@ -192,12 +192,13 @@ def test_a_swap_between_the_checks_and_the_open_fails_closed(webapp, hermes_root
+@@ -212,12 +212,13 @@ def test_a_swap_between_the_checks_and_the_open_fails_closed(webapp, hermes_root
      assert "sk-test" not in response.text
  
  
@@ -1285,7 +1285,7 @@ index 55a27d9c..43439a7d 100644
  {
    "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
 diff --git a/tui_gateway/contracts/tools_mcp_plugins.py b/tui_gateway/contracts/tools_mcp_plugins.py
-index e160c6b9..72716525 100644
+index 26daa290..9d1f759f 100644
 --- a/tui_gateway/contracts/tools_mcp_plugins.py
 +++ b/tui_gateway/contracts/tools_mcp_plugins.py
 @@ -645,6 +645,7 @@ class PluginsAction(WireEnum):
@@ -1306,7 +1306,7 @@ index e160c6b9..72716525 100644
      that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
      security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)
      (+ ``force`` to remove a plugin that runs a profile elsewhere);
-@@ -974,6 +976,9 @@ class PluginsManageResult(Result):
+@@ -976,6 +978,9 @@ class PluginsManageResult(Result):
      # ``auto_update`` → the profile's ``plugins.auto_apply`` and ``plugins.auto_update_check_hours``.
      auto_apply: bool | None = None
      check_hours: float | None = None
@@ -1317,10 +1317,10 @@ index e160c6b9..72716525 100644
  
  method("plugins.manage", params=PluginsManageParams, result=PluginsManageResult,
 diff --git a/tui_gateway/methods_tools.py b/tui_gateway/methods_tools.py
-index 892add9a..c258f2e2 100644
+index f6f42bab..d456bc04 100644
 --- a/tui_gateway/methods_tools.py
 +++ b/tui_gateway/methods_tools.py
-@@ -1186,7 +1186,7 @@ def _(rid, params: dict, session) -> dict:
+@@ -1187,7 +1187,7 @@ def _(rid, params: dict, session) -> dict:
              return {"success": False, "error": reason}
          # A whole-tree restore keeps the user's hand-edits unless ``all`` (main's --all), as on the owner.
          commit = _resolve_checkpoint_hash(mgr, cwd, target)
@@ -1329,7 +1329,7 @@ index 892add9a..c258f2e2 100644
          result = mgr.restore(cwd, commit, file_path=file_path or None,
                               safe=not file_path and params.get("all") is not True)
          if result.get("success") and not file_path:
-@@ -1219,6 +1219,8 @@ def _(rid, params: dict, session) -> dict:
+@@ -1220,6 +1220,8 @@ def _(rid, params: dict, session) -> dict:
          if reason := _container_checkpoint_refusal(session, mgr, cwd):
              return _err(rid, 5022, reason)
          r = mgr.diff(cwd, _resolve_checkpoint_hash(mgr, cwd, target))
@@ -1338,7 +1338,7 @@ index 892add9a..c258f2e2 100644
          raw = r.get("diff", "")[:4000]
          payload = {"stat": r.get("stat", ""), "diff": raw}
          if rendered := render_diff(raw, session.get("cols", 80)):
-@@ -1733,7 +1735,19 @@ def _with_activation(result: dict, name: str) -> dict:
+@@ -1735,7 +1737,19 @@ def _with_activation(result: dict, name: str) -> dict:
  def _plugins_list(rid, params):
      rows = _plugin_rows()
      user_count = sum(1 for r in rows if r["source"] != "bundled")
@@ -1359,7 +1359,7 @@ index 892add9a..c258f2e2 100644
  
  
  def _plugins_toggle(rid, params):
-@@ -1937,6 +1951,7 @@ def _plugins_presence(rid, params):
+@@ -1939,6 +1953,7 @@ def _plugins_presence(rid, params):
  _PLUGINS_ACTIONS = {"list": _plugins_list, "onboarding": _plugins_onboarding, "presence": _plugins_presence,
                      "toggle": _plugins_toggle, "install": _plugins_install, "inspect": _plugins_inspect,
                      "install_desktop": _plugins_install_desktop, "remove_desktop": _plugins_remove_desktop,

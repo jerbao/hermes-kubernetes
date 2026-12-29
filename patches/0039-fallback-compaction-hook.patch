@@ -1,8 +1,8 @@
 diff --git a/agent/agent_runtime_helpers.py b/agent/agent_runtime_helpers.py
-index e3529dc7..9fe5bc17 100644
+index de35d3d8..cd1b05d2 100644
 --- a/agent/agent_runtime_helpers.py
 +++ b/agent/agent_runtime_helpers.py
-@@ -999,6 +999,8 @@ def restore_primary_runtime(agent) -> bool:
+@@ -1001,6 +1001,8 @@ def restore_primary_runtime(agent) -> bool:
          logger.info("Primary runtime restored for new turn: %s (%s)", agent.model, agent.provider)
          agent._provider_fallback_active = False
          agent._provider_fallback_route = None
@@ -11,7 +11,7 @@ index e3529dc7..9fe5bc17 100644
          if provider_fallback_active:
              from agent.fallback_notice import announce_primary_restored
              announce_primary_restored(agent, previous_model, previous_provider)
-@@ -1353,6 +1355,7 @@ def anthropic_prompt_cache_policy(
+@@ -1355,6 +1357,7 @@ def anthropic_prompt_cache_policy(
      is_minimax_route = (
          provider_lower in {"minimax", "minimax-cn"}
          or base_url_host_matches(eff_base_url, "api.minimax.io")
@@ -20,7 +20,7 @@ index e3529dc7..9fe5bc17 100644
      )
      if is_anthropic_wire and is_minimax_route:
 diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
-index 4d17d9cf..9c141694 100644
+index a003c543..291b20ea 100644
 --- a/agent/chat_completion_helpers.py
 +++ b/agent/chat_completion_helpers.py
 @@ -1870,6 +1870,22 @@ def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb
@@ -66,12 +66,12 @@ index 4d17d9cf..9c141694 100644
              # The stale-call streak measured the OLD provider; carrying it over would
              # short-circuit the fresh fallback before its first stream attempt.
              _reset_stale_streak(agent)
-diff --git a/agent/turn_context_compaction.py b/agent/turn_context_compaction.py
-index 8ef5e5b6..0fb1bf5c 100644
---- a/agent/turn_context_compaction.py
-+++ b/agent/turn_context_compaction.py
-@@ -501,6 +501,28 @@ def _run_preflight_passes(
-             break
+diff --git a/agent/compaction/turn/preflight_flow.py b/agent/compaction/turn/preflight_flow.py
+index 0b1f720d..4469d3b0 100644
+--- a/agent/compaction/turn/preflight_flow.py
++++ b/agent/compaction/turn/preflight_flow.py
+@@ -764,6 +764,28 @@ def _project_before_summary(
+     return True
  
  
 +def _compact_for_fallback_switch(
@@ -99,20 +99,7 @@ index 8ef5e5b6..0fb1bf5c 100644
  def _engine_preflight_maintenance(
      agent: Any, out: CompactionOutcome, _compressor: Any, _preflight_tokens: int,
      system_message: Optional[str], effective_task_id: str,
-diff --git a/agent/turn_preflight_gate.py b/agent/turn_preflight_gate.py
-index 514038fb..15cfdc55 100644
---- a/agent/turn_preflight_gate.py
-+++ b/agent/turn_preflight_gate.py
-@@ -12,6 +12,8 @@ from typing import Any
- 
- from agent.message_metadata import append_message
- from agent.turn_context import _compression_warrants_another_preflight_pass
-+from agent.conversation_compression import conversation_history_after_compression
-+from agent.turn_context_compaction import _compact_for_fallback_switch, _refund_api_call
- from agent.turn_preflight import PreflightGateVerdict, run_preflight_compression
- 
- logger = logging.getLogger("agent.conversation_loop")
-@@ -87,6 +89,18 @@ def run_preflight_gate(
+@@ -1659,6 +1681,19 @@ def run_preflight_gate(
              f"{_last_preflight_pressure:,}",
              f"{request_pressure_tokens:,}",
          )
@@ -122,6 +109,7 @@ index 514038fb..15cfdc55 100644
 +        )
 +        if _compacted:
 +            v.active_system_prompt = _prompt
++            from agent.conversation_compression import conversation_history_after_compression
 +            v.conversation_history = conversation_history_after_compression(
 +                agent, v.messages, v.conversation_history
 +            )
@@ -132,10 +120,10 @@ index 514038fb..15cfdc55 100644
          agent, v, compressor=_compressor, request_pressure_tokens=request_pressure_tokens,
          provider_overflow_preflight=_provider_overflow_preflight,
 diff --git a/hermes_cli/plugins.py b/hermes_cli/plugins.py
-index 04424587..6c1deb79 100644
+index 791454ed..096aecb3 100644
 --- a/hermes_cli/plugins.py
 +++ b/hermes_cli/plugins.py
-@@ -191,6 +191,9 @@ VALID_HOOKS: set[str] = {
+@@ -192,6 +192,9 @@ VALID_HOOKS: set[str] = {
      #   (privacy: task ids, assignees, workspace paths).
      "on_kanban_worker_spawned", "on_kanban_worker_exited", "on_kanban_worker_stale_claim",
      "on_kanban_task_updated", "on_kanban_dispatch_tick",

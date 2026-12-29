@@ -1,8 +1,8 @@
 diff --git a/tests/agent/test_usage_pricing.py b/tests/agent/test_usage_pricing.py
-index 6640b978..306657ff 100644
+index e385728e..40be2694 100644
 --- a/tests/agent/test_usage_pricing.py
 +++ b/tests/agent/test_usage_pricing.py
-@@ -887,3 +887,16 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
+@@ -913,3 +913,16 @@ def test_anthropic_fast_response_without_a_fast_rate_is_unknown():
      result = estimate_usage_cost("claude-sonnet-4-6", _anthropic_usage("fast"), provider="anthropic")
      assert result.amount_usd is None
      assert result.status == "unknown"

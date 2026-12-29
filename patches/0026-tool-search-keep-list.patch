@@ -158,7 +158,7 @@ index a7b80e3f..82b121c8 100644
 +        names = scoped_deferrable_names([_td("keep_scope_pinned"), _td("keep_scope_free")])
 +        assert names == frozenset({"keep_scope_free"})
 diff --git a/tools/deferral.py b/tools/deferral.py
-index 8ca0ea07..0253bb90 100644
+index 9aa1e539..66b48949 100644
 --- a/tools/deferral.py
 +++ b/tools/deferral.py
 @@ -306,6 +306,9 @@ class ToolSearchConfig:
@@ -240,7 +240,7 @@ index 8ca0ea07..0253bb90 100644
      connections_granted = connections_in_scope(incoming)
      if not deferrable:
          if should_activate(config, 0, context_length, connections_granted=connections_granted):
-@@ -830,7 +838,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
+@@ -832,7 +840,7 @@ def dispatch_tool_describe(args: dict[str, Any], *, current_tool_defs: list[dict
              # A core tool absent here, deferred or not: tool_search cannot surface it.
              errors[name] = unavailable
          elif _registry_entry(name) is not None and not is_deferrable_tool_name(
@@ -249,7 +249,7 @@ index 8ca0ea07..0253bb90 100644
              # Registered but bridge/core/GUI-surface: a real name, wrong door.
              errors[name] = not_deferrable_error(name, session_names)
          else:
-@@ -850,9 +858,9 @@ def scoped_deferrable_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
+@@ -852,9 +860,9 @@ def scoped_deferrable_names(tool_defs: list[dict[str, Any]]) -> frozenset[str]:
      """Deferrable names in the *pre-assembly* ``tool_defs`` of the session scope — the
      universe ``tool_call`` may reach. Gates bridge dispatch AND the executor unwrap so a
      restricted session cannot invoke an out-of-scope tool via the bridge."""
@@ -261,7 +261,7 @@ index 8ca0ea07..0253bb90 100644
  
  
  def out_of_scope_reason(name: str) -> Optional[str]:
-@@ -915,7 +923,8 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
+@@ -917,7 +925,8 @@ def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[I
      unavailable = session_unavailable_error(name, session_tool_names)
      if unavailable:
          return None, {}, unavailable

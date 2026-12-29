@@ -1,8 +1,8 @@
 diff --git a/agent/prompt_caching.py b/agent/prompt_caching.py
-index 0ce80a36..5f14ce78 100644
+index c9ea1e8a..180543df 100644
 --- a/agent/prompt_caching.py
 +++ b/agent/prompt_caching.py
-@@ -118,9 +118,16 @@ def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool
+@@ -119,9 +119,16 @@ def _can_carry_marker(msg: dict, native_anthropic: bool, tool_part_markers: bool
      return isinstance(content[-1], dict) if isinstance(content, list) and content else isinstance(content, str) and content != ""
  
  
@@ -22,7 +22,7 @@ index 0ce80a36..5f14ce78 100644
  
  
  # Alibaba-family providers (Qwen routes): five-minute context cache, 1h tier rejected. Shared
-@@ -504,7 +511,7 @@ def build_prompt_cache_plan(
+@@ -505,7 +512,7 @@ def build_prompt_cache_plan(
          return PromptCachePlan(messages=planned_messages, tools=planned_tools)
  
      messages = _strip_prior_decoration(list(api_messages or []))
@@ -31,7 +31,7 @@ index 0ce80a36..5f14ce78 100644
      if messages and isinstance(messages[0], dict) and messages[0].get("role") == "system":
          # Tool-cache layout: only the static prefix carries a system-side marker; the
          # volatile suffix's budget is spent on the tools array.
-@@ -538,7 +545,7 @@ def apply_anthropic_cache_control(
+@@ -539,7 +546,7 @@ def apply_anthropic_cache_control(
          return api_messages
  
      messages = _strip_prior_decoration(list(api_messages))

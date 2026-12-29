@@ -55,7 +55,7 @@ index d8a7152f..b9f32002 100644
  
  def _normalize_base_url_text(base_url) -> str:
 diff --git a/agent/model_metadata.py b/agent/model_metadata.py
-index fa1cdcca..a28f02b7 100644
+index 6faee39c..6bc73d75 100644
 --- a/agent/model_metadata.py
 +++ b/agent/model_metadata.py
 @@ -455,7 +455,8 @@ _URL_TO_PROVIDER: dict[str, str] = {
@@ -69,10 +69,10 @@ index fa1cdcca..a28f02b7 100644
      "openrouter.ai": "openrouter", "generativelanguage.googleapis.com": "gemini",
      "inference-api.nousresearch.com": "nous", "api.deepseek.com": "deepseek",
 diff --git a/agent/turn_overflow.py b/agent/turn_overflow.py
-index 73767bf6..97dfdf72 100644
+index e91f1bad..92eb7c51 100644
 --- a/agent/turn_overflow.py
 +++ b/agent/turn_overflow.py
-@@ -55,7 +55,8 @@ _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str]] = {
+@@ -56,7 +56,8 @@ _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str]] = {
  # overflow (request ≈ window) never lands below half.
  _UNEXPLAINED_REJECTION_FRACTION = 0.5
  

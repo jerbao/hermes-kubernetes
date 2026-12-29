@@ -30,7 +30,7 @@ index 2b6f8674..31390bb5 100644
                  # Comparing the guard path must not probe the real auth store.
                  if os.path.normcase(os.path.abspath(global_path)) == os.path.normcase(os.path.abspath(real_root)):
 diff --git a/agent/nous_rate_guard.py b/agent/nous_rate_guard.py
-index ac574249..bbce9512 100644
+index 4f0f4f03..c9eb2327 100644
 --- a/agent/nous_rate_guard.py
 +++ b/agent/nous_rate_guard.py
 @@ -43,7 +43,7 @@ def _state_path(*, anonymous: bool = False) -> str:
@@ -43,10 +43,10 @@ index ac574249..bbce9512 100644
      # another anonymous session). Keep the existing named-account file unchanged.
      return os.path.join(base, "rate_limits", "nous-anonymous.json" if anonymous else "nous.json")
 diff --git a/agent/redact.py b/agent/redact.py
-index 74dce45d..4205b908 100644
+index a11121a9..cca2ae9a 100644
 --- a/agent/redact.py
 +++ b/agent/redact.py
-@@ -1731,7 +1731,7 @@ def _is_secret_file_arg(arg: str) -> bool:
+@@ -1699,7 +1699,7 @@ def _is_secret_file_arg(arg: str) -> bool:
      # writes under ``backups/config/`` — same contents, same secrets.
      if parts[-1] != "config.yaml" and not parts[-1].startswith(("config.yaml.good.", "config.yaml.corrupt.")):
          return False
@@ -378,7 +378,7 @@ index 6aee08bb..8549795d 100644
 +  )
 +})
 diff --git a/apps/desktop/electron/fs-ipc.ts b/apps/desktop/electron/fs-ipc.ts
-index 0a2d0041..3a417f21 100644
+index ab391f32..e51d7743 100644
 --- a/apps/desktop/electron/fs-ipc.ts
 +++ b/apps/desktop/electron/fs-ipc.ts
 @@ -69,7 +69,7 @@ export function registerFsIpc({
@@ -856,10 +856,10 @@ index 892bf697..b85843a2 100644
          candidate = mapped.resolve() if mapped is not None else scripts_root
      else:
 diff --git a/gateway/session_local.py b/gateway/session_local.py
-index 0e80813e..96ddad5d 100644
+index f2ce5587..b0336afd 100644
 --- a/gateway/session_local.py
 +++ b/gateway/session_local.py
-@@ -172,7 +172,7 @@ def authorize_local_source(runner, source):
+@@ -173,7 +173,7 @@ def authorize_local_source(runner, source):
      return adapter.authorize_source(source)
  
  
@@ -868,7 +868,7 @@ index 0e80813e..96ddad5d 100644
      """Frozen snapshot for --safe-mode / --ignore-user-config: code defaults plus the explicit
      launch options. The profile's config.yaml/.env are never read, so a malformed profile cannot
      block or shape the session; there is no default model to inherit, so one must be explicit."""
-@@ -186,7 +186,7 @@ def _bypass_policy(params, *, private_secrets, client_local=False):
+@@ -187,7 +187,7 @@ def _bypass_policy(params, *, private_secrets, client_local=False):
      if not isinstance(defaults.get('model'), dict):  # code default is the empty string
          defaults['model'] = {}
      return build_policy(params, defaults, private_secrets=private_secrets, profile_terminal=False,
@@ -877,7 +877,7 @@ index 0e80813e..96ddad5d 100644
  
  
  def load_profile_config(home=None):
-@@ -222,10 +222,11 @@ def project_plugins_warning(policy):
+@@ -223,10 +223,11 @@ def project_plugins_warning(policy):
      """The plain notice for a session whose client opted into project plugins (its forwarded
      ``HERMES_ENABLE_PROJECT_PLUGINS``) in a folder that has some: the gateway never loads them."""
      from pathlib import Path
@@ -890,7 +890,7 @@ index 0e80813e..96ddad5d 100644
      if not env or not is_truthy_value(env.get('HERMES_ENABLE_PROJECT_PLUGINS')) or not folder.is_dir():
          return None
      try:
-@@ -234,7 +235,7 @@ def project_plugins_warning(policy):
+@@ -235,7 +236,7 @@ def project_plugins_warning(policy):
      except OSError:  # an unlistable folder skips the optional notice, never the session
          return None
      return (f'project plugins in {folder} are not loaded: the gateway that runs Hermes sessions does not '
@@ -899,7 +899,7 @@ index 0e80813e..96ddad5d 100644
  
  
  def create_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-@@ -321,7 +322,7 @@ def staged_creation_source(authority, actor, request_id, default):
+@@ -322,7 +323,7 @@ def staged_creation_source(authority, actor, request_id, default):
  
  
  def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
@@ -908,7 +908,7 @@ index 0e80813e..96ddad5d 100644
      """Everything before the creation commit: the existing session's ref on an exact retry, else the
      receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
      ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
-@@ -340,7 +341,8 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
+@@ -341,7 +342,8 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
      if trusted_policy is not None:
          policy = trusted_policy
      elif any(params.get(name) is True for name in BYPASS_FIELDS):
@@ -918,7 +918,7 @@ index 0e80813e..96ddad5d 100644
      else:
          from gateway.session_local_route import entry_default_model, resolve_launch_route, trial_pick_provider
          raw_model, sent = params.get('model'), params
-@@ -350,7 +352,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
+@@ -351,7 +353,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
              inferred = trial_pick_provider(params, config) if params is sent else None
          # A client's session.create is the one caller whose named folder may select the coding posture.
          policy = build_policy(params, config, private_secrets=private_secrets, workspace_posture=True,
@@ -959,7 +959,7 @@ index 7897340d..35966e66 100644
              # predates the exact-install command and may lack the runtime query.
              try:
 diff --git a/hermes_cli/_launchers.py b/hermes_cli/_launchers.py
-index 2c70caf0..0b70227f 100644
+index 5c1487f0..127d60b1 100644
 --- a/hermes_cli/_launchers.py
 +++ b/hermes_cli/_launchers.py
 @@ -128,6 +128,11 @@ def publishes_service_launcher(repo_root: Path) -> bool:
@@ -983,7 +983,7 @@ index 2c70caf0..0b70227f 100644
      try:
          with ZipFile(existing) as archive:
              if archive.namelist() != ["__main__.py"]:
-@@ -408,7 +413,7 @@ def _has_deferred_windows_launcher(root: Path, directory: Path) -> bool:
+@@ -445,7 +450,7 @@ def _has_deferred_windows_launcher(root: Path, directory: Path) -> bool:
      if local != directory:
          dirs.append(local)
      for out_dir in dirs:
@@ -992,7 +992,7 @@ index 2c70caf0..0b70227f 100644
              exe = out_dir / f"{name}.exe"
              if not exe.is_file():
                  continue
-@@ -447,7 +452,7 @@ def mint_launcher(
+@@ -484,7 +489,7 @@ def mint_launcher(
      site_packages: Path | None,
  ) -> Path | None:
      """Write a native launcher with the shared bootstrap script, or return None."""
@@ -1001,7 +1001,7 @@ index 2c70caf0..0b70227f 100644
      out_dir = Path(out_dir)
      script = _launcher_script(name, Path(repo_root), site_packages)
  
-@@ -655,7 +660,7 @@ def _hermes_closure_repair():
+@@ -687,7 +692,7 @@ def _hermes_closure_repair():
  
  
  def _launcher_script(name: str, repo_root: Path, dependencies: Path | None) -> str:
@@ -1010,7 +1010,7 @@ index 2c70caf0..0b70227f 100644
      # Profile boot repairs shared launchers: their default must stay at the
      # install's dependency root, not whichever profile triggered publication.
      #
-@@ -787,7 +792,7 @@ def _publish_conveniences(root: Path, out_dir: Path, names, *, create: bool = Tr
+@@ -819,7 +824,7 @@ def _publish_conveniences(root: Path, out_dir: Path, names, *, create: bool = Tr
              continue
          before = target.lstat().st_mtime_ns if target.exists() or target.is_symlink() else None
          command = ([str(root / ".hermes/bin/hermes"), "--run-module", "run_agent"]
@@ -1019,7 +1019,7 @@ index 2c70caf0..0b70227f 100644
          if _write_shell(target, command) is None:
              raise OSError(f"could not publish launcher {target}")
          published[target] = before != target.lstat().st_mtime_ns
-@@ -988,7 +993,7 @@ def _launcher_of_another_checkout(directory: Path, root: Path) -> Path | None:
+@@ -1020,7 +1025,7 @@ def _launcher_of_another_checkout(directory: Path, root: Path) -> Path | None:
      ``.cmd``. A launcher whose checkout or interpreter is gone does not count,
      and neither does one this module cannot read.
      """
@@ -1028,7 +1028,7 @@ index 2c70caf0..0b70227f 100644
          try:
              runs = next((target for target in (directory / f"{name}.exe", directory / f"{name}.cmd")
                           if target.is_file()), None)
-@@ -1092,9 +1097,9 @@ def ensure_install_launchers(repo_root: Path, out_dir: Path) -> list[str]:
+@@ -1124,9 +1129,9 @@ def ensure_install_launchers(repo_root: Path, out_dir: Path) -> list[str]:
      if len(written) != len(WINDOWS_BIN_LAUNCHERS):
          return []
      if not _is_windows():
@@ -1040,7 +1040,7 @@ index 2c70caf0..0b70227f 100644
              if (path := stage_launcher(name, root, Path(out_dir))) is not None]
  
  
-@@ -1148,11 +1153,11 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
+@@ -1180,11 +1185,11 @@ def expose_cli(project_root: Path | None = None, *, create: bool = True) -> dict
          # entries or reclaim a convenience that was repointed to another root.
          from hermes_constants import get_default_hermes_root
          for directory in (get_default_hermes_root() / "bin", Path("/usr/local/bin")):
@@ -1054,7 +1054,7 @@ index 2c70caf0..0b70227f 100644
              written.extend(path.name for path, changed in published.items() if changed)
          return {"ok": True, "written": written}
      except OSError as exc:
-@@ -1316,7 +1321,7 @@ def _expose_windows_user_bin(root: Path, *, create: bool) -> dict:
+@@ -1348,7 +1353,7 @@ def _expose_windows_user_bin(root: Path, *, create: bool) -> dict:
      try:
          if not create:
              # Bootstrap: repair only commands we already own, enable nothing new.
@@ -1063,7 +1063,7 @@ index 2c70caf0..0b70227f 100644
              return {"ok": True, "written": [path.name for path, changed in published.items() if changed]}
          if not _is_home_checkout(root, store_root(root)) and (
                  other := _launcher_of_another_checkout(directory, root)) is not None:
-@@ -1372,8 +1377,8 @@ def _symlink_sealed_launchers(payload_bin) -> dict:
+@@ -1404,8 +1409,8 @@ def _symlink_sealed_launchers(payload_bin) -> dict:
      written: list[str] = []
      try:
          link_dir.mkdir(parents=True, exist_ok=True)
@@ -1075,10 +1075,10 @@ index 2c70caf0..0b70227f 100644
                  continue
              target = link_dir / name
 diff --git a/hermes_cli/_startup_fast.py b/hermes_cli/_startup_fast.py
-index 8910d9ae..a23ae492 100644
+index 4498092c..4c654d3a 100644
 --- a/hermes_cli/_startup_fast.py
 +++ b/hermes_cli/_startup_fast.py
-@@ -139,7 +139,10 @@ def active_profile_may_override_home(hermes_root: str) -> bool:
+@@ -168,7 +168,10 @@ def active_profile_may_override_home(hermes_root: str) -> bool:
  
  
  def _default_home() -> str:
@@ -1152,10 +1152,10 @@ index b49f531a..0a13bca0 100644
              if global_path.resolve(strict=False) == real_root.resolve(strict=False):
                  return
 diff --git a/hermes_cli/backup_restore.py b/hermes_cli/backup_restore.py
-index 17c06aaa..b597f919 100644
+index 91373aaa..3f2919bb 100644
 --- a/hermes_cli/backup_restore.py
 +++ b/hermes_cli/backup_restore.py
-@@ -468,7 +468,7 @@ def _detect_prefix(zf: zipfile.ZipFile) -> str:
+@@ -471,7 +471,7 @@ def _detect_prefix(zf: zipfile.ZipFile) -> str:
      if len(first_parts) == 1:
          prefix = first_parts.pop()
          # Only strip if it looks like a hermes dir name
@@ -1208,10 +1208,10 @@ index 6fa9b47a..0829dde1 100644
              check_ok(f"Hermes command managed by {method} ({command})")
          else:
 diff --git a/hermes_cli/env_loader.py b/hermes_cli/env_loader.py
-index 79dc8cee..9d3ef6f7 100644
+index 682f70f2..a5bb3417 100644
 --- a/hermes_cli/env_loader.py
 +++ b/hermes_cli/env_loader.py
-@@ -1680,4 +1680,6 @@ def _process_hermes_home() -> Path:
+@@ -1684,4 +1684,6 @@ def _process_hermes_home() -> Path:
  
          return get_routing_process_hermes_home()
      except Exception:
@@ -1406,10 +1406,10 @@ index 52112316..266a53d1 100644
          icons / size / "apps" / "hermes.png"
          for size in ("scalable", "24x24", "32x32", "48x48", "256x256", "512x512", "1024x1024")]
 diff --git a/hermes_cli/kanban_db_dispatch.py b/hermes_cli/kanban_db_dispatch.py
-index 453ec68b..dbf662b5 100644
+index 58bc36c3..c0e7eb4b 100644
 --- a/hermes_cli/kanban_db_dispatch.py
 +++ b/hermes_cli/kanban_db_dispatch.py
-@@ -2337,7 +2337,8 @@ def _resolve_hermes_argv() -> list[str]:
+@@ -2339,7 +2339,8 @@ def _resolve_hermes_argv() -> list[str]:
      except Exception:
          pass
  
@@ -1594,7 +1594,7 @@ index 3dc3150b..13f41efa 100644
      re.IGNORECASE)
  
 diff --git a/hermes_cli/profiles.py b/hermes_cli/profiles.py
-index 3b4a2eba..ef6aa2fc 100644
+index d9c2372b..994082c2 100644
 --- a/hermes_cli/profiles.py
 +++ b/hermes_cli/profiles.py
 @@ -568,9 +568,9 @@ def create_wrapper_script(name: str, target: Optional[str] = None) -> Optional[P
@@ -1700,10 +1700,10 @@ index 9978be74..27f2d31b 100644
          return root / MARKER_NAME
      return get_default_hermes_root() / MARKER_NAME
 diff --git a/hermes_cli/web_server_dashboard.py b/hermes_cli/web_server_dashboard.py
-index 1acf7efb..2dae57bc 100644
+index a23a0303..11d14b26 100644
 --- a/hermes_cli/web_server_dashboard.py
 +++ b/hermes_cli/web_server_dashboard.py
-@@ -583,7 +583,7 @@ def _dashboard_plugin_search_dirs() -> list[tuple]:
+@@ -578,7 +578,7 @@ def _dashboard_plugin_search_dirs() -> list[tuple]:
      a bare non-empty check let ``=0``/``=false`` silently enable it (GHSA-5qr3-c538-wm9j).
      """
      from hermes_cli.plugins import get_bundled_plugins_dir
@@ -1712,7 +1712,7 @@ index 1acf7efb..2dae57bc 100644
  
      bundled_root = get_bundled_plugins_dir()
      # User dashboard plugins are a dashboard-owned asset (same category as theme YAML): resolve them from
-@@ -610,7 +610,7 @@ def _dashboard_plugin_search_dirs() -> list[tuple]:
+@@ -605,7 +605,7 @@ def _dashboard_plugin_search_dirs() -> list[tuple]:
      # ``true`` / ``yes`` / ``on``) so the gate matches ``hermes_cli/plugins.py`` and the documented user
      # contract.
      if env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS"):
@@ -2036,7 +2036,7 @@ index 94417fb6..c29df5ae 100644
  
  function New-DesktopShortcuts {
 diff --git a/scripts/install.sh b/scripts/install.sh
-index 7444ce2a..589a8d0a 100755
+index 2e46f09a..f05091cd 100755
 --- a/scripts/install.sh
 +++ b/scripts/install.sh
 @@ -27,7 +27,11 @@ INSTALL_COMMIT=""
@@ -2052,7 +2052,7 @@ index 7444ce2a..589a8d0a 100755
  STAGE=""
  WANT_MANIFEST=false
  JSON=false
-@@ -1188,7 +1192,7 @@ stage_products() {
+@@ -1223,7 +1227,7 @@ stage_products() {
          "$boot_py" -I -B -X utf8 hermes_cli/source_completion.py "${args[@]}") \
          || fail "app products or command publication failed" products_build_failed
      wire_shell_path
@@ -2061,7 +2061,7 @@ index 7444ce2a..589a8d0a 100755
  }
  
  stage_desktop() {
-@@ -1228,7 +1232,7 @@ stage_setup() {
+@@ -1263,7 +1267,7 @@ stage_setup() {
      # Save --no-gateway-service before setup runs, so setup never asks about the service.
      if [ "$GATEWAY_SERVICE" = decline ]; then save_gateway_decline; fi
      if ! has_terminal; then
@@ -2070,7 +2070,7 @@ index 7444ce2a..589a8d0a 100755
          return 0
      fi
      "$INSTALL_DIR/.hermes/bin/hermes" setup </dev/tty || fail "setup failed" setup_failed
-@@ -1247,13 +1251,13 @@ stage_gateway() {
+@@ -1282,13 +1286,13 @@ stage_gateway() {
              case "$status" in
                  *'"enabled":true'*) ;;
                  *) STAGE_REASON="gateway service not enabled"
@@ -2086,7 +2086,7 @@ index 7444ce2a..589a8d0a 100755
          return 0
      fi
      # Setup installs the service when it handles the gateway; ask only if it did not.
-@@ -1274,7 +1278,7 @@ stage_complete() {
+@@ -1309,7 +1313,7 @@ stage_complete() {
          "$INSTALL_DIR/.hermes/bin/hermes" update --set-channel "$CHANNEL" \
              || fail "could not save the $CHANNEL update channel" other
      fi
@@ -2095,7 +2095,7 @@ index 7444ce2a..589a8d0a 100755
  }
  
  print_path_reload_hint() {
-@@ -1291,7 +1295,7 @@ print_path_reload_hint() {
+@@ -1326,7 +1330,7 @@ print_path_reload_hint() {
          bash|"") rc="source ~/.bashrc" ;;
          *) rc=". ~/.profile" ;;
      esac
@@ -2275,10 +2275,10 @@ index 072f4680..49604b07 100644
 -        return Path(val) if val else Path.home() / ".hermes"
 +        return Path(val) if val else Path.home() / ".nyra"
 diff --git a/terminal_backends/local.py b/terminal_backends/local.py
-index de291ad2..69e15b63 100644
+index e3a8939d..ae5ac2a9 100644
 --- a/terminal_backends/local.py
 +++ b/terminal_backends/local.py
-@@ -850,14 +850,14 @@ def _resolve_hermes_bin_dir() -> str | None:
+@@ -857,14 +857,14 @@ def _resolve_hermes_bin_dir() -> str | None:
      if payload_dir is not None and payload_dir.is_dir():
          _HERMES_BIN_DIR, _HERMES_BIN_DIR_IS_PAYLOAD = str(payload_dir), True
          return _HERMES_BIN_DIR

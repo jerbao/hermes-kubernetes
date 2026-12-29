@@ -1,5 +1,5 @@
 diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
-index 2326b99c..6dda0833 100644
+index c2b48499..d6871479 100644
 --- a/agent/auxiliary_client.py
 +++ b/agent/auxiliary_client.py
 @@ -1717,10 +1717,10 @@ class _AnthropicCompletionsAdapter:

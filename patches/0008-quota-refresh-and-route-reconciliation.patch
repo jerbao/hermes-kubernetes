@@ -1,5 +1,5 @@
 diff --git a/apps/desktop/src/app/shell/model-catalog-menu.tsx b/apps/desktop/src/app/shell/model-catalog-menu.tsx
-index 27aeab9f..01dc4994 100644
+index e1272ca6..fccae4cf 100644
 --- a/apps/desktop/src/app/shell/model-catalog-menu.tsx
 +++ b/apps/desktop/src/app/shell/model-catalog-menu.tsx
 @@ -54,8 +54,10 @@ import {
@@ -14,7 +14,7 @@ index 27aeab9f..01dc4994 100644
  } from '@/lib/model-options'
  import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
  import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
-@@ -384,6 +386,17 @@ export function ModelCatalogMenu({
+@@ -386,6 +388,17 @@ export function ModelCatalogMenu({
  
    useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch)
  
@@ -32,7 +32,7 @@ index 27aeab9f..01dc4994 100644
    const loading = modelOptions.isPending && !modelOptions.data
  
    // Local-runtime management (status polling, download rows) stays behind the
-@@ -414,7 +427,21 @@ export function ModelCatalogMenu({
+@@ -416,7 +429,21 @@ export function ModelCatalogMenu({
  
    const error = queryErrorMessage(modelOptions.error)
  
@@ -56,7 +56,7 @@ index 27aeab9f..01dc4994 100644
    // MoA presets arrive as the virtual `moa` provider row and list like any other provider.
    const pickerProviders = usePickerProviders({ customModels, includeMoa, localModelsShown, providers })
 diff --git a/apps/desktop/src/app/shell/use-model-menu-controller.ts b/apps/desktop/src/app/shell/use-model-menu-controller.ts
-index 06a5a284..d2dda89a 100644
+index 3c80ba7b..d0e396f6 100644
 --- a/apps/desktop/src/app/shell/use-model-menu-controller.ts
 +++ b/apps/desktop/src/app/shell/use-model-menu-controller.ts
 @@ -14,7 +14,7 @@ import {
@@ -97,13 +97,13 @@ index 06a5a284..d2dda89a 100644
        fast: currentFastMode,
        serviceTier: currentServiceTier,
        model: optionsModel,
--      provider: optionsProvider
-+      provider: uniqueOwner ?? optionsProvider
-     },
- 
-     presetFor: (provider, model) => modelPresets[modelPresetKey(provider, model)] ?? {},
+-      provider: optionsProvider,
++      provider: uniqueOwner ?? optionsProvider,
+       standIn: Boolean(
+         currentModel && currentProvider && (currentModel !== optionsModel || currentProvider !== optionsProvider)
+       )
 diff --git a/apps/desktop/src/lib/model-options.test.ts b/apps/desktop/src/lib/model-options.test.ts
-index 83b115c7..8554ed90 100644
+index 033cf50c..5152cb5a 100644
 --- a/apps/desktop/src/lib/model-options.test.ts
 +++ b/apps/desktop/src/lib/model-options.test.ts
 @@ -10,7 +10,8 @@ import {
@@ -116,7 +116,7 @@ index 83b115c7..8554ed90 100644
  } from './model-options'
  
  const globalOptions = { model: 'hermes-4', provider: 'nous', providers: [] }
-@@ -302,6 +303,35 @@ describe('moaPickRemoved', () => {
+@@ -305,6 +306,35 @@ describe('moaPickRemoved', () => {
    })
  })
  
@@ -153,7 +153,7 @@ index 83b115c7..8554ed90 100644
    it('flags a bare pick the default has migrated to its custom-provider form (#81922)', () => {
      // The wire payload for `nvidia` builds the NATIVE provider and drops the
 diff --git a/apps/desktop/src/lib/model-options.ts b/apps/desktop/src/lib/model-options.ts
-index 24cbdba5..8044cbbc 100644
+index 9c1096d3..875f2755 100644
 --- a/apps/desktop/src/lib/model-options.ts
 +++ b/apps/desktop/src/lib/model-options.ts
 @@ -76,6 +76,28 @@ export function findCatalogProvider<T extends CatalogProviderIdentity>(
@@ -228,10 +228,10 @@ index 24cbdba5..8044cbbc 100644
    profile: null | string | undefined,
    sessionId?: null | string,
 diff --git a/apps/shared/src/gateway-contract.generated.ts b/apps/shared/src/gateway-contract.generated.ts
-index ae1864a4..e39831b4 100644
+index 09cef6b4..14c2765c 100644
 --- a/apps/shared/src/gateway-contract.generated.ts
 +++ b/apps/shared/src/gateway-contract.generated.ts
-@@ -904,6 +904,7 @@ export interface ModelOptionProvider {
+@@ -937,6 +937,7 @@ export interface ModelOptionProvider {
    slug: string
    name: string
    models?: string[]
@@ -239,9 +239,9 @@ index ae1864a4..e39831b4 100644
    total_models?: number | null
    is_current?: boolean | null
    is_user_defined?: boolean | null
-@@ -1002,6 +1003,13 @@ export interface ProviderUsageShare {
-   model_id: string
-   percent: number
+@@ -1039,6 +1040,13 @@ export interface PickerFallbackRoute {
+   model: string
+   provider: string
  }
 +export interface ModelUsageParams {
 +  profile?: string | null
@@ -253,7 +253,7 @@ index ae1864a4..e39831b4 100644
  export interface ImageGenerateParams {
    prompt?: string | null
    aspect_ratio?: string | null
-@@ -4955,7 +4963,7 @@ export interface PluginToolsetRow {
+@@ -5045,7 +5053,7 @@ export interface PluginToolsetRow {
    description: string
    default_platforms?: string[] | null
  }
@@ -262,7 +262,7 @@ index ae1864a4..e39831b4 100644
  export interface PluginsManageParams {
    profile?: string | null
    action?: PluginsAction
-@@ -4973,7 +4981,7 @@ export interface PluginsManageParams {
+@@ -5063,7 +5071,7 @@ export interface PluginsManageParams {
    values?: Record<string, unknown> | null
    names?: string[] | null
  }
@@ -271,7 +271,7 @@ index ae1864a4..e39831b4 100644
  export interface PluginCapabilityConsent {
    sha: string
    hash: string
-@@ -5025,6 +5033,7 @@ export interface PluginsManageResult {
+@@ -5115,6 +5123,7 @@ export interface PluginsManageResult {
    check_results?: PluginCheckRow[] | null
    auto_apply?: boolean | null
    check_hours?: number | null
@@ -279,7 +279,7 @@ index ae1864a4..e39831b4 100644
  }
  /** ``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance. */
  export interface AgentPluginRow {
-@@ -5383,6 +5392,7 @@ export interface CanonicalSessionInfo {
+@@ -5474,6 +5483,7 @@ export interface CanonicalSessionInfo {
    desktop_protocol: string
    profile_name: string
    cwd?: string | null
@@ -287,7 +287,7 @@ index ae1864a4..e39831b4 100644
    edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
    launch_request?: Record<string, unknown> | null
    client?: CanonicalClientLabel | null
-@@ -7366,6 +7376,8 @@ export interface RpcMethods {
+@@ -7525,6 +7535,8 @@ export interface RpcMethods {
    'model.options': { params: ModelOptionsParams; result: ModelOptionsResult }
    /** Save an API key for a provider and return its refreshed inventory row. */
    'model.save_key': { params: ModelSaveKeyParams; result: ModelSaveKeyResult }
@@ -296,7 +296,7 @@ index ae1864a4..e39831b4 100644
    /** Write onboarding.run in the root profile's config.yaml; answers the new state. */
    'onboarding.set_run': { params: OnboardingSetRunParams; result: OnboardingRunStateResult }
    /** Skip setup: end the session's onboarding run and close the card that waits. */
-@@ -7797,6 +7809,7 @@ export const RPC_METHODS = [
+@@ -7958,6 +7970,7 @@ export const RPC_METHODS = [
    'model.disconnect',
    'model.options',
    'model.save_key',
@@ -305,10 +305,10 @@ index ae1864a4..e39831b4 100644
    'onboarding.skip',
    'onboarding.start',
 diff --git a/apps/shared/src/gateway-contract.openrpc.json b/apps/shared/src/gateway-contract.openrpc.json
-index 347b8299..b4d6f87d 100644
+index 79930eda..1eaa1a79 100644
 --- a/apps/shared/src/gateway-contract.openrpc.json
 +++ b/apps/shared/src/gateway-contract.openrpc.json
-@@ -2202,6 +2202,24 @@
+@@ -2238,6 +2238,24 @@
          }
        }
      },
@@ -333,7 +333,7 @@ index 347b8299..b4d6f87d 100644
      {
        "name": "onboarding.set_run",
        "summary": "Write onboarding.run in the root profile's config.yaml; answers the new state.",
-@@ -11974,6 +11992,18 @@
+@@ -12137,6 +12155,18 @@
              "default": null,
              "title": "Cwd"
            },
@@ -352,7 +352,7 @@ index 347b8299..b4d6f87d 100644
            "edit_approval_policy": {
              "anyOf": [
                {
-@@ -28454,6 +28484,18 @@
+@@ -28898,6 +28928,18 @@
              "title": "Models",
              "type": "array"
            },
@@ -371,7 +371,7 @@ index 347b8299..b4d6f87d 100644
            "total_models": {
              "anyOf": [
                {
-@@ -28988,6 +29030,51 @@
+@@ -29443,6 +29485,51 @@
          "title": "ModelSaveKeyResult",
          "type": "object"
        },
@@ -423,7 +423,7 @@ index 347b8299..b4d6f87d 100644
        "NoticePayload": {
          "additionalProperties": false,
          "description": "``tui_gateway/model_switch.py`` capability-refresh notice.",
-@@ -32787,6 +32874,7 @@
+@@ -33367,6 +33454,7 @@
            "inspect",
            "install_desktop",
            "remove_desktop",
@@ -431,7 +431,7 @@ index 347b8299..b4d6f87d 100644
            "update",
            "remove",
            "settings",
-@@ -32854,7 +32942,7 @@
+@@ -33434,7 +33522,7 @@
        },
        "PluginsManageParams": {
          "additionalProperties": false,
@@ -440,7 +440,7 @@ index 347b8299..b4d6f87d 100644
          "properties": {
            "profile": {
              "anyOf": [
-@@ -33623,6 +33711,21 @@
+@@ -34203,6 +34291,21 @@
              ],
              "default": null,
              "title": "Check Hours"
@@ -491,7 +491,7 @@ index f87b18b4..01d68691 100644
  
  
 diff --git a/tui_gateway/contracts/config_free_tier_control.py b/tui_gateway/contracts/config_free_tier_control.py
-index 4cdf6bdb..b16de966 100644
+index ce586974..0c492b63 100644
 --- a/tui_gateway/contracts/config_free_tier_control.py
 +++ b/tui_gateway/contracts/config_free_tier_control.py
 @@ -573,6 +573,10 @@ class ModelOptionsParams(ProfileParams):
@@ -513,8 +513,8 @@ index 4cdf6bdb..b16de966 100644
      total_models: int | None = None
      is_current: bool | None = None
      is_user_defined: bool | None = None
-@@ -741,8 +746,15 @@ class ModelOptionsResult(Result):
-     provider: str = ""
+@@ -747,8 +752,15 @@ class ModelOptionsResult(Result):
+     serving_fallback: PickerFallbackRoute | None = None
  
  
 +class ModelUsageResult(Result):
@@ -523,7 +523,7 @@ index 4cdf6bdb..b16de966 100644
 +
 +
  method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,
-        doc="Provider/model inventory for the picker, layered over the session's live provider when given.")
+        doc="Provider/model inventory with the session's selection and, during provider fallback, the serving route.")
 +method("model.usage", params=ModelUsageParams, result=ModelUsageResult,
 +       doc="Read cached subscription usage for configured custom providers without probing model catalogs.")
  

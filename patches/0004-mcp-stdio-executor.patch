@@ -1,8 +1,8 @@
 diff --git a/hermes_cli/config_defaults.py b/hermes_cli/config_defaults.py
-index 92203a82..72e95f35 100644
+index ad5be47d..6075c19e 100644
 --- a/hermes_cli/config_defaults.py
 +++ b/hermes_cli/config_defaults.py
-@@ -519,6 +519,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
+@@ -513,6 +513,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
      # still only wait their real handshake time.
      "mcp_single_query_discovery_timeout": 15.0,
      "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
@@ -12,7 +12,7 @@ index 92203a82..72e95f35 100644
          # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every
          # reload rebuilds the tool surface and INVALIDATES the provider prompt cache (next message
          # re-sends the full prefix) — costly on long-context models. When false the watcher still
-@@ -1955,6 +1958,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
+@@ -1933,6 +1936,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
                  "show_tip", "desktop_project", "close_terminal",
                  "set_theme", "read_terminal", "read_window_below", "focus_pane",
              ],
@@ -23,10 +23,10 @@ index 92203a82..72e95f35 100644
          # Remote connector discovery/lifecycle through the Nous tool gateway.
          # The flag is the user's off switch; availability additionally requires
 diff --git a/hermes_cli/config_schema.py b/hermes_cli/config_schema.py
-index 42c706af..bed92b2f 100644
+index b0472cfb..5d785439 100644
 --- a/hermes_cli/config_schema.py
 +++ b/hermes_cli/config_schema.py
-@@ -457,8 +457,18 @@ class AttachmentsSection(SectionSchema):
+@@ -464,8 +464,18 @@ class AttachmentsSection(SectionSchema):
              choices=frozenset({"hermes-home", "workspace"}),
              hint="Set attachments.storage to 'hermes-home' or 'workspace'.",
          ),
@@ -139,10 +139,10 @@ index 00000000..011b08c1
 +    assert sent['env']['K'] == 'v' and sent['env']['KEEP'] == '1'
 +    assert 'HERMES_HOME' not in sent['env']
 diff --git a/tools/mcp/connection.py b/tools/mcp/connection.py
-index fd78e6ce..d3dc5ecf 100644
+index 28d19770..c31878b3 100644
 --- a/tools/mcp/connection.py
 +++ b/tools/mcp/connection.py
-@@ -1247,7 +1247,14 @@ class MCPServerTask:
+@@ -1248,7 +1248,14 @@ class MCPServerTask:
          inputs, _ = _connect_inputs(self.name, config)
          self._resolved_identity = _registration._identity_digest(inputs)
          command, safe_env, stdio_cwd = inputs
@@ -155,10 +155,10 @@ index fd78e6ce..d3dc5ecf 100644
 +            command, args = await _preflight_stdio_command(self.name, command, config.get("args", []), remote=True)
 +            command, args, safe_env, stdio_cwd = execution_parameters(
 +                executor, self.name, config, command, args, safe_env, stdio_cwd)
+         spawn_id = uuid4().hex
          server_params = StdioServerParameters(
-             command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
-         )
-@@ -1368,7 +1375,7 @@ class MCPServerTask:
+             command=command, args=args, env={**(safe_env or {}), _lifecycle._STDIO_SPAWN_ID: spawn_id},
+@@ -1373,7 +1380,7 @@ class MCPServerTask:
  _OSV_MALWARE_CHECK_TIMEOUT_S = 5.0
  
  
@@ -167,7 +167,7 @@ index fd78e6ce..d3dc5ecf 100644
      """OSV malware preflight (off-loop, wall-clock bound, fail-open on timeout), THEN the
      cached-npx swap. The preflight must see the REAL command/args: anything that rewrites argv to a
      wrapper or resolved binary has to happen after it, or the check silently inspects the wrapper
-@@ -1385,6 +1392,8 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
+@@ -1390,6 +1397,8 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
      if malware_error:
          raise ValueError(f"MCP server '{server_name}': {malware_error}")
  
@@ -177,10 +177,10 @@ index fd78e6ce..d3dc5ecf 100644
      # nothing (~48 MB per server, measured). Hermes already supervises the child (shared death
      # supervisor), so a cached package is spawned directly; a cache miss leaves npx untouched.
 diff --git a/tools/mcp/transport.py b/tools/mcp/transport.py
-index 51e1fbcb..9e3f4f98 100644
+index 07cff9c1..9658166a 100644
 --- a/tools/mcp/transport.py
 +++ b/tools/mcp/transport.py
-@@ -207,7 +207,11 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
+@@ -208,7 +208,11 @@ def _http_endpoint(server_name: str, config: dict) -> tuple[str, dict]:
  
  def _stdio_launch(config: dict) -> tuple:
      """(command, env, cwd) a stdio child is spawned with, resolved in the current profile's scope."""

@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "repository": "https://github.com/NousResearch/hermes-agent",
-  "revision": "064c0c9df2d1df27a813b5978bcd11fd757dcb2d",
+  "revision": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
   "release": {
-    "tag": "v1.1.0",
-    "commit": "064c0c9df2d1df27a813b5978bcd11fd757dcb2d",
-    "id": 495104602,
-    "published_at": "2026-12-23T20:36:48Z",
-    "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.0"
+    "tag": "v1.1.2",
+    "commit": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66",
+    "id": 500218646,
+    "published_at": "2026-12-28T02:40:07Z",
+    "url": "https://github.com/NousResearch/hermes-agent/releases/tag/v1.1.2"
   },
   "patches": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "path": "patches/0002-ssh-terminal.patch",
-      "sha256": "89f26910fe8dcabe2306d3bcc99d2ce51db2d5db996d28159c1d3f54fe619d3e",
+      "sha256": "3442151ac5c563bca721cbf18e9d2584a3d5d6e827f096063bc5e6eb9d1139f6",
       "description": "SSH transport, file synchronization, sync coalescing, cached sync listings and profile isolation",
       "native_tests": [
         "tests/terminal_backends/test_sync_back_backends.py",
@@ -34,7 +34,7 @@
     },
     {
       "path": "patches/0003-anthropic-usage.patch",
-      "sha256": "e8b149039545756517065849dc8869a5c0087166c6353af59c7734f1b1015108",
+      "sha256": "1be519f23df19ebefeb82b3db8fecdebc7d07608dde75827bb5e0c38097234c2",
       "description": "Native Anthropic token and cache accounting in the auxiliary adapter",
       "native_tests": [
         "tests/agent/test_anthropic_auxiliary_usage.py"
@@ -42,7 +42,7 @@
     },
     {
       "path": "patches/0004-mcp-stdio-executor.patch",
-      "sha256": "11a5882e51d0472f530f956bd39ccd8979a1b36dedbd85b559de8fa6311e795f",
+      "sha256": "23ac03c5904293f4d977a2559a3e09a525ddf8965ec40f832313d2d4e16bcf4b",
       "description": "External stdio executor and MCP catalog transport in the interface API",
       "native_tests": [
         "tests/tools/test_mcp_stdio_executor.py"
@@ -56,7 +56,7 @@
     },
     {
       "path": "patches/0006-proxy-subscription-usage.patch",
-      "sha256": "dec69eca7e47dec27eb7404f0b6be075ae8cc4d7e252f3b07f1216e2ccf33da9",
+      "sha256": "8775203562103ae87c4fcbd2edd0c1939af0862a2759aab0caebe96d57ae83b3",
       "description": "Read-only subscription telemetry for custom proxy providers",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py"
@@ -64,13 +64,13 @@
     },
     {
       "path": "patches/0007-desktop-quota-windows.patch",
-      "sha256": "93ab3c150cbe70e4567694a41918ef5955fdc735ce6d3467b314076c57feec00",
+      "sha256": "aef6f64b2f55c2a2175f83a6bcfce1f752747b56b097b498872a9b0c3e82bf9e",
       "description": "Show every reported subscription window in the Desktop account tooltip",
       "native_tests": []
     },
     {
       "path": "patches/0008-quota-refresh-and-route-reconciliation.patch",
-      "sha256": "c3a120b448d5c634c80d4a28a70e975fe76fe7e73fdbda3bb085776e23f02012",
+      "sha256": "30ed6385152dc1161e9be3a24a96eea55e7f301387ff0fafa6024febcb11de19",
       "description": "Refresh subscription usage independently and reconcile stale provider/model pairs by unique catalog ownership (requires 0006, 0007: shared files live in the first group)",
       "native_tests": [
         "tests/hermes_cli/test_proxy_subscription_usage.py",
@@ -79,7 +79,7 @@
     },
     {
       "path": "patches/0009-session-control-read-rpc.patch",
-      "sha256": "7e427279a148383db0f0a9a6bc9d4f5fef000d0931970b3ebaff5427bd2596a4",
+      "sha256": "666638b6056f1c037b71c06b1526ec2335594e40470e194a3e997e097b311e16",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -88,13 +88,13 @@
     },
     {
       "path": "patches/0010-desktop-session-control-reconnect.patch",
-      "sha256": "54b748dd564f5f96af33d0cfa34644c8dbc93165753ffe8bcc79e4b9c72d71eb",
+      "sha256": "c595c23c7f9aa7c35303fb3f9174fedfd002fd868798366d00d991870cf8aff6",
       "description": "Refresh active session controls after gateway reconnects",
       "native_tests": []
     },
     {
       "path": "patches/0011-approval-rpc-cold-agent.patch",
-      "sha256": "75e9f24b14a7f4f1ba92418a16a55f3935af09ec90ffd80e822b99c465aa5596",
+      "sha256": "b89bf001e570d89305dfd3d085a9294f2d24cc087bc03d5aaac5e60dde848835",
       "description": "Keep approval controls responsive during cold or failed agent initialization",
       "native_tests": [
         "tests/tui_gateway/test_approval_cold_agent.py"
@@ -110,7 +110,7 @@
     },
     {
       "path": "patches/0016-skill-catalog-cache-scopes.patch",
-      "sha256": "119b6c5bb43962f033ba18224957e1cbf7fbffe94f53ffa55b5c1fa159dfcac0",
+      "sha256": "72cc87dfa1835c3ca87892c387a643ea4c06f28be8a0a7c22eea9b0a0c1fafc6",
       "description": "Reuse separate skill catalogs across profile switches and start TTL after discovery",
       "native_tests": [
         "tests/tools/test_skill_catalog_cache_scopes.py"
@@ -118,7 +118,7 @@
     },
     {
       "path": "patches/0017-display-order-after-prompt-rewrite.patch",
-      "sha256": "f94e7c07f016d4dc6bf9db7f06e5675a1c4ec5749f80ed8f68bc76baee428d4b",
+      "sha256": "18725d79bba1b4f82132d4bcb7b84581ba171c787961372180541283e4672fc0",
       "description": "Restore the display sort key after a prompt rewrite and keep NULL groups in display pages",
       "native_tests": [
         "tests/hermes_state/test_display_order_after_user_content_rewrite.py"
@@ -126,7 +126,7 @@
     },
     {
       "path": "patches/0018-skill-frontmatter-cache.patch",
-      "sha256": "6008eeab78005b8c0ab4dba3d3aa5bad5b9047e5c384d3309928a65be57aa57c",
+      "sha256": "9d00fde0051e83e6c67bc94d68b69d85082447ce6f27e019604dc1b686db196f",
       "description": "Parse each distinct skill frontmatter once per process",
       "native_tests": [
         "tests/agent/test_skill_frontmatter_cache.py"
@@ -142,7 +142,7 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "e4c3fde041997cacadf230449fc93a41ad4015f2931cb8ec80d457609d15c11e",
+      "sha256": "adb019efe733ebf4de6ec97f98cfbe5c0818ff0c30c57fdfbe74b34a90623c2b",
       "description": "Send MiniMax M3.1 and M4 the chosen effort on both wires (output_config.effort on the Anthropic one, never budget_tokens; reasoning_effort on api.minimax.io/v1 and api-us.minimax.io/v1) and the lowest level when reasoning is off; recognize api-us.minimax.io/anthropic as a MiniMax host; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
       "native_tests": [
         "tests/agent/test_minimax_effort_thinking.py",
@@ -153,7 +153,7 @@
     },
     {
       "path": "patches/0021-anthropic-explicit-5m-cache-ttl.patch",
-      "sha256": "4e0f16c908159b0783ac0c4147062fe70091ba1c08f1c2beb0643ee2e437dd4b",
+      "sha256": "eb0e69e4b01f060645e7586553479836a15494c88baba5fc6069dd0c2f97b8ff",
       "description": "Write ttl 5m explicitly on native Anthropic cache markers so CLIProxyAPI does not promote subagent caches to 1h",
       "native_tests": [
         "tests/agent/test_prompt_caching.py",
@@ -164,7 +164,7 @@
     },
     {
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
-      "sha256": "345164020a41d2ab2f63456e027c43b0c6348b9ead4c719f8b22abf331c04109",
+      "sha256": "d1c6450ad92b2b110a48d548f857062f420da010283999763cd0712acb86fad8",
       "description": "Name the continuation offset when a refused read_file re-read follows a truncated read",
       "native_tests": [
         "tests/tools/test_file_read_continue_hint.py"
@@ -182,7 +182,7 @@
     },
     {
       "path": "patches/0025-wake-when-unviewed-completion.patch",
-      "sha256": "4a941ea5c81c86b5d4567508c14d5cc0b2af064ac78c42e79b8207140686f6b2",
+      "sha256": "a9eeac008ee0174c71713d00398b4986d6b0e83baa2f38d40307d417c95011c3",
       "description": "Let a background process ask that its completion run a turn even with no viewer attached (never a note), and deliver the completion of one that ran past the retention time",
       "native_tests": [
         "tests/gateway/test_background_process_notifications.py",
@@ -196,7 +196,7 @@
     },
     {
       "path": "patches/0026-tool-search-keep-list.patch",
-      "sha256": "d6d54a116535e570b89748c3aeea052b9f330ec64c6886953a9ec03ba3dd5eec",
+      "sha256": "96032c7527598b663d3ac2f4642b428a4307a0a49e65e4c9ab2000eead4334fc",
       "description": "Let tools.tool_search.keep pin named plugin or MCP tools to the visible tool array (requires 0004: shared files live in the first group)",
       "native_tests": [
         "tests/tools/test_tool_search.py"
@@ -204,7 +204,7 @@
     },
     {
       "path": "patches/0027-web-cache-retention.patch",
-      "sha256": "a7b1e497cb082f4a9fa74d8cb8eaa788d9147736e71f8cc52d134cb015dfdea3",
+      "sha256": "d5b682ffd1b8e1db18f5080de553a9b73374dbe3fdd94f4b2db64aa2a7b08519",
       "description": "Delete web_extract cache bodies evicted from the index, expire full-text copies after 30 days and delete chat attachments unused for attachments.retention_days",
       "native_tests": [
         "tests/tools/test_web_result_cache.py",
@@ -223,7 +223,7 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "5f42f5569f5139d0753ff5a6be04cf1e44a5efe3b457624db23e97985fb2eafd",
+      "sha256": "41872113d8372f295e5b8bcb18f9a62a708b5f232b014bd2ee8b30739010a794",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically, expire snapshots older than checkpoints.retention_days and refuse with the reason when the host does not answer",
       "native_tests": [
         "tests/agent/checkpoints/test_checkpoint_manager.py",
@@ -239,7 +239,7 @@
     },
     {
       "path": "patches/0030-container-no-unmanaged-gateway.patch",
-      "sha256": "5e17b041e9afc6c450095b59b10b3acf4b4c9c384b234f8d23013ede95b8a146",
+      "sha256": "720494f9b909e9f598bf0cc7aaadbec501d1eb362b46b815783af400de5f13c6",
       "description": "Refuse unmanaged gateways when HERMES_UNMANAGED_GATEWAY_DISABLED=1 and wait for the supervised owner during restart gaps",
       "native_tests": [
         "tests/hermes_cli/test_gateway_runtime_unmanaged_disabled.py"
@@ -247,7 +247,7 @@
     },
     {
       "path": "patches/0032-remote-ssh-workspace.patch",
-      "sha256": "852e33a92386de291c995ae71a904b6ebbc1eec44de91482cd00e8275f02a9c5",
+      "sha256": "c658656239583235a9109aa266391c233502b9c042e65c1093ec45c14c546ce2",
       "description": "With the ssh terminal backend, a session's picked folder lives on the SSH host: session creation, turn readiness, Move to project and the desktop review pane (/api/git/*) check and run git there; the diff routes carry the upstream fix NousResearch/hermes-agent#166301 (437411ec, 2402fd87, 5d956de9: diff stays in the repository, credential stores judged by where they resolve) and apply it on the SSH host",
       "native_tests": [
         "tests/gateway/test_session_policy_ssh_host_cwd.py",
@@ -263,7 +263,7 @@
     },
     {
       "path": "patches/0033-create-if-missing-launch-flags.patch",
-      "sha256": "9726ac2c97e2f9fae75099eeb5ab22fc0e802cc9022e468943e6fbcd1d0bd9b2",
+      "sha256": "5defdc43ab74b9bf0611a4eca3d543a2fa2bc7d5e9813a18f36c8b5a1f70f00a",
       "description": "chat -c <title> --create-if-missing creates the titled session with the command line's creation flags (--max-turns, --run-budget, -m, -t...), so the resume of that same run repeats them instead of being refused; with --update-limits a resume applies --max-turns/--run-budget through session.mutate limits (patch 0037) instead of refusing them",
       "native_tests": [
         "tests/hermes_cli/test_chat_c_fail_loudly.py",
@@ -272,7 +272,7 @@
     },
     {
       "path": "patches/0034-desktop-nyra-name.patch",
-      "sha256": "20516dbc4518ee370089cd2962b1b6c516b09306b39056e46f894a64e0568659",
+      "sha256": "02f4f05602e99a519748fdaf94fc79fbeb8d904aaaab20cef4c66f1f0d99b86d",
       "description": "Show the Desktop app as Nyra (windows, menu, About, HUD, browser tab, Windows exe description); file names, app id and userData stay Hermes",
       "native_tests": []
     },
@@ -290,7 +290,7 @@
     },
     {
       "path": "patches/0037-session-limits-mutation.patch",
-      "sha256": "480f07896428ca4b53644e6a164dadbefef36166fd1fe1df6c402d6dcdf99bff",
+      "sha256": "10850bc0591a592798e132cd51729e710d1ac331008b6e29f3133258f44d8238",
       "description": "session.mutate limits: a resumed session takes new --max-turns/--run-budget only when the caller opts in with --update-limits; without it the resume refusal is unchanged. Moving a chat to a project checks the project folder on the SSH host, not on the gateway",
       "native_tests": [
         "tests/contracts/authority/test_mutation_commands_contract.py",
@@ -302,13 +302,13 @@
     },
     {
       "path": "patches/0038-desktop-nyra-name.patch",
-      "sha256": "476f17c8dbfee710aa906851d3ef6f138596b3665d98c9a80645e312d2a6bae2",
+      "sha256": "9e858bfa2d2c7b48ff6fd9b106b924a752939522f49cf778e0a0155d57d0266c",
       "description": "Desktop app display name and productName become Nyra; kebab, appId and cliName stay hermes",
       "native_tests": []
     },
     {
       "path": "patches/0039-fallback-compaction-hook.patch",
-      "sha256": "e6f43f2bfcc7e8bd81f9f5dc242a5538e5a6bbe7030bb13812611dadd6d4aa55",
+      "sha256": "430f51a71d764a804f751f10d5601b7d41e6778bcbef4fd7f02245731d318d1f",
       "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch, dropped when the primary is restored first",
       "native_tests": [
         "tests/agent/test_engine_preflight_wire.py",
@@ -318,7 +318,7 @@
     },
     {
       "path": "patches/0040-desktop-remote-plugins.patch",
-      "sha256": "2010d768a079ec01fd07dd22b21e39684db144209c654a79edaef33166f2d86b",
+      "sha256": "4567709fd22163a5a05ee8ca48abe4a8eaacaf086e5a67448c226219367c8902",
       "description": "Desktop in remote mode loads the gateway's desktop plugins; the server copy wins and standalone plugins toggle through desktop_plugins.enabled (default off)",
       "native_tests": [
         "tests/hermes_cli/test_web_server_surface.py",
@@ -330,13 +330,13 @@
     },
     {
       "path": "patches/0041-worker-slots-memory-cap.patch",
-      "sha256": "34534dcd485d0b96568c571967dcccddbc6b19efcdb050a0d2b9a83bec6c98db",
+      "sha256": "038caf94e5a92c1846848d9a65c638676a8b19bb7ca842acd842721623756535",
       "description": "Cap one vitest run's worker slots at one per GiB of MemAvailable and at 8, so a single run on a many-thread workstation cannot exhaust RAM",
       "native_tests": []
     },
     {
       "path": "patches/0042-plugin-protected-subpaths.patch",
-      "sha256": "8d4c50d4aa98a3b7711b476ae6d2b091dffb2a40895e15e125c692c73576c67f",
+      "sha256": "d3656ab91588660506e4465fe8b6291387f032d338a0914e465e853a432ce2f0",
       "description": "register_protected_subpath lets a plugin deny write_file/patch under <every Hermes home>/<sub>, like HERMES_PROTECTED_SUBPATHS",
       "native_tests": [
         "tests/agent/test_file_safety_plugin_subpaths.py",
@@ -345,7 +345,7 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "323eaced2e44cd5b6e5359200fa2735842cb17863b32119fb1bf76b24be67fdd",
+      "sha256": "e33999a8de275cb65b7648df7032fb46fed97341eea1573c2efb9708cdd97e18",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -389,7 +389,7 @@
     },
     {
       "path": "patches/0044-kanban-show-dedup.patch",
-      "sha256": "6b2851f094435c9fbf41a4f2ac6ca585ec2c06257237d43596391361233d4ac5",
+      "sha256": "08532b01d9a8025eef8af506242c506b45e1aa0464778c91e7b69a275ef29c72",
       "description": "kanban_show stops returning the body, prior attempts and comment thread twice: worker_context keeps the header, attachments, parent results and recent work, and the JSON is not ASCII-escaped",
       "native_tests": [
         "tests/tools/test_kanban_tools.py",
@@ -409,7 +409,7 @@
     },
     {
       "path": "patches/0047-claude-5-6-pricing.patch",
-      "sha256": "14597c13419c65138a5f60a05cc62ee1368799892a2ee1ec8b51a9cc1e53497a",
+      "sha256": "b508084fe2408c82b2b5590a894bcb5fde93595d42ac4b7ae6ccb01a0a66bb73",
       "description": "Tests for the Claude Opus 5.6 and Sonnet 5.6 prices, which are upstream since v1.1.0",
       "native_tests": [
         "tests/agent/test_usage_pricing.py"
@@ -417,7 +417,7 @@
     },
     {
       "path": "patches/0048-desktop-import-unsent-pins.patch",
-      "sha256": "ca5c02323dcf0ddcb6b44559984d748445fb5d4a2231e7ab50d4a15b6ae15f2d",
+      "sha256": "25ce9e7e88f22103d8ef46ede08a3289cd093addf4e58cb99456a9b02efc49ab",
       "description": "Desktop imports the pins an earlier build of this distribution left in hermes.desktop.unsentPins into the upstream pinIntents journal, once per gateway, so a pin the gateway never confirmed is still sent after the update",
       "native_tests": []
     }

@@ -51,7 +51,7 @@ index 550a6914..3faab9e6 100644
  
    it('a getConnection() that hangs on reconnect does not permanently latch the backoff loop (#93454)', async () => {
 diff --git a/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts b/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
-index 02724382..152bfa0b 100644
+index 58511e85..97d2bbda 100644
 --- a/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
 +++ b/apps/desktop/src/app/gateway/hooks/use-gateway-boot.ts
 @@ -45,6 +45,7 @@ import {
@@ -62,7 +62,7 @@ index 02724382..152bfa0b 100644
  import { noteBackendDrop, noteBackendExited } from '@/store/desktop-metrics'
  import {
    $gateway,
-@@ -406,6 +407,7 @@ export function useGatewayBoot({
+@@ -408,6 +409,7 @@ export function useGatewayBoot({
  
      let bootCompleted = false
      let initialDialCompleted = false
@@ -70,7 +70,7 @@ index 02724382..152bfa0b 100644
      // The other way a cold boot concludes. Main keeps startHermes() available
      // after the renderer gave up, and every later getConnection() caller
      // re-enters it, replaying `backend.resolve` (running:true) then
-@@ -1277,9 +1279,12 @@ export function useGatewayBoot({
+@@ -1280,9 +1282,12 @@ export function useGatewayBoot({
          // so dismiss it here once we're open again — otherwise the overlay sticks
          // at ~94%. A no-op on a normal (non-rebuild) reconnect.
          if (bootCompleted) {
@@ -83,7 +83,7 @@ index 02724382..152bfa0b 100644
          wakeRecovery.noteSocketClosed()
  
          if (isStableOpen(openedAt)) {
-@@ -1317,6 +1322,15 @@ export function useGatewayBoot({
+@@ -1320,6 +1325,15 @@ export function useGatewayBoot({
          recordConnectionWire(primaryWireSource(route, descriptor), gateway.sessionWire)
        }
  

@@ -1,8 +1,8 @@
 diff --git a/gateway/run_notifications.py b/gateway/run_notifications.py
-index c25d0194..79750a7b 100644
+index caaa7fac..d94855c7 100644
 --- a/gateway/run_notifications.py
 +++ b/gateway/run_notifications.py
-@@ -165,6 +165,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
+@@ -166,6 +166,8 @@ def _watch_notification_metadata(evt: dict, source) -> dict[str, Any]:
          metadata["gateway_session_id"] = parent_session_id
      if evt.get('_automation_identities'):
          metadata['automation_identities'] = evt['_automation_identities']
@@ -22,7 +22,7 @@ index c25d0194..79750a7b 100644
                  if getattr(self, 'session_authority', None) is not None:
                      candidate_evt = dict(candidate_evt, _automation_identities=[
                          producer_identity(self, evt) for _text, evt, _future in entries_to_deliver])
-@@ -1824,11 +1828,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+@@ -1825,11 +1829,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
          _started = getattr(session, "started_at", None)
          _dur = max(0.0, time.time() - _started) if isinstance(_started, (int, float)) else None
          command = _redact_gateway_user_facing_secrets(getattr(session, "command", "") or "")
@@ -42,7 +42,7 @@ index c25d0194..79750a7b 100644
  
      def _format_process_running_message(self, session) -> str:
          from gateway.run import _redact_gateway_user_facing_secrets, _shorten_command_for_display
-@@ -1896,11 +1903,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+@@ -1898,11 +1905,16 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
          last_output_len = 0
          completion_attempts = 0
          retry_interval = interval
@@ -60,7 +60,7 @@ index c25d0194..79750a7b 100644
              surface = should_surface_notification({
                  "owner_task_id": getattr(session, "owner_task_id", ""),
                  "task_id": getattr(session, "task_id", ""),
-@@ -1923,7 +1935,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+@@ -1925,7 +1937,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
              if session.exited:
                  # Agent-notify: inject a synthetic message unless the agent already consumed the result via
                  # wait/log (poll() is read-only and deliberately does NOT mark consumed).
@@ -69,10 +69,10 @@ index c25d0194..79750a7b 100644
 +                consumed = (process_registry.is_completion_consumed(session_id)
 +                            or getattr(session, "_consumed_at_eviction", False))
 +                if agent_notify and not consumed:
-                     completion_evt = self._build_process_completion_event(watcher, session, session_id)
-                     synth_text = format_process_notification(completion_evt)
-                     if not synth_text:
-@@ -1971,7 +1986,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
+                     completion_evt = await built_with_siblings(
+                         self.__dict__.setdefault("_completion_builds", {}), [watcher.get(k) for k in _WATCHER_ROUTE_FIELDS],
+                         self._build_process_completion_event, watcher, session, session_id)
+@@ -1975,7 +1990,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                      )
                  # Text-only notification; skip when already consumed via wait/log (the agent_notify branch
                  # FALLS THROUGH here, hence the re-check).
@@ -83,30 +83,27 @@ index c25d0194..79750a7b 100644
                          "Process watcher: completion for %s already consumed "
                          "via wait/log — skipping raw notification (#65379)", session_id,
 diff --git a/gateway/session_automation.py b/gateway/session_automation.py
-index 7cb5e518..93a5e43e 100644
+index 6d062c08..97ba4152 100644
 --- a/gateway/session_automation.py
 +++ b/gateway/session_automation.py
-@@ -166,7 +166,8 @@ def _waiting_completion(authority, evt, event):
-         return None
+@@ -175,6 +175,7 @@ def _waiting_completion(authority, evt, event):
      descriptor = _descriptor(tail.payload)
      if (descriptor.get('notification_category', 'result') != event.metadata.get('notification_category', 'result')
--            or descriptor.get('display_kind') != event.metadata.get('display_kind')):
-+            or descriptor.get('display_kind') != event.metadata.get('display_kind')
-+            or bool(descriptor.get('wake_when_unviewed')) != bool(event.metadata.get('wake_when_unviewed'))):
+             or descriptor.get('display_kind') != event.metadata.get('display_kind')
++            or bool(descriptor.get('wake_when_unviewed')) != bool(event.metadata.get('wake_when_unviewed'))
+             or result_asker(tail.payload) != event.metadata.get('private_to', '')):
          return None
      return {**admission_row(tail), '_skip': skip}
- 
-@@ -416,7 +417,8 @@ def automation_display_metadata(metadata):
- _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
+@@ -439,7 +440,7 @@ _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', '
      'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
      'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
--    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation'})
-+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation',
-+    'wake_when_unviewed'})
+     'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation',
+-    'private_to'})
++    'private_to', 'wake_when_unviewed'})
  
  
  def admission_display(payload):
-@@ -676,6 +678,8 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
+@@ -698,6 +699,8 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
      descriptor.update(automation_notification_metadata(event.metadata))
      descriptor.update(automation_display_metadata(event.metadata))
      descriptor.update(_tick_metadata(event.metadata))
@@ -128,10 +125,10 @@ index 40ac9686..c309abd0 100644
          # The claim left a closed row closed for a note; the turn reopens it as any first turn does, except
          # a Kanban wake's row its claim already reopened, and a finished cron run about to refuse this input.
 diff --git a/gateway/session_queue_batch.py b/gateway/session_queue_batch.py
-index f27092ed..cd17c1e1 100644
+index 88a46778..0aaa1fcb 100644
 --- a/gateway/session_queue_batch.py
 +++ b/gateway/session_queue_batch.py
-@@ -159,7 +159,7 @@ def compile_claim(claim, batch):
+@@ -182,7 +182,7 @@ def compile_claim(claim, batch):
          if not all(d.get('presentation', 'notice' if identity_producer(d['identity']) in NOTICE_PRODUCERS
                           else 'user') == 'notice' for d in descriptors):
              merged['presentation'] = 'user'  # one person's words in the batch: it paints as theirs
@@ -141,10 +138,10 @@ index f27092ed..cd17c1e1 100644
                  merged[flag] = True
          # An independently resumable success must not inherit a failed sibling's wake limit.
 diff --git a/terminal_backends/process_registry.py b/terminal_backends/process_registry.py
-index cc68d261..24bc285d 100644
+index 65bfd8c1..598676d4 100644
 --- a/terminal_backends/process_registry.py
 +++ b/terminal_backends/process_registry.py
-@@ -172,6 +172,7 @@ class ProcessSession:
+@@ -161,6 +161,7 @@ class ProcessSession:
      parent_session_id: str = ""
      notify_on_complete: bool = False            # Queue agent notification on exit
      completion_output_chars: int = 0            # Output chars the completion carries; 0 = COMPLETION_OUTPUT_CHARS
@@ -152,7 +149,7 @@ index cc68d261..24bc285d 100644
      watch_patterns: list[str] = field(default_factory=list)
      heartbeat_seconds: int = 0                  # 0 = off; else a "heartbeat" event every N s while running
      total_output_chars: int = 0                 # Chars ever ingested (the buffer is a rolling tail)
-@@ -191,6 +192,7 @@ class ProcessSession:
+@@ -180,6 +181,7 @@ class ProcessSession:
      # The last stop of ``systemd_unit`` failed, so its descendants may still be alive; bulk
      # cleanup retries the stop even after the session finished.
      _scope_stop_pending: bool = field(default=False, repr=False)
@@ -160,7 +157,7 @@ index cc68d261..24bc285d 100644
      _lock: threading.Lock = field(default_factory=threading.Lock)
      # Readers cut ``output_buffer``; a cut through a registered secret leaves a fragment no exact scrub
      # matches, so values are masked on the way in. Built in the spawning tool's profile, not the reader's.
-@@ -249,7 +251,7 @@ _CHECKPOINT_FIELDS = (
+@@ -240,7 +242,7 @@ _CHECKPOINT_FIELDS = (
      "command", "pid", "pid_scope", "host_start_time", "systemd_unit", "wsl_chain", "cwd",
      "started_at", "task_id", "owner_task_id", "session_key",
      *(f"watcher_{k}" for k in _WATCHER_ROUTE_KEYS), "watcher_interval",
@@ -169,7 +166,7 @@ index cc68d261..24bc285d 100644
      "heartbeat_seconds", "persist_on_release", "output_log")
  _CHECKPOINT_DEFAULTS = {
      f.name: ([] if f.name == "watch_patterns" else f.default)
-@@ -1180,6 +1182,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
+@@ -1172,6 +1174,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
              **producer_fields(session.sandbox_key),
              "command": session.command,
              **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
@@ -177,7 +174,7 @@ index cc68d261..24bc285d 100644
              **self._exit_fields(session),
              # A consumer that relays the output (a bot DM's reply) must know it is not whole.
              **_completion_output(session),
-@@ -2040,12 +2043,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
+@@ -2034,12 +2037,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
      # ----- Cleanup / Pruning -----
  
      def _prune_if_needed(self):
@@ -192,7 +189,7 @@ index cc68d261..24bc285d 100644
          over_cap = len(self._running) + len(self._finished) - len(expired) >= MAX_PROCESSES
          if over_cap and (survivors := [sid for sid in prunable if sid not in expired]):
              expired.append(min(survivors, key=lambda sid: self._finished[sid].started_at))
-@@ -2056,8 +2059,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
+@@ -2050,8 +2053,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
              # directly (defensive paths, historical checkpoints) would
              # otherwise carry its OS handles to the grave unreleased. The
              # release is idempotent, so double-closing is safe.
@@ -455,7 +452,7 @@ index e431c2c1..5eef1f47 100644
      runner.session_store._entries["agent:main:telegram:group:-100:42"] = SimpleNamespace(
          origin=SessionSource(
 diff --git a/tests/gateway/test_session_queue_batch.py b/tests/gateway/test_session_queue_batch.py
-index 7d1f7772..6f27a6f8 100644
+index bb6be5aa..42156aa4 100644
 --- a/tests/gateway/test_session_queue_batch.py
 +++ b/tests/gateway/test_session_queue_batch.py
 @@ -33,6 +33,22 @@ def test_a_batched_process_exit_is_not_part_of_a_goal_reply():
@@ -482,10 +479,10 @@ index 7d1f7772..6f27a6f8 100644
      return SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL), held_requests=set(),
                             hold_successors={}, subscribers={})
 diff --git a/tests/gateway/test_unviewed_completion_notes.py b/tests/gateway/test_unviewed_completion_notes.py
-index 50e6c8d0..53903064 100644
+index e6f30623..7e1cbf5a 100644
 --- a/tests/gateway/test_unviewed_completion_notes.py
 +++ b/tests/gateway/test_unviewed_completion_notes.py
-@@ -478,3 +478,106 @@ async def test_closed_tip_lookup_defers_only_a_failed_read():
+@@ -510,3 +510,106 @@ async def test_closed_tip_lookup_defers_only_a_failed_read():
          assert await lookup(db(error), entry, 'lc7-root', pinned) == ''
      with pytest.raises(AttributeError):
          await lookup(db(AttributeError('bug')), entry, 'lc7-root', pinned)
@@ -739,10 +736,10 @@ index f242cbb0..4b1bf72d 100644
                      persist_on_release=persist_on_release,
                      auto_backgrounded=auto_bg is not None and plan.promoted_from_foreground_timeout is None,
 diff --git a/tools/terminal_tool_background.py b/tools/terminal_tool_background.py
-index 03dcdc57..922707b7 100644
+index bdabfcd2..2e445cbe 100644
 --- a/tools/terminal_tool_background.py
 +++ b/tools/terminal_tool_background.py
-@@ -184,6 +184,7 @@ def spawn_background_process(
+@@ -188,6 +188,7 @@ def spawn_background_process(
      cwd_key: Optional[str] = None,
      notify_on_complete: bool, watch_patterns: Optional[list[str]], approval_note: Optional[str],
      completion_output_chars: int = 0,
@@ -750,7 +747,7 @@ index 03dcdc57..922707b7 100644
      pty_disabled_reason: Optional[str],
      heartbeat_seconds: int = 0,
      persist_on_release: bool = False,
-@@ -250,6 +251,7 @@ def spawn_background_process(
+@@ -254,6 +255,7 @@ def spawn_background_process(
          if notify_on_complete:
              if completion_output_chars:
                  proc_session.completion_output_chars = int(completion_output_chars)

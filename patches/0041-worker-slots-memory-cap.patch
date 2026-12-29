@@ -1,5 +1,5 @@
 diff --git a/CONTRIBUTING.md b/CONTRIBUTING.md
-index 2ead886f..b413dd7a 100644
+index baa9bef4..ce2820af 100644
 --- a/CONTRIBUTING.md
 +++ b/CONTRIBUTING.md
 @@ -193,7 +193,8 @@ user: one slot per hardware thread, one worker per slot, locked with `flock` in

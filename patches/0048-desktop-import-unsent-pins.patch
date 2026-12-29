@@ -458,7 +458,7 @@ index e065ff40..5188d4de 100644
 +  })
 +})
 diff --git a/apps/desktop/src/store/session-pin-sync.ts b/apps/desktop/src/store/session-pin-sync.ts
-index 0bdda764..2ab8a248 100644
+index d3359020..b44ee244 100644
 --- a/apps/desktop/src/store/session-pin-sync.ts
 +++ b/apps/desktop/src/store/session-pin-sync.ts
 @@ -39,6 +39,7 @@ import {
@@ -469,7 +469,7 @@ index 0bdda764..2ab8a248 100644
    type PinIntent,
    type PinIntents,
    readPinIntents,
-@@ -858,6 +859,7 @@ function reconcileInner(): void {
+@@ -957,6 +958,7 @@ function reconcileInner(): void {
    // The push pass below records the intent (`pending`, then `unconfirmed` via
    // writePin) — only then may the pull read the page, where those fences stop
    // the still-stale row from silently reverting the user's action (#74570).

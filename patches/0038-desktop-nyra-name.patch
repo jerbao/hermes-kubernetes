@@ -1,5 +1,5 @@
 diff --git a/apps/desktop/electron/entry.ts b/apps/desktop/electron/entry.ts
-index 4ff43183..5f532045 100644
+index 5e101f30..d95d9873 100644
 --- a/apps/desktop/electron/entry.ts
 +++ b/apps/desktop/electron/entry.ts
 @@ -5,7 +5,9 @@ import path from 'node:path'
@@ -23,9 +23,9 @@ index 4ff43183..5f532045 100644
      readWindowsHome: () => null
    })
  
-@@ -81,5 +81,6 @@ if (args) {
-     process.once(signal, () => child.kill(signal))
-   }
+@@ -84,5 +84,6 @@ if (args) {
+     }
+   })
  } else {
 +  migrateLegacyUserData(app)
    await import('./main')

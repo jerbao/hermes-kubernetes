@@ -62,10 +62,10 @@ index b86561bb..9e1ec349 100644
      params["source"] = "cli"  # main's titled row is `cli` (hermes_cli.main._create_titled_session)
      params["row_cwd"] = ""
 diff --git a/hermes_cli/main.py b/hermes_cli/main.py
-index 1177c1f3..bcdaf183 100644
+index 34932942..e9e40b32 100644
 --- a/hermes_cli/main.py
 +++ b/hermes_cli/main.py
-@@ -167,7 +167,9 @@ def _early_interface_config_path() -> str:
+@@ -165,7 +165,9 @@ def _early_interface_config_path() -> str:
      home = os.environ.get("HERMES_HOME")
      if home:
          return os.path.join(home, "config.yaml")
@@ -76,7 +76,7 @@ index 1177c1f3..bcdaf183 100644
  
  
  def _config_default_interface_early() -> str:
-@@ -1139,7 +1141,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
+@@ -1137,7 +1139,7 @@ def _resolve_session_by_name_or_id(name_or_id: str) -> Optional[str]:
      return None
  
  
@@ -85,7 +85,7 @@ index 1177c1f3..bcdaf183 100644
      """Create a fresh titled session (``chat -c <title> --create-if-missing``).
  
      The gateway is the single writer: it creates the session and records the title with user
-@@ -1151,7 +1153,7 @@ def _create_titled_session(title: str) -> Optional[str]:
+@@ -1149,7 +1151,7 @@ def _create_titled_session(title: str) -> Optional[str]:
      """
      try:
          from hermes_cli.gateway_session_store import create_titled_session
@@ -94,7 +94,7 @@ index 1177c1f3..bcdaf183 100644
      except Exception:
          # Programmatic callers rely on --create-if-missing being deterministic;
          # swallow the failure but log the cause so it lands in errors.log
-@@ -1184,10 +1186,10 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
+@@ -1182,10 +1184,10 @@ def _resolve_continue_arg(args, *, use_tui: bool) -> None:
                  # and proceed. See #86794. The classic CLI's gateway writes it (the single writer);
                  # the TUI keeps main's local row.
                  if use_tui:
@@ -107,7 +107,7 @@ index 1177c1f3..bcdaf183 100644
                  if new_sid:
                      args.resume = new_sid
                  else:
-@@ -1467,6 +1469,7 @@ def cmd_chat(args):
+@@ -1465,6 +1467,7 @@ def cmd_chat(args):
          "query": args.query,
          "oneshot": bool(getattr(args, "oneshot_exit", False)),
          "run_budget": getattr(args, "run_budget", None),

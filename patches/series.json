@@ -125,14 +125,12 @@
       "path": "patches/0009-session-control-read-rpc.patch",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "files": [
-        "persistence/sqlite/_holder.py",
         "hermes_cli/goals/manager.py",
         "hermes_cli/loops.py",
         "tui_gateway/methods_session_control.py",
         "tui_gateway/server.py",
         "tests/tui_gateway/test_session_control.py",
-        "tests/hermes_cli/test_loops.py",
-        "persistence/sqlite/housekeeping/state_meta.py"
+        "tests/hermes_cli/test_loops.py"
       ],
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -371,6 +369,7 @@
         "run_agent.py",
         "agent/checkpoints/maintenance.py",
         "agent/checkpoints/manager.py",
+        "agent/checkpoints/file_versions.py",
         "agent/checkpoints/pruning.py",
         "agent/checkpoints/undo_hint.py",
         "tools/checkpoint_remote.py",
@@ -531,8 +530,7 @@
       "files": [
         "hermes_cli/plugins.py",
         "agent/chat_completion_helpers.py",
-        "agent/turn_context_compaction.py",
-        "agent/turn_preflight_gate.py",
+        "agent/compaction/turn/preflight_flow.py",
         "agent/agent_runtime_helpers.py",
         "tests/agent/test_fallback_compaction_hook.py"
       ],

@@ -1,8 +1,8 @@
 diff --git a/agent/prompt_builder.py b/agent/prompt_builder.py
-index a2d885f1..4905d8e2 100644
+index 49df6aee..b833b425 100644
 --- a/agent/prompt_builder.py
 +++ b/agent/prompt_builder.py
-@@ -317,7 +317,7 @@ KANBAN_GUIDANCE = (
+@@ -319,7 +319,7 @@ KANBAN_GUIDANCE = (
      "## Lifecycle\n\n"
      "1. **Orient.** Call `kanban_show()` first (no args — it defaults to your task). The response includes title, "
      "body, parent-task handoffs (summary + metadata), any prior attempts on this task if you're a retry, the full "
@@ -12,10 +12,10 @@ index a2d885f1..4905d8e2 100644
      "yours for this run. Don't modify files outside it unless the task explicitly asks.\n"
      "3. **Heartbeat on long operations.** Call `kanban_heartbeat(note=...)` every few minutes during long subprocesses "
 diff --git a/hermes_cli/kanban_db.py b/hermes_cli/kanban_db.py
-index 5959d7b6..a24a8b39 100644
+index 96169735..59042afd 100644
 --- a/hermes_cli/kanban_db.py
 +++ b/hermes_cli/kanban_db.py
-@@ -3813,17 +3813,21 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
+@@ -3808,17 +3808,21 @@ def delete_task(conn: sqlite3.Connection, task_id: str) -> bool:
  
  # --- Worker context builder (what a spawned worker sees) ---
  

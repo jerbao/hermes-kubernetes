@@ -1,8 +1,8 @@
 diff --git a/cli.py b/cli.py
-index 4743cb50..bdedf781 100644
+index d5222787..ae36fb4a 100644
 --- a/cli.py
 +++ b/cli.py
-@@ -1761,6 +1761,7 @@ def main(
+@@ -1763,6 +1763,7 @@ def main(
      w: bool = False,
      checkpoints: bool = False,
      pass_session_id: bool = False,
@@ -10,7 +10,7 @@ index 4743cb50..bdedf781 100644
      output_format: str = "text",
      ignore_user_config: bool = False,
      ignore_rules: bool = False,
-@@ -1828,6 +1829,7 @@ def main(
+@@ -1830,6 +1831,7 @@ def main(
          quiet = True
      cli = _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget,
                                 verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills)
@@ -41,7 +41,7 @@ index 00000000..3a8799b6
 +    policy = replace(old, config_json=json.dumps(config), request_json=json.dumps(request, sort_keys=True))
 +    return _rebind(authority, prepared, old, policy)
 diff --git a/gateway/session_mutations.py b/gateway/session_mutations.py
-index 23c73c2d..5900d2ff 100644
+index 286ab740..0d1e8a2f 100644
 --- a/gateway/session_mutations.py
 +++ b/gateway/session_mutations.py
 @@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
@@ -170,7 +170,7 @@ index 7e6cf057..eaa22e16 100644
  
  def get_project(
 diff --git a/persistence/authority/runtime.py b/persistence/authority/runtime.py
-index 9aef832b..749e92c4 100644
+index c0e6ad66..7507010a 100644
 --- a/persistence/authority/runtime.py
 +++ b/persistence/authority/runtime.py
 @@ -8,6 +8,7 @@ Owner checks arrive as data: ``live_guard`` is the gateway's runtime-coordinatio
@@ -227,13 +227,13 @@ index 9aef832b..749e92c4 100644
  }
  
 diff --git a/persistence/sqlite/authority/_mutation.py b/persistence/sqlite/authority/_mutation.py
-index b8874837..98093f24 100644
+index f848b179..5286fc78 100644
 --- a/persistence/sqlite/authority/_mutation.py
 +++ b/persistence/sqlite/authority/_mutation.py
-@@ -120,7 +120,7 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
+@@ -125,7 +125,7 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
      if operation == 'compress':
          from ._mutation_publish import compress_in_transaction
-         return compress_in_transaction(holder, conn, session_id, payload, prepared)
+         return compress_in_transaction(holder, conn, session_id, payload, prepared, display_check)
 -    if operation in {'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'}:
 +    if operation in {'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy', 'limits'}:
          from ._runtime_picks import POLICY_HANDLERS

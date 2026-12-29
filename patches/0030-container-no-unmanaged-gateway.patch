@@ -36,18 +36,18 @@ index 091c248c..4d973dfb 100644
  
  def restartable(exc) -> bool:
 diff --git a/hermes_cli/gateway_runtime.py b/hermes_cli/gateway_runtime.py
-index 9db31973..26d70ce5 100644
+index 310b5c56..9c03a05a 100644
 --- a/hermes_cli/gateway_runtime.py
 +++ b/hermes_cli/gateway_runtime.py
-@@ -562,6 +562,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
+@@ -610,6 +610,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
      deadline = runway.deadline
      home = _overlay_owner_home(Path(_canonical_home(profile_home)), repair=repair)
      requested = False
 +    awaiting_supervisor = False
      child = None
      child_home, child_offset = home, 0
-     waiting: dict[Path, None] = {}  # the homes whose pending start this call awaits: their owners are sampled
-@@ -594,7 +595,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
+     asked_at = time.time()
+@@ -645,7 +646,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
              if observed.reason_code == "control_timeout":
                  continue  # the probe used its whole budget; the next one raises unless extended
              if observed.state == "draining" and observed.reason_code in _RETIRING:
@@ -56,15 +56,15 @@ index 9db31973..26d70ce5 100644
                  waiting.clear()
                  time.sleep(min(0.1, remaining(deadline)))
                  continue
-@@ -611,6 +612,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
-                                         detail=startup_failure_report(child_home, child_offset, status, child.pid))
+@@ -657,6 +658,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
+                 return failed
              if observed.state == "starting" and not retiring:
                  requested = True
 +                awaiting_supervisor = False
-                 waiting[home] = None
+                 waiting.setdefault(home, asked_at)
              if observed.state == "absent":
                  retiring = False
-@@ -644,10 +646,18 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
+@@ -693,10 +695,18 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
                  if service is not None:
                      start_existing_gateway_service(service, deadline=deadline)
                  else:
@@ -85,9 +85,9 @@ index 9db31973..26d70ce5 100644
 +                        child = spawn_unmanaged_gateway(target, deadline=deadline, idle_exit=idle_exit,
 +                                                        **_spawn_mode(sessions_only))
                  requested = True
-                 waiting[target] = None
              # Never raises: an exhausted budget gets one more sample (top of loop) before its verdict.
-@@ -656,6 +666,10 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
+             time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
+@@ -704,6 +714,10 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None,
              # within ~50 ms instead of up to 250 ms later on every cold start.
              delay = min(delay * 1.5, 0.05)
      except TimeoutError:
@@ -95,14 +95,14 @@ index 9db31973..26d70ce5 100644
 +            from hermes_cli.gateway_runtime_start import UNMANAGED_GATEWAY_DISABLED_REMEDY
 +            return GatewayDiscovery("starting", reason_code="unmanaged_start_disabled",
 +                                    detail=UNMANAGED_GATEWAY_DISABLED_REMEDY)
-         return GatewayDiscovery("starting", reason_code="deadline")
+         return _recorded_refusal(waiting) or GatewayDiscovery("starting", reason_code="deadline")
      except RuntimeStartError as exc:
-         return GatewayDiscovery(exc.state, reason_code=exc.reason, detail=exc.detail)
+         return _recorded_refusal(waiting) or GatewayDiscovery(
 diff --git a/hermes_cli/gateway_runtime_start.py b/hermes_cli/gateway_runtime_start.py
-index bf819943..459f44dc 100644
+index d7b376ec..d1701190 100644
 --- a/hermes_cli/gateway_runtime_start.py
 +++ b/hermes_cli/gateway_runtime_start.py
-@@ -83,6 +83,38 @@ CLIENT_ELEVATED_REMEDY = (
+@@ -84,6 +84,38 @@ CLIENT_ELEVATED_REMEDY = (
      "Hermes is running as administrator, and a gateway it started would run as administrator too, "
      "which locks every normal Hermes window out of it. Start Hermes from a normal (non-administrator) window")
  
@@ -141,7 +141,7 @@ index bf819943..459f44dc 100644
  
  def _daemon_python(root: Path, home: Path) -> str:
      """The interpreter an auto-started daemon of *home* runs on.
-@@ -149,6 +181,15 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
+@@ -150,6 +182,15 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
      ``sessions_only``: with ``idle_exit``, the daemon starts no messaging platform and no cron ticker
      (the dashboard's session relay; ``gateway.run_sessions_only``).
      """

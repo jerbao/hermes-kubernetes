@@ -1,8 +1,8 @@
 diff --git a/hermes_cli/goals/manager.py b/hermes_cli/goals/manager.py
-index 96be6b2e..6cb4aafa 100644
+index cdb137fd..17abcd32 100644
 --- a/hermes_cli/goals/manager.py
 +++ b/hermes_cli/goals/manager.py
-@@ -868,6 +868,37 @@ def _session_waiting(session_id: str) -> bool:
+@@ -869,6 +869,37 @@ def _session_waiting(session_id: str) -> bool:
          return False
  
  
@@ -40,7 +40,7 @@ index 96be6b2e..6cb4aafa 100644
  _JSON_OBJECT_RE = re.compile(r"\{.*?\}", re.DOTALL)
  
  
-@@ -1664,24 +1695,12 @@ class GoalManager:
+@@ -1665,24 +1696,12 @@ class GoalManager:
              return False
          if resuming and count_active_delegations(self.session_id):
              return True  # a CLI reminder must not run ahead of the results
@@ -93,50 +93,6 @@ index 5a8c4265..629ee284 100644
          mgr = GoalManager(session_id=session_id)
          return mgr.is_active() and not mgr.is_waiting()
      except Exception:
-diff --git a/persistence/sqlite/_holder.py b/persistence/sqlite/_holder.py
-index c6dfcd75..aef5c8db 100644
---- a/persistence/sqlite/_holder.py
-+++ b/persistence/sqlite/_holder.py
-@@ -1666,6 +1666,24 @@ class StoreHolder:
-             row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
-         return None if row is None else row[0]
- 
-+    def get_meta_many(self, keys: "list[str]") -> "dict[str, str]":
-+        """Read a committed set of metadata keys in one read snapshot.
-+
-+        Unlike ``get_meta``, this uses the pooled read path so read-only status
-+        consumers do not queue behind the writer mutex in WAL mode. Keep
-+        ``get_meta`` on the writer connection for callers that must observe
-+        uncommitted same-connection progress (notably FTS rebuild bookkeeping).
-+        """
-+        unique_keys = list(dict.fromkeys(key for key in keys if key))
-+        if not unique_keys:
-+            return {}
-+        placeholders = ", ".join("?" for _ in unique_keys)
-+        rows = self._read_all(
-+            f"SELECT key, value FROM state_meta WHERE key IN ({placeholders})",
-+            tuple(unique_keys),
-+        )
-+        return {str(row["key"]): str(row["value"]) for row in rows}
-+
-     def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None) -> None:
-         """Upsert state_meta[key]; with ``cursor`` the write is inline (the caller already holds a
-         transaction — nesting BEGIN IMMEDIATE would deadlock)."""
-diff --git a/persistence/sqlite/housekeeping/state_meta.py b/persistence/sqlite/housekeeping/state_meta.py
-index f9cf0d1b..93b43c13 100644
---- a/persistence/sqlite/housekeeping/state_meta.py
-+++ b/persistence/sqlite/housekeeping/state_meta.py
-@@ -24,6 +24,10 @@ class SQLiteStateMetaRepository:
-         with translated():
-             return self._store.holder().get_meta(key)
- 
-+    def get_many(self, keys: "list[str]") -> "dict[str, str]":
-+        with translated():
-+            return self._store.holder().get_meta_many(list(keys))
-+
-     def set(self, key: str, value: str) -> None:
-         if not key:
-             raise ValueError("state_meta key must be non-empty")
 diff --git a/tests/hermes_cli/test_loops.py b/tests/hermes_cli/test_loops.py
 index e84dabec..5302ea90 100644
 --- a/tests/hermes_cli/test_loops.py
@@ -244,10 +200,10 @@ index dad66372..6f1579eb 100644
          from hermes_cli.goals import GoalContract, GoalGate
  
 diff --git a/tui_gateway/methods_session_control.py b/tui_gateway/methods_session_control.py
-index bfcc6557..1dd872cc 100644
+index bfcc6557..07bcb442 100644
 --- a/tui_gateway/methods_session_control.py
 +++ b/tui_gateway/methods_session_control.py
-@@ -140,17 +140,33 @@ def _safe_heartbeat_snapshot(state) -> dict | None:
+@@ -140,17 +140,34 @@ def _safe_heartbeat_snapshot(state) -> dict | None:
      }
  
  
@@ -272,10 +228,11 @@ index bfcc6557..1dd872cc 100644
 +    from hermes_cli.loops import LoopState
 +
 +    db = _get_session_db()
-+    values = db.state_meta.get_many([f"goal:{session_key}", f"loop:{session_key}", f"heartbeat:{session_key}"]) if db else {}
-+    goal_state = _parse_control_state(values.get(f"goal:{session_key}"), GoalState, "goal")
-+    loop_state = _parse_control_state(values.get(f"loop:{session_key}"), LoopState, "loop")
-+    heartbeat_state = _parse_control_state(values.get(f"heartbeat:{session_key}"), HeartbeatState, "heartbeat")
++    keys = (f"goal:{session_key}", f"loop:{session_key}", f"heartbeat:{session_key}")
++    goal_raw, loop_raw, heartbeat_raw = db.state_meta.get_many(keys) if db else (None, None, None)
++    goal_state = _parse_control_state(goal_raw, GoalState, "goal")
++    loop_state = _parse_control_state(loop_raw, LoopState, "loop")
++    heartbeat_state = _parse_control_state(heartbeat_raw, HeartbeatState, "heartbeat")
      deferred_by_goal = bool(
          loop_state is not None
          and loop_state.status == "active"
@@ -286,7 +243,7 @@ index bfcc6557..1dd872cc 100644
      )
      goal = _safe_goal_snapshot(goal_state)
      loop = _safe_loop_snapshot(loop_state, deferred_by_goal=deferred_by_goal)
-@@ -190,28 +206,10 @@ def _snapshot_updated_at(goal_state, loop_state, heartbeat_state):
+@@ -190,28 +207,10 @@ def _snapshot_updated_at(goal_state, loop_state, heartbeat_state):
      return max(candidates) if candidates else 0
  
  
@@ -317,7 +274,7 @@ index bfcc6557..1dd872cc 100644
  
  
  # Slash commands whose success changes the snapshot; ``command.dispatch`` (/goal, /loop built-ins) and the
-@@ -260,6 +258,7 @@ def _publish_session_control_snapshot(sid: str, session: dict | None, *, only_if
+@@ -260,6 +259,7 @@ def _publish_session_control_snapshot(sid: str, session: dict | None, *, only_if
  @_profile_scoped
  def _(rid, params: dict) -> dict:
      """Return the current stable control snapshot for a live session."""
@@ -325,7 +282,7 @@ index bfcc6557..1dd872cc 100644
      session, err = _sess_nowait(params, rid)
      if err:
          return err
-@@ -267,10 +266,14 @@ def _(rid, params: dict) -> dict:
+@@ -267,10 +267,14 @@ def _(rid, params: dict) -> dict:
      if not session_key:
          return _err(rid, 4001, "session has no stored key")
      try:
@@ -344,14 +301,14 @@ index bfcc6557..1dd872cc 100644
  
  @method("session.control")
 diff --git a/tui_gateway/server.py b/tui_gateway/server.py
-index 43a951ad..e845d6fa 100644
+index c3032056..b5148c38 100644
 --- a/tui_gateway/server.py
 +++ b/tui_gateway/server.py
 @@ -205,6 +205,8 @@ _LONG_HANDLERS = frozenset({
      "session.resume", "session.save", "session.undo", "session.workspace.move", "shell.exec", "skills.manage", "slash.exec",
      "subagent.list", "subagent.tail", "subagent.interrupt",
      "onboarding.start", "onboarding.state", "onboarding.set_run", "subagent.roster",
-+    "session.context_breakdown", "subagent.list", "pet.info.meta", "commands.catalog",
++    "session.context_breakdown", "pet.info.meta", "commands.catalog",
 +    "session.control.read",  # WAL snapshot read; keep shared-DB contention off the WS dispatcher
      "command.dispatch",  # /goal draft invokes the auxiliary model; never block the RPC reader
      "shared_metrics.set",  # consent reconcile waits on the metrics store's write lock
