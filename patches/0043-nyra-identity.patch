@@ -3814,7 +3814,7 @@ index 627ce48d..4df507ac 100644
 +    assert sorted(p.name for p in fake.iterdir()) == [".hermes"]
 +    assert sorted(p.name for p in account.iterdir()) == [".hermes"]
 diff --git a/tests/test_hermes_constants.py b/tests/test_hermes_constants.py
-index 0936341c..63881ab8 100644
+index 0936341c..d75ce6ee 100644
 --- a/tests/test_hermes_constants.py
 +++ b/tests/test_hermes_constants.py
 @@ -30,11 +30,11 @@ class TestGetDefaultHermesRoot:
@@ -3831,6 +3831,59 @@ index 0936341c..63881ab8 100644
  
      def test_expanded_custom_profile_returns_custom_root(self, tmp_path, monkeypatch):
          custom_root = tmp_path / "deployment"
+@@ -154,13 +154,13 @@ class TestGetDefaultHermesRoot:
+ 
+     @pytest.mark.platforms("windows")
+     def test_no_hermes_home_returns_localappdata_root_on_windows(self, tmp_path, monkeypatch):
+-        """Native Windows falls back to %LOCALAPPDATA%\\hermes, not ~/.hermes."""
++        """Native Windows falls back to %LOCALAPPDATA%\\nyra, not ~/.nyra."""
+         local_appdata = tmp_path / "LocalAppData"
+         monkeypatch.delenv("HERMES_HOME", raising=False)
+         monkeypatch.setenv("LOCALAPPDATA", str(local_appdata))
+         monkeypatch.setattr(Path, "home", lambda: tmp_path / "Home")
+ 
+-        assert get_default_hermes_root() == local_appdata / "hermes"
++        assert get_default_hermes_root() == local_appdata / "nyra"
+ 
+     @pytest.mark.platforms("windows")
+     def test_root_for_another_environment_ignores_this_process(self, tmp_path, monkeypatch):
+@@ -171,16 +171,16 @@ class TestGetDefaultHermesRoot:
+         user = tmp_path / "user"
+         custom = tmp_path / "data"
+         cases = [
+-            ({"LOCALAPPDATA": str(local)}, local / "hermes"),
++            ({"LOCALAPPDATA": str(local)}, local / "nyra"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": str(local / "hermes" / "profiles" / "work")},
+              local / "hermes"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": str(custom / "profiles" / "work")}, custom),
+-            ({"LOCALAPPDATA": str(local), "HERMES_DATA_DIR_SUFFIX": "-magic"}, local / "hermes-magic"),
++            ({"LOCALAPPDATA": str(local), "HERMES_DATA_DIR_SUFFIX": "-magic"}, local / "nyra-magic"),
+             ({"localappdata": str(local), "HERMES_HOME": "%LocalAppData%\\data"}, local / "data"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "$LOCALAPPDATA\\data"}, local / "data"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "${LOCALAPPDATA}\\data"}, local / "data"),
+             ({"LOCALAPPDATA": str(local), "USERPROFILE": str(user), "HERMES_HOME": "~\\data"}, user / "data"),
+-            ({"USERPROFILE": str(user)}, user / "AppData" / "Local" / "hermes"),
++            ({"USERPROFILE": str(user)}, user / "AppData" / "Local" / "nyra"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "relative\\data"}, None),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "%UNDEFINED%\\data"}, None),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "~\\data"}, None),
+@@ -209,14 +209,14 @@ class TestGetHermesHome:
+ 
+     @pytest.mark.platforms("windows")
+     def test_windows_fallback_uses_localappdata(self, tmp_path, monkeypatch):
+-        """When HERMES_HOME is unset on Windows, use %LOCALAPPDATA%\\hermes."""
++        """When HERMES_HOME is unset on Windows, use %LOCALAPPDATA%\\nyra."""
+         local_appdata = tmp_path / "LocalAppData"
+         monkeypatch.delenv("HERMES_HOME", raising=False)
+         monkeypatch.setenv("LOCALAPPDATA", str(local_appdata))
+         monkeypatch.setattr(Path, "home", lambda: tmp_path / "Home")
+         monkeypatch.setattr(hermes_constants, "_profile_fallback_warned", False)
+ 
+-        assert get_hermes_home() == local_appdata / "hermes"
++        assert get_hermes_home() == local_appdata / "nyra"
+ 
+ 
+ class TestGetProcessHermesHome:
 @@ -585,6 +585,74 @@ class TestGetHermesDir:
          result = get_hermes_dir("platforms/pairing", "pairing")
          assert result == tmp_path / "platforms/pairing"
