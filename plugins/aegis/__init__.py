@@ -470,8 +470,9 @@ def _note_checks(
         else None
     )
 
-    def read(cwd: str) -> Tuple[List[str], List[Optional[str]]]:
-        """Source files edited, and where each check ran (`cd` followed; None: one we cannot follow)."""
+    def read(cwd: Optional[str]) -> Tuple[List[str], List[Optional[str]], bool]:
+        """Source files edited, where each check ran (`cd` followed; None: one we cannot follow), and
+        whether some write stayed unresolved."""
         plan = shell.parse(command, cwd) if command else None
         edited: List[str] = []
         if tool_name in gate.EDIT_TOOLS and isinstance(args.get("path"), str):
@@ -481,22 +482,27 @@ def _note_checks(
         elif tool_name == "agent_integrate":
             edited = moved
         # docs and data do not make a test run stale
-        return [p for p in edited if gate._is_source(p)], [
-            r.cwd for r in (verify.checks(plan) if plan else [])
-        ]
+        return (
+            [p for p in edited if gate._is_source(p)],
+            [r.cwd for r in (verify.checks(plan) if plan else [])],
+            bool(plan and plan.unresolved),
+        )
 
-    # with no known cwd, "/" only tells whether there is anything to note, without the terminal
-    edited, ran = read(before["cwd"] if before else "/")
-    if not edited and not ran:
+    # with no known cwd, None is the cheap reading: a relative edit is only unresolved there
+    edited, ran, unresolved = read(before["cwd"] if before else None)
+    if not edited and not ran and (before or not unresolved):
         return
     try:
         host = before["host"] if before else _space(task_id).get()
         cwd = before["cwd"] if before else _run_dir(host, args.get("workdir"))
         if not before and command:
-            edited, ran = read(cwd)
+            edited, ran, _ = read(cwd)
+            if not edited and not ran:
+                return
         ran = [d if d.startswith(("/", "~")) else posixpath.join(cwd, d) for d in ran if d]
         dirs = [posixpath.dirname(posixpath.join(cwd, p)) for p in edited] + ran
-        repos = host.inspect({"cwd": cwd, "repos": dirs}).get("repos") or {}
+        # the probe runs one git per folder it is given
+        repos = host.inspect({"cwd": cwd, "repos": list(dict.fromkeys(dirs))}).get("repos") or {}
     except workspace.ProbeError:
         return
     with _LOCK:

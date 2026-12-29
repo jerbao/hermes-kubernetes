@@ -1343,6 +1343,51 @@ class GateStall(Env):
             plugin.post_tool_call("terminal", {"command": "ls"}, "s", "t", "ok")
         host.assert_not_called()
 
+    def test_without_a_snapshot_the_folder_is_read_once_after_a_reading_with_no_cwd(self):
+        other, here = self.stale_pair()
+        self.mode(verify="on")
+        args = {"command": "sed -i s/1/1/ m.py", "workdir": str(other)}
+        with here, mock.patch.object(plugin.shell, "parse", wraps=plugin.shell.parse) as parse:
+            plugin.post_tool_call("terminal", args, "s", "t", "ok")
+        self.assertEqual([c.args[1] for c in parse.call_args_list], [None, str(other)])
+
+    def test_without_a_snapshot_an_unresolved_write_to_no_source_changes_no_mark(self):
+        other, _ = self.stale_pair()
+        self.mode(verify="on")
+        here = workspace.LocalWorkspace(str(self.repo))
+        marks = {str(self.repo): False, str(other): True}
+        plugin._CHECKS["s"] = dict(marks)
+        with (
+            mock.patch.object(plugin, "_WORKSPACE", lambda _task: here),
+            mock.patch.object(here, "inspect", wraps=here.inspect) as inspect,
+        ):
+            args = {"command": "sed -i s/1/1/ README.md"}
+            plugin.post_tool_call("terminal", args, "s", "t", "ok")
+        inspect.assert_not_called()
+        self.assertEqual(plugin._CHECKS["s"], marks)
+
+    def test_edits_in_one_folder_send_it_to_the_probe_once(self):
+        other, _ = self.stale_pair()
+        (other / "n.py").write_text("x = 1\n")
+        self.mode(gates="off", verify="on")
+        here = workspace.LocalWorkspace(str(self.repo))
+        args = {"command": "sed -i s/1/2/ m.py n.py", "workdir": str(other)}
+        for entry in (True, False):
+            with (
+                self.subTest(entry=entry),
+                mock.patch.object(plugin, "_WORKSPACE", lambda _task: here),
+                mock.patch.object(here, "inspect", wraps=here.inspect) as inspect,
+            ):
+                plugin._CHECKS["s"] = {str(other): False}
+                if entry:
+                    plugin.pre_tool_call("terminal", args, "s", "t", tool_call_id="c")
+                self.assertEqual(("s", "t", "c") in plugin._PENDING, entry)
+                inspect.reset_mock()
+                plugin.post_tool_call("terminal", args, "s", "t", "ok", tool_call_id="c")
+                sent = [c.args[0] for c in inspect.call_args_list]
+                self.assertEqual([q["repos"] for q in sent if q.get("repos")], [[str(other)]])
+                self.assertEqual(plugin._CHECKS["s"], {str(other): True})
+
     def test_a_jam_recorded_meanwhile_does_not_cut_short_a_call_already_waiting(self):
         self.mode(gates="on")
         slots = self.fill_slots()
