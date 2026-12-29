@@ -345,7 +345,7 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "323eaced2e44cd5b6e5359200fa2735842cb17863b32119fb1bf76b24be67fdd",
+      "sha256": "8a80c7229f0fce3d21e63bd83a03a312ed8a153cf241ae69305a532c590ffc63",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -360,6 +360,7 @@
         "tests/agent/test_redact_credential_stores.py",
         "tests/agent/test_file_safety_sandbox_mirror.py",
         "tests/gateway/test_status_store_launcher.py",
+        "tests/test_hermes_constants.py",
         "tests/test_nyra_data_folder.py",
         "tests/scripts/test_run_in_hermes_env.py",
         "tests/agent/test_nyra_home_guards.py",
@@ -534,6 +535,7 @@
     "tests/agent/test_redact_credential_stores.py",
     "tests/agent/test_file_safety_sandbox_mirror.py",
     "tests/gateway/test_status_store_launcher.py",
+    "tests/test_hermes_constants.py",
     "tests/test_nyra_data_folder.py",
     "tests/scripts/test_run_in_hermes_env.py",
     "tests/agent/test_nyra_home_guards.py",
