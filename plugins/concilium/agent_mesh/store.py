@@ -106,6 +106,18 @@ class Team:
     def exists(self) -> bool:
         return self.state_file.exists()
 
+    def signature(self) -> tuple:
+        """Changes whenever the state or the mailbox is written."""
+        out = []
+        for path in (self.state_file, self.mailbox_file):
+            try:
+                st = path.stat()
+            except FileNotFoundError:
+                out.append(None)
+            else:
+                out.append((st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size))
+        return tuple(out)
+
     @contextlib.contextmanager
     def _flock(self, mode: int) -> Iterator[None]:
         self.path.mkdir(parents=True, exist_ok=True, mode=0o700)
