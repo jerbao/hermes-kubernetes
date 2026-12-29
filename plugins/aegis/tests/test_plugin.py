@@ -687,6 +687,37 @@ class GateStall(Env):
             },
         )
 
+    def late_refusal(self, mode):
+        """A check held past the deadline that then refuses; returns the answer once the worker ended."""
+        self.mode(gates=mode)
+        stuck, entered, release = self.hold(plugin.gate.Verdict(False, "late", "uncovered"))
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            mock.patch.object(plugin.gate, "check", side_effect=stuck),
+        ):
+            out = self.edit()
+            self.assertTrue(entered.wait(5), "the worker never reached the check")
+            (worker,) = plugin._GATE_WORKERS
+            self.assertTrue(worker.is_alive(), "the hook waited for the stuck check")
+            release.set()
+            worker.join(5)
+        self.assertFalse(worker.is_alive(), "the worker never finished")
+        return out
+
+    def test_a_late_refusal_is_not_recorded_twice(self):
+        self.assertEqual(self.late_refusal("on"), {"action": "block", "message": plugin.STALLED})
+        self.assertEqual([(r["ev"], r["reason"]) for r in self.refusals()], [("block", "stalled")])
+
+    def test_shadow_records_a_refusal_that_arrives_after_the_deadline(self):
+        self.assertIsNone(self.late_refusal("shadow"))
+        self.assertEqual(
+            [(r["ev"], r["reason"]) for r in self.refusals()], [("would_block", "uncovered")]
+        )
+
+    def test_the_stall_message_asks_to_split_and_not_to_retry(self):
+        self.assertIn("split the command", plugin.STALLED)
+        self.assertNotIn("retry", plugin.STALLED.lower())
+
     def test_a_normal_check_still_blocks_through_the_gate_worker(self):
         # Covers: the check that answers in time still blocks, now inside the new thread.
         # Breaks: a new path that returns the wrong answer (or lets it pass) in the thread.

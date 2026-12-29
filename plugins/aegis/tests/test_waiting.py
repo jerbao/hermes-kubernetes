@@ -422,6 +422,38 @@ class Run(Env):
         self.assertEqual(data["output"], "all good so far")
         self.assertIn("reason: dispatch_error", data["aegis"])
 
+    def test_a_later_look_refused_by_a_hook_keeps_the_last_real_result(self):
+        # the shape of tool_error, what held.hooked returns for a blocked call
+        refusal = json.dumps({"error": "blocked by a hook"})
+        out = self.wait(
+            lambda step: result("progress 1"),
+            lambda step: refusal,
+            ask=fake_ask({"finished": 0.1}),
+        )
+        data = json.loads(out)
+        self.assertEqual((data["output"], data["exit_code"]), ("progress 1", 0))
+        self.assertNotIn("error", data)
+        self.assertIn("reason: blocked", data["aegis"])
+
+    def test_a_first_look_with_only_an_error_comes_back_as_it_came(self):
+        refusal = json.dumps({"error": "blocked by a hook"})
+        out = self.wait(lambda step: refusal, ask=fake_ask({"finished": 0.9}))
+        data = json.loads(out)
+        self.assertEqual(data.pop("error"), "blocked by a hook")
+        self.assertIn("reason: model_done", data.pop("aegis"))
+        self.assertEqual(data, {})
+
+    def test_a_later_look_that_ran_and_failed_is_the_result(self):
+        failed = json.dumps({"output": "", "exit_code": 124, "error": "Command timed out"})
+        out = self.wait(
+            lambda step: result("progress 1"),
+            lambda step: failed,
+            ask=fake_ask({"finished": 0.1}),
+        )
+        data = json.loads(out)
+        self.assertEqual((data["exit_code"], data["error"]), (124, "Command timed out"))
+        self.assertIn("reason: exit_code", data["aegis"])
+
     def test_a_result_that_is_not_json_comes_back_untouched(self):
         # Covers: output that is not JSON comes back untouched (the plugin does not invent a format).
         # Breaks: the plugin swallowing the terminal's real output.

@@ -245,6 +245,9 @@ def run(
         if data is None:
             why = "unparsed"
             break
+        if attempts > 1 and data.get("error") and "exit_code" not in data:
+            why, result = "blocked", last  # a hook refused this look: it never ran
+            break
         again, why = decide(output, code, previous, ask)
         if not again:
             break
