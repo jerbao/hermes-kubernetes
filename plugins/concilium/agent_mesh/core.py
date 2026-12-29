@@ -173,6 +173,7 @@ class Mesh:
         self.settings = settings
         self.root = root
         self.inject = inject
+        self._idle: dict[tuple[str, str, str], dict[Path, tuple]] = {}
 
     def _root(self) -> Path:
         return self.root or mesh_root()
@@ -933,21 +934,21 @@ class Mesh:
         if old_session_id:
             self.on_session_finalize(session_id=old_session_id, reason="new_session")
 
-    def _owns(self, state: dict) -> bool:
+    def _owns(self, state: dict, me: tuple[str, str] | None = None) -> bool:
         """This process hosts the conversation (gateway chat vs Desktop) and serves its profile."""
+        role, profile = me or (self.host.role(), self.host.profile_name())
         return (
-            state.get("host_role", "gateway") == self.host.role()
-            and state.get("owner_profile", self.host.profile_name()) == self.host.profile_name()
+            state.get("host_role", "gateway") == role
+            and state.get("owner_profile", profile) == profile
         )
 
-    def _injectable(self, state: dict) -> bool:
+    @staticmethod
+    def _reachable(state: dict) -> bool:
         key = state.get("session_key", "")
-        return bool(
-            not state.get("closed_at")
-            and self._owns(state)
-            and key
-            and not key.startswith("session:")
-        )
+        return bool(not state.get("closed_at") and key and not key.startswith("session:"))
+
+    def _injectable(self, state: dict) -> bool:
+        return self._reachable(state) and self._owns(state)
 
     def _unseen(self, team: Team, user_message: str) -> list[dict]:
         """Messages claimed for an injected turn and not proven delivered, unless this turn is it: the
@@ -971,6 +972,45 @@ class Mesh:
             self._mark_failures_seen(state, [m["from"] for m in claimed if m.get("failure")])
             return [m for m in claimed if format_messages([m]) not in user_message]
 
+    def _active_teams(self, idle: Callable[[Team, dict], bool]) -> Iterable[tuple[Team, dict]]:
+        """Teams of this process a polling loop may have to act on, with their state. One that is ``idle``
+        stays so until its files change: it costs a stat per tick instead of a locked read and a JSON
+        parse. ``idle`` may depend only on those files, never on the clock or the host."""
+        # read once: the host falls back to a default on error, and a team judged with one identity and
+        # filed under another would stay skipped
+        me = (self.host.role(), self.host.profile_name())
+        known = self._idle.setdefault((idle.__name__, *me), {})
+        seen = set()
+        for team in iter_teams(self.root):
+            seen.add(team.path)
+            # before the read: a write in between only causes one more read
+            signature = team.signature()
+            if known.get(team.path) == signature:
+                continue
+            state = team.read()
+            if not self._owns(state, me) or idle(team, state):
+                known[team.path] = signature
+                continue
+            yield team, state
+        # a copy: the other polling thread may be writing to it
+        for path in list(known):
+            if path not in seen:
+                known.pop(path, None)
+
+    @staticmethod
+    def _no_live_or_failed(_team: Team, state: dict) -> bool:
+        return not any(
+            r["status"] in LIVE_STATUSES or (r["status"] == "failed" and not r.get("failure_seen"))
+            for r in state["agents"].values()
+        )
+
+    def _no_urgent_mail(self, team: Team, state: dict) -> bool:
+        if not self._reachable(state):
+            return True
+        return "injecting" not in state and not any(
+            m.get("urgent") and not _outdated(state, m) for m in _pending(team, state)
+        )
+
     def deliver_urgent(self) -> int:
         """Push urgent parent messages into their conversation as a turn (needs gateway injection). The
         batch is claimed under the lock first, so one batch makes one turn; injections into one conversation
@@ -978,7 +1018,7 @@ class Mesh:
         if self.inject is None:
             return 0
         sent = 0
-        for team in iter_teams(self.root):
+        for team, _ in self._active_teams(self._no_urgent_mail):
             now = time.time()
             with team.update() as state:
                 key = state.get("session_key", "")
@@ -1035,10 +1075,7 @@ class Mesh:
         ``or_unread_failure`` also counts a failure notice still to be injected, read from disk so a
         restart between the reconcile and the injection keeps the wake-up."""
         found = False
-        for team in iter_teams(self.root):
-            state = team.read()
-            if not self._owns(state):
-                continue
+        for team, state in self._active_teams(self._no_live_or_failed):
             if any(r["status"] in LIVE_STATUSES for r in state["agents"].values()):
                 self.reconcile(team)
                 state = team.read()
