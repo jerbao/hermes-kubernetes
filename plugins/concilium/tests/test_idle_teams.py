@@ -394,6 +394,7 @@ def test_unread_failure_stays_active_until_it_is_delivered(mesh, host):
     for _ in range(3):
         assert mesh.has_live_agents(or_unread_failure=True) is True
 
+    assert mesh.has_live_agents() is False
     assert mesh.deliver_urgent() == 1
     assert "lima failed" in mesh.injected[0][1]
 
