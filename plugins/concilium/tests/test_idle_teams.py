@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from conftest import team_of, wait_status
-from test_dead_bot_wakes import _kill_runner
+from test_dead_bot_wakes import _dead_bot, _kill_runner, _turn
 
 from agent_mesh import core
 from agent_mesh.store import PARENT, Team
@@ -321,3 +321,87 @@ def test_runner_that_dies_between_two_ticks_is_reconciled(mesh, host, tmp_path):
 
     assert mesh.has_live_agents() is False
     assert team.read()["agents"]["lima-2"]["status"] == "failed"
+
+
+def _notice_taken_by_a_turn(mesh, host):
+    team = _dead_bot(mesh, host)
+    assert "lima failed" in _turn(mesh)
+    return team
+
+
+def _failed_without_notice(mesh, host):
+    team = _idle_team(mesh, host)
+    with team.update() as state:
+        state["agents"]["lima"]["status"] = "failed"
+    return team
+
+
+def _unread_notice_without_the_failure_field(mesh, host):
+    """A notice as written before the field existed, still past the parent's cursor."""
+    team = _failed_without_notice(mesh, host)
+    with team.update() as state:
+        team.post(state, sender="lima", to=PARENT, kind="notice", urgent=True, body="lima failed")
+    state = team.read()
+    assert state["next_seq"] - 1 > state.get("parent_read_seq", 0)
+    return team
+
+
+def _failed_in_a_session_keyed_conversation(mesh, host):
+    team = _dead_bot(mesh, host)
+    with team.update() as state:
+        state["session_key"] = "session:s1"
+    return team
+
+
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        _notice_taken_by_a_turn,
+        _failed_without_notice,
+        _unread_notice_without_the_failure_field,
+        _failed_in_a_session_keyed_conversation,
+    ],
+)
+def test_failure_with_nothing_to_inject_is_not_read_on_the_second_pass(
+    mesh, host, monkeypatch, arrange
+):
+    team = arrange(mesh, host)
+    record = team.read()["agents"]["lima"]
+    assert record["status"] == "failed" and not record.get("failure_seen")
+    assert mesh.has_live_agents(or_unread_failure=True) is False
+    reads = _spy_reads(monkeypatch)
+
+    assert mesh.has_live_agents(or_unread_failure=True) is False
+    assert reads == []
+
+
+def test_unread_failure_stays_active_until_it_is_delivered(mesh, host):
+    _dead_bot(mesh, host)
+
+    for _ in range(3):
+        assert mesh.has_live_agents(or_unread_failure=True) is True
+
+    assert mesh.deliver_urgent() == 1
+    assert "lima failed" in mesh.injected[0][1]
+
+
+def test_conversation_idle_after_a_failure_sees_the_next_one(mesh, host):
+    team = _notice_taken_by_a_turn(mesh, host)
+    assert mesh.has_live_agents(or_unread_failure=True) is False
+
+    _run_second_bot(mesh, team)
+    _kill_runner(host, team, "lima-2")
+    core.Mesh(host=host, settings=mesh.settings).reconcile(team)
+
+    assert mesh.has_live_agents(or_unread_failure=True) is True
+    assert mesh.deliver_urgent() == 1
+    assert "lima-2 failed" in mesh.injected[0][1]
+
+
+def test_conversation_idle_after_a_failure_sees_the_woken_bot(mesh, host):
+    _notice_taken_by_a_turn(mesh, host)
+    assert mesh.has_live_agents(or_unread_failure=True) is False
+
+    _ok(mesh.send({"to": "lima", "message": "@work 300", "wake": True}, session_id="s1"))
+
+    assert mesh.has_live_agents(or_unread_failure=True) is True

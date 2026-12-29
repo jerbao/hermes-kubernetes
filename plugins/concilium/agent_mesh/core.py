@@ -997,12 +997,10 @@ class Mesh:
             if path not in seen:
                 known.pop(path, None)
 
-    @staticmethod
-    def _no_live_or_failed(_team: Team, state: dict) -> bool:
+    def _no_live_or_failed(self, team: Team, state: dict) -> bool:
         return not any(
-            r["status"] in LIVE_STATUSES or (r["status"] == "failed" and not r.get("failure_seen"))
-            for r in state["agents"].values()
-        )
+            r["status"] in LIVE_STATUSES for r in state["agents"].values()
+        ) and not self._unread_failure(team, state)
 
     def _no_urgent_mail(self, team: Team, state: dict) -> bool:
         if not self._reachable(state):
@@ -1085,11 +1083,12 @@ class Mesh:
         return found
 
     def _unread_failure(self, team: Team, state: dict) -> bool:
+        """Depends only on the team's files: ``_active_teams`` already checked who owns it."""
         claim = state.get("injecting", {})
         read = claim.get("previous", state.get("parent_read_seq", 0))
         # a claimed batch may hold returned notices, behind ``previous``
         back = {*state.get("returned", ()), *claim.get("batch", ())}
-        if not self._injectable(state) or (not back and state.get("next_seq", 1) - 1 <= read):
+        if not self._reachable(state) or (not back and state.get("next_seq", 1) - 1 <= read):
             return False
         # no unseen failure makes every notice outdated: spare the mailbox read on each tick
         if not any(
