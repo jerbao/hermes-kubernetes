@@ -203,9 +203,12 @@ def test_conversation_that_gets_a_deliverable_key_is_served_again(mesh, host):
 def test_conversation_recreated_at_the_same_path_is_seen_again(mesh, host):
     team = _idle_team(mesh, host)
     old = team.read()
+    assert any(team.path in known for known in mesh._idle.values())
     shutil.rmtree(team.path)
     assert mesh.deliver_urgent() == 0
     assert mesh.has_live_agents(or_unread_failure=True) is False
+    # no public method shows the cleanup
+    assert not any(mesh._idle.values())
 
     with team.update() as state:
         state.update({k: old[k] for k in ("session_key", "host_role", "owner_profile")})
