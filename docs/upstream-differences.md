@@ -135,6 +135,9 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 - **Rewritten replies** (`0049`). When a `pre_verify` hook asks for the whole
   reply again, only the rewrite stays in the chat. The first reply comes back
   if the turn ends without a rewrite.
+- **Secrets in stored replies** (`0050`). A stopped, cut or rewritten reply is
+  stored with its secrets masked, like an ordinary reply. The delivered text
+  does not change.
 - **Shorter Kanban output** (`0044`). `kanban_show` no longer returns the body
   and comments twice.
 

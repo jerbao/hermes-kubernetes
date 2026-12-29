@@ -20,7 +20,7 @@ index e3529dc7..9fe5bc17 100644
      )
      if is_anthropic_wire and is_minimax_route:
 diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
-index 4d17d9cf..9c141694 100644
+index 4d17d9cf..294a8bfe 100644
 --- a/agent/chat_completion_helpers.py
 +++ b/agent/chat_completion_helpers.py
 @@ -1870,6 +1870,22 @@ def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb
@@ -66,6 +66,16 @@ index 4d17d9cf..9c141694 100644
              # The stale-call streak measured the OLD provider; carrying it over would
              # short-circuit the fresh fallback before its first stream attempt.
              _reset_stale_streak(agent)
+@@ -2229,7 +2247,8 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
+                 text = re.sub(r'<think>.*?</think>\s*', '', text, flags=re.DOTALL).strip()
+             if text:
+                 summary_call_outcome = "success"
+-                append_message(messages, {"role": "assistant", "content": text})
++                from agent.redact_phone_policy import redact_assistant_reply
++                append_message(messages, {"role": "assistant", "content": redact_assistant_reply(text)})
+                 final_response = text
+             break
+ 
 diff --git a/agent/turn_context_compaction.py b/agent/turn_context_compaction.py
 index 8ef5e5b6..0fb1bf5c 100644
 --- a/agent/turn_context_compaction.py

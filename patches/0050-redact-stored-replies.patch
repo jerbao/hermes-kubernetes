@@ -1,0 +1,496 @@
+diff --git a/agent/message_sanitization.py b/agent/message_sanitization.py
+index 72addff8..7d6c2f4b 100644
+--- a/agent/message_sanitization.py
++++ b/agent/message_sanitization.py
+@@ -316,7 +316,8 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None,
+     if not stripped or stripped == _INTERRUPTED_PLACEHOLDER:
+         row = hidden_interrupt_placeholder_row()
+     else:
+-        row = {"role": "assistant", "content": stripped}
++        from agent.redact_phone_policy import redact_assistant_reply
++        row = {"role": "assistant", "content": redact_assistant_reply(stripped)}
+     if stopped:
+         row["finish_reason"] = "interrupted"
+         row["display_metadata"] = {"interrupted": True}
+diff --git a/agent/persisted_turn_receipt.py b/agent/persisted_turn_receipt.py
+index 56077e5b..d900f126 100644
+--- a/agent/persisted_turn_receipt.py
++++ b/agent/persisted_turn_receipt.py
+@@ -10,6 +10,7 @@ from __future__ import annotations
+ from typing import Any, Callable, Collection
+ 
+ from agent.context_compressor import _DB_PERSISTED_MARKER
++from agent.redact_phone_policy import redact_assistant_reply
+ from session_rules.turns import message_uid_or_none
+ 
+ 
+@@ -21,7 +22,8 @@ def committed_row_id(message: Any) -> int | None:
+ def _final_row_id(last: dict, raw: Any, status: str) -> int | None:
+     # Equality only verifies the structurally selected final row's body: it never selects an identity.
+     is_reply = (status == "complete" and last.get("role") == "assistant" and not last.get("tool_calls")
+-                and last.get("content") == raw)
++                and (last.get("content") == raw
++                     or isinstance(raw, str) and last.get("content") == redact_assistant_reply(raw)))
+     return committed_row_id(last) if is_reply else None
+ 
+ 
+diff --git a/agent/turn_api_call.py b/agent/turn_api_call.py
+index 7cebcac0..cdba2a9f 100644
+--- a/agent/turn_api_call.py
++++ b/agent/turn_api_call.py
+@@ -223,8 +223,9 @@ def handle_api_interrupt(
+         append_message(messages, {**hidden_interrupt_placeholder_row(), "finish_reason": "interrupted"})
+         final_response = REPETITION_LOOP_INTERRUPTED
+     elif _partial:
++        from agent.redact_phone_policy import redact_assistant_reply
+         append_message(messages, {
+-            "role": "assistant", "content": _partial, "finish_reason": "interrupted",
++            "role": "assistant", "content": redact_assistant_reply(_partial), "finish_reason": "interrupted",
+             "display_metadata": {"interrupted": True},
+         })
+         final_response = _partial
+diff --git a/gateway/run_turn.py b/gateway/run_turn.py
+index 574d1658..8270d47d 100644
+--- a/gateway/run_turn.py
++++ b/gateway/run_turn.py
+@@ -753,11 +753,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
+             "proxy response: url=%s session=%s time=%.1fs response=%d chars",
+             safe_proxy_url_for_log(proxy_url), (session_id or "")[:20], _elapsed, len(full_response),
+         )
++        from agent.redact_phone_policy import redact_assistant_reply
+         return {
+             "final_response": full_response or t("gateway.proxy.no_response"),
+             "messages": [
+                 {"role": "user", "content": message},
+-                {"role": "assistant", "content": full_response},
++                {"role": "assistant", "content": redact_assistant_reply(full_response)},
+             ],
+             "api_calls": 1,
+             "tools": [],
+diff --git a/gateway/run_turn_persistence.py b/gateway/run_turn_persistence.py
+index 4790fb77..3d1d341b 100644
+--- a/gateway/run_turn_persistence.py
++++ b/gateway/run_turn_persistence.py
+@@ -674,8 +674,9 @@ class GatewayTurnPersistenceMixin:
+                     # Edge case: fall back to simple user/assistant rows.
+                     await store.append_to_transcript(sid, _user_row, skip_db=agent_persisted)
+                     if response:
++                        from agent.redact_phone_policy import redact_assistant_reply
+                         await store.append_to_transcript(
+-                            sid, {"role": "assistant", "content": response, "timestamp": ts},
++                            sid, {"role": "assistant", "content": redact_assistant_reply(response), "timestamp": ts},
+                             skip_db=agent_persisted,
+                         )
+                 else:
+diff --git a/tests/agent/test_close_interrupted_tool_sequence.py b/tests/agent/test_close_interrupted_tool_sequence.py
+index 8ecd9a38..0250d91d 100644
+--- a/tests/agent/test_close_interrupted_tool_sequence.py
++++ b/tests/agent/test_close_interrupted_tool_sequence.py
+@@ -13,6 +13,7 @@ transcript is alternation-safe.
+ """
+ 
+ from agent.message_sanitization import close_interrupted_tool_sequence
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ 
+ def _tool_tail():
+@@ -83,3 +84,10 @@ def test_only_an_interrupted_close_carries_the_stopped_mark():
+     assert close_interrupted_tool_sequence(truncated, "Response truncated.") is True
+     assert "display_metadata" not in truncated[-1]
+     assert "finish_reason" not in truncated[-1]
++
++
++def test_closing_row_is_stored_masked(stored_as):
++    messages = _tool_tail()
++
++    assert close_interrupted_tool_sequence(messages, TEXT) is True
++    assert messages[-1]["content"] == stored_as(TEXT)
+diff --git a/tests/agent/test_continuation_ceiling_wedge.py b/tests/agent/test_continuation_ceiling_wedge.py
+index bffd721d..21403e1e 100644
+--- a/tests/agent/test_continuation_ceiling_wedge.py
++++ b/tests/agent/test_continuation_ceiling_wedge.py
+@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
+ import pytest
+ 
+ from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ 
+ @pytest.fixture()
+@@ -206,3 +207,28 @@ class TestTruncatedPartJoining:
+         assert _join_truncated_parts([]) == ""
+         assert _join_truncated_parts([("only", False)]) == "only"
+         assert _join_truncated_parts([("a", False), ("", False), ("b", False)]) == "a\nb"
++
++
++def _collapse(parts):
++    from agent.turn_truncation import collapse_continuation_trail
++
++    agent = SimpleNamespace(_strip_think_blocks=lambda text: text)
++    messages = [{"role": "user", "content": "go"}]
++    partial = collapse_continuation_trail(agent, messages, 0, finish_reason="length", parts=parts)
++    return partial, messages[-1]["content"]
++
++
++def test_collapsed_partial_is_stored_masked(stored_as):
++    partial, stored = _collapse([(TEXT, False), ("and that is all", False)])
++
++    assert partial == f"{TEXT}\nand that is all"
++    assert stored == stored_as(partial)
++
++
++def test_secret_split_between_two_fragments_is_masked_after_the_join(stored_as):
++    # An interrupted-stream stub: the continuation resends the cut tail, so the join restores the key.
++    cut = TEXT.index(SECRET) + 40
++    partial, stored = _collapse([(TEXT[:cut], True), (TEXT[cut - 40:], False)])
++
++    assert partial == TEXT
++    assert stored == stored_as(TEXT)
+diff --git a/tests/agent/test_iteration_summary_reasoning_details.py b/tests/agent/test_iteration_summary_reasoning_details.py
+index 13b0f4a7..5fd476b3 100644
+--- a/tests/agent/test_iteration_summary_reasoning_details.py
++++ b/tests/agent/test_iteration_summary_reasoning_details.py
+@@ -16,6 +16,7 @@ from agent.anthropic_thinking_replay import remember_rejected_thinking
+ from agent.chat_completion_helpers import _build_api_kwargs_for_mode, _iteration_summary_api_messages
+ from agent.prompt_cache_boundary import register_stable_prefix
+ from run_agent import AIAgent
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ _HISTORY: list[dict] = [
+     {"role": "user", "content": "q"},
+@@ -420,3 +421,13 @@ class TestSummaryDuplicateToolCallIds:
+             ("t1", "A-bytes"),
+             ("t2", "B-bytes"),
+         ]
++
++
++def test_iteration_limit_summary_row_is_stored_masked(make_agent, monkeypatch, stored_as):
++    agent = make_agent("https://openrouter.ai/api/v1", "openrouter")
++    monkeypatch.setattr("agent.relay_llm.execute_current", lambda request, callback, **kw: SimpleNamespace(
++        choices=[SimpleNamespace(message=SimpleNamespace(content=TEXT, tool_calls=None), finish_reason="stop")]))
++    history = copy.deepcopy(_HISTORY)
++
++    assert agent._handle_max_iterations(history, 60) == TEXT
++    assert history[-1]["content"] == stored_as(TEXT)
+diff --git a/tests/agent/test_reasoning_only_stop_persistence.py b/tests/agent/test_reasoning_only_stop_persistence.py
+index 9df50333..e70a93fe 100644
+--- a/tests/agent/test_reasoning_only_stop_persistence.py
++++ b/tests/agent/test_reasoning_only_stop_persistence.py
+@@ -13,6 +13,7 @@ from __future__ import annotations
+ from unittest.mock import MagicMock, patch
+ 
+ import pytest
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ REASONING = "嗯，长度合适。Let me check the file first."
+ 
+@@ -224,3 +225,40 @@ def test_native_claude_carrier_thinking_only_stop_continues_instead_of_promoting
+ 
+     assert result["final_response"] == "391 = 17 x 23."
+     assert result["api_calls"] == 2
++
++
++def test_promoted_reply_sidecar_is_masked(loop_agent, stored_as):
++    from tests.agent.test_run_agent import _mock_response
++
++    result = _run(loop_agent, [_mock_response(content="", finish_reason="stop", reasoning_content=TEXT)])
++
++    assert result["final_response"] == TEXT
++    assert result["messages"][-1]["api_content"] == stored_as(TEXT)
++
++
++def test_promoted_interim_sidecar_is_masked(loop_agent, stored_as):
++    from tests.agent.test_run_agent import _mock_response
++
++    stall = f"{TEXT}. Let me check the file."
++    loop_agent.valid_tool_names = {"read_file"}
++
++    result = _run(loop_agent, [
++        _mock_response(content="", finish_reason="stop", reasoning_content=stall),
++        _mock_response(content="Done.", finish_reason="stop"),
++    ])
++
++    interim = next(m for m in result["messages"] if m.get("role") == "assistant")
++    assert interim["api_content"] == stored_as(stall)
++
++
++def test_transformed_promoted_reply_sidecar_is_masked(loop_agent, monkeypatch, stored_as):
++    from tests.agent.test_run_agent import _mock_response
++
++    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook",
++                        lambda name, **kw: [TEXT] if name == "transform_llm_output" else [])
++
++    result = _run(loop_agent, [_mock_response(content="", finish_reason="stop", reasoning_content="plain answer")])
++
++    assert result["final_response"] == TEXT
++    assert result["messages"][-1]["api_content"] == stored_as(TEXT)
++    assert not result["messages"][-1].get("content")
+diff --git a/tests/agent/test_reply_line_before_silence.py b/tests/agent/test_reply_line_before_silence.py
+index 8efcf063..3ebfe626 100644
+--- a/tests/agent/test_reply_line_before_silence.py
++++ b/tests/agent/test_reply_line_before_silence.py
+@@ -10,10 +10,13 @@ receipt. Without that flag (cron, CLI, machinery or unaddressed turns) the marke
+ 
+ from unittest.mock import patch
+ 
++import pytest
++
+ from agent.persisted_turn_receipt import persisted_turn_receipt
+ from tests.agent import test_empty_response_recovery_persistence as _recovery
+ from tests.agent import test_hold_stream_exits as _held_exits
+ from tests.fixtures.storage_read import conversation
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ real_loop = _recovery.real_loop
+ held = _held_exits.held
+@@ -174,3 +177,18 @@ def test_held_turn_rewrites_the_recovered_reply_as_a_new_final(held, monkeypatch
+     assert not result["response_previewed"] and not result["response_reused"]
+     assert "SECRET-" not in str(displayed)
+     assert REWRITE in [row["text"] for row in displayed if row["role"] == "assistant"]
++
++
++@pytest.mark.parametrize("other_text", [False, True], ids=["masked-row", "other-text"])
++def test_receipt_names_the_final_row_stored_masked(stored_as, other_text):
++    from agent.context_compressor import _DB_PERSISTED_MARKER
++
++    rows = [{"role": "user", "content": "q"},
++            {"role": "assistant", "content": "something else" if other_text else stored_as(TEXT)}]
++    for row_id, row in enumerate(rows, 1):
++        row.update({_DB_PERSISTED_MARKER: True, "_row_id": row_id})
++
++    receipt = persisted_turn_receipt(
++        rows, 0, [], TEXT, "complete", compression_unchanged=True, prefix_row_matches=lambda a, b: a is b)
++
++    assert receipt.get("final_assistant_row_id") == (None if other_text else 2)
+diff --git a/tests/agent/test_steer.py b/tests/agent/test_steer.py
+index cda6a192..fb314e5c 100644
+--- a/tests/agent/test_steer.py
++++ b/tests/agent/test_steer.py
+@@ -15,6 +15,7 @@ from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
+ from agent.prompt_builder import STEER_MARKER_OPEN, format_steer_marker
+ from run_agent import AIAgent
+ from tools.registry import registry
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ # Registry handler for the end-to-end steer-survival test below (module level,
+ # like the built-in tool files — dispatch looks the tool up here at run time).
+@@ -1057,3 +1058,21 @@ class TestLegacyHiddenPlaceholderWireSubstitution:
+         wire = agent.client.chat.completions.create.call_args.kwargs["messages"]
+         wire_assistants = [m for m in wire if m.get("role") == "assistant"]
+         assert wire_assistants[0]["content"] == "visible text"
++
++
++def test_redirect_masks_the_partial_reply_but_not_the_users_words(stored_as):
++    from agent.conversation_loop import _apply_active_turn_redirect
++
++    agent = _bare_agent()
++    agent._current_streamed_assistant_text = TEXT
++    messages = [{"role": "user", "content": "start"}]
++    correction = f"use {SECRET}"
++
++    _apply_active_turn_redirect(agent, messages, correction)
++
++    assistant, user = messages[-2], messages[-1]
++    assert assistant["content"] == stored_as(TEXT)
++    assert user["content"] == correction
++    assert stored_as(TEXT) in user["api_content"]
++    assert user["api_content"].endswith(correction)
++    assert user["api_content"].count(SECRET) == 1 + (stored_as(TEXT) == TEXT)
+diff --git a/tests/agent/test_transform_llm_output_persistence.py b/tests/agent/test_transform_llm_output_persistence.py
+index c0b8f40e..a0c8c54a 100644
+--- a/tests/agent/test_transform_llm_output_persistence.py
++++ b/tests/agent/test_transform_llm_output_persistence.py
+@@ -14,6 +14,7 @@ import pytest
+ from run_agent import AIAgent
+ from tests.fixtures.storage_read import transcript_rows
+ from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ 
+ def _rewriting_hook(calls):
+@@ -100,3 +101,49 @@ def test_recovery_path_tail_row_carries_transformed_text(db_agent, monkeypatch):
+     assert messages[-1]["role"] == "assistant"
+     assert messages[-1]["content"] == "REWRITTEN:RECOVERED TEXT"
+     assert calls.count("transform_llm_output") == 1
++
++
++def test_secret_added_by_the_transform_is_masked_in_the_database(db_agent, monkeypatch, stored_as):
++    agent, db = db_agent
++    monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook",
++                        lambda name, **kw: [TEXT] if name == "transform_llm_output" else [])
++    agent.client.chat.completions.create = _fake_completion("RAW MODEL TEXT")
++
++    result = agent.run_conversation("hello")
++
++    stored = [r["content"] for r in transcript_rows(db, "sess-44239") if r["role"] == "assistant"]
++    assert result["final_response"] == TEXT
++    assert stored == [stored_as(TEXT)]
++
++
++@pytest.mark.parametrize("already_masked", [False, True], ids=["raw-tail", "masked-tail"])
++def test_rewrite_on_tail_is_stored_masked(stored_as, already_masked):
++    from agent.turn_finalizer import _store_rewrite_on_tail
++
++    raw, final = TEXT, "rewritten: " + TEXT
++    messages = [{"role": "assistant", "content": stored_as(raw) if already_masked else raw}]
++
++    _store_rewrite_on_tail(SimpleNamespace(), messages, raw, final)
++
++    assert messages[-1]["content"] == stored_as(final)
++
++
++def test_held_rewrite_masks_content_and_the_replay_sidecar(stored_as):
++    from agent.turn_finalizer import _store_rewrite_on_tail
++
++    messages = [{"role": "assistant", "content": TEXT, "display_kind": "hidden"}]
++
++    _store_rewrite_on_tail(SimpleNamespace(_hold_stream=True), messages, TEXT, "rewritten: " + TEXT)
++
++    assert messages[-1] == {"role": "assistant", "content": stored_as("rewritten: " + TEXT),
++                            "api_content": stored_as(TEXT)}
++
++
++def test_held_joined_final_row_is_stored_masked(stored_as):
++    from agent.stream_delivery import publish_held_final_row
++
++    row = {"role": "assistant", "content": "last piece"}
++
++    publish_held_final_row(SimpleNamespace(_hold_stream=True), row, TEXT, True)
++
++    assert row == {"role": "assistant", "content": stored_as(TEXT), "api_content": "last piece"}
+diff --git a/tests/agent/test_turn_api_call_interrupt.py b/tests/agent/test_turn_api_call_interrupt.py
+index 17fd7f8c..b11b9a39 100644
+--- a/tests/agent/test_turn_api_call_interrupt.py
++++ b/tests/agent/test_turn_api_call_interrupt.py
+@@ -11,6 +11,7 @@ from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED
+ from agent.turn_api_call import handle_api_interrupt
+ from agent.turn_retry_state import TurnRetryState
+ from run_agent import AIAgent
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ 
+ def _bare_agent(streamed: str) -> AIAgent:
+@@ -76,3 +77,10 @@ def test_ordinary_partial_is_kept_as_the_interrupted_row():
+     assert messages[-1]["display_metadata"] == {"interrupted": True}
+     assert messages[-1]["finish_reason"] == "interrupted"
+     assert verdict.final_response == "Visible draft."
++
++
++def test_stopped_partial_is_stored_masked_and_returned_as_written(stored_as):
++    messages, verdict = _interrupt(TEXT)
++
++    assert messages[-1]["content"] == stored_as(TEXT)
++    assert verdict.final_response == TEXT
+diff --git a/tests/fixtures/secret_redaction.py b/tests/fixtures/secret_redaction.py
+new file mode 100644
+index 00000000..1bed957d
+--- /dev/null
++++ b/tests/fixtures/secret_redaction.py
+@@ -0,0 +1,17 @@
++"""A fake key the redactor really masks, under ``security.redact_secrets`` on and off."""
++
++import pytest
++
++from agent.redact_phone_policy import redact_assistant_reply
++
++SECRET = "sk-proj-" + "a1B2c3D4e5F6g7H8" * 3
++TEXT = f"the key is {SECRET} ok"
++
++
++@pytest.fixture(params=[True, False], ids=["redact-on", "redact-off"])
++def stored_as(request, monkeypatch):
++    """``stored_as(text)`` is what a stored assistant row must hold for ``text``."""
++    monkeypatch.setattr("agent.redact._REDACT_ENABLED", request.param)
++    assert (SECRET not in redact_assistant_reply(TEXT)) is request.param
++    assert (redact_assistant_reply(TEXT) == TEXT) is not request.param
++    return redact_assistant_reply
+diff --git a/tests/gateway/test_failure_writer_ownership.py b/tests/gateway/test_failure_writer_ownership.py
+index 08880393..9f798d98 100644
+--- a/tests/gateway/test_failure_writer_ownership.py
++++ b/tests/gateway/test_failure_writer_ownership.py
+@@ -10,6 +10,7 @@ from persistence_assembly import close_stores_under, store_location
+ from persistence.conversation.messages import ConversationRequest, TranscriptRead, TranscriptView
+ from tests.fixtures.storage_read import conversation, transcript_rows
+ from tests.fixtures.storage_seed import seed_messages, seed_session
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ 
+ def test_compacted_failure_notice_uses_current_turn_not_storage_offset():
+@@ -801,3 +802,39 @@ def test_failed_tool_round_after_turn_start_flush_writes_the_user_row_once(tmp_p
+         close_stores_under(db.scope.profile_dir)
+ 
+     asyncio.run(check())
++
++
++def test_fallback_reply_row_is_stored_masked(tmp_path, stored_as):
++    """A turn with no new agent messages: the gateway writes the assistant row itself."""
++    import asyncio
++    from gateway.config import GatewayConfig, Platform
++    from gateway.platforms.event import MessageEvent
++    from gateway.run import GatewayRunner
++    from gateway.session import AsyncSessionStore, SessionSource, SessionStore
++
++    async def check():
++        store = SessionStore(tmp_path / "sessions", GatewayConfig())
++        runner = object.__new__(GatewayRunner)
++        runner.session_store = store
++        runner._async_session_store = AsyncSessionStore(store)
++        runner._session_db = None
++
++        async def noop(*args, **kwargs):
++            return None
++
++        runner._refresh_agent_cache_message_count = noop
++        source = SessionSource(platform=Platform.TELEGRAM, chat_id="c", user_id="u")
++        entry = store.get_or_create_session(source)
++        sid = entry.session_id
++        db = store._persistence_for_session_id(sid)
++        await runner._hmwa_persist_turn_transcript(
++            event=MessageEvent(text="q", source=source, message_id="m-1"), source=source, session_entry=entry,
++            session_key=entry.session_key, agent_result={"agent_persisted": False, "messages": []},
++            agent_messages=[], prepared=runner._PreparedTurn([], "", "q", None, None, None, sid, "o"),
++            response=TEXT, agent_failed_early=False, hidden_reasoning_incomplete=False,
++            is_context_overflow_failure=False,
++        )
++        assert [r["content"] for r in transcript_rows(db, sid) if r["role"] == "assistant"] == [stored_as(TEXT)]
++        close_stores_under(db.scope.profile_dir)
++
++    asyncio.run(check())
+diff --git a/tests/gateway/test_proxy_mode.py b/tests/gateway/test_proxy_mode.py
+index 4149ebf2..ca44c703 100644
+--- a/tests/gateway/test_proxy_mode.py
++++ b/tests/gateway/test_proxy_mode.py
+@@ -1,5 +1,6 @@
+ """Tests for gateway proxy mode — forwarding messages to a remote API server."""
+ 
++import json
+ import types
+ from unittest.mock import AsyncMock, MagicMock, patch
+ 
+@@ -9,6 +10,7 @@ from gateway.config import Platform, StreamingConfig
+ from gateway.platforms.base import resolve_proxy_url
+ from gateway.run import GatewayRunner
+ from gateway.session import SessionSource
++from tests.fixtures.secret_redaction import SECRET, TEXT, stored_as
+ 
+ def _make_runner(proxy_url=None):
+     """Create a minimal GatewayRunner for proxy tests."""
+@@ -543,3 +545,18 @@ class TestStreamingResilience:
+                     )
+ 
+         assert result["final_response"] == "Hello world"
++
++
++@pytest.mark.asyncio
++async def test_proxy_messages_hold_the_reply_masked(monkeypatch, stored_as):
++    monkeypatch.setenv("GATEWAY_PROXY_URL", "http://host:8642")
++    chunk = json.dumps({"choices": [{"delta": {"content": TEXT}}]})
++    session = _FakeSession(_FakeSSEResponse(sse_chunks=[f"data: {chunk}\n\ndata: [DONE]\n\n"]))
++
++    with patch("gateway.run._load_gateway_config", return_value={}), _patch_aiohttp(session), \
++            patch("aiohttp.ClientTimeout"):
++        result = await _make_runner()._run_agent_via_proxy(
++            message="q", context_prompt="", history=[], source=_make_source(), session_id="s")
++
++    assert result["final_response"] == TEXT
++    assert result["messages"][-1]["content"] == stored_as(TEXT)
