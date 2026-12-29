@@ -19,7 +19,7 @@ index e5c6537e..a54cf549 100644
          # Local interrupt status is metadata; ACP carries it in stop_reason.
          if not text or (payload.get("outcome") == "cancelled"
 diff --git a/acp_adapter/gateway_server.py b/acp_adapter/gateway_server.py
-index 5ff737ce..7d032cdc 100644
+index 5ff737ce..1b89f8d1 100644
 --- a/acp_adapter/gateway_server.py
 +++ b/acp_adapter/gateway_server.py
 @@ -89,6 +89,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
@@ -39,7 +39,7 @@ index 5ff737ce..7d032cdc 100644
          self._message_ids.clear()
          self._cut.clear()
          async with self._changed:
-@@ -1296,7 +1299,17 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+@@ -1296,7 +1299,19 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
              self._close_segment(aid)
              text = _text(payload)
              self._end_message(sid)
@@ -49,7 +49,9 @@ index 5ff737ce..7d032cdc 100644
 +            # agent sent: this editor may have joined late or lost frames.
 +            if payload.get("replaced"):
 +                self._kept.pop(aid, None)
-+                seen = "".join("".join(self._segments.get(aid, [])).split())
++                from agent.redact_phone_policy import redact_assistant_reply
++                # The frame's text is redacted, the deltas are not.
++                seen = "".join(redact_assistant_reply("".join(self._segments.get(aid, []))).split())
 +                if payload.get("already_streamed") and aid not in self._cut and seen.endswith("".join(text.split())):
 +                    self._kept[aid] = text
 +                    self._segments.setdefault(aid, []).append(text)
@@ -58,7 +60,7 @@ index 5ff737ce..7d032cdc 100644
                  self._segments.setdefault(aid, []).append(text)
                  if self._conn:
                      await self._conn.session_update(session_id=editor_id, update=self._chunk(sid, text + "\n\n"))
-@@ -1306,6 +1319,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+@@ -1306,6 +1321,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                  # A retry's terminal receipt claimed this reply; it is shown once, from there.
                  self._streamed.pop(aid, None)
                  self._segments.pop(aid, None)
@@ -1370,10 +1372,10 @@ index 6ec1c3eb..cc4ddf1e 100644
          text = str(payload.get("text") or "")
          if not text.strip() or text.strip() in turn.shown:
 diff --git a/tests/acp_adapter/test_gateway_delivery_shapes.py b/tests/acp_adapter/test_gateway_delivery_shapes.py
-index 8a92ad43..61dd9b77 100644
+index 8a92ad43..ef1ea8a6 100644
 --- a/tests/acp_adapter/test_gateway_delivery_shapes.py
 +++ b/tests/acp_adapter/test_gateway_delivery_shapes.py
-@@ -139,3 +139,124 @@ async def test_midstream_steer_starts_a_new_editor_reply(monkeypatch, tmp_path,
+@@ -139,3 +139,180 @@ async def test_midstream_steer_starts_a_new_editor_reply(monkeypatch, tmp_path,
          assert first["turn_id"] == tail["turn_id"] == followup["turn_id"]
          assert first["segment"] == tail["segment"] == followup["segment"] - 1
          assert followup["offset"] == 0
@@ -1498,6 +1500,62 @@ index 8a92ad43..61dd9b77 100644
 +    await _editor_after([_delta("REJECTED"), _interim("REJECTED", True, replaced=True), _DONE], agent)
 +
 +    assert agent._kept == {}
++
++
++# Obviously fake key, cut in two so neither delta alone is the whole secret.
++_HEAD, _TAIL = "The key is sk-proj-FAKEfake00", "00FAKEfake1111FAKE, rotate it."
++_RAW = _HEAD + _TAIL
++
++
++def _masked():
++    from agent.redact_phone_policy import redact_assistant_reply
++    masked = redact_assistant_reply(_RAW)
++    assert masked != _RAW
++    return masked
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("ending", ["restored", "reused-final"])
++async def test_a_masked_reply_taken_back_that_the_editor_saw_whole_is_on_it_once(ending):
++    masked = _masked()
++    tail = {"restored": [_interim(masked, False, replaced=False), _DONE],
++            "reused-final": [("message.complete",
++                              {"outcome": "completed", "text": masked, "response_reused": True})]}[ending]
++
++    text = await _editor_after([_delta(_HEAD), _delta(_TAIL), _interim(masked, True, replaced=True), *tail])
++
++    assert text == _RAW
++
++
++@pytest.mark.asyncio
++async def test_a_masked_reply_the_editor_saw_only_the_end_of_is_delivered_whole():
++    masked = _masked()
++
++    text = await _editor_after([_delta(_TAIL), _interim(masked, True, replaced=True),
++                                _interim(masked, False, replaced=False), _DONE])
++
++    assert text == _TAIL + masked + "\n\n"
++
++
++@pytest.mark.asyncio
++async def test_a_reconnect_forgets_the_reply_taken_back():
++    agent = GatewayACPAgent()
++    agent._conn = AsyncMock()
++    masked = _masked()
++
++    async def project(kind, payload):
++        await agent._project({"type": kind, "session_id": "s", "admission_id": "a1", "payload": payload})
++
++    for frame in (_delta(_HEAD), _delta(_TAIL), _interim(masked, True, replaced=True)):
++        await project(*frame)
++    assert agent._kept == {"a1": masked}
++
++    await agent._teardown()
++    assert agent._kept == {}
++
++    agent._conn = AsyncMock()
++    await project(*_interim(masked, False, replaced=False))
++    assert editor_text(agent._conn) == masked + "\n\n"
 diff --git a/tests/acp_adapter/test_history_replay.py b/tests/acp_adapter/test_history_replay.py
 index 8d7a77fc..9a35233d 100644
 --- a/tests/acp_adapter/test_history_replay.py
