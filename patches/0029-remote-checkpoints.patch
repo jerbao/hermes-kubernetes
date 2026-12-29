@@ -1167,10 +1167,10 @@ index 00000000..ed0e474f
 +    assert [c["reason"] for c in parent.list_checkpoints(str(proj))] == ["child, after parent edit", "parent"]
 diff --git a/tests/tools/test_checkpoint_remote.py b/tests/tools/test_checkpoint_remote.py
 new file mode 100644
-index 00000000..06c8fa5f
+index 00000000..c2e10702
 --- /dev/null
 +++ b/tests/tools/test_checkpoint_remote.py
-@@ -0,0 +1,792 @@
+@@ -0,0 +1,806 @@
 +"""Remote (ssh backend) checkpoints: tools/checkpoint_remote.py and the hooks that feed it."""
 +
 +import json
@@ -1183,6 +1183,7 @@ index 00000000..06c8fa5f
 +
 +import pytest
 +
++from agent.checkpoints.file_versions import CheckpointedFile, FileVersionError
 +from agent.tool_executor import _ToolCallRef, _begin_tool_execution, _ensure_file_checkpoint
 +from agent.turn_explainers import TurnExplainersMixin
 +from hermes_constants import data_home, get_hermes_home
@@ -1735,6 +1736,19 @@ index 00000000..06c8fa5f
 +    _begin_tool_execution(
 +        agent, _ToolCallRef("terminal", {"command": "rm -rf x", "workdir": str(proj)}, "local-task", "c", []), None)
 +    assert local == [(str(proj), "before terminal: rm -rf x")]
++
++
++@pytest.mark.parametrize("env_type", ["ssh", "local"])
++def test_file_versions_are_refused_only_on_the_ssh_backend(monkeypatch, tmp_path, env_type):
++    set_policy(monkeypatch, env_type=env_type)
++    (tmp_path / "a.txt").write_text("gateway copy\n")  # same path on the gateway: ssh must not serve it
++    m = CheckpointManager(enabled=True)
++
++    if env_type == "ssh":
++        with pytest.raises(FileVersionError, match="not available on the ssh terminal"):
++            CheckpointedFile(m, str(tmp_path), "a.txt")
++    else:
++        assert CheckpointedFile(m, str(tmp_path), "a.txt").size() == len("gateway copy\n")
 +
 +
 +# ── 8: gateway remote prune ──────────────────────────────────────────────────

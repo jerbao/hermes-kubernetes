@@ -142,7 +142,7 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "sha256": "adb019efe733ebf4de6ec97f98cfbe5c0818ff0c30c57fdfbe74b34a90623c2b",
+      "sha256": "0030abb2d1a5bd8a016004d02f1b21652e2db0d55834495ab1e3a766fc445fca",
       "description": "Send MiniMax M3.1 and M4 the chosen effort on both wires (output_config.effort on the Anthropic one, never budget_tokens; reasoning_effort on api.minimax.io/v1 and api-us.minimax.io/v1) and the lowest level when reasoning is off; recognize api-us.minimax.io/anthropic as a MiniMax host; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
       "native_tests": [
         "tests/agent/test_minimax_effort_thinking.py",
@@ -223,7 +223,7 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "sha256": "41872113d8372f295e5b8bcb18f9a62a708b5f232b014bd2ee8b30739010a794",
+      "sha256": "1ad81d15568f9d6ee5b64ecff0b874df797ccb4640c83ead6e73c9c36d016395",
       "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically, expire snapshots older than checkpoints.retention_days and refuse with the reason when the host does not answer",
       "native_tests": [
         "tests/agent/checkpoints/test_checkpoint_manager.py",

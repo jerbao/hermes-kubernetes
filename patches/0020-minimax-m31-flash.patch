@@ -171,10 +171,10 @@ index d98a4341..7b690860 100644
      """``_accepts_thinking_disable`` is the single source of the verdict."""
 diff --git a/tests/agent/test_minimax_effort_thinking.py b/tests/agent/test_minimax_effort_thinking.py
 new file mode 100644
-index 00000000..19e3595c
+index 00000000..8bf60db7
 --- /dev/null
 +++ b/tests/agent/test_minimax_effort_thinking.py
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,178 @@
 +"""MiniMax-M3.1-Flash / M4 take the reasoning level only as an effort, on every route."""
 +
 +from __future__ import annotations
@@ -332,9 +332,11 @@ index 00000000..19e3595c
 +def test_overflow_recovery_knows_the_us_host(host, is_minimax):
 +    printed = []
 +    agent = SimpleNamespace(provider="custom", base_url=f"https://{host}/anthropic",
-+                            context_compressor=SimpleNamespace(), _buffer_vprint=printed.append)
++                            context_compressor=SimpleNamespace(context_length=200_000, threshold_tokens=0),
++                            log_prefix="", _buffer_vprint=printed.append)
++    st = SimpleNamespace(agent=agent, approx_tokens=1000)
 +
-+    limit = _adopt_provider_context_limit(SimpleNamespace(agent=agent), "context window exceeds limit (2013)", 1000)
++    limit = _adopt_provider_context_limit(st, "context window exceeds limit (2013)", 200_000)
 +
 +    assert limit is None
 +    assert printed[0].startswith("Provider reported overflow amount only") is is_minimax
