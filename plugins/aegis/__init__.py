@@ -65,8 +65,8 @@ STALLED = (
 )
 MAX_STUCK_GATES = 3  # checks running at once; the next one waits for one of them to end
 BUSY = (
-    f"Aegis gates: {MAX_STUCK_GATES} earlier checks were still running after {GATE_WAIT_SECONDS:.0f} s, so this "
-    "call was not checked and not allowed. Send fewer calls at once, and try again when the earlier ones end."
+    "Aegis gates: the checks of earlier calls left no time to check this one, so it was not allowed. "
+    "Send fewer calls at once, and try again when the earlier ones end."
 )
 _SLOT_POLL = 0.02  # seconds between looks for a free slot
 MAX_SEARCHES_PER_TURN = (
@@ -74,6 +74,8 @@ MAX_SEARCHES_PER_TURN = (
 )
 _SEARCH_COUNTS: Dict[tuple, int] = {}  # (session, turn) -> count
 _GATE_WORKERS: list = []
+_SNAPSHOT_WORKERS: list = []  # past the verdict: they no longer hold a slot of the checks
+_JAM: list = []  # the checks that outlasted a whole wait: while they hold every slot, nobody waits again
 _PENDING: Dict[
     tuple, Optional[Dict[str, Any]]
 ] = {}  # (session, turn, call id) -> snapshot before a command
@@ -159,7 +161,7 @@ def _gate_call(
         if mode == "on" and not verdict.allow:
             return verdict.as_hook()
     allowed.set()
-    if watch:
+    if watch and _leave_gate():
         try:
             host = space.get()
             workdir = args.get("workdir") if isinstance(args.get("workdir"), str) else ""
@@ -191,6 +193,18 @@ def _start_gate(worker: threading.Thread) -> bool:
             return False
         worker.start()
         _GATE_WORKERS.append(worker)
+        return True
+
+
+def _leave_gate() -> bool:
+    """Free this worker's slot; False if MAX_STUCK_GATES snapshots are already running."""
+    me = threading.current_thread()
+    with _LOCK:
+        _GATE_WORKERS[:] = [w for w in _GATE_WORKERS if w is not me]
+        _SNAPSHOT_WORKERS[:] = [w for w in _SNAPSHOT_WORKERS if w.is_alive()]
+        if len(_SNAPSHOT_WORKERS) >= MAX_STUCK_GATES:
+            return False
+        _SNAPSHOT_WORKERS.append(me)
         return True
 
 
@@ -265,8 +279,17 @@ def pre_tool_call(
             box["e"] = exc
 
     worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
-    while not (started := _start_gate(worker)) and must_check and time.monotonic() < deadline:
+    started = _start_gate(worker)
+    holders = list(_GATE_WORKERS)
+    while not started and must_check and not (_JAM and _GATE_WORKERS == _JAM):
+        if time.monotonic() >= deadline:
+            if _GATE_WORKERS == holders:
+                _JAM[:] = holders
+            break
         time.sleep(_SLOT_POLL)
+        started = _start_gate(worker)
+    # most of the time went to the queue: the command is not to blame, and repeating it can work
+    queued = not started or deadline - time.monotonic() < GATE_WAIT_SECONDS / 2
     if started:
         worker.join(max(0.0, deadline - time.monotonic()))
         if "e" in box:
@@ -278,11 +301,11 @@ def pre_tool_call(
     if not must_check or allowed.is_set():
         return None
     if record.acquire(blocking=False):
-        reason = "stalled" if started else "busy"
+        reason = "busy" if queued else "stalled"
         refusals.refusal(
             "aegis", "block", tool_name, reason, mode=mode, session=session_id, call=tool_call_id
         )
-    return {"action": "block", "message": STALLED if started else BUSY}
+    return {"action": "block", "message": BUSY if queued else STALLED}
 
 
 # -- post_tool_call: record evidence, then look at what a command really changed ---------------

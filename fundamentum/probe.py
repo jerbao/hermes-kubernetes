@@ -22,6 +22,7 @@ import glob
 import hashlib
 import json
 import os
+import stat
 import subprocess
 
 GIT_TIMEOUT = 5.0
@@ -57,9 +58,11 @@ def _under(path, dirs):
 
 def _fingerprint(path, max_bytes):
     try:
-        stat = os.stat(path)
-        if stat.st_size > max_bytes:
-            return "big:%d:%d" % (stat.st_size, stat.st_mtime_ns)
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode):  # opening a FIFO waits for a writer, maybe forever
+            return None
+        if info.st_size > max_bytes:
+            return "big:%d:%d" % (info.st_size, info.st_mtime_ns)
         with open(path, "rb") as fh:
             return hashlib.sha1(fh.read()).hexdigest()
     except OSError:

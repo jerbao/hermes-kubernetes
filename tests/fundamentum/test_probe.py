@@ -1,9 +1,11 @@
 """fundamentum.probe._snapshot: which changed source files of a repo it fingerprints."""
 
+import hashlib
 import os
 import pwd
 import subprocess
 import tempfile
+import threading
 import unittest
 import unittest.mock
 
@@ -49,6 +51,41 @@ class SnapshotTests(unittest.TestCase):
     def test_untracked_file_is_in_the_snapshot(self):
         path = self.write("loose.py")
         self.assertIn(path, self.snapshot())
+
+
+class FingerprintTests(unittest.TestCase):
+    def setUp(self):
+        self.root = self.enterContext(tempfile.TemporaryDirectory())
+
+    def fingerprint(self, path, max_bytes):
+        """_fingerprint in a thread, so that opening a FIFO fails the test instead of hanging it."""
+        out = []
+        worker = threading.Thread(
+            target=lambda: out.append(probe._fingerprint(path, max_bytes)), daemon=True
+        )
+        worker.start()
+        worker.join(5)
+        if worker.is_alive():
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))  # lets the blocked reader go
+            worker.join(5)
+            self.fail(f"_fingerprint blocked on {path}")
+        return out[0]
+
+    def test_what_is_not_a_regular_file_has_no_fingerprint(self):
+        fifo, link = os.path.join(self.root, "fifo.py"), os.path.join(self.root, "link.py")
+        os.mkfifo(fifo)
+        os.symlink(fifo, link)
+        for path in (fifo, link, self.root):
+            for max_bytes in (0, 10000):  # a directory has a size too: not "big"
+                with self.subTest(path=path, max_bytes=max_bytes):
+                    self.assertIsNone(self.fingerprint(path, max_bytes))
+
+    def test_a_regular_file_is_hashed_and_a_big_one_is_described(self):
+        path = os.path.join(self.root, "a.py")
+        with open(path, "wb") as f:
+            f.write(b"x = 1\n")
+        self.assertEqual(self.fingerprint(path, 6), hashlib.sha1(b"x = 1\n").hexdigest())
+        self.assertEqual(self.fingerprint(path, 5), f"big:6:{os.stat(path).st_mtime_ns}")
 
 
 class ScratchTests(unittest.TestCase):
