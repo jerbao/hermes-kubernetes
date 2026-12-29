@@ -742,6 +742,30 @@ class Verify(Tmp):
         before = verify.snapshot(str(self.repo))
         self.assertEqual(verify.changed(before, verify.snapshot(str(self.repo))), [])
 
+    def test_a_clean_source_that_a_command_takes_away_is_a_change(self):
+        path = self.repo / "a.py"
+        for name, take in (
+            ("deleted", path.unlink),
+            ("renamed", lambda: path.rename(self.repo / "a.txt")),
+            ("broken link", lambda: (path.unlink(), path.symlink_to("gone"))),
+        ):
+            with self.subTest(name):
+                path.unlink(missing_ok=True)
+                path.write_text("x = 1\n")
+                before = verify.snapshot(str(self.repo))
+                self.assertNotIn(str(path), before)
+                take()
+                after = verify.snapshot(str(self.repo), track=before)
+                self.assertEqual(verify.changed(before, after), [str(path)])
+
+    def test_a_commit_without_a_content_change_is_not_a_change(self):
+        (self.repo / "a.py").write_text("x = 2\n")
+        (self.repo / "c.py").write_text("y = 1\n")
+        before = verify.snapshot(str(self.repo))
+        git_baseline(self.repo)  # commits what is on disk
+        after = verify.snapshot(str(self.repo), track=before)
+        self.assertEqual(verify.changed(before, after), [])
+
     def test_outside_a_repo_or_unknown_before_it_says_nothing(self):
         with tempfile.TemporaryDirectory() as plain:
             self.assertIsNone(verify.snapshot(plain))

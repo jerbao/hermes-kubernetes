@@ -48,7 +48,8 @@ def changed(before: Optional[Snapshot], after: Optional[Snapshot]) -> List[str]:
     """Source files whose fingerprint differs, including ones that appeared or went back to clean."""
     if before is None or after is None:
         return []
-    return sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
+    # "": not listed, so clean; None: listed and gone
+    return sorted(p for p in set(before) | set(after) if before.get(p, "") != after.get(p, ""))
 
 
 # -- an answer that says the checks pass, after code changed since they last ran -------------

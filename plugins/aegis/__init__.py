@@ -63,9 +63,8 @@ STALLED = (
     f"Aegis gates: the check did not finish in {GATE_WAIT_SECONDS:.0f} s, so the call was not allowed. "
     "The terminal host is slow or the command is too long: split the command, and do not repeat it as it is."
 )
-MAX_STUCK_GATES = (
-    3  # checks running at once; the next one waits for a slot, unless _JAM holds them all
-)
+# checks running at once; with gates on, the next one waits for a slot, unless _JAM holds them all
+MAX_STUCK_GATES = 3
 BUSY = (
     "Aegis gates: the checks of earlier calls left no time to check this one, so it was not allowed. "
     "Send fewer calls at once, and try again once, after the earlier ones end; if it is refused again, "
@@ -133,6 +132,14 @@ def _space(task_id: str) -> workspace.Lazy:
     return workspace.Lazy(lambda: factory(task_id) if factory else workspace.LocalWorkspace())
 
 
+def _run_dir(host: workspace.Workspace, workdir: Any) -> str:
+    """Where a call with this ``workdir`` runs."""
+    workdir = workdir if isinstance(workdir, str) else ""
+    if workdir.startswith("/"):
+        return workdir
+    return posixpath.normpath(posixpath.join(host.cwd, workdir or "."))
+
+
 # -- pre_tool_call: the only hook that can stop anything --------------------------------------
 
 
@@ -164,24 +171,19 @@ def _gate_call(
         if mode == "on" and not verdict.allow:
             return verdict.as_hook()
     allowed.set()
-    if watch:
-        room = _leave_gate()
-        if not room:
+    if watch and not _leave_gate():
+        # nothing past this point may touch the terminal: no limit covers this worker any more
+        if tool_name == "terminal" or args.get("action") == "apply":
             audit.write("verify", {"ev": "snapshot_skipped", "s": session_id, "t": turn_id})
+    elif watch:
         try:
             host = space.get()
-            workdir = args.get("workdir") if isinstance(args.get("workdir"), str) else ""
+            workdir = args.get("workdir")
             if tool_name == "agent_integrate":
-                workdir = _integrate_repo(session_id, args) or ""
-            cwd = (
-                workdir
-                if workdir.startswith("/")
-                else posixpath.normpath(posixpath.join(host.cwd, workdir or "."))
-            )
+                workdir = _integrate_repo(session_id, args)
+            cwd = _run_dir(host, workdir)
             shot = (
-                verify.snapshot(cwd, workspace=host)
-                if room and (workdir or tool_name == "terminal")
-                else None
+                verify.snapshot(cwd, workspace=host) if workdir or tool_name == "terminal" else None
             )
             pending = {"cwd": cwd, "host": host, "shot": shot}
         except workspace.ProbeError:
@@ -482,7 +484,7 @@ def _note_checks(
         return
     try:
         host = before["host"] if before else _space(task_id).get()
-        cwd = before["cwd"] if before else host.cwd
+        cwd = before["cwd"] if before else _run_dir(host, args.get("workdir"))
         if not before and command:  # parsed above with no cwd, where a `cd` cannot be followed
             ran = [r.cwd for r in verify.checks(shell.parse(command, cwd))]
         ran = [d if d.startswith(("/", "~")) else posixpath.join(cwd, d) for d in ran if d]

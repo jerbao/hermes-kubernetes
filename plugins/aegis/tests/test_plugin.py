@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import datetime
 import json
@@ -545,8 +546,16 @@ class GateStall(Env):
 
     def setUp(self):
         super().setUp()
-        plugin._CHECKS.clear()
-        self.addCleanup(plugin._CHECKS.clear)
+        # cleanups run last-in first-out: after each test released its own threads
+        for state in (
+            plugin._GATE_WORKERS,
+            plugin._SNAPSHOT_WORKERS,
+            plugin._JAM,
+            plugin._PENDING,
+            plugin._CHECKS,
+        ):
+            state.clear()
+            self.addCleanup(state.clear)
 
     def test_a_stuck_check_refuses_the_call_and_records_a_stall(self):
         # Covers: the check does not answer in time; the call is refused and the audit marks 'stalled'.
@@ -1189,6 +1198,96 @@ class GateStall(Env):
         plugin._SNAPSHOT_WORKERS.pop()
         self.assertIsNone(self.command())
         self.assertEqual(self.skipped_snapshots(), [])
+
+    def test_past_the_snapshot_limit_the_worker_never_reaches_for_the_terminal(self):
+        self.mode(gates="on", verify="on")
+        self.fill_snapshot_slots()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        host = mock.Mock(side_effect=lambda _task: release.wait(30))  # space.get() hangs
+        before = set(threading.enumerate())
+        with (
+            mock.patch.object(plugin, "GATE_WAIT_SECONDS", 2.0),
+            mock.patch.object(plugin, "_WORKSPACE", host),
+            mock.patch.object(plugin.gate, "check", return_value=plugin.gate.ALLOW),
+        ):
+            for _ in range(plugin.MAX_STUCK_GATES + 1):
+                self.assertIsNone(self.command())
+        host.assert_not_called()
+        self.assertEqual([w for w in set(threading.enumerate()) - before if w.is_alive()], [])
+        self.assertEqual(self.stalls(), [])
+        self.assertEqual(plugin._PENDING, {})
+
+    def test_past_the_snapshot_limit_only_a_call_that_can_write_is_marked_skipped(self):
+        self.mode(verify="on")
+        self.fill_snapshot_slots()
+        line = {"ev": "snapshot_skipped", "s": "s", "t": "t"}
+        for action, lines in (("diff", 0), ("apply", 1)):
+            with self.subTest(action=action):
+                args = {"action": action, "id": "a"}
+                self.assertIsNone(plugin.pre_tool_call("agent_integrate", args, "s", "t"))
+                self.assertEqual(self.skipped_snapshots(), [line] * lines)
+        self.assertIsNone(self.command())
+        self.assertEqual(self.skipped_snapshots(), [line] * 2)
+
+    def stale_pair(self):
+        """The session's repo and another one; returns the other and a factory sitting in the first."""
+        other = self.dir / "other"
+        other.mkdir()
+        (other / "m.py").write_text("x = 1\n")
+        git_baseline(self.repo)
+        git_baseline(other)
+        here = workspace.LocalWorkspace(str(self.repo))
+        return other, mock.patch.object(plugin, "_WORKSPACE", lambda _task: here)
+
+    def assert_only_the_other_is_fresh(self, other, args, during_pre):
+        plugin._CHECKS["s"] = {str(self.repo): True, str(other): True}
+        with during_pre:
+            self.assertIsNone(plugin.pre_tool_call("terminal", args, "s", "t", tool_call_id="c"))
+        self.assertNotIn(("s", "t", "c"), plugin._PENDING)
+        plugin.post_tool_call("terminal", args, "s", "t", "ok", tool_call_id="c")
+        self.assertEqual(plugin._CHECKS["s"], {str(self.repo): True, str(other): False})
+
+    def test_a_snapshot_that_outlasts_the_call_still_counts_the_check_in_its_workdir(self):
+        other, here = self.stale_pair()
+        self.mode(verify="on")
+        for workdir in (str(other), "../other"):
+            release, workers = threading.Event(), []
+            self.addCleanup(release.set)
+
+            def stuck(*_a, **_k):
+                workers.append(threading.current_thread())
+                release.wait(30)
+
+            with (
+                self.subTest(workdir=workdir),
+                here,
+                mock.patch.object(plugin, "GATE_WAIT_SECONDS", 0.2),
+            ):
+                try:
+                    self.assert_only_the_other_is_fresh(
+                        other,
+                        {"command": "pytest", "workdir": workdir},
+                        mock.patch.object(plugin.verify, "snapshot", side_effect=stuck),
+                    )
+                finally:
+                    release.set()
+                    for worker in workers:
+                        worker.join(5)
+                    plugin._PENDING.clear()  # the late worker writes its entry after the post
+
+    def test_with_every_check_slot_taken_the_check_still_counts_in_its_workdir(self):
+        other, here = self.stale_pair()
+        self.jam()
+        for gates in ("shadow", "off"):
+            self.mode(gates=gates, verify="on")
+            for workdir in (str(other), "../other"):
+                with self.subTest(gates=gates, workdir=workdir), here:
+                    self.assert_only_the_other_is_fresh(
+                        other,
+                        {"command": "pytest", "workdir": workdir},
+                        contextlib.nullcontext(),
+                    )
 
     def test_a_jam_recorded_meanwhile_does_not_cut_short_a_call_already_waiting(self):
         self.mode(gates="on")
