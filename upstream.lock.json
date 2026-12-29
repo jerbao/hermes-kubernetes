@@ -423,7 +423,7 @@
     },
     {
       "path": "patches/0049-replaced-reply.patch",
-      "sha256": "135faf66e409adab724f3784c7f5b5ac620b8869fafb1633198e758c6d2702a2",
+      "sha256": "a1948c56a87903359a70c6906f2fea3dc1f4def0c19b1d619465402ba5b6cbfd",
       "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
       "native_tests": [
         "tests/acp_adapter/test_gateway_delivery_shapes.py",

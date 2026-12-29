@@ -799,6 +799,7 @@
       "path": "patches/0049-replaced-reply.patch",
       "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
       "files": [
+        "acp_adapter/gateway_reply.py",
         "acp_adapter/gateway_server.py",
         "acp_adapter/history.py",
         "agent/conversation_loop.py",

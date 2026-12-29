@@ -1,22 +1,71 @@
+diff --git a/acp_adapter/gateway_reply.py b/acp_adapter/gateway_reply.py
+index e5c6537e..a54cf549 100644
+--- a/acp_adapter/gateway_reply.py
++++ b/acp_adapter/gateway_reply.py
+@@ -1,6 +1,6 @@
+ """How a gateway turn's reply reaches the editor: ``messageId`` grouping, exactly-once final text, tool and
+ permission bubbles closed. Mixed into ``GatewayACPAgent``, whose state
+-(``_conn``, ``_streamed``, ``_segments``, ``_tool_args``, ``_message_ids``, ``_cut``) it reads and updates."""
++(``_conn``, ``_streamed``, ``_segments``, ``_kept``, ``_tool_args``, ``_message_ids``, ``_cut``) it reads and updates."""
+ from __future__ import annotations
+ 
+ import logging
+@@ -104,6 +104,7 @@ class GatewayReplyMixin:
+         text = _text(payload)
+         streamed = self._streamed.pop(aid, "")
+         shown = self._segments.pop(aid, [])
++        self._kept.pop(aid, None)
+         cut = self._cut.pop(aid, None)
+         # Local interrupt status is metadata; ACP carries it in stop_reason.
+         if not text or (payload.get("outcome") == "cancelled"
 diff --git a/acp_adapter/gateway_server.py b/acp_adapter/gateway_server.py
-index 5ff737ce..b4febf75 100644
+index 5ff737ce..7d032cdc 100644
 --- a/acp_adapter/gateway_server.py
 +++ b/acp_adapter/gateway_server.py
-@@ -1296,7 +1296,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+@@ -89,6 +89,8 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+         self._streamed = {}
+         # Admission -> closed reply segments already shown (interim commentary, pre-tool deltas).
+         self._segments = {}
++        # Admission -> the reply taken back that this editor was shown whole.
++        self._kept = {}
+         self._changed = asyncio.Condition()
+         self._failure = None
+         # Connection generation: a waiter whose transport was replaced reports that transport's
+@@ -319,6 +321,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+         # ``messageId`` closes too: the next reply must not reuse it.
+         self._streamed.clear()
+         self._segments.clear()
++        self._kept.clear()
+         self._message_ids.clear()
+         self._cut.clear()
+         async with self._changed:
+@@ -1296,7 +1299,17 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
              self._close_segment(aid)
              text = _text(payload)
              self._end_message(sid)
 -            if not payload.get("already_streamed") and text.strip():
 +            # ``replaced``: a reply being taken back, never one to deliver. One shown whole stays on the
-+            # editor's screen, so it is not sent again when it comes back.
-+            if payload.get("replaced") and payload.get("already_streamed"):
-+                self._segments.setdefault(aid, []).append(text)
-+            shown = payload.get("replaced") is False and text.strip() in {
-+                s.strip() for s in self._segments.get(aid, [])}
++            # editor's screen, so it is not sent again when it comes back. ``already_streamed`` is what the
++            # agent sent: this editor may have joined late or lost frames.
++            if payload.get("replaced"):
++                self._kept.pop(aid, None)
++                seen = "".join("".join(self._segments.get(aid, [])).split())
++                if payload.get("already_streamed") and aid not in self._cut and seen.endswith("".join(text.split())):
++                    self._kept[aid] = text
++                    self._segments.setdefault(aid, []).append(text)
++            shown = payload.get("replaced") is False and text == self._kept.get(aid)
 +            if not (payload.get("already_streamed") or payload.get("replaced") or shown) and text.strip():
                  self._segments.setdefault(aid, []).append(text)
                  if self._conn:
                      await self._conn.session_update(session_id=editor_id, update=self._chunk(sid, text + "\n\n"))
+@@ -1306,6 +1319,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
+                 # A retry's terminal receipt claimed this reply; it is shown once, from there.
+                 self._streamed.pop(aid, None)
+                 self._segments.pop(aid, None)
++                self._kept.pop(aid, None)
+                 return
+             self._settling.add(aid)
+             try:
 diff --git a/acp_adapter/history.py b/acp_adapter/history.py
 index 1aa1af20..56af35de 100644
 --- a/acp_adapter/history.py
@@ -86,7 +135,7 @@ index 8425c41f..1b9cfa5d 100644
  
  
 diff --git a/agent/stream_delivery.py b/agent/stream_delivery.py
-index 9808019a..276a56bc 100644
+index 9808019a..3731555c 100644
 --- a/agent/stream_delivery.py
 +++ b/agent/stream_delivery.py
 @@ -13,6 +13,8 @@ from session_rules.turns import (
@@ -165,7 +214,7 @@ index 9808019a..276a56bc 100644
 +            return ""
 +        try:
 +            unseen = bool(pieces) and getattr(self, "_fragment_unseen", False) is True
-+            cb(visible, fragments=pieces, complete=not unseen and self._reply_fully_streamed(assistant_msg))
++            cb(visible, fragments=pieces, complete=self._reply_fully_streamed(assistant_msg) and not unseen)
 +            return visible
 +        except Exception:
 +            logger.debug("retract_reply_callback error", exc_info=True)
@@ -1321,10 +1370,10 @@ index 6ec1c3eb..cc4ddf1e 100644
          text = str(payload.get("text") or "")
          if not text.strip() or text.strip() in turn.shown:
 diff --git a/tests/acp_adapter/test_gateway_delivery_shapes.py b/tests/acp_adapter/test_gateway_delivery_shapes.py
-index 8a92ad43..93772a5e 100644
+index 8a92ad43..61dd9b77 100644
 --- a/tests/acp_adapter/test_gateway_delivery_shapes.py
 +++ b/tests/acp_adapter/test_gateway_delivery_shapes.py
-@@ -139,3 +139,81 @@ async def test_midstream_steer_starts_a_new_editor_reply(monkeypatch, tmp_path,
+@@ -139,3 +139,124 @@ async def test_midstream_steer_starts_a_new_editor_reply(monkeypatch, tmp_path,
          assert first["turn_id"] == tail["turn_id"] == followup["turn_id"]
          assert first["segment"] == tail["segment"] == followup["segment"] - 1
          assert followup["offset"] == 0
@@ -1352,15 +1401,19 @@ index 8a92ad43..93772a5e 100644
 +    assert agent._segments["a1"] == [FINAL]
 +
 +
-+async def _editor_after(frames):
++async def _editor_after(frames, agent=None):
 +    """Run one admission through the live event pump and return what the editor was sent."""
-+    agent = GatewayACPAgent()
++    agent = agent or GatewayACPAgent()
 +    agent._gateway = gateway = Gateway()
 +    agent._conn = AsyncMock()
 +    agent._snapshots["s"] = {"replay_epoch": "e", "last_sequence": 0}
 +    agent._event_task = asyncio.create_task(agent._events())
 +    try:
-+        gateway.rpc.return_value = {"admission_id": "a1"}
++        # A replay gap re-attaches the session: the snapshot says this admission is still running.
++        gateway.rpc.side_effect = lambda method, **_params: (
++            {"session_id": "s", "replay_epoch": "e", "last_sequence": 0, "prompts": [],
++             "pending": [{"admission_id": "a1", "status": "started"}]}
++            if method == "session.resume" else {"admission_id": "a1"})
 +        for kind, payload in frames:
 +            gateway.publish("a1", kind, payload)
 +        await asyncio.wait_for(agent.prompt([acp.text_block("x")], "s"), 5)
@@ -1406,6 +1459,45 @@ index 8a92ad43..93772a5e 100644
 +    text = await _editor_after([("message.delta", {"text": "SAME"}), _interim("SAME", False), _DONE])
 +
 +    assert text == "SAME" + "SAME\n\n"
++
++
++def _delta(text):
++    return "message.delta", {"text": text}
++
++
++_TOOL = ("tool.start", {"tool_call_id": "t1", "tool_name": "terminal", "args": {}})
++_GAP = ("session.replay_gap", {})
++_SPLIT_BY_GAP = [_delta("REJ"), _GAP, _delta("ECTED"), _interim("REJECTED", True, replaced=True)]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("frames, seen", [
++    ([*_SPLIT_BY_GAP, _interim("REJECTED", False, replaced=False), _DONE], "REJ" + "REJECTED\n\n"),
++    ([*_SPLIT_BY_GAP, ("message.complete", {"outcome": "completed", "text": "REJECTED", "response_reused": True})],
++     "REJ" + "REJECTED"),
++    # The reply was lost in the gap; an older segment with the same text is not it.
++    ([_delta("Done."), _TOOL, _GAP, _delta("Done."), _interim("Done.", True, replaced=True),
++      _interim("Done.", False, replaced=False), _DONE], "Done." + "Done.\n\n"),
++    # Joined late: the agent streamed the whole reply, this editor got its tail.
++    ([_delta("CTED"), _interim("REJECTED", True, replaced=True), _interim("REJECTED", False, replaced=False),
++      _DONE], "CTED" + "REJECTED\n\n"),
++    # An older segment with the same text must not count as this reply.
++    ([_delta("Done."), _TOOL, _delta("Do"), _interim("Done.", False, replaced=True),
++      _interim("Done.", False, replaced=False), _DONE], "Done." + "Do" + "Done.\n\n"),
++    ([_delta("A1"), _interim("A1", True, replaced=True), _delta("A2"), _interim("A2", True, replaced=True),
++      _interim("A2", False, replaced=False), _DONE], "A1" + "A2"),
++], ids=["gap-restored", "gap-reused-final", "gap-old-equal-segment", "joined-late", "old-equal-segment", "two-replaced"])
++async def test_a_reply_taken_back_is_on_the_editor_exactly_as_needed(frames, seen):
++    assert await _editor_after(frames) == seen
++
++
++@pytest.mark.asyncio
++async def test_the_reply_taken_back_does_not_outlive_its_turn():
++    agent = GatewayACPAgent()
++
++    await _editor_after([_delta("REJECTED"), _interim("REJECTED", True, replaced=True), _DONE], agent)
++
++    assert agent._kept == {}
 diff --git a/tests/acp_adapter/test_history_replay.py b/tests/acp_adapter/test_history_replay.py
 index 8d7a77fc..9a35233d 100644
 --- a/tests/acp_adapter/test_history_replay.py
@@ -1443,7 +1535,7 @@ index 49e2a2b0..27895889 100644
          assert shell_hooks.wire._parse_response("pre_tool_call", "") is None
          assert shell_hooks.wire._parse_response("pre_tool_call", "   ") is None
 diff --git a/tests/agent/test_verification_continuation_budget.py b/tests/agent/test_verification_continuation_budget.py
-index 28543cb9..f3679f97 100644
+index 28543cb9..6d230c95 100644
 --- a/tests/agent/test_verification_continuation_budget.py
 +++ b/tests/agent/test_verification_continuation_budget.py
 @@ -1,11 +1,20 @@
@@ -1467,7 +1559,7 @@ index 28543cb9..f3679f97 100644
  
  
  def _response(content="composed report"):
-@@ -209,3 +218,601 @@ def test_streamed_interim_then_different_summary_not_marked_previewed(agent, mon
+@@ -209,3 +218,621 @@ def test_streamed_interim_then_different_summary_not_marked_previewed(agent, mon
      # CRITICAL: response_previewed must be False — the interim narration was
      # NOT the final response, so the CLI must render the summary.
      assert result["response_previewed"] is False
@@ -2059,6 +2151,26 @@ index 28543cb9..f3679f97 100644
 +    _replacing_turn(agent, monkeypatch, script=(*script, _bad_request), max_iterations=3)
 +
 +    assert calls == [(fragments, True)]
++
++
++def test_a_held_tail_of_a_cut_reply_reaches_the_screen_before_it_is_retracted(agent, monkeypatch):
++    events = []
++
++    def first(a):
++        a.stream_delta_callback = lambda text: events.append(text) if text else None
++        return _CUT(a)
++
++    def retract(text, *, fragments=(), restore=False, complete=True):
++        if not restore:
++            events.append(("retract", complete))
++
++    agent.retract_reply_callback = retract
++
++    _replacing_turn(agent, monkeypatch, script=(first, "b <", "NEW"), max_iterations=3)
++
++    cut = events.index(("retract", False))
++    assert "".join(events[:cut]) == "first b <"
++    assert events[cut + 1:] == ["NEW"]
 +
 +
 +def test_a_partially_streamed_middle_fragment_stays_incomplete(agent, session_db, monkeypatch):
