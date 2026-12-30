@@ -424,7 +424,8 @@ def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None
     # a remote ops._exec already cd's into env.cwd (tools/file_operations.py:229-239), so a relative cwd needs `pwd` only
     cd = "" if target == shlex.quote(cwd) and cwd != "~" and not _local() else f"cd {target} && "
     # one round trip also caches the home, so a later `~` check costs no extra cold call
-    code, out = _bounded(_runner(task_id, None), deadline)(f"{cd}pwd && cd ~ && pwd", _COLD_TIMEOUT)
+    run_pwd = _bounded(_runner(task_id, None), deadline)
+    code, out = project.read(run_pwd, f"{cd}pwd && cd ~ && pwd", _COLD_TIMEOUT)
     lines = out.strip().splitlines()
     path, home = (lines[-2], lines[-1]) if len(lines) >= 2 else ("", "")
     if code != 0 or not posixpath.isabs(path) or not posixpath.isabs(home):
@@ -647,7 +648,7 @@ def _rules(
 def _expander(task_id: str, deadline: float | None):
     def expand(pattern: str, wd: str) -> list[str]:
         run = _bounded(_runner(task_id, wd), deadline)
-        code, out = run(project.glob_command(wd, pattern), _GLOB_TIMEOUT)
+        code, out = project.read(run, project.glob_command(wd, pattern), _GLOB_TIMEOUT)
         line = next((x for x in (out or "").splitlines() if x.startswith("REGULA-GLOB ")), None)
         if code != 0 or line is None:
             raise project.ProjectError(f"cannot expand glob {pattern!r} (exit {code})")

@@ -2191,7 +2191,8 @@ def _remote(
     program = base64.b64encode(
         (project.remote_prelude() + f"AGENTS = {list(project.agent_dirs())!r}\n" + _REMOTE).encode()
     ).decode()
-    code, out = run(
+    code, out = project.read(
+        run,
         f"cd {shlex.quote(found.root)} && {project.PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(json.dumps(args))}",
         project.TIMEOUT,
@@ -2199,7 +2200,9 @@ def _remote(
     if code:
         # a traceback names its cause on the last line
         raise project.ProjectError(f"exit code {code}: {(out or '').strip()[-200:]}")
-    line = next(l for l in (out or "").splitlines() if l.startswith("REGULA-GATE "))
+    line = next((l for l in out.splitlines() if l.startswith("REGULA-GATE ")), None)
+    if line is None:
+        raise project.ProjectError(f"exit code 0 without REGULA-GATE line: {out.strip()[:300]!r}")
     return json.loads(line[len("REGULA-GATE ") :])
 
 

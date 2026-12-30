@@ -4,6 +4,7 @@ import base64
 import inspect
 import json
 import hashlib
+import logging
 import re
 import shlex
 from dataclasses import dataclass, field
@@ -13,6 +14,8 @@ try:
     from .fundamentum.config import setting
 except ImportError:
     from fundamentum.config import setting
+
+log = logging.getLogger(__name__)
 
 Runner = Callable[[str, int], tuple[int, str]]
 
@@ -415,13 +418,23 @@ def glob_command(wd: str, pattern: str) -> str:
     )
 
 
+def read(run: Runner, command: str, timeout: int) -> tuple[int, str]:
+    """Run a command that always prints before it exits 0, once more if its output was lost."""
+    code, out = run(command, timeout)
+    if code == 0 and not (out or "").strip():
+        log.warning("regula: the terminal returned exit 0 without output; reading again")
+        code, out = run(command, timeout)
+    return code, out or ""
+
+
 def foreign(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
     """The repository of a folder that git refuses for its owner, else None.
 
     ``load`` refuses a bare repository of another user; a gate still has to name its folder.
     """
     program = base64.b64encode((remote_prelude() + _FOREIGN).encode()).decode()
-    code, out = run(
+    code, out = read(
+        run,
         f"{PYTHON} -c \"import sys; sys.path[:]=filter(None,sys.path); import base64; exec(base64.b64decode('{program}').decode())\" "
         f"{shlex.quote(cwd)}",
         timeout,
@@ -441,10 +454,7 @@ def foreign(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
 
 def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
     try:
-        code, out = run(_command(cwd), timeout)
-        if code == 0 and not (out or "").strip():
-            # the program always prints before it exits 0, so the terminal lost the output
-            code, out = run(_command(cwd), timeout)
+        code, out = read(run, _command(cwd), timeout)
         if code == 3:
             return None
         if code == 5:
