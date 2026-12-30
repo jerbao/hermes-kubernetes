@@ -443,7 +443,7 @@
     },
     {
       "path": "patches/0050-redact-stored-replies.patch",
-      "sha256": "96d74f74821c8a166ca86ddc74a7c57edd43744ad2894b9a3a18735c2fa21fdb",
+      "sha256": "db8691535cc9455fbfaebc9186720d9deb5c3a62bb805451f55f64cd7e39e481",
       "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items, the goal evidence and a delivery ledger row once it is settled; the delivered text is unchanged (requires 0039, 0043, 0049: shared files live in the first group)",
       "native_tests": [
         "tests/agent/subagents/test_delegate_interrupted_partial_output.py",

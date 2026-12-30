@@ -142,8 +142,10 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   with `mirror_to_session` leaves in the chat is stored as sent, so the agent
   can repeat it. The delivered text does not change. A reply waiting to be
   delivered keeps its exact text, so it can be sent again after a crash; it is
-  masked once it is delivered or given up. A reply that failed and is only
-  retried at the next restart, such as one to a chat that blocked the bot,
+  masked once it is delivered or given up. A masked copy is stored beside it,
+  so a secret known only to the process that crashed is still masked then; a
+  reply queued before this change has no such copy. A reply that failed and is
+  only retried at the next restart, such as one to a chat that blocked the bot,
   keeps its exact text until then. With several profiles in one gateway, the
   mask follows the settings and known secrets of the profile that settles the
   reply. Replies settled before this change are not masked afterwards. If the
