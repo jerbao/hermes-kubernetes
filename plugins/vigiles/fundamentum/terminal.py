@@ -122,15 +122,12 @@ class Lazy:
 def for_task(task_id: str) -> Workspace:
     """The terminal host as Hermes' own file tools reach it: local, or over ssh/docker/kubernetes.
     The backend comes from Hermes' terminal config, never from a plugin setting."""
-    from tools.approval import get_current_session_key
     from tools.file_tools import _get_file_ops
-    from tools.terminal_tool import _get_env_config, get_session_cwd
+    from tools.terminal_tool import _get_env_config, tool_session_cwd
 
     ops = _get_file_ops(task_id or "default")
     # where a command without workdir runs: this session's own cwd record, else the environment's
-    cwd = get_session_cwd(get_current_session_key(default="") or task_id or "") or getattr(
-        ops.env, "cwd", None
-    )
+    cwd = tool_session_cwd(task_id) or getattr(ops.env, "cwd", None)
     if (_get_env_config().get("env_type") or "local") == "local":
         return LocalWorkspace(cwd)
 

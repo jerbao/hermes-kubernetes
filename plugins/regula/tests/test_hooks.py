@@ -29,11 +29,10 @@ def hooks(tmp_path, monkeypatch):
 
     ops = types.SimpleNamespace(env=types.SimpleNamespace(cwd=None))
     fake("tools")
-    fake("tools.approval", get_current_session_key=lambda default="": "sess")
     fake("tools.file_tools", _get_file_ops=lambda task_id: ops)
     fake(
         "tools.terminal_tool",
-        get_session_cwd=lambda key: state.cwd,
+        tool_session_cwd=lambda task_id: state.cwd,
         _get_env_config=lambda: {"env_type": "local"},
     )
     spec = importlib.util.spec_from_file_location(
@@ -155,7 +154,7 @@ def test_cwd_outside_repo_returns_none_without_exception(tmp_path, hooks):
 
 
 def test_internal_error_does_not_raise(hooks, monkeypatch):
-    monkeypatch.setitem(sys.modules, "tools.approval", None)
+    monkeypatch.setitem(sys.modules, "tools.terminal_tool", None)
     assert call(hooks) is None
     hooks.post_tool_call(tool_name="read_file", args={"path": "x"}, task_id="t", session_id="s1")
 

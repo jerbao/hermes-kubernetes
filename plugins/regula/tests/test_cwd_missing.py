@@ -1,9 +1,13 @@
 """regula: a deleted session folder must not block the tools (nor the mkdir that recreates it)."""
 
+import importlib.util
 import json
 import shutil
 import subprocess
+import sys
 import types
+from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -38,6 +42,36 @@ class Marker(ShOps):
         if self.boom:
             raise RuntimeError("boom")
         return super()._exec(command, timeout, cwd)
+
+
+@mock.patch.dict(sys.modules)  # later tests fake Hermes: the real modules must not stay loaded
+def test_a_delegated_child_reads_its_own_folder(tmp_path):
+    """Real Hermes: the child shares its parent's session key, not its folder."""
+    pytest.importorskip("hermes_agent.compat").install()
+    from agent.delegation_context import delegated_child_context
+    from approval.context import reset_current_session_key, set_current_session_key
+    from tools import terminal_tool
+
+    plugin = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "regula_child", plugin / "__init__.py", submodule_search_locations=[str(plugin)]
+    )
+    regula = importlib.util.module_from_spec(spec)
+    sys.modules["regula_child"] = regula
+    spec.loader.exec_module(regula)
+    key, task = f"parent-{tmp_path}", f"sa-{tmp_path}"
+    parent, child = str(tmp_path / "parent"), str(tmp_path / "child")
+    token = set_current_session_key(key)
+    try:
+        terminal_tool.record_session_cwd(key, parent)
+        terminal_tool.record_session_cwd(task, child)
+        with delegated_child_context("child-session"):
+            assert regula._cwd(task) == child
+        assert regula._cwd(task) == parent
+    finally:
+        reset_current_session_key(token)
+        terminal_tool.clear_session_cwd(key)
+        terminal_tool.clear_session_cwd(task)
 
 
 def deleted(tmp_path, hooks, monkeypatch):

@@ -1618,11 +1618,10 @@ class RemoteRunSkipsFileSync(Env):
 
         mods = {
             "tools": mod("tools"),
-            "tools.approval": mod("tools.approval", get_current_session_key=lambda default="": "s"),
             "tools.file_tools": mod("tools.file_tools", _get_file_ops=lambda task_id: Ops()),
             "tools.terminal_tool": mod(
                 "tools.terminal_tool",
-                get_session_cwd=lambda key: "/r",
+                tool_session_cwd={"task-1": "/r"}.get,
                 _get_env_config=lambda: {"env_type": "ssh"},
             ),
             "tools.environments": mod("tools.environments"),
@@ -1705,7 +1704,7 @@ class RemoteProbeOnHermesShell(Env):
         for target, name, value in (
             (file_tools, "_get_file_ops", lambda task_id="default": ops),
             (terminal_tool, "_get_env_config", lambda: {**config, "env_type": "ssh"}),
-            (terminal_tool, "get_session_cwd", lambda key: env.cwd),
+            (terminal_tool, "tool_session_cwd", lambda task_id: env.cwd),
         ):
             p = mock.patch.object(target, name, value)
             p.start()
@@ -1744,6 +1743,61 @@ class RemoteProbeOnHermesShell(Env):
         self.assertEqual(env.cwd, str(self.repo), "the cd did not move the session")
         v = check("terminal", write)
         self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
+
+
+class DelegatedChildFolder(Env):
+    """A delegated child shares its parent's session key but runs in its own folder (real Hermes)."""
+
+    def setUp(self):
+        super().setUp()
+        try:
+            from hermes_agent.compat import install
+
+            install()
+            from agent.delegation_context import delegated_child_context
+            from approval.context import reset_current_session_key, set_current_session_key
+            from tools import terminal_tool
+        except ImportError as e:
+            self.skipTest(f"Hermes is not importable (no Hermes checkout): {e}")
+        self.delegated, self.record = delegated_child_context, terminal_tool.record_session_cwd
+        self.parent, self.child = self.dir / "parent", self.dir / "child"
+        self.parent.mkdir()
+        (self.child / "src").mkdir(parents=True)
+        (self.child / "src" / "app.py").write_text("a = 1\n")
+        git_baseline(self.child)
+        key, self.task = f"parent-{self.dir.name}", f"sa-{self.dir.name}"
+        self.addCleanup(reset_current_session_key, set_current_session_key(key))
+        for owner, folder in ((key, self.parent), (self.task, self.child)):
+            self.record(owner, str(folder))
+            self.addCleanup(terminal_tool.clear_session_cwd, owner)
+
+    def check(self, command):
+        from aegis.gates import gate
+
+        space = workspace.Lazy(lambda: workspace.for_task(self.task))
+        v = gate.check("terminal", {"command": command}, "s", "t", workspace=space)
+        return v.allow, v.reason
+
+    def test_the_child_is_judged_in_its_own_folder(self):
+        with self.delegated("child-session"):
+            self.assertEqual(workspace.for_task(self.task).cwd, str(self.child))
+            self.assertEqual(self.check("rm -rf src"), (False, "uncovered"))
+
+    def test_a_child_whose_folder_is_gone_is_refused_while_the_parents_lives(self):
+        with self.delegated("child-session"):
+            gone = self.child / "gone"
+            gone.mkdir()
+            self.record(self.task, str(gone))
+            gone.rmdir()
+            self.assertEqual(self.check("rm -rf src"), (False, "cwd_gone"))
+
+    def test_the_parents_gone_folder_does_not_refuse_the_childs_write(self):
+        self.parent.rmdir()
+        with self.delegated("child-session"):
+            self.assertEqual(self.check("echo x > new.txt"), (True, "ok"))
+
+    def test_outside_a_subagent_the_session_key_still_rules(self):
+        self.assertEqual(workspace.for_task(self.task).cwd, str(self.parent))
 
 
 class ProfileConfig(Env):

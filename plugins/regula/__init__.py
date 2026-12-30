@@ -303,11 +303,10 @@ def _publication(tool_name: str, args: Any) -> str | None:
 
 
 def _cwd(task_id: str) -> str | None:
-    from tools.approval import get_current_session_key
     from tools.file_tools import _get_file_ops
-    from tools.terminal_tool import get_session_cwd
+    from tools.terminal_tool import tool_session_cwd
 
-    return get_session_cwd(get_current_session_key(default="") or task_id or "") or (
+    return tool_session_cwd(task_id) or (
         getattr(_get_file_ops(task_id or "default").env, "cwd", None) if _live(task_id) else None
     )
 

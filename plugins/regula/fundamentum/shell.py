@@ -413,7 +413,7 @@ class Plan:
         path = _path(raw, cwd)
         if path is None:
             self.unresolved = True
-        else:
+        elif path != "/dev/null":  # keeps nothing: `ls 2>/dev/null` only reads
             self.files.add(path)
 
     def tool(

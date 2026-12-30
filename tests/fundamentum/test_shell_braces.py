@@ -311,6 +311,40 @@ class LiteralBracketTest(unittest.TestCase):
             with self.subTest(pattern):
                 self.assertEqual(self.found(pattern), names)
 
+    def test_a_caret_that_opens_no_class_matches_what_bash_matches(self):
+        (self.dir / "src").mkdir()
+        names = ("^a.py", "z.py", "a.py", "x.py", "App.py", "1.py", "xa", "x:", "b]", "[a", "a-")
+        for name in (*names, "src/Main.py", "src/z.py"):
+            (self.dir / name).write_text("x")
+
+        def bash_found(pattern):
+            script = "shopt -s nullglob; printf '%s\\0' " + pattern
+            done = subprocess.run(
+                ["bash", "--norc", "--noprofile", "-c", script],
+                capture_output=True,
+                text=True,
+                check=True,
+                cwd=self.dir,
+                env={"LC_ALL": "C"},
+            )
+            return {p for p in done.stdout.split("\0") if p}
+
+        def gate_found(pattern):
+            hits = glob.glob(_python_glob(f"{self.dir}/{pattern}"))
+            return {str(Path(p).relative_to(self.dir)) for p in hits}
+
+        for pattern in ("[[^]*", "src/[![^-z]*.py", "[![^-z]*", "[^x]*"):
+            with self.subTest(pattern):
+                expected = bash_found(pattern)
+                self.assertTrue(expected)
+                self.assertEqual(gate_found(pattern), expected)
+        # a named class mixed in reads as any text: never fewer files than bash
+        for pattern in ("[^[][:alpha:]", "[^a*[-[:alpha:]]"):
+            with self.subTest(pattern):
+                expected = bash_found(pattern)
+                self.assertTrue(expected)
+                self.assertLessEqual(expected, gate_found(pattern))
+
     def test_many_open_brackets_are_matched_fast(self):
         (self.dir / "a").write_text("x")  # glob compiles the pattern only to compare a name
         start = time.monotonic()

@@ -323,6 +323,21 @@ class Gate(Tmp):
             bad = self.check("terminal", {"command": f"rm -rf {plain}/tree", "workdir": plain})
             self.assertEqual((bad.allow, bad.reason), (False, "uncovered"))
 
+    def test_a_caret_that_opens_no_class_still_names_its_files(self):
+        for name in ("^a.py", "z.py", "src/Main.py", "src/z.py"):
+            self.src(name)
+        repo = str(self.dir / "repo")
+        git_baseline(repo)
+        deletes = [{"command": c, "workdir": repo} for c in ("rm [[^]*", "rm src/[![^-z]*.py")]
+        for args in deletes:
+            with self.subTest(args["command"]):
+                v = self.check("terminal", args)
+                self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        self.covered()
+        for args in deletes:
+            with self.subTest(args["command"], explored=True):
+                self.assertTrue(self.check("terminal", args).allow)
+
     def test_a_v4a_patch_checks_every_file_it_names(self):
         path = self.src()
         patch = f"*** Begin Patch\n*** Update File: {path}\n@@\n-x\n+y\n*** End Patch"
@@ -1134,6 +1149,13 @@ class GoneSessionFolder(Tmp):
         self.verdicts(write, (False, "uncovered"), folder=self.repo)
         evidence.record("s", "t", "codegraph", str(self.repo))
         self.verdicts(write, (True, "ok"), folder=self.repo)
+
+    def test_dev_null_is_no_write_without_the_folder(self):
+        r = str(self.repo)
+        reads = (f"ls {r} 2>/dev/null", f"cd {r} 2>/dev/null", "command -v git >/dev/null")
+        self.verdicts([("terminal", {"command": c}) for c in reads], (True, "ok"))
+        writes = (f"ls > {r}/out.txt 2>/dev/null", f"rm -rf {r}/src 2>/dev/null")
+        self.verdicts([("terminal", {"command": c}) for c in writes], GONE)
 
     def test_targets_that_move_with_the_folder_are_blocked_even_after_exploring(self):
         evidence.record("s", "t", "codegraph", str(self.repo))

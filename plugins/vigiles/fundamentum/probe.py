@@ -142,32 +142,43 @@ def _parents(path):
         path = parent
 
 
+def _bracket(match):
+    text = match[0]
+    if text == "[":
+        return "[[]"
+    # only the `^` that opens the class negates it: in `[[^]` it is a plain character
+    return "[!" + text[2:] if text.startswith("[^") else text
+
+
 def _literal_brackets(name):
-    """``name`` with each ``[`` that opens no class written ``[[]``: ``glob`` looks for its end every time."""
+    """``name`` as ``glob`` reads it: ``[^x]`` written ``[!x]``, and each ``[`` that opens no class
+    written ``[[]``, because ``glob`` looks for its end every time."""
     end = name.rfind("]") + 1
     # the lookahead keeps a first `]` inside the class, as `glob` does: `[]` alone opens none
-    head = re.sub(
-        r"\[(?=([!^]?\]?))\1[^\]]*\]|\[", lambda m: "[[]" if m[0] == "[" else m[0], name[:end]
-    )
+    head = re.sub(r"\[(?=([!^]?\]?))\1[^\]]*\]|\[", _bracket, name[:end])
     return head + name[end:].replace("[", "[[]")
 
 
 def _python_glob(pattern):
     """``pattern`` in the syntax of ``glob``, which lacks ``[^x]`` and ``[[:alpha:]]`` (read as ``?``)."""
     if not re.search(r"\[[:.=]", pattern):
-        return "/".join(map(_literal_brackets, pattern.split("/"))).replace("[^", "[!")
+        return "/".join(map(_literal_brackets, pattern.split("/")))
     # the searches below are quadratic in a name; `*` does not match a leading dot, so it stays
     pattern = "/".join(
         ("." if name.startswith(".") else "") + "*" if len(name) > 1000 and "[" in name else name
         for name in pattern.split("/")
     )
-    # a class mixed in another way (`[][:alpha:]]`) is read as any text
-    pattern = re.sub(r"\[[!^]?\][^/]*\[[:.=][^/]*", "*", pattern)
+    # a class mixed in another way (`[][:alpha:]]`, `[a-[:alpha:]]`) is read as any text, from the
+    # first `[` of the name: the match may start inside a class already open (`[^[][:alpha:]`)
+    mixed = re.compile(r"\[[!^]?\].*\[[:.=]|-\[[:.=]", re.S)
+    pattern = "/".join(
+        name[: name.index("[")] + "*" if mixed.search(name) else name for name in pattern.split("/")
+    )
     pattern = re.sub(
         r"\[[!^]?(?:[^\]\[/]|\[(?![:.=]))*(?:\[([:.=])[^\]/]*\1\][^\]\[/]*)+\]", "?", pattern
     )
     pattern = re.sub(r"\[[^/]*\[[:.=][^/]*", "*", pattern)
-    return pattern.replace("[^", "[!")
+    return "/".join(map(_literal_brackets, pattern.split("/")))
 
 
 def inspect(request):
