@@ -107,7 +107,7 @@ index 7cebcac0..cdba2a9f 100644
          })
          final_response = _partial
 diff --git a/gateway/delivery_ledger.py b/gateway/delivery_ledger.py
-index dcd770f3..722db3fd 100644
+index dcd770f3..8a4f814d 100644
 --- a/gateway/delivery_ledger.py
 +++ b/gateway/delivery_ledger.py
 @@ -20,7 +20,8 @@ import os
@@ -120,14 +120,15 @@ index dcd770f3..722db3fd 100644
  
  from gateway.dead_targets import classify_dead_error, refused_for_good
  from hermes_constants import get_process_hermes_home
-@@ -223,6 +224,23 @@ def _owner_alive(pid: Any, started_at: Any) -> bool:
+@@ -223,6 +224,24 @@ def _owner_alive(pid: Any, started_at: Any) -> bool:
          return True
  
  
-+def settled_redactor() -> Callable[[str], str]:
++def settled_redactor(*, keep_on_failure: bool = False) -> Callable[[str], str]:
 +    """The stored reply's scrub, for a settled row and for the masked copy beside an owed one, which keeps
-+    the exact text to resend. The config is read here, before the store's write transaction. A scrub that fails drops the
-+    text: raising would leave a delivered row owed, and send it again."""
++    the exact text to resend. The config is read here, before the store's write transaction. A scrub that
++    fails drops the text: raising would leave a delivered row owed, and send it again. ``keep_on_failure``
++    returns the text as is, for a comparison: the fixed notice would make different replies look the same."""
 +    from agent.redact import redact_sensitive_text
 +    from agent.redact_phone_policy import chat_keeps_phone_numbers
 +    scrub = partial(redact_sensitive_text, keep_phone_numbers=chat_keeps_phone_numbers(), reuse=True)
@@ -136,15 +137,15 @@ index dcd770f3..722db3fd 100644
 +        try:
 +            return scrub(text)
 +        except Exception:
-+            logger.warning("delivery ledger: could not mask a settled reply; its text is dropped", exc_info=True)
-+            return "[reply text dropped: masking failed]"
++            logger.warning("delivery ledger: could not mask a settled reply", exc_info=True)
++            return text if keep_on_failure else "[reply text dropped: masking failed]"
 +    return _redact
 +
 +
  def compute_obligation_id(session_key: str, message_ref: str, content: str) -> str:
      """Stable id: same turn + same content re-records idempotently, while distinct threads/topics on one
      chat never collide (session_key carries platform/chat/thread; ``message_ref`` = inbound message id)."""
-@@ -235,12 +253,14 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
+@@ -235,12 +254,14 @@ def record_obligation(*, obligation_id: str, session_key: str, platform: str, ch
      """Record a final response as owed to the platform (state='pending'); the store prunes old rows
      in the same write."""
      pid, started = _owner_stamp()
@@ -160,7 +161,7 @@ index dcd770f3..722db3fd 100644
  
  
  def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
-@@ -249,11 +269,14 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
+@@ -249,11 +270,14 @@ def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: s
      """Adopt a reply a killed process persisted but never ledgered. Unowned, so this boot's sweep
      claims it, and 'attempting', because a streamed reply may already be on screen: it is
      redelivered once, with the recovered marker. A no-op when the same reply was already ledgered
@@ -168,7 +169,7 @@ index dcd770f3..722db3fd 100644
 +    since *since* (the turn start), and idempotent across boots that die before their sweep. The
 +    transcript copy is masked and an owed row is not, so they are compared masked too: with the copy
 +    masked when the row was recorded, or by masking the row now."""
-+    redact = settled_redactor()
++    redact = settled_redactor(keep_on_failure=True)
      with _DB_LOCK, _store() as store:
          store.coordination.record_crash_left_reply(
              obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
@@ -177,7 +178,7 @@ index dcd770f3..722db3fd 100644
  
  
  def mark_attempting(obligation_id: str) -> None:
-@@ -262,8 +285,9 @@ def mark_attempting(obligation_id: str) -> None:
+@@ -262,8 +286,9 @@ def mark_attempting(obligation_id: str) -> None:
  
  
  def mark_delivered(obligation_id: str) -> None:
@@ -188,7 +189,7 @@ index dcd770f3..722db3fd 100644
  
  
  def mark_failed(obligation_id: str, error: str = "") -> None:
-@@ -278,8 +302,9 @@ def mark_refused(obligation_id: str, result: Any, error: str = "") -> bool:
+@@ -278,8 +303,9 @@ def mark_refused(obligation_id: str, result: Any, error: str = "") -> bool:
      if not refused_for_good(result):
          mark_failed(obligation_id, error)
          return False
@@ -199,7 +200,7 @@ index dcd770f3..722db3fd 100644
      logger.warning("obligation %s: refused for good, not redelivering: %s", obligation_id, error)
      return True
  
-@@ -350,6 +375,7 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
+@@ -350,6 +376,7 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
      ``'default'`` on claim or adoption (the caller only accepts such rows when it is not multiplexed),
      because the runtime sweep matches profiles exactly and could otherwise never claim it."""
      now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
@@ -207,7 +208,7 @@ index dcd770f3..722db3fd 100644
      with _DB_LOCK, _store() as store:
          # Owners are probed between the owner read and the sweep's write; an owner left out counts as live.
          dead = frozenset(owner for owner in store.coordination.list_obligation_owners()
-@@ -358,7 +384,7 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
+@@ -358,7 +385,7 @@ def sweep_recoverable(now: Optional[float] = None, *, deliverable_platforms: Opt
              now=now,
              deliverable_platforms=None if deliverable_platforms is None else frozenset(deliverable_platforms),
              deliverable_targets=None if deliverable_targets is None else frozenset(deliverable_targets),
@@ -216,7 +217,7 @@ index dcd770f3..722db3fd 100644
      return [_claimed_dict(row) for row in claimed]
  
  
-@@ -379,6 +405,7 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
+@@ -379,6 +406,7 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
      if started is None:  # PID alone cannot distinguish this process from a stale row left after PID
          return []        # reuse; runtime replay is optional, so fail closed (startup recovery remains).
      owner = OwnerStamp(pid=pid, started_at=started)
@@ -224,7 +225,7 @@ index dcd770f3..722db3fd 100644
      with _DB_LOCK, _store() as store:
          # Deadlines are computed between the candidate read and the claim, which takes a row only while
          # it is as the read saw it; a row with no deadline is left alone.
-@@ -393,7 +420,7 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
+@@ -393,7 +421,7 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
                  due.append(RetryDue(obligation_id=row.obligation_id, updated_at=row.updated_at,
                                      last_error=row.last_error, attempts=row.attempts, not_before=not_before))
          claimed = store.coordination.sweep_failed_obligations_for_runtime(
@@ -476,7 +477,7 @@ index b2bf7eb4..bea1e32f 100644
 +        """Settle ``profile``'s identity in one write: delete its routing entries (every routing scope), heartbeat rows, topic-mode rows and topic bindings (owner tag OR key namespace); mark its non-terminal delivery obligations ``abandoned``, their content replaced by ``redact`` of the masked copy (of the content when there is none) when given; never touch session rows. *routes_only*: only the routing entries and topic rows (what a rekey onto ``profile`` would collide with), never heartbeats or obligations, whose ``profile`` names the transport and can be another agent's. An empty stripped name returns empty counts with no write. Idempotent: a second purge counts zero."""
          ...
 diff --git a/persistence/sqlite/gateway/_delivery_ledger.py b/persistence/sqlite/gateway/_delivery_ledger.py
-index af0a3fc6..23fb659c 100644
+index af0a3fc6..2da8afd5 100644
 --- a/persistence/sqlite/gateway/_delivery_ledger.py
 +++ b/persistence/sqlite/gateway/_delivery_ledger.py
 @@ -47,7 +47,8 @@ def _ensure_obligations_table(conn) -> None:
@@ -510,7 +511,7 @@ index af0a3fc6..23fb659c 100644
  
  
  # Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
-@@ -115,29 +130,39 @@ class DeliveryObligationVerbs:
+@@ -115,29 +130,41 @@ class DeliveryObligationVerbs:
      # Records a pending obligation owned by ``owner``, replacing a row with the same id, then prunes.
      def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
                                     thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
@@ -550,13 +551,15 @@ index af0a3fc6..23fb659c 100644
 +                (session_key, since)).fetchall()
 +            if any(masked == content for _, masked in rows):
 +                return
-+            # A settled row was masked twice, and a second pass can shorten a token further.
-+            if redact is not None and any(redact(text) in (content, redact(content)) for text, _ in rows):
-+                return
++            if redact is not None and rows:
++                # A settled row was masked twice, and a second pass can shorten a token further.
++                same = (content, redact(content))
++                if any(redact(text) in same for text, _ in rows):
++                    return
              conn.execute(
                  """INSERT OR IGNORE INTO delivery_obligations
                     (obligation_id, session_key, platform, chat_id, thread_id,
-@@ -153,8 +178,10 @@ class DeliveryObligationVerbs:
+@@ -153,8 +180,10 @@ class DeliveryObligationVerbs:
              self._obligation_write(_do)
  
      # Sets one row's state and error whatever its owner; the error keeps its first 500 characters.
@@ -568,7 +571,7 @@ index af0a3fc6..23fb659c 100644
              conn.execute(
                  """UPDATE delivery_obligations
                     SET state=?, updated_at=?, last_error=?
-@@ -166,14 +193,16 @@ class DeliveryObligationVerbs:
+@@ -166,14 +195,16 @@ class DeliveryObligationVerbs:
      def mark_obligation_attempting(self, *, obligation_id: str) -> None:
          self._update_state(obligation_id, "attempting")
  
@@ -589,7 +592,7 @@ index af0a3fc6..23fb659c 100644
  
      def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
          """Return an unsent runtime claim to ``failed`` without spending an attempt, fail-closed to the exact
-@@ -198,8 +227,9 @@ class DeliveryObligationVerbs:
+@@ -198,8 +229,9 @@ class DeliveryObligationVerbs:
      def sweep_recoverable_obligations(self, *, now: Optional[float] = None,
                                        deliverable_platforms: Optional[frozenset[str]] = None,
                                        deliverable_targets: Optional[frozenset[tuple[str, str]]] = None,
@@ -601,7 +604,7 @@ index af0a3fc6..23fb659c 100644
          """Claim undelivered rows of dead owners: each claim re-stamps the owner, moves the row to ``attempting`` and
          spends an attempt, guarded on the previous owner stamp. Exhausted or stale rows become ``abandoned``; a
          flood row inside its wait is adopted without spending an attempt; rows of a platform or target the caller
-@@ -222,6 +252,7 @@ class DeliveryObligationVerbs:
+@@ -222,6 +254,7 @@ class DeliveryObligationVerbs:
                      conn.execute(
                          """UPDATE delivery_obligations
                             SET state='abandoned', updated_at=? WHERE obligation_id=?""", (now, oid))
@@ -609,7 +612,7 @@ index af0a3fc6..23fb659c 100644
                      continue
                  if ((deliverable_platforms is not None and platform not in deliverable_platforms)
                          or (deliverable_targets is not None
-@@ -266,7 +297,9 @@ class DeliveryObligationVerbs:
+@@ -266,7 +299,9 @@ class DeliveryObligationVerbs:
      # candidate read saw it.
      def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None,
                                               profile: Optional[str] = None, owner: OwnerStamp,
@@ -620,7 +623,7 @@ index af0a3fc6..23fb659c 100644
          """Claim this process's failed rows that are due for another send, for one adapter: only rows stamped to
          this exact process instance and profile, every update guarded by the prior owner stamp and ``failed``
          state. Claimed rows always carry a marker: the reconnect one, or the flood one."""
-@@ -296,11 +329,12 @@ class DeliveryObligationVerbs:
+@@ -296,11 +331,12 @@ class DeliveryObligationVerbs:
                      continue  # changed since the candidate read
                  owner_guard = (now, oid, owner_pid, owner_started_at)
                  if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
@@ -1854,7 +1857,7 @@ index 00000000..7923ace4
 +    assert (redact_assistant_reply(TEXT) == TEXT) is not request.param
 +    return redact_assistant_reply
 diff --git a/tests/gateway/test_delivery_ledger.py b/tests/gateway/test_delivery_ledger.py
-index 9f653042..9c1b425a 100644
+index 9f653042..a5ccb184 100644
 --- a/tests/gateway/test_delivery_ledger.py
 +++ b/tests/gateway/test_delivery_ledger.py
 @@ -12,14 +12,20 @@ id stability, and the startup redelivery sweep's contract:
@@ -1878,7 +1881,7 @@ index 9f653042..9c1b425a 100644
  from tests.fixtures.storage_holder import raw_holder
  from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
  
-@@ -361,6 +367,281 @@ class TestRuntimeFailedSweep:
+@@ -361,6 +367,332 @@ class TestRuntimeFailedSweep:
          assert _row("ob-1")["state"] == "abandoned"
  
  
@@ -2157,10 +2160,61 @@ index 9f653042..9c1b425a 100644
 +        assert _row("ob-crash") is None
 +
 +
++class TestMaskingFailureAtRecovery:
++    """With the scrub down, the fixed notice must not make two different replies compare equal."""
++
++    FIRST, SECOND = "the first reply", "a different second reply"
++    break_redactor = staticmethod(TestMaskingFailure._break_redactor)
++
++    @staticmethod
++    def _recover(content, since):
++        dl.record_crash_left_reply(obligation_id="ob-crash", session_key="agent:main:slack:channel:C1", platform="slack",
++                                   chat_id="C1", thread_id="171.001", content=content, since=since)
++
++    @pytest.mark.parametrize("delivered", [False, True], ids=["owed", "delivered"])
++    @pytest.mark.parametrize("down_at_record", [False, True], ids=["copy-masked", "copy-dropped"])
++    def test_a_different_reply_is_still_adopted(self, monkeypatch, down_at_record, delivered):
++        since = time.time() - 1
++        if down_at_record:
++            self.break_redactor(monkeypatch)
++        _record(content=self.FIRST)
++        if delivered:
++            dl.mark_delivered("ob-1")
++        self.break_redactor(monkeypatch)
++
++        self._recover(self.SECOND, since)
++
++        assert _row("ob-crash")["content"] == self.SECOND
++
++    @pytest.mark.parametrize("delivered", [False, True], ids=["owed", "delivered"])
++    def test_the_same_reply_is_not_adopted(self, monkeypatch, delivered):
++        since = time.time() - 1
++        _record(content=self.FIRST)
++        if delivered:
++            dl.mark_delivered("ob-1")
++        self.break_redactor(monkeypatch)
++
++        self._recover(self.FIRST, since)
++
++        assert _row("ob-crash") is None
++
++    @pytest.mark.parametrize("settle", ["delivered", "refused"])
++    def test_row_settled_with_the_scrub_down_holds_no_key(self, monkeypatch, settle):
++        self.break_redactor(monkeypatch)
++        _record(content=TEXT)
++
++        if settle == "delivered":
++            dl.mark_delivered("ob-1")
++        else:
++            assert dl.mark_refused("ob-1", SimpleNamespace(raw_response={"permanent": True}), "blocked") is True
++
++        assert (_row("ob-1")["content"], _copy("ob-1")) == (TestMaskingFailure.DROPPED, None)
++
++
  class TestPrune:
      def test_old_delivered_rows_pruned(self):
          _record()
-@@ -911,3 +1192,72 @@ class TestOwnerAlivePidProbe:
+@@ -911,3 +1243,72 @@ class TestOwnerAlivePidProbe:
          )
          assert dl._owner_alive(4242, 999) is True
          assert calls == [4242]
