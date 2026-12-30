@@ -90,7 +90,7 @@ def test_no_deny_or_ask_rule_tilde_neither_calls_the_terminal_nor_blocks(hooks):
 
 def test_cwd_tilde_one_call_already_stores_the_home(hooks):
     fake = tilde(hooks, replies=((0, f"{ROOT}\n/home/nyra\n"),), cwd="~")
-    homes = lambda: [c for c in fake.calls if c.startswith("cd ~")]
+    homes = lambda: [c for c in fake.calls if c.startswith("(cd ~")]
     assert pre(hooks, "read_file", path="~/repo/ok") is None and len(homes()) == 1
     assert (
         pre(hooks, "read_file", path="~/repo/secret/k")["action"] == "block" and len(homes()) == 1
@@ -101,7 +101,7 @@ def test_absolute_cwd_with_tilde_makes_exactly_one_call(hooks):
     fake = tilde(hooks)
     pre(hooks, "read_file", path="~/repo/ok")
     pre(hooks, "terminal", command="cat ~/repo/ok")
-    assert fake.calls == ["cd ~ && pwd && cd ~ && pwd"]
+    assert fake.calls == ["(cd ~ && pwd && cd ~ && pwd)"]
 
 
 def test_absolute_cwd_without_tilde_does_not_call_the_runner(hooks):

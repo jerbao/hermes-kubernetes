@@ -425,7 +425,8 @@ def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None
     cd = "" if target == shlex.quote(cwd) and cwd != "~" and not _local() else f"cd {target} && "
     # one round trip also caches the home, so a later `~` check costs no extra cold call
     run_pwd = _bounded(_runner(task_id, None), deadline)
-    code, out = project.read(run_pwd, f"{cd}pwd && cd ~ && pwd", _COLD_TIMEOUT)
+    # in a subshell: Hermes adopts the folder a command ends in, and a second read would start there
+    code, out = project.read(run_pwd, f"({cd}pwd && cd ~ && pwd)", _COLD_TIMEOUT)
     lines = out.strip().splitlines()
     path, home = (lines[-2], lines[-1]) if len(lines) >= 2 else ("", "")
     if code != 0 or not posixpath.isabs(path) or not posixpath.isabs(home):
