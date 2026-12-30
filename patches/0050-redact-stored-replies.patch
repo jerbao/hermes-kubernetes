@@ -397,7 +397,7 @@ index d5d3eb30..79832719 100644
              purged = False
              print(
 diff --git a/persistence/authority/coordination.py b/persistence/authority/coordination.py
-index a27b1be3..6c53973c 100644
+index a27b1be3..cb73bb68 100644
 --- a/persistence/authority/coordination.py
 +++ b/persistence/authority/coordination.py
 @@ -620,40 +620,40 @@ class CoordinationRepository(SubagentLedger, Protocol):
@@ -413,7 +413,7 @@ index a27b1be3..6c53973c 100644
 -    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
 -        """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content was created at or after ``since``."""
 +    def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None, redact: Optional[Callable[[str], str]] = None) -> None:
-+        """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content (its own, its ``masked_content``, or, when ``redact`` is given, ``redact`` of its own equal to the content or to ``redact`` of it) was created at or after ``since``."""
++        """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content (its own, its ``masked_content``, or ``redact`` of its own when given and it has no ``masked_content``) was created at or after ``since``."""
          ...
  
      def mark_obligation_attempting(self, *, obligation_id: str) -> None:
@@ -423,7 +423,7 @@ index a27b1be3..6c53973c 100644
 -    def mark_obligation_delivered(self, *, obligation_id: str) -> None:
 -        """State ``delivered``, ``updated_at`` now, error cleared."""
 +    def mark_obligation_delivered(self, *, obligation_id: str, redact: Optional[Callable[[str], str]] = None) -> None:
-+        """State ``delivered``, ``updated_at`` now, error cleared; when ``redact`` is given, the content becomes ``redact`` of ``masked_content`` (of the content when unset) and ``masked_content`` is cleared."""
++        """State ``delivered``, ``updated_at`` now, error cleared; when ``redact`` is given, the content becomes ``masked_content`` (``redact`` of the content when unset) and ``masked_content`` is cleared."""
          ...
  
      def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
@@ -433,7 +433,7 @@ index a27b1be3..6c53973c 100644
 -    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
 -        """State ``abandoned`` (terminal: no sweep claims it, retention prunes it), ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
 +    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '', redact: Optional[Callable[[str], str]] = None) -> None:
-+        """State ``abandoned`` (terminal: no sweep claims it, retention prunes it), ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL; when ``redact`` is given, the content becomes ``redact`` of ``masked_content`` (of the content when unset) and ``masked_content`` is cleared."""
++        """State ``abandoned`` (terminal: no sweep claims it, retention prunes it), ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL; when ``redact`` is given, the content becomes ``masked_content`` (``redact`` of the content when unset) and ``masked_content`` is cleared."""
          ...
  
      def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
@@ -454,7 +454,7 @@ index a27b1be3..6c53973c 100644
  
      # ── reads ──
 diff --git a/persistence/housekeeping/profile_identity.py b/persistence/housekeeping/profile_identity.py
-index b2bf7eb4..bea1e32f 100644
+index b2bf7eb4..9b6c09cb 100644
 --- a/persistence/housekeeping/profile_identity.py
 +++ b/persistence/housekeeping/profile_identity.py
 @@ -14,7 +14,7 @@ from __future__ import annotations
@@ -474,10 +474,10 @@ index b2bf7eb4..bea1e32f 100644
 -        """Settle ``profile``'s identity in one write: delete its routing entries (every routing scope), heartbeat rows, topic-mode rows and topic bindings (owner tag OR key namespace); mark its non-terminal delivery obligations ``abandoned``; never touch session rows. *routes_only*: only the routing entries and topic rows (what a rekey onto ``profile`` would collide with), never heartbeats or obligations, whose ``profile`` names the transport and can be another agent's. An empty stripped name returns empty counts with no write. Idempotent: a second purge counts zero."""
 +    def purge_profile(self, profile: str, *, routes_only: bool = False,
 +                      redact: Optional[Callable[[str], str]] = None) -> ProfilePurgeCounts:
-+        """Settle ``profile``'s identity in one write: delete its routing entries (every routing scope), heartbeat rows, topic-mode rows and topic bindings (owner tag OR key namespace); mark its non-terminal delivery obligations ``abandoned``, their content replaced by ``redact`` of the masked copy (of the content when there is none) when given; never touch session rows. *routes_only*: only the routing entries and topic rows (what a rekey onto ``profile`` would collide with), never heartbeats or obligations, whose ``profile`` names the transport and can be another agent's. An empty stripped name returns empty counts with no write. Idempotent: a second purge counts zero."""
++        """Settle ``profile``'s identity in one write: delete its routing entries (every routing scope), heartbeat rows, topic-mode rows and topic bindings (owner tag OR key namespace); mark its non-terminal delivery obligations ``abandoned``, their content replaced by the masked copy (``redact`` of the content when there is none) when given; never touch session rows. *routes_only*: only the routing entries and topic rows (what a rekey onto ``profile`` would collide with), never heartbeats or obligations, whose ``profile`` names the transport and can be another agent's. An empty stripped name returns empty counts with no write. Idempotent: a second purge counts zero."""
          ...
 diff --git a/persistence/sqlite/gateway/_delivery_ledger.py b/persistence/sqlite/gateway/_delivery_ledger.py
-index af0a3fc6..2da8afd5 100644
+index af0a3fc6..922364b3 100644
 --- a/persistence/sqlite/gateway/_delivery_ledger.py
 +++ b/persistence/sqlite/gateway/_delivery_ledger.py
 @@ -47,7 +47,8 @@ def _ensure_obligations_table(conn) -> None:
@@ -498,20 +498,20 @@ index af0a3fc6..2da8afd5 100644
 +        add_column_if_missing(conn, "delivery_obligations", "masked_content", "masked_content TEXT")
 +
 +
-+# Masks a settled row, from the copy masked when it was recorded: a secret registered in a process that died is
-+# unknown to this one.
++# Settles a row with the copy masked when it was recorded: a secret registered in a process that died is unknown to
++# this one, and masking a long reply here would hold the write lock. Only a row without a copy is masked now.
 +def _mask_settled(conn, obligation_id: str, redact: Optional[Callable[[str], str]]) -> None:
 +    if redact is None:
 +        return
-+    row = conn.execute("SELECT COALESCE(masked_content, content) FROM delivery_obligations WHERE obligation_id=?",
++    row = conn.execute("SELECT content, masked_content FROM delivery_obligations WHERE obligation_id=?",
 +                       (obligation_id,)).fetchone()
 +    if row is not None:
 +        conn.execute("UPDATE delivery_obligations SET content=?, masked_content=NULL WHERE obligation_id=?",
-+                     (redact(row[0]), obligation_id))
++                     (redact(row[0]) if row[1] is None else row[1], obligation_id))
  
  
  # Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
-@@ -115,29 +130,41 @@ class DeliveryObligationVerbs:
+@@ -115,29 +130,38 @@ class DeliveryObligationVerbs:
      # Records a pending obligation owned by ``owner``, replacing a row with the same id, then prunes.
      def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
                                     thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
@@ -549,17 +549,14 @@ index af0a3fc6..2da8afd5 100644
 +            rows = conn.execute(
 +                "SELECT content, masked_content FROM delivery_obligations WHERE session_key = ? AND created_at >= ?",
 +                (session_key, since)).fetchall()
-+            if any(masked == content for _, masked in rows):
++            if any(content in row for row in rows):
 +                return
-+            if redact is not None and rows:
-+                # A settled row was masked twice, and a second pass can shorten a token further.
-+                same = (content, redact(content))
-+                if any(redact(text) in same for text, _ in rows):
-+                    return
++            if redact is not None and any(redact(text) == content for text, masked in rows if masked is None):
++                return
              conn.execute(
                  """INSERT OR IGNORE INTO delivery_obligations
                     (obligation_id, session_key, platform, chat_id, thread_id,
-@@ -153,8 +180,10 @@ class DeliveryObligationVerbs:
+@@ -153,8 +177,10 @@ class DeliveryObligationVerbs:
              self._obligation_write(_do)
  
      # Sets one row's state and error whatever its owner; the error keeps its first 500 characters.
@@ -571,7 +568,7 @@ index af0a3fc6..2da8afd5 100644
              conn.execute(
                  """UPDATE delivery_obligations
                     SET state=?, updated_at=?, last_error=?
-@@ -166,14 +195,16 @@ class DeliveryObligationVerbs:
+@@ -166,14 +192,16 @@ class DeliveryObligationVerbs:
      def mark_obligation_attempting(self, *, obligation_id: str) -> None:
          self._update_state(obligation_id, "attempting")
  
@@ -592,7 +589,7 @@ index af0a3fc6..2da8afd5 100644
  
      def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
          """Return an unsent runtime claim to ``failed`` without spending an attempt, fail-closed to the exact
-@@ -198,8 +229,9 @@ class DeliveryObligationVerbs:
+@@ -198,8 +226,9 @@ class DeliveryObligationVerbs:
      def sweep_recoverable_obligations(self, *, now: Optional[float] = None,
                                        deliverable_platforms: Optional[frozenset[str]] = None,
                                        deliverable_targets: Optional[frozenset[tuple[str, str]]] = None,
@@ -604,7 +601,7 @@ index af0a3fc6..2da8afd5 100644
          """Claim undelivered rows of dead owners: each claim re-stamps the owner, moves the row to ``attempting`` and
          spends an attempt, guarded on the previous owner stamp. Exhausted or stale rows become ``abandoned``; a
          flood row inside its wait is adopted without spending an attempt; rows of a platform or target the caller
-@@ -222,6 +254,7 @@ class DeliveryObligationVerbs:
+@@ -222,6 +251,7 @@ class DeliveryObligationVerbs:
                      conn.execute(
                          """UPDATE delivery_obligations
                             SET state='abandoned', updated_at=? WHERE obligation_id=?""", (now, oid))
@@ -612,7 +609,7 @@ index af0a3fc6..2da8afd5 100644
                      continue
                  if ((deliverable_platforms is not None and platform not in deliverable_platforms)
                          or (deliverable_targets is not None
-@@ -266,7 +299,9 @@ class DeliveryObligationVerbs:
+@@ -266,7 +296,9 @@ class DeliveryObligationVerbs:
      # candidate read saw it.
      def sweep_failed_obligations_for_runtime(self, platform: str, *, now: Optional[float] = None,
                                               profile: Optional[str] = None, owner: OwnerStamp,
@@ -623,7 +620,7 @@ index af0a3fc6..2da8afd5 100644
          """Claim this process's failed rows that are due for another send, for one adapter: only rows stamped to
          this exact process instance and profile, every update guarded by the prior owner stamp and ``failed``
          state. Claimed rows always carry a marker: the reconnect one, or the flood one."""
-@@ -296,11 +331,12 @@ class DeliveryObligationVerbs:
+@@ -296,11 +328,12 @@ class DeliveryObligationVerbs:
                      continue  # changed since the candidate read
                  owner_guard = (now, oid, owner_pid, owner_started_at)
                  if attempts >= OBLIGATION_MAX_ATTEMPTS or (now - created_at) > OBLIGATION_STALE_AFTER_SECONDS:
@@ -642,7 +639,7 @@ index af0a3fc6..2da8afd5 100644
                  if now < item.not_before:
                      continue  # the platform's wait or the backoff has not passed
 diff --git a/persistence/sqlite/housekeeping/profile_identity.py b/persistence/sqlite/housekeeping/profile_identity.py
-index dc3380d5..44d23e40 100644
+index dc3380d5..7c18a8cf 100644
 --- a/persistence/sqlite/housekeeping/profile_identity.py
 +++ b/persistence/sqlite/housekeeping/profile_identity.py
 @@ -6,7 +6,7 @@ from __future__ import annotations
@@ -675,12 +672,12 @@ index dc3380d5..44d23e40 100644
 +                if redact is not None:
 +                    # A ledger created before ``masked_content`` existed has only the exact text.
 +                    has_copy = "masked_content" in topic_columns.get("delivery_obligations", set())
-+                    source, clear = (("COALESCE(masked_content, content)", ", masked_content=NULL") if has_copy
-+                                     else ("content", ""))
-+                    for oid, content in conn.execute(
-+                            f"SELECT obligation_id, {source} FROM delivery_obligations {where}", params).fetchall():
++                    copy, clear = ("masked_content", ", masked_content=NULL") if has_copy else ("NULL", "")
++                    for oid, content, masked in conn.execute(
++                            f"SELECT obligation_id, content, {copy} FROM delivery_obligations {where}",
++                            params).fetchall():
 +                        conn.execute(f"UPDATE delivery_obligations SET content=?{clear} WHERE obligation_id=?",
-+                                     (redact(content), oid))
++                                     (redact(content) if masked is None else masked, oid))
                  counts["delivery_obligations"] = conn.execute(
 -                    "UPDATE delivery_obligations SET state='abandoned', updated_at=? "
 -                    f"WHERE ({by_profile}substr(session_key, 1, ?) = ?) "
@@ -1436,7 +1433,7 @@ index fe731b37..045071ed 100644
  from tests._fixtures.pooled_hooks import (
      flush_pooled_report,
 diff --git a/tests/contracts/_reference/authority/coordination_obligations.py b/tests/contracts/_reference/authority/coordination_obligations.py
-index 889b5830..97320222 100644
+index 889b5830..7171ef8c 100644
 --- a/tests/contracts/_reference/authority/coordination_obligations.py
 +++ b/tests/contracts/_reference/authority/coordination_obligations.py
 @@ -6,7 +6,7 @@ Rows live in the scope store's ``delivery_obligations`` table keyed by obligatio
@@ -1453,10 +1450,10 @@ index 889b5830..97320222 100644
  
  
 +def _mask_settled(row: dict[str, Any], redact: Optional[Callable[[str], str]]) -> None:
-+    """A settled row takes ``redact`` of the copy masked at record time (of its content when it has none)."""
++    """A settled row takes the copy masked at record time, as it is; ``redact`` of its content when it has none."""
 +    if redact is not None:
 +        copy = row.get("masked_content")
-+        row.update(content=redact(row["content"] if copy is None else copy), masked_content=None)
++        row.update(content=redact(row["content"]) if copy is None else copy, masked_content=None)
 +
 +
  class ObligationLedger:
@@ -1488,7 +1485,7 @@ index 889b5830..97320222 100644
          now = time.time()
          rows = self._obligations()
 -        if obligation_id in rows or any(row["session_key"] == session_key and row["content"] == content and row["created_at"] >= since for row in rows.values()):
-+        if obligation_id in rows or any(row["session_key"] == session_key and row["created_at"] >= since and (row["content"] == content or row.get("masked_content") == content or redact is not None and redact(row["content"]) in (content, redact(content))) for row in rows.values()):
++        if obligation_id in rows or any(row["session_key"] == session_key and row["created_at"] >= since and (row["content"] == content or row.get("masked_content") == content or redact is not None and row.get("masked_content") is None and redact(row["content"]) == content) for row in rows.values()):
              return
          rows[obligation_id] = {
              "obligation_id": obligation_id, "session_key": session_key, "platform": platform, "chat_id": str(chat_id),
@@ -1557,7 +1554,7 @@ index 889b5830..97320222 100644
              if now < item.not_before:
                  continue
 diff --git a/tests/contracts/_reference/housekeeping/profile_identity.py b/tests/contracts/_reference/housekeeping/profile_identity.py
-index b2890666..0f1576ef 100644
+index b2890666..4c06b7a0 100644
 --- a/tests/contracts/_reference/housekeeping/profile_identity.py
 +++ b/tests/contracts/_reference/housekeeping/profile_identity.py
 @@ -8,7 +8,7 @@ from __future__ import annotations
@@ -1584,7 +1581,7 @@ index b2890666..0f1576ef 100644
              row.update(state="abandoned", updated_at=now)
 +            if redact is not None:
 +                copy = row.get("masked_content")
-+                row.update(content=redact(row["content"] if copy is None else copy), masked_content=None)
++                row.update(content=redact(row["content"]) if copy is None else copy, masked_content=None)
          return {"delivery_obligations": len(unfinished)}
  
 -    def purge_profile(self, profile: str, *, routes_only: bool = False) -> ProfilePurgeCounts:
@@ -1603,10 +1600,10 @@ index b2890666..0f1576ef 100644
      def rehome_paths(self, prefixes: Mapping[str, str], homes: Optional[Mapping[str, str]] = None) -> int:
          from tests.contracts._reference.conversation.transcript_store import transcripts_of
 diff --git a/tests/contracts/authority/test_delivery_ledger_contract.py b/tests/contracts/authority/test_delivery_ledger_contract.py
-index 8ec3e33a..5c055217 100644
+index 8ec3e33a..c805199a 100644
 --- a/tests/contracts/authority/test_delivery_ledger_contract.py
 +++ b/tests/contracts/authority/test_delivery_ledger_contract.py
-@@ -175,3 +175,129 @@ def test_runtime_sweep_claims_due_unchanged_rows_of_this_owner(backend, scope_a,
+@@ -175,3 +175,121 @@ def test_runtime_sweep_claims_due_unchanged_rows_of_this_owner(backend, scope_a,
          OBLIGATION_RECONNECTED_MARKER, True, "send_path_degraded", 1)
      assert claimed["o-flood"].marker == OBLIGATION_FLOOD_MARKER
      assert {row.last_error for row in coord.list_owned_failed_obligations(owner=ME)} == {"boom"}
@@ -1691,7 +1688,7 @@ index 8ec3e33a..5c055217 100644
 +@pytest.mark.parametrize("settle", [_settle_delivered, _settle_abandoned, _settle_by_recoverable_sweep, _settle_by_runtime_sweep])
 +@pytest.mark.parametrize("redact, matches, adopted", [
 +    ({}, ["reply", "the copy"], "<the copy>"),
-+    ({"redact": lambda text: f"<{text}>"}, ["<the copy>"], "the copy"),
++    ({"redact": lambda text: f"<{text}>"}, ["the copy"], "reply"),
 +], ids=["plain", "redact"])
 +def test_a_settled_row_takes_redact_of_its_masked_copy(backend, scope_a, clock, settle, redact, matches, adopted):
 +    coord = backend.open(scope_a).coordination
@@ -1708,39 +1705,31 @@ index 8ec3e33a..5c055217 100644
 +    assert probe("o-new", adopted) == {"sk-o-1"}
 +
 +
-+def _shorten(text):
-+    """Not idempotent, like a masked ``Bearer`` token: a second pass shortens it again, a third changes nothing."""
-+    return text.replace("xx", "x", 1)
-+
-+
-+@pytest.mark.parametrize("settle", [_settle_delivered, _settle_abandoned])
-+@pytest.mark.parametrize("content, since, created", [
-+    ("token xx", NOW, False),
-+    ("other xx", NOW, True),
-+    ("token xx", NOW + 1, True),
-+], ids=["masked-once", "other-reply", "before-since"])
-+def test_crash_left_reply_matches_a_row_masked_twice(backend, scope_a, clock, settle, content, since, created):
++@pytest.mark.parametrize("settle", [_settle_delivered, _settle_abandoned, _settle_by_recoverable_sweep, _settle_by_runtime_sweep])
++def test_redact_is_not_called_for_a_row_with_a_masked_copy(backend, scope_a, clock, settle):
 +    coord = backend.open(scope_a).coordination
-+    _record_copy(coord, "token xx")  # the transcript's copy: masked once
-+    settle(coord, clock, {"redact": _shorten})  # the settled content: masked twice
-+    assert _shorten("token xx") != "token xx"
-+    coord.record_crash_left_reply(obligation_id="o-crash", session_key="sk-o-1", platform="telegram", chat_id="42",
-+                                  thread_id=None, content=content, since=since, redact=_shorten)
-+    assert (RecordedOwner(None, None) in coord.list_obligation_owners()) is created
++    calls = []
 +
++    def redact(text):
++        calls.append(text)
++        return f"<{text}>"
 +
-+def test_crash_left_reply_matches_an_owed_raw_row_through_one_pass(backend, scope_a, clock):
-+    coord = backend.open(scope_a).coordination
-+    record(coord, "o-1", owner=ME, content="token xxx")
-+    assert _shorten(_shorten("token xxx")) != _shorten("token xxx") == "token xx"
-+    coord.record_crash_left_reply(obligation_id="o-crash", session_key="sk-o-1", platform="telegram", chat_id="42",
-+                                  thread_id=None, content="token xx", since=NOW, redact=_shorten)
-+    assert RecordedOwner(None, None) not in coord.list_obligation_owners()
++    _record_copy(coord, "the copy")
++    settle(coord, clock, {"redact": redact})
++    assert calls == []
++    record(coord, "o-2", owner=ME)  # a second session: its owed row has a copy too
++    coord.record_delivery_obligation(obligation_id="o-2", session_key="sk-o-2", platform="telegram", chat_id="42", thread_id=None,
++                                     content="reply", owner=ME, masked_content="copy 2")
++    coord.record_crash_left_reply(obligation_id="o-crash", session_key="sk-o-2", platform="telegram", chat_id="42",
++                                  thread_id=None, content="another reply", since=0, redact=redact)
++
++    assert calls == []
++    assert RecordedOwner(None, None) in coord.list_obligation_owners()
 diff --git a/tests/contracts/housekeeping/test_profile_identity_contract.py b/tests/contracts/housekeeping/test_profile_identity_contract.py
-index 5151c196..c7c36cd0 100644
+index 5151c196..eff003b9 100644
 --- a/tests/contracts/housekeeping/test_profile_identity_contract.py
 +++ b/tests/contracts/housekeeping/test_profile_identity_contract.py
-@@ -369,3 +369,46 @@ def test_rehome_paths_reaches_every_stored_copy_in_the_form_it_is_stored(backend
+@@ -369,3 +369,47 @@ def test_rehome_paths_reaches_every_stored_copy_in_the_form_it_is_stored(backend
      assert rows[0].api_content == "[context]\n@image:/cloud/w/images/a.png"
      assert rows[1].content == [{"type": "text", "text": f"see /cloud/w/images/My Pics/b.png, /cloud/w/images/e.png; not /mnt/mirror{accented}d.png"},
                                 {"type": "image_url", "image_url": {"url": "/cloud/w/images/c.png"}}]
@@ -1774,6 +1763,7 @@ index 5151c196..c7c36cd0 100644
 +
 +@pytest.mark.parametrize("redact", [None, lambda text: f"<{text}>"], ids=["plain", "redact"])
 +def test_purge_settles_an_abandoned_reply_with_its_masked_copy(backend, scope_a, redact):
++    # A redact that would change the copy: the copy is stored as it is.
 +    store_a = backend.open(scope_a)
 +    session_key = profile_namespace(OLD) + "c"
 +    store_a.coordination.record_delivery_obligation(obligation_id="copied", session_key=session_key, platform=NS, chat_id="42",
@@ -1782,7 +1772,7 @@ index 5151c196..c7c36cd0 100644
 +
 +    store_a.profile_identity.purge_profile(OLD, **({} if redact is None else {"redact": redact}))
 +
-+    kept, gone = (["reply", "copy"], "<copy>") if redact is None else (["<copy>"], "copy")
++    kept, gone = (["reply", "copy"], "<copy>") if redact is None else (["copy"], "reply")
 +    for n, content in enumerate(kept + [gone]):
 +        store_a.coordination.record_crash_left_reply(obligation_id=f"probe-{n}", session_key=session_key, platform=NS,
 +                                                     chat_id="42", thread_id=None, content=content, since=0)
@@ -1857,7 +1847,7 @@ index 00000000..7923ace4
 +    assert (redact_assistant_reply(TEXT) == TEXT) is not request.param
 +    return redact_assistant_reply
 diff --git a/tests/gateway/test_delivery_ledger.py b/tests/gateway/test_delivery_ledger.py
-index 9f653042..a5ccb184 100644
+index 9f653042..3314aed9 100644
 --- a/tests/gateway/test_delivery_ledger.py
 +++ b/tests/gateway/test_delivery_ledger.py
 @@ -12,14 +12,20 @@ id stability, and the startup redelivery sweep's contract:
@@ -1881,7 +1871,7 @@ index 9f653042..a5ccb184 100644
  from tests.fixtures.storage_holder import raw_holder
  from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
  
-@@ -361,6 +367,332 @@ class TestRuntimeFailedSweep:
+@@ -361,6 +367,374 @@ class TestRuntimeFailedSweep:
          assert _row("ob-1")["state"] == "abandoned"
  
  
@@ -1964,15 +1954,26 @@ index 9f653042..a5ccb184 100644
 +
 +        monkeypatch.setattr("agent.redact.redact_sensitive_text", boom)
 +
-+    def test_delivered_row_drops_the_text_and_is_not_claimed_again(self, monkeypatch):
++    @pytest.mark.parametrize("copy", [True, False], ids=["with-copy", "without-copy"])
++    def test_delivered_row_with_the_scrub_down_is_not_sent_or_adopted_again(self, monkeypatch, copy):
++        from agent.redact_phone_policy import redact_assistant_reply
++
++        monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
++        masked, since = redact_assistant_reply(TEXT), time.time() - 1
 +        _record(content=TEXT)
++        if not copy:
++            _execute("UPDATE delivery_obligations SET masked_content=NULL")
 +        self._break_redactor(monkeypatch)
 +
 +        dl.mark_delivered("ob-1")
 +
-+        assert (_row("ob-1")["state"], _row("ob-1")["content"]) == ("delivered", self.DROPPED)
++        assert (_row("ob-1")["state"], _row("ob-1")["content"]) == ("delivered", masked if copy else self.DROPPED)
 +        _orphan("ob-1")
 +        assert dl.sweep_recoverable() == []
++        if copy:
++            dl.record_crash_left_reply(obligation_id="ob-crash", session_key="agent:main:slack:channel:C1", platform="slack",
++                                       chat_id="C1", thread_id="171.001", content=masked, since=since)
++            assert _row("ob-crash") is None
 +
 +    @pytest.mark.parametrize("copy", [True, False], ids=["with-copy", "without-copy"])
 +    def test_stale_row_whose_text_cannot_be_masked_does_not_stop_the_sweep(self, monkeypatch, copy):
@@ -2052,11 +2053,13 @@ index 9f653042..a5ccb184 100644
 +        assert _copy("ob-1") == (None if delivered else stored)
 +
 +    @pytest.mark.parametrize("settle", ["delivered", "refused", "startup-age", "runtime-age", "purge"])
-+    def test_row_settled_after_the_restart_has_no_vault_value(self, vault, settle):
++    def test_row_settled_after_the_restart_has_no_vault_value(self, vault, monkeypatch, settle):
 +        vault()
 +        key = "agent:gone:slack:channel:C1"
 +        _record(session_key=key, content=self.RAW, adapter_profile="gone")
 +        clear_vault_redaction_values()
++        calls = []
++        monkeypatch.setattr("agent.redact.redact_sensitive_text", lambda text, **_: calls.append(text) or text)
 +
 +        if settle == "delivered":
 +            dl.mark_delivered("ob-1")
@@ -2074,10 +2077,21 @@ index 9f653042..a5ccb184 100644
 +            else:
 +                assert dl.sweep_failed_for_runtime("slack", profile="gone") == []
 +
++        assert calls == []  # a row with a copy is never masked again
 +        row = _row("ob-1")
 +        assert row["state"] == ("delivered" if settle == "delivered" else "abandoned")
 +        assert self.VALUE not in row["content"] and row["content"].startswith("the site password is ")
 +        assert _copy("ob-1") is None
++
++    def test_recovery_does_not_mask_a_row_that_has_a_copy(self, monkeypatch):
++        since = time.time() - 1
++        _record(content=self.RAW)
++        calls = []
++        monkeypatch.setattr("agent.redact.redact_sensitive_text", lambda text, **_: calls.append(text) or text)
++
++        self._recover("another reply", since)
++
++        assert calls == [] and _row("ob-crash")["content"] == "another reply"
 +
 +    def test_owed_row_claimed_after_the_restart_is_resent_as_it_was(self, vault):
 +        vault()
@@ -2137,7 +2151,7 @@ index 9f653042..a5ccb184 100644
 +
 +
 +class TestSettledRowMaskedTwice:
-+    """A second masking pass can shorten a token further than the transcript's single pass did."""
++    """A second masking pass shortens a Bearer token further, so a settled row takes the copy as it is."""
 +
 +    RAW = "Authorization: Bearer " + "q7Rt2mZp9Xk4" * 3
 +
@@ -2152,7 +2166,7 @@ index 9f653042..a5ccb184 100644
 +            dl.mark_delivered("ob-1")
 +        else:
 +            assert dl.mark_refused("ob-1", SimpleNamespace(raw_response={"permanent": True}), "blocked") is True
-+        assert _row("ob-1")["content"] != stored
++        assert _row("ob-1")["content"] == stored
 +
 +        dl.record_crash_left_reply(obligation_id="ob-crash", session_key="agent:main:slack:channel:C1", platform="slack",
 +                                   chat_id="C1", thread_id="171.001", content=stored, since=since)
@@ -2211,10 +2225,28 @@ index 9f653042..a5ccb184 100644
 +        assert (_row("ob-1")["content"], _copy("ob-1")) == (TestMaskingFailure.DROPPED, None)
 +
 +
++    @pytest.mark.parametrize("delivered", [False, True], ids=["owed", "delivered"])
++    def test_unsent_reply_that_only_a_second_pass_confuses_is_adopted(self, monkeypatch, delivered):
++        monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
++        raw, other = TestSettledRowMaskedTwice.RAW, "Authorization: Bearer " + "w3Ns8vBc1Ld6" * 3
++        first, second = redact_assistant_reply(raw), redact_assistant_reply(other)
++        assert first != second and redact_assistant_reply(first) == redact_assistant_reply(second)
++        since = time.time()
++        _record(content=raw)
++        _execute("UPDATE delivery_obligations SET created_at=?", (since,))
++        if delivered:
++            dl.mark_delivered("ob-1")
++
++        dl.record_crash_left_reply(obligation_id="ob-crash", session_key="agent:main:slack:channel:C1", platform="slack",
++                                   chat_id="C1", thread_id="171.001", content=second, since=since)
++
++        assert _row("ob-crash")["content"] == second
++
++
  class TestPrune:
      def test_old_delivered_rows_pruned(self):
          _record()
-@@ -911,3 +1243,72 @@ class TestOwnerAlivePidProbe:
+@@ -911,3 +1285,72 @@ class TestOwnerAlivePidProbe:
          )
          assert dl._owner_alive(4242, 999) is True
          assert calls == [4242]
