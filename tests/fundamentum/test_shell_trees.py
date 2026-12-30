@@ -2,7 +2,7 @@
 
 import unittest
 
-from fundamentum.shell import parse
+from fundamentum.shell import Plan, parse, parse_code
 
 
 class TreesTest(unittest.TestCase):
@@ -38,6 +38,31 @@ class TreesTest(unittest.TestCase):
         for cmd in ("cp f /d/", "mkdir -p /d"):
             with self.subTest(cmd):
                 self.assertEqual(parse(cmd, "/w").trees, [])
+
+
+class LostTreeTest(unittest.TestCase):
+    def test_a_tree_sent_where_only_the_shell_knows_is_a_write(self):
+        for cmd in ('tar -xf a -C "$D"', 'unzip a.zip -d "$D"', 'git clone u "$D"'):
+            with self.subTest(cmd):
+                plan = parse(cmd, "/w")
+                self.assertTrue(plan.lost_tree)
+                self.assertFalse(plan.empty())
+                self.assertFalse(plan.unresolved)
+                self.assertEqual(plan.trees, [])
+
+    def test_a_literal_destination_or_a_listing_loses_no_tree(self):
+        for cmd in ("tar -xf a -C /d", "git clone u /d", 'tar -tf "$D"', "ls"):
+            with self.subTest(cmd):
+                self.assertFalse(parse(cmd, "/w").lost_tree)
+
+    def test_merge_keeps_lost_tree(self):
+        plan = Plan()
+        plan.merge(parse('tar -xf a -C "$D"', "/w"))
+        plan.merge(parse("ls", "/w"))
+        self.assertTrue(plan.lost_tree)
+        self.assertFalse(plan.empty())
+        code = "import os\nos.system('tar -xf a -C \"$D\"')"
+        self.assertTrue(parse_code(code, "/w").lost_tree)
 
 
 class TarGitFlagsTest(unittest.TestCase):

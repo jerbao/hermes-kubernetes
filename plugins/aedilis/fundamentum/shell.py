@@ -385,6 +385,7 @@ class Plan:
     runs: List[Run] = field(default_factory=list)  # every command it runs, cd followed
     moves_cwd: bool = False  # it holds a cd, pushd or popd, which may fail or never run
     roots: _Unique = field(default_factory=_Unique)  # literal folders a find/rsync deletes under
+    lost_tree: bool = False  # a whole tree goes to a folder only the shell knows
 
     def __post_init__(self) -> None:
         for name in ("files", "trees", "pending", "roots"):
@@ -392,11 +393,20 @@ class Plan:
                 setattr(self, name, _Unique(getattr(self, name)))
 
     def empty(self) -> bool:
-        return not (self.files or self.args or self.copies or self.trees or self.unresolved)
+        return not (
+            self.files
+            or self.args
+            or self.copies
+            or self.trees
+            or self.unresolved
+            or self.lost_tree
+        )
 
     def tree(self, raw: str, cwd: Optional[str]) -> None:
         path = _path(raw, cwd)
-        if path is not None:
+        if path is None:
+            self.lost_tree = True
+        else:
             self.trees.add(path)
 
     def file(self, raw: str, cwd: Optional[str]) -> None:
@@ -442,6 +452,7 @@ class Plan:
         self.unresolved = self.unresolved or other.unresolved
         self.blind = self.blind or other.blind
         self.moves_cwd = self.moves_cwd or other.moves_cwd
+        self.lost_tree = self.lost_tree or other.lost_tree
         self.roots.add(*other.roots)
         self.pending.add(*other.pending)
         self.runs += other.runs
@@ -1530,7 +1541,8 @@ def _parse(
         tokens, subs = _tokens(command, extglob)
     except ValueError:
         if extglob:  # not a pattern (`print('a!(')`): the other reading stands, unless `shopt` asks for patterns
-            return Plan(unresolved="extglob" in command), False
+            # bash reads a whole line before running it: the option only changes the lines after its own
+            return Plan(unresolved=bool(re.search(r"extglob[^\n]*\n", command))), False
         plan.unresolved = True
         plan.pending.append(command)
         return plan, False

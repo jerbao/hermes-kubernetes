@@ -21,12 +21,13 @@ a publishing `gh`), `9c086b6` (a recursive delete with an unknown target), `9fa7
 4. The message says which form is accepted, so the next attempt can pass.
 5. A new spelling that passes is a reason to narrow what is accepted, not to add it to a list.
 
-First use: when the session's folder was deleted, `aegis` accepts only writes to literal absolute
-paths, even with an explicit `workdir`.
+First use: when the session's folder was deleted, `aegis` refuses every write it sees in a terminal
+command or in `execute_code`, even with an explicit `workdir` or a full path, until a lone `cd` moves
+the session to a folder that exists. `write_file` and `patch` with a full path are checked as usual.
 
 ## Consequences
 
-- Some harmless commands are refused and have to be rewritten, such as `cd src && rm a.py` with the
+- Some harmless commands are refused and need one more step, such as `rm /full/path/a.txt` with the
   session's folder deleted.
 - Reading a command is still best effort. These gates prevent mistakes and are not a security
   boundary against a hostile command.

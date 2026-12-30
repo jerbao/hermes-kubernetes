@@ -142,10 +142,20 @@ def _parents(path):
         path = parent
 
 
+def _literal_brackets(name):
+    """``name`` with each ``[`` that opens no class written ``[[]``: ``glob`` looks for its end every time."""
+    end = name.rfind("]") + 1
+    # the lookahead keeps a first `]` inside the class, as `glob` does: `[]` alone opens none
+    head = re.sub(
+        r"\[(?=([!^]?\]?))\1[^\]]*\]|\[", lambda m: "[[]" if m[0] == "[" else m[0], name[:end]
+    )
+    return head + name[end:].replace("[", "[[]")
+
+
 def _python_glob(pattern):
     """``pattern`` in the syntax of ``glob``, which lacks ``[^x]`` and ``[[:alpha:]]`` (read as ``?``)."""
     if not re.search(r"\[[:.=]", pattern):
-        return pattern.replace("[^", "[!")
+        return "/".join(map(_literal_brackets, pattern.split("/"))).replace("[^", "[!")
     # the searches below are quadratic in a name; `*` does not match a leading dot, so it stays
     pattern = "/".join(
         ("." if name.startswith(".") else "") + "*" if len(name) > 1000 and "[" in name else name

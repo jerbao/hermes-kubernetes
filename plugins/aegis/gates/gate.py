@@ -273,29 +273,11 @@ def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verd
 _SOMEWHERE = "/\0aegis-cwd"
 
 CWD_GONE = (
-    "Aegis gates: the session's folder was deleted, so only writes to literal absolute paths can be "
-    "checked, even with a workdir; call blocked. Retry with the full path of every file written or "
-    "deleted: no relative path, variable or substitution. Instead of find -delete, find -exec or "
-    "rsync --delete, name the paths in rm, cp or mv."
+    "Aegis gates: the session's folder was deleted, so a write from the terminal or execute_code "
+    "cannot be checked, even with a workdir or a full path; call blocked. First run "
+    "`cd /a/folder/that/exists` in the terminal, alone and without a workdir, then retry. "
+    "write_file and patch also accept a full path."
 )
-
-
-def _targets(plan: shell.Plan) -> tuple:
-    return plan.request(), plan.trees, plan.roots
-
-
-# not a piece of a path (`my-cd/x`), nor a value (`x=cd`): `$x` may also be part of a target
-_CD = re.compile(r"""(?<![\w./=-])(?<!=["'\\])(?:cd|pushd|popd)(?![\w./-])""")
-# deep, so that a path that climbs (`../../x`) does not meet the one read from `_SOMEWHERE`
-_ELSEWHERE = "/\0aegis-other" + "/d" * 64
-
-
-def _moves_with_folder(command: str, parse: Any) -> bool:
-    """Whether a write of ``command`` lands elsewhere when the folder changes, no ``cd`` being trusted."""
-    text = _CD.sub(":", command)
-    here = parse(text, _SOMEWHERE)
-    # `moves_cwd`: a cd is left, spelled so the search misses it (`c\d`)
-    return here.unresolved or here.moves_cwd or _targets(here) != _targets(parse(text, _ELSEWHERE))
 
 
 def _session_folder(space: spaces.Lazy) -> Optional[str]:
@@ -337,6 +319,9 @@ def _check_shell(
     draft = None if once else parse(command, workdir if explicit else _SOMEWHERE)
     if draft is not None and draft.empty():
         return ALLOW  # writes nothing: no need to ask the terminal anything
+    session_folder = _session_folder(space)
+    if session_folder == "":
+        return Verdict(False, CWD_GONE, "cwd_gone")
     cwd = (
         workdir if explicit else posixpath.normpath(posixpath.join(space.get().cwd, workdir or "."))
     )
@@ -344,30 +329,16 @@ def _check_shell(
     if once and plan.empty():
         return ALLOW
     folder = cwd if explicit else space.get().cwd  # a relative workdir may exist when this does not
-    session_folder = _session_folder(space) if explicit else None
     facts = space.get().inspect(
         request(
             cwd=folder,
             repos=[cwd, *plan.roots],
-            folders=[session_folder] if session_folder else [],
+            folders=[session_folder] if explicit and session_folder else [],
             **plan.request(),
         )
     )
-    if (session_folder == "" or session_folder in (facts.get("gone") or ())) and _moves_with_folder(
-        command, parse
-    ):
-        return Verdict(False, CWD_GONE, "cwd_gone")
-    # Hermes runs the command in the nearest parent left, so a target that moves with the cwd is not the one checked
-    # (a cd that fails or never runs leaves the rest of the command in that parent too)
-    if (
-        facts.get("cwd_gone")
-        and not explicit
-        and (
-            plan.unresolved
-            or plan.moves_cwd
-            or _targets(plan) != _targets(draft or parse(command, _SOMEWHERE))
-        )
-    ):
+    # Hermes runs the command in another folder then, and no reading tells for sure which targets move with it
+    if session_folder in (facts.get("gone") or ()) or (facts.get("cwd_gone") and not explicit):
         return Verdict(False, CWD_GONE, "cwd_gone")
     writes = shell.resolve(plan, facts)
     verdict = _uncovered(

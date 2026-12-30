@@ -193,6 +193,16 @@ class BracesTest(unittest.TestCase):
         command = "shopt -s extglob\necho @(#|$'\\''); rm -rf src"
         self.assertTrue(parse(command, "/w").unresolved)
 
+    def test_the_shopt_option_only_counts_for_the_lines_after_its_own(self):
+        text = "shopt -s extglob enables @( patterns"
+        for command in (text, f"echo a\n{text}"):
+            with self.subTest(command):
+                self.assertFalse(parse(command, "/w").unresolved)
+                self.assertFalse(parse_code(f"print({command!r})", "/w").unresolved)
+        command = "shopt -s extglob\nenables @( patterns"
+        self.assertTrue(parse(command, "/w").unresolved)
+        self.assertTrue(parse_code(f"print({command!r})", "/w").unresolved)
+
     def test_a_negated_subshell_is_not_an_extglob(self):
         for command in (
             "!(rm -rf /r/src)",
@@ -264,6 +274,48 @@ class PythonGlobTest(unittest.TestCase):
     def test_a_huge_name_without_classes_is_left_as_it_is(self):
         pattern = "/d/.[^a]" + "[b]" * 500
         self.assertEqual(_python_glob(pattern), "/d/.[!a]" + "[b]" * 500)
+
+
+class LiteralBracketTest(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.dir = Path(t.name).resolve()
+
+    def found(self, pattern):
+        return sorted(Path(p).name for p in glob.glob(f"{self.dir}/{_python_glob(pattern)}"))
+
+    def test_only_a_bracket_that_opens_no_class_is_escaped(self):
+        for pattern, expected in (
+            ("a[b", "a[[]b"),
+            ("[a][", "[a][[]"),
+            ("[]", "[[]]"),
+            ("[!a]", "[!a]"),
+            ("[^a]", "[!a]"),
+            ("[]a]", "[]a]"),
+            ("a[/b]", "a[[]/b]"),
+        ):
+            with self.subTest(pattern):
+                self.assertEqual(_python_glob(pattern), expected)
+
+    def test_names_with_a_literal_bracket_and_classes_still_match(self):
+        for name in ("x[1.py", "y[]z", "a", "b", "]"):
+            (self.dir / name).write_text("x")
+        for pattern, names in (
+            ("x[*", ["x[1.py"]),
+            ("y[]*", ["y[]z"]),
+            ("[a]", ["a"]),
+            ("[!a]", ["]", "b"]),
+            ("[]a]", ["]", "a"]),
+        ):
+            with self.subTest(pattern):
+                self.assertEqual(self.found(pattern), names)
+
+    def test_many_open_brackets_are_matched_fast(self):
+        (self.dir / "a").write_text("x")  # glob compiles the pattern only to compare a name
+        start = time.monotonic()
+        self.assertEqual(self.found("[" * 16_000), [])
+        self.assertLess(time.monotonic() - start, 2)
 
 
 class GlobOnFoldersTest(unittest.TestCase):
