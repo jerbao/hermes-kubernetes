@@ -388,13 +388,16 @@ def test_failure_with_nothing_to_inject_is_not_read_on_the_second_pass(
     assert reads == []
 
 
-def test_unread_failure_stays_active_until_it_is_delivered(mesh, host):
+def test_unread_failure_skips_the_watcher_and_stays_active_until_delivered(mesh, host, monkeypatch):
     _dead_bot(mesh, host)
+    reads = _spy_reads(monkeypatch)
+
+    assert mesh.has_live_agents() is False
+    assert "messages" not in reads
 
     for _ in range(3):
         assert mesh.has_live_agents(or_unread_failure=True) is True
 
-    assert mesh.has_live_agents() is False
     assert mesh.deliver_urgent() == 1
     assert "lima failed" in mesh.injected[0][1]
 

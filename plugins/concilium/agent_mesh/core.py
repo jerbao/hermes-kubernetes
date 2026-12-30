@@ -997,10 +997,11 @@ class Mesh:
             if path not in seen:
                 known.pop(path, None)
 
+    def _no_live(self, team: Team, state: dict) -> bool:
+        return not any(r["status"] in LIVE_STATUSES for r in state["agents"].values())
+
     def _no_live_or_failed(self, team: Team, state: dict) -> bool:
-        return not any(
-            r["status"] in LIVE_STATUSES for r in state["agents"].values()
-        ) and not self._unread_failure(team, state)
+        return self._no_live(team, state) and not self._unread_failure(team, state)
 
     def _no_urgent_mail(self, team: Team, state: dict) -> bool:
         if not self._reachable(state):
@@ -1073,7 +1074,9 @@ class Mesh:
         ``or_unread_failure`` also counts a failure notice still to be injected, read from disk so a
         restart between the reconcile and the injection keeps the wake-up."""
         found = False
-        for team, state in self._active_teams(self._no_live_or_failed):
+        # two criteria, two idle caches: a team idle for the watcher may still owe a notice to the dispatch
+        idle = self._no_live_or_failed if or_unread_failure else self._no_live
+        for team, state in self._active_teams(idle):
             if any(r["status"] in LIVE_STATUSES for r in state["agents"].values()):
                 self.reconcile(team)
                 state = team.read()
