@@ -1705,7 +1705,7 @@ class RemoteProbeOnHermesShell(Env):
         for target, name, value in (
             (file_tools, "_get_file_ops", lambda task_id="default": ops),
             (terminal_tool, "_get_env_config", lambda: {**config, "env_type": "ssh"}),
-            (terminal_tool, "get_session_cwd", lambda key: str(gone)),
+            (terminal_tool, "get_session_cwd", lambda key: env.cwd),
         ):
             p = mock.patch.object(target, name, value)
             p.start()
@@ -1723,14 +1723,27 @@ class RemoteProbeOnHermesShell(Env):
         self.assertEqual(execs.call_count, 3, "the second probe tried the gone folder again")
         from aegis.gates import gate
 
-        v = gate.check(
-            "terminal",
-            {"command": f"mkdir -p {gone}/src"},
-            "s",
-            workspace=workspace.Lazy(lambda: remote),
-        )
-        self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
+        def check(tool, args):
+            # a new workspace per call, as the plugin builds it: it reads the session folder then
+            space = workspace.Lazy(lambda: workspace.for_task("gone-folder"))
+            return gate.check(tool, args, "s", workspace=space)
+
+        write = {"command": f"mkdir -p {gone}/src"}
+        v = check("terminal", write)
+        self.assertEqual((v.allow, v.reason), (False, "cwd_gone"), v.message)
+        self.assertEqual(v.message, gate.CWD_GONE)
         self.assertEqual(env.cwd, str(gone), "the probe moved the session")
+        v = check("write_file", {"path": f"{gone}/new.py"})
+        self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
+
+        way_out = f"cd {self.repo}"
+        v = check("terminal", {"command": way_out})
+        self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
+        # as Hermes' terminal tool runs a command without workdir: only then may it leave a gone cwd
+        self.assertEqual(env.execute(way_out, allow_cwd_fallback=True)["returncode"], 0)
+        self.assertEqual(env.cwd, str(self.repo), "the cd did not move the session")
+        v = check("terminal", write)
+        self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
 
 
 class ProfileConfig(Env):
