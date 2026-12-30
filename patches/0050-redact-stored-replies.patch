@@ -243,6 +243,43 @@ index 45152960..48c8d31e 100644
              dropped = store.purge_profile_routing(name)
              return {"ok": True, "dropped": dropped, "db": db_counts}
          except Exception as exc:
+diff --git a/gateway/run_startup.py b/gateway/run_startup.py
+index cba5508d..27d2ff33 100644
+--- a/gateway/run_startup.py
++++ b/gateway/run_startup.py
+@@ -767,6 +767,7 @@ class GatewayStartupMixin:
+         nothing, any other goes to the delivery ledger for the boot sweep. Without the ledger a
+         presentable reply stays marked and resumes."""
+         from gateway.delivery_ledger import compute_obligation_id, ledger_enabled, record_crash_left_reply
++        from hermes_cli.timefmt import coerce_epoch
+         ledger_on = await asyncio.to_thread(ledger_enabled)
+         cutoff = time.time() - max_age_seconds  # older markers are cleared, never acted on
+         store = self.session_store
+@@ -786,16 +787,21 @@ class GatewayStartupMixin:
+             if started < cutoff:
+                 continue
+             decision = await self.async_session_store.get_session_metadata(key, "room_silence_decision", {})
+-            text = self._crash_left_reply(await self.async_session_store.load_transcript(session_id),
+-                                          started, origin, silence_decision=decision, active_token=token)
++            history = await self.async_session_store.load_transcript(session_id)
++            text = self._crash_left_reply(history, started, origin, silence_decision=decision, active_token=token)
+             if text is None or (text and not ledger_on):
+                 continue  # no final reply to deliver: the turn resumes
+             if text:
++                # A reply is ledgered after it is stored: an older row is another reply of the same chain,
++                # even when both read the same once masked.
++                stored_at = next((coerce_epoch(m.get("timestamp")) for m in reversed(history)
++                                  if m.get("role") == "assistant"), None)
+                 await asyncio.to_thread(
+                     record_crash_left_reply,
+                     obligation_id=compute_obligation_id(key, f"crash:{token}", text), session_key=key,
+                     platform=str(getattr(origin.platform, "value", origin.platform)), chat_id=origin.chat_id,
+-                    thread_id=origin.thread_id, content=text, since=started, adapter_profile=profile)
++                    thread_id=origin.thread_id, content=text, since=max(started, stored_at or 0),
++                    adapter_profile=profile)
+             if await self.async_session_store.clear_turn_active(key, token) and text:
+                 ledgered += 1
+         return ledgered
 diff --git a/gateway/run_turn.py b/gateway/run_turn.py
 index 574d1658..b9a31a32 100644
 --- a/gateway/run_turn.py
@@ -1438,7 +1475,7 @@ index 00000000..7923ace4
 +    assert (redact_assistant_reply(TEXT) == TEXT) is not request.param
 +    return redact_assistant_reply
 diff --git a/tests/gateway/test_delivery_ledger.py b/tests/gateway/test_delivery_ledger.py
-index 9f653042..b4b4d647 100644
+index 9f653042..d1f79430 100644
 --- a/tests/gateway/test_delivery_ledger.py
 +++ b/tests/gateway/test_delivery_ledger.py
 @@ -12,6 +12,7 @@ id stability, and the startup redelivery sweep's contract:
@@ -1453,7 +1490,7 @@ index 9f653042..b4b4d647 100644
  from gateway.run import GatewayRunner
  from persistence.authority.coordination import OBLIGATION_RETENTION_SECONDS
  from persistence_assembly import profile_scope
-+from tests.fixtures.secret_redaction import TEXT
++from tests.fixtures.secret_redaction import SECRET, TEXT
  from tests.fixtures.storage_holder import raw_holder
  from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
  
@@ -1574,6 +1611,79 @@ index 9f653042..b4b4d647 100644
  class TestPrune:
      def test_old_delivered_rows_pruned(self):
          _record()
+@@ -911,3 +1023,72 @@ class TestOwnerAlivePidProbe:
+         )
+         assert dl._owner_alive(4242, 999) is True
+         assert calls == [4242]
++
++
++class TestCrashLeftRecoveryBesideAnEarlierReply:
++    """``_ledger_crash_left_replies`` over a real SessionStore: the transcript is masked, an owed row is raw."""
++
++    # Same head and tail as SECRET, so both mask to the same text.
++    OTHER = TEXT.replace(SECRET, SECRET[:12] + "z9Y8" * 8 + SECRET[-8:])
++
++    @pytest.fixture()
++    def turn(self, tmp_path, monkeypatch):
++        """A runner whose gateway died inside a marked turn: ``(runner, store, entry)``."""
++        from gateway.config import GatewayConfig, Platform
++        from gateway.session import SessionSource, SessionStore
++
++        monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
++        store = SessionStore(tmp_path / "sessions", GatewayConfig())
++        entry = store.get_or_create_session(SessionSource(platform=Platform.SLACK, chat_id="C1", user_id="u1", chat_type="dm"))
++        assert store.mark_turn_active(entry.session_key)
++        store.append_to_transcript(entry.session_id, {"role": "user", "content": "go", "timestamp": time.time()})
++        runner = object.__new__(GatewayRunner)
++        runner.session_store = store
++        return runner, store, entry
++
++    @staticmethod
++    def _reply(store, entry, text):
++        """The reply as the agent stores it: masked, stamped when written."""
++        from agent.redact_phone_policy import redact_assistant_reply
++        store.append_to_transcript(
++            entry.session_id, {"role": "assistant", "content": redact_assistant_reply(text), "timestamp": time.time()})
++        return redact_assistant_reply(text)
++
++    @pytest.mark.asyncio
++    async def test_second_reply_that_masks_like_the_delivered_first_is_still_owed(self, turn):
++        runner, store, entry = turn
++        first = self._reply(store, entry, TEXT)
++        _record(session_key=entry.session_key, content=TEXT)
++        dl.mark_delivered("ob-1")
++        store.append_to_transcript(entry.session_id, {"role": "user", "content": "queued", "timestamp": time.time()})
++        second = self._reply(store, entry, self.OTHER)
++        assert self.OTHER != TEXT and second == first
++
++        assert await runner._ledger_crash_left_replies(3600) == 1
++
++        claimed = dl.sweep_recoverable()
++        assert [(row["content"], row["needs_marker"]) for row in claimed] == [(second, True)]
++        assert claimed[0]["obligation_id"] != "ob-1"
++
++    @pytest.mark.asyncio
++    async def test_raw_row_of_the_stored_reply_is_not_duplicated(self, turn):
++        runner, store, entry = turn
++        self._reply(store, entry, TEXT)
++        _record(session_key=entry.session_key, content=TEXT)
++        _orphan("ob-1")
++
++        await runner._ledger_crash_left_replies(3600)
++
++        assert [(row["obligation_id"], row["content"]) for row in dl.sweep_recoverable()] == [("ob-1", TEXT)]
++
++    @pytest.mark.asyncio
++    async def test_reply_without_a_usable_timestamp_is_left_to_resume(self, turn):
++        runner, store, entry = turn
++        self._reply(store, entry, TEXT)
++        raw_holder(store.persistence)._execute_write(
++            lambda conn: conn.execute("UPDATE messages SET timestamp=0 WHERE role='assistant'"))
++
++        assert await runner._ledger_crash_left_replies(3600) == 0
++
++        assert dl.sweep_recoverable() == []
++        assert store._entries[entry.session_key].active_turn_token
 diff --git a/tests/gateway/test_failure_writer_ownership.py b/tests/gateway/test_failure_writer_ownership.py
 index 08880393..04c590f6 100644
 --- a/tests/gateway/test_failure_writer_ownership.py

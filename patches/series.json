@@ -877,6 +877,7 @@
         "gateway/delivery_ledger.py",
         "gateway/mirror.py",
         "gateway/run_profile_reconcile.py",
+        "gateway/run_startup.py",
         "gateway/run_turn.py",
         "gateway/run_turn_persistence.py",
         "hermes_cli/goals/progress.py",
