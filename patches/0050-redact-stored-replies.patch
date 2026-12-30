@@ -35,7 +35,7 @@ index 56077e5b..d900f126 100644
  
  
 diff --git a/agent/redact_phone_policy.py b/agent/redact_phone_policy.py
-index 84f5aefa..b4a7f5d5 100644
+index 84f5aefa..f2968068 100644
 --- a/agent/redact_phone_policy.py
 +++ b/agent/redact_phone_policy.py
 @@ -10,6 +10,7 @@ keep masking phone numbers.
@@ -46,10 +46,12 @@ index 84f5aefa..b4a7f5d5 100644
  
  from agent.redact import redact_for_egress, redact_sensitive_text
  
-@@ -43,3 +44,26 @@ def redact_for_chat_egress(text: str) -> str:
+@@ -42,4 +43,27 @@ def redact_for_chat_egress(text: str) -> str:
+ 
  def redact_assistant_reply(text: str) -> str:
      """The stored assistant reply's scrub (follows ``security.redact_secrets``), with the same opt-in."""
-     return redact_sensitive_text(text, keep_phone_numbers=chat_keeps_phone_numbers())
+-    return redact_sensitive_text(text, keep_phone_numbers=chat_keeps_phone_numbers())
++    return redact_sensitive_text(text, keep_phone_numbers=chat_keeps_phone_numbers(), reuse=True)
 +
 +
 +def redact_message_items(items: Any) -> Any:
@@ -105,7 +107,7 @@ index 7cebcac0..cdba2a9f 100644
          })
          final_response = _partial
 diff --git a/gateway/delivery_ledger.py b/gateway/delivery_ledger.py
-index dcd770f3..c91f5754 100644
+index dcd770f3..84d385d4 100644
 --- a/gateway/delivery_ledger.py
 +++ b/gateway/delivery_ledger.py
 @@ -20,7 +20,8 @@ import os
@@ -128,7 +130,7 @@ index dcd770f3..c91f5754 100644
 +    text: raising would leave a delivered row owed, and send it again."""
 +    from agent.redact import redact_sensitive_text
 +    from agent.redact_phone_policy import chat_keeps_phone_numbers
-+    scrub = partial(redact_sensitive_text, keep_phone_numbers=chat_keeps_phone_numbers())
++    scrub = partial(redact_sensitive_text, keep_phone_numbers=chat_keeps_phone_numbers(), reuse=True)
 +
 +    def _redact(text: str) -> str:
 +        try:
@@ -953,6 +955,182 @@ index 9df50333..13b442db 100644
 +    assert result["final_response"] == TEXT
 +    assert result["messages"][-1]["api_content"] == stored_as(TEXT)
 +    assert not result["messages"][-1].get("content")
+diff --git a/tests/agent/test_redact_reuse.py b/tests/agent/test_redact_reuse.py
+new file mode 100644
+index 00000000..d9e70046
+--- /dev/null
++++ b/tests/agent/test_redact_reuse.py
+@@ -0,0 +1,170 @@
++"""``redact_sensitive_text(reuse=True)`` remembers the pattern passes only: registered values, the preference,
++the live patterns and the flags are all honoured on every call, and the raw text is not kept."""
++
++import threading
++
++import pytest
++
++from agent import redact, redact_secret_sources, redact_vault_values
++from agent.redact import redact_sensitive_text
++from agent.redact_phone_policy import redact_assistant_reply
++from gateway.delivery_ledger import settled_redactor
++from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
++from tests.fixtures.secret_redaction import SECRET, TEXT
++
++OPAQUE = "mxq7Tpl2" + "vRw9Kd"  # no vendor prefix: only an exact-value registry knows it
++PLUGIN_KEY = "zzfake-" + "q7" * 12
++PHONE = "+55" + "11987654321"
++
++
++@pytest.fixture(autouse=True)
++def _clean(monkeypatch):
++    monkeypatch.setattr(redact, "_REDACT_ENABLED", True)
++    monkeypatch.setattr(redact_vault_values, "_VAULT_REDACTION_VALUES", {})
++    monkeypatch.setattr(redact_secret_sources, "_VALUES_BY_HOME", {})
++    redact._reused_shapes.clear()
++    redact._reset_plugin_redaction_patterns()
++    yield
++    redact._reused_shapes.clear()
++    redact._reset_plugin_redaction_patterns()
++
++
++@pytest.fixture()
++def passes(monkeypatch):
++    """The texts the pattern passes actually ran on."""
++    ran, real = [], redact.redact_credential_shapes
++
++    def counting(text, **flags):
++        ran.append(text)
++        return real(text, **flags)
++
++    monkeypatch.setattr(redact, "redact_credential_shapes", counting)
++    return ran
++
++
++def test_same_text_runs_the_passes_once_and_matches_the_uncached_result(passes):
++    expected = redact_sensitive_text(TEXT)
++    passes.clear()
++
++    assert [redact_sensitive_text(TEXT, reuse=True) for _ in range(2)] == [expected, expected]
++    assert SECRET not in expected
++    assert len(passes) == 1
++
++
++def test_a_reply_and_its_settled_ledger_row_share_one_run(passes):
++    assert redact_assistant_reply(TEXT) == settled_redactor()(TEXT) != TEXT
++    assert len(passes) == 1
++
++
++def _register_vault(value):
++    redact.register_vault_redaction_value(value)
++
++
++def _publish_secret_source(value):
++    redact_secret_sources.publish_secret_source_values(get_hermes_home(), {"FAKE_API_KEY": value})
++
++
++@pytest.mark.parametrize("register, mask", [
++    (_register_vault, redact_vault_values.REDACTED_VAULT_VALUE),
++    (_publish_secret_source, redact_secret_sources.REDACTED_SECRET_SOURCE_VALUE),
++], ids=["vault", "secret-source"])
++def test_value_registered_between_two_calls_is_masked(register, mask):
++    text = f"the value is {OPAQUE} ok"
++    assert redact_sensitive_text(text, reuse=True) == text
++
++    register(OPAQUE)
++
++    assert redact_sensitive_text(text, reuse=True) == f"the value is {mask} ok"
++
++
++def test_plugin_patterns_added_and_removed_between_calls_are_followed():
++    text = f"the value is {PLUGIN_KEY} ok"
++    assert redact_sensitive_text(text, reuse=True) == text
++
++    assert redact.register_redaction_patterns([r"zzfake-[a-z0-9]{10,}"], source="test") == 1
++    assert PLUGIN_KEY not in redact_sensitive_text(text, reuse=True)
++
++    redact._reset_plugin_redaction_patterns()
++    assert redact_sensitive_text(text, reuse=True) == text
++
++
++def test_phone_setting_in_config_is_followed_on_every_call():
++    text = f"call {PHONE} now"
++    config = get_hermes_home() / "config.yaml"
++    seen = []
++    for setting in ("true", "false", "true"):
++        config.write_text(f"security:\n  redact_phone_numbers: {setting}\n")
++        seen.append(PHONE in redact_assistant_reply(text))
++
++    assert seen == [False, True, False]
++
++
++def test_redact_secrets_is_followed_on_every_call(monkeypatch):
++    seen = []
++    for enabled in (True, False, True):
++        monkeypatch.setattr(redact, "_REDACT_ENABLED", enabled)
++        seen.append(SECRET in redact_sensitive_text(TEXT, reuse=True))
++
++    assert seen == [False, True, False]
++
++
++@pytest.mark.parametrize("first", ["owner", "other"])
++def test_one_profiles_registered_value_does_not_reach_another(tmp_path, first):
++    text = f"the value is {OPAQUE} ok"
++    masked = f"the value is {redact_vault_values.REDACTED_VAULT_VALUE} ok"
++
++    def scrub(profile):
++        token = set_hermes_home_override(str(tmp_path / profile))
++        try:
++            if profile == "owner":
++                _register_vault(OPAQUE)
++            return redact_sensitive_text(text, reuse=True, force=True)
++        finally:
++            reset_hermes_home_override(token)
++
++    order = [first, "other" if first == "owner" else "owner"]
++    assert {profile: scrub(profile) for profile in order * 2} == {"owner": masked, "other": text}
++
++
++def test_raw_text_with_a_key_is_not_kept_and_only_eight_results_are():
++    for i in range(20):
++        redact_sensitive_text(f"{i} {TEXT}", reuse=True)
++        assert SECRET not in repr(redact._reused_shapes)
++
++    assert len(redact._reused_shapes) == 8
++
++
++def test_lone_surrogate_does_not_raise():
++    text = f"\ud800 {TEXT}"
++    assert redact_sensitive_text(text, reuse=True) == redact_sensitive_text(text)
++
++
++def test_concurrent_calls_return_each_texts_own_result():
++    texts = [f"{i} {TEXT}" for i in range(24)]  # three times the limit, so entries are evicted while read
++    expected = {text: redact_sensitive_text(text) for text in texts}
++    wrong = []
++
++    def run(offset):
++        try:
++            for n in range(150):
++                text = texts[(offset + n) % len(texts)]
++                if redact_sensitive_text(text, reuse=True) != expected[text]:
++                    wrong.append(text)
++        except Exception as exc:  # a thread's exception would otherwise pass silently
++            wrong.append(repr(exc))
++
++    threads = [threading.Thread(target=run, args=(i,)) for i in range(8)]
++    for thread in threads:
++        thread.start()
++    for thread in threads:
++        thread.join(60)
++
++    assert not any(thread.is_alive() for thread in threads)
++    assert wrong == []
++    assert len(redact._reused_shapes) <= 8
++
++
++def test_nothing_is_kept_without_reuse():
++    redact_sensitive_text(TEXT)
++
++    assert redact._reused_shapes == {}
 diff --git a/tests/agent/test_reply_line_before_silence.py b/tests/agent/test_reply_line_before_silence.py
 index 8efcf063..2c7e7426 100644
 --- a/tests/agent/test_reply_line_before_silence.py

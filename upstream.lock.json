@@ -345,7 +345,7 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "8a80c7229f0fce3d21e63bd83a03a312ed8a153cf241ae69305a532c590ffc63",
+      "sha256": "61610808c42fe4ae3991ac2d384b6e7016ccb502de91d8131aa15ddacf35d09e",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -443,8 +443,8 @@
     },
     {
       "path": "patches/0050-redact-stored-replies.patch",
-      "sha256": "feb358b1a4121a47c638f5849aba60d403084dd6ae4a3089a3460294088c69ce",
-      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items, the goal evidence and a delivery ledger row once it is settled; the delivered text is unchanged (requires 0039, 0049: shared files live in the first group)",
+      "sha256": "96d74f74821c8a166ca86ddc74a7c57edd43744ad2894b9a3a18735c2fa21fdb",
+      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items, the goal evidence and a delivery ledger row once it is settled; the delivered text is unchanged (requires 0039, 0043, 0049: shared files live in the first group)",
       "native_tests": [
         "tests/agent/subagents/test_delegate_interrupted_partial_output.py",
         "tests/agent/test_close_interrupted_tool_sequence.py",
@@ -452,6 +452,7 @@
         "tests/agent/test_continuation_ceiling_wedge.py",
         "tests/agent/test_iteration_summary_reasoning_details.py",
         "tests/agent/test_reasoning_only_stop_persistence.py",
+        "tests/agent/test_redact_reuse.py",
         "tests/agent/test_reply_line_before_silence.py",
         "tests/agent/test_run_agent_codex_responses.py",
         "tests/agent/test_steer.py",
@@ -617,6 +618,7 @@
     "tests/agent/test_continuation_ceiling_wedge.py",
     "tests/agent/test_iteration_summary_reasoning_details.py",
     "tests/agent/test_reasoning_only_stop_persistence.py",
+    "tests/agent/test_redact_reuse.py",
     "tests/agent/test_reply_line_before_silence.py",
     "tests/agent/test_run_agent_codex_responses.py",
     "tests/agent/test_steer.py",

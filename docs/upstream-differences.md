@@ -146,11 +146,13 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   retried at the next restart, such as one to a chat that blocked the bot,
   keeps its exact text until then. With several profiles in one gateway, the
   mask follows the settings and known secrets of the profile that settles the
-  reply. Replies settled before this change are not masked afterwards. Each
-  stored piece is masked on its own, so a key split between two pieces of a cut
-  reply, or between two parts of a Codex message, is not recognized. The Responses API store is not covered, nor are hosted
-  rooms that run outside the gateway (`dashboard.sessions: legacy`, an
-  attach-only host or an old desktop backend).
+  reply. Replies settled before this change are not masked afterwards. If the
+  system clock moves back just before a crash, a reply can be sent twice, the
+  second time with the possible-duplicate notice. Each stored piece is masked on
+  its own, so a key split between two pieces of a cut reply, or between two
+  parts of a Codex message, is not recognized. The Responses API store is not
+  covered, nor are hosted rooms that run outside the gateway
+  (`dashboard.sessions: legacy`, an attach-only host or an old desktop backend).
 - **Shorter Kanban output** (`0044`). `kanban_show` no longer returns the body
   and comments twice.
 
