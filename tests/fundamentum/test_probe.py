@@ -99,6 +99,24 @@ class ScratchTests(unittest.TestCase):
         self.assertEqual(facts["scratch"], [os.path.join(home, "bench")])
 
 
+class GoneFoldersTests(unittest.TestCase):
+    def test_only_the_folders_that_cannot_be_entered_are_gone(self):
+        with tempfile.TemporaryDirectory() as root:
+            file, shut = os.path.join(root, "f"), os.path.join(root, "shut")
+            open(file, "w").close()
+            os.mkdir(shut, 0o600)
+            missing = os.path.join(root, "missing")
+            gone = [missing, file, "~/missing"]
+            if not os.access(shut, os.X_OK):  # root enters anything
+                gone.append(shut)
+            with unittest.mock.patch.dict(os.environ, {"HOME": root}):
+                facts = probe.inspect({"cwd": root, "folders": [root, "~", *gone]})
+            self.assertEqual(facts["gone"], gone)
+
+    def test_nothing_is_gone_when_no_folder_is_asked_for(self):
+        self.assertEqual(probe.inspect({"cwd": "/nonexistent-aegis"})["gone"], [])
+
+
 class UserHomeTests(unittest.TestCase):
     def test_tilde_with_a_user_name_is_expanded_only_for_a_real_user(self):
         root = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))

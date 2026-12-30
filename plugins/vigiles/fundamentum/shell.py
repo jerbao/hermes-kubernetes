@@ -187,7 +187,7 @@ _RANGE = re.compile(r"(?:-?\d+\.\.-?\d+|[A-Za-z]\.\.[A-Za-z])(?:\.\.-?\d+)?")
 _COUNT = re.compile(r"([0-9]{1,6})\.\.([0-9]{1,6})")
 _ESCAPE = re.compile(
     r"\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})"
-    r"|x\{[0-9a-fA-F]*\}?|c[^'])"  # these two stay unknown
+    r"|x\{[0-9a-fA-F]*\}?|c(?:\\[\s\S]|[^']))"  # these two stay unknown
 )
 _MAX_BRACES = 1024  # words the braces of one command may add
 _MAX_GROUPS = 64  # `{` in one word
@@ -1529,8 +1529,8 @@ def _parse(
     try:
         tokens, subs = _tokens(command, extglob)
     except ValueError:
-        if extglob:  # not a pattern (`print('a!(')`): the other reading stands
-            return Plan(), False
+        if extglob:  # not a pattern (`print('a!(')`): the other reading stands, unless `shopt` asks for patterns
+            return Plan(unresolved="extglob" in command), False
         plan.unresolved = True
         plan.pending.append(command)
         return plan, False

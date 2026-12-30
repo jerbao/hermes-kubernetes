@@ -45,6 +45,9 @@ def git_baseline(repo):
     run("update-ref", "HEAD", sha)
 
 
+GONE = (False, "cwd_gone")
+
+
 class Tmp(unittest.TestCase):
     def setUp(self):
         # /tmp is scratch to the gate, so a project under test must live somewhere else
@@ -1059,12 +1062,14 @@ class GoneSessionFolder(Tmp):
             ("terminal", {"command": f"rm -rf {repo}/src"}),
             ("write_file", {"path": f"{repo}/src/app.py"}),
             ("patch", {"path": f"{repo}/src/app.py"}),
-            ("terminal", {"command": "rm -rf src", "workdir": repo}),
         ]
+        relative = [("terminal", {"command": "rm -rf src", "workdir": repo})]
+        self.verdicts(relative, GONE)
         self.verdicts(free, (True, "ok"))
         self.verdicts(guarded, (False, "uncovered"))
         evidence.record("s", "t", "codegraph", repo)
         self.verdicts(guarded, (True, "ok"))
+        self.verdicts(relative, GONE)
 
     def test_targets_that_move_with_the_folder_are_blocked_even_after_exploring(self):
         evidence.record("s", "t", "codegraph", str(self.repo))
@@ -1096,19 +1101,6 @@ class GoneSessionFolder(Tmp):
                 for w in ("..", "../..", "../src")
             ],
             (False, "cwd_gone"),
-        )
-
-    def test_an_unresolved_command_needs_a_workdir_when_the_folder_is_gone(self):
-        repo = str(self.repo)
-        evidence.record("s", "t", "codegraph", repo)
-        commands = (
-            f"find {repo}/src -delete",
-            f"rsync -a --delete {repo}/src/ {repo}/out/",
-            f"cd {repo} && cargo fmt",
-        )
-        self.verdicts([("terminal", {"command": c}) for c in commands], (False, "cwd_gone"))
-        self.verdicts(
-            [("terminal", {"command": c, "workdir": repo}) for c in commands], (True, "ok")
         )
 
     def test_a_target_the_parser_cannot_pin_is_blocked_when_the_folder_is_gone(self):
@@ -1192,14 +1184,6 @@ class GoneSessionFolder(Tmp):
         evidence.record("s", "t", "codegraph", str(self.repo))
         self.verdicts(case, (True, "ok"), folder=self.repo)
 
-    def test_a_cd_needs_a_workdir_when_the_folder_is_gone(self):
-        case = {"command": f"cd {self.repo} && rm -rf src"}
-        with_workdir = [("terminal", {**case, "workdir": str(self.repo)})]
-        self.verdicts(with_workdir, (False, "uncovered"))
-        evidence.record("s", "t", "codegraph", str(self.repo))
-        self.verdicts([("terminal", case)], (False, "cwd_gone"))
-        self.verdicts(with_workdir, (True, "ok"))
-
     def test_a_cd_that_may_fail_or_not_run_is_blocked_when_the_folder_is_gone(self):
         evidence.record("s", "t", "codegraph", str(self.repo))
         self.verdicts(
@@ -1214,22 +1198,21 @@ class GoneSessionFolder(Tmp):
                     f"popd; rm -rf {self.repo}/src",
                 )
             ],
-            (False, "cwd_gone"),
+            GONE,
         )
         self.probes = 0
         self.verdicts([("terminal", {"command": f"cd {self.repo} && ls"})], (True, "ok"))
         self.assertEqual(self.probes, 0)
 
-    def test_the_request_is_built_once_when_no_target_can_move_with_the_folder(self):
+    def test_the_request_is_built_once_with_the_folder_alive(self):
         case = {"command": "rm -rf src"}
         with_workdir = {**case, "workdir": str(self.repo)}
-        for args, folder in ((case, self.repo), (with_workdir, self.gone)):
-            with mock.patch.object(
-                shell.Plan, "request", autospec=True, side_effect=shell.Plan.request
-            ) as built:
-                self.verdicts([("terminal", args)], (False, "uncovered"), folder=folder)
-            with self.subTest(folder=folder, **args):
-                self.assertEqual(built.call_count, 1)
+        with mock.patch.object(
+            shell.Plan, "request", autospec=True, side_effect=shell.Plan.request
+        ) as built:
+            self.verdicts([("terminal", case)], (False, "uncovered"), folder=self.repo)
+        self.assertEqual(built.call_count, 1)
+        self.verdicts([("terminal", with_workdir)], GONE)
 
     def test_another_users_home_is_not_an_absolute_path_when_the_folder_is_gone(self):
         self.verdicts([("write_file", {"path": "~aegis-nobody/a.py"})], (False, "cwd_gone"))
@@ -1255,17 +1238,17 @@ class GoneSessionFolder(Tmp):
         evidence.record("s", "t", "codegraph", str(self.repo))
         self.verdicts(cases, (True, "ok"), folder=self.repo)
 
-    def test_a_home_workdir_counts_as_absolute(self):
+    def test_a_home_workdir_counts_as_absolute_but_not_for_a_relative_target(self):
         cases = [
             ("terminal", {"command": "rm -rf src", "workdir": "~/repo"}),
             ("terminal", {"command": "rm -rf repo/src", "workdir": "~"}),
         ]
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
-            for folder in (self.repo, self.gone):
-                self.verdicts(cases, (False, "uncovered"), folder=folder)
+            self.verdicts(cases, (False, "uncovered"), folder=self.repo)
+            self.verdicts(cases, GONE)
             evidence.record("s", "t", "codegraph", str(self.repo))
-            for folder in (self.repo, self.gone):
-                self.verdicts(cases, (True, "ok"), folder=folder)
+            self.verdicts(cases, (True, "ok"), folder=self.repo)
+            self.verdicts(cases, GONE)
 
     def test_a_path_that_climbs_above_the_home_is_still_found(self):
         name = self.dir.name  # the temporary HOME: ~/../<name> is the home again
@@ -1278,15 +1261,19 @@ class GoneSessionFolder(Tmp):
                 "rm -rf ~/repo/x/../src",
             )
         ]
-        guarded.append(("terminal", {"command": f"rm -rf ../{name}/repo/src", "workdir": "~"}))
+        relative = [("terminal", {"command": f"rm -rf ../{name}/repo/src", "workdir": "~"})]
         free = [("terminal", {"command": "rm -rf ~/repo/nope"})]
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
             for folder in (self.repo, self.gone):
                 self.verdicts(guarded, (False, "uncovered"), folder=folder)
                 self.verdicts(free, (True, "ok"), folder=folder)
+            self.verdicts(relative, (False, "uncovered"), folder=self.repo)
+            self.verdicts(relative, GONE)
             evidence.record("s", "t", "codegraph", str(self.repo))
             for folder in (self.repo, self.gone):
                 self.verdicts(guarded, (True, "ok"), folder=folder)
+            self.verdicts(relative, (True, "ok"), folder=self.repo)
+            self.verdicts(relative, GONE)
 
     def test_a_function_cd_to_an_absolute_folder_is_followed(self):
         repo = str(self.repo)
@@ -1310,7 +1297,8 @@ class GoneSessionFolder(Tmp):
         free = [("terminal", {"command": read, "workdir": repo})]
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
             for folder in (self.repo, self.gone):
-                self.verdicts(guarded, (False, "uncovered"), folder=folder)
+                expected = GONE if folder == self.gone else (False, "uncovered")
+                self.verdicts(guarded, expected, folder=folder)
                 self.verdicts(free, (True, "ok"), folder=folder)
 
     def test_a_subshell_cd_in_a_function_leaves_the_caller_where_it_is(self):
@@ -1333,18 +1321,11 @@ class GoneSessionFolder(Tmp):
         only_a_subshell = f"f() {{ (cd {repo} && ls); }}; cd {self.dir}; f; rm -rf src"
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
             self.verdicts(bare, (False, "uncovered"), folder=self.dir)
-            self.verdicts(bare, (False, "cwd_gone"), folder=self.gone)
-            # the folder is gone: if `cd <parent>` fails, the rm deletes <repo>/src
-            for folder, expected in (
-                (self.dir, (True, "ok")),
-                (self.gone, (False, "uncovered")),
-            ):
-                self.verdicts(guarded, (False, "uncovered"), folder=folder)
-                self.verdicts(
-                    [("terminal", {"command": only_a_subshell, "workdir": repo})],
-                    expected,
-                    folder=folder,
-                )
+            self.verdicts(bare, GONE)
+            control = [("terminal", {"command": only_a_subshell, "workdir": repo})]
+            self.verdicts(guarded, (False, "uncovered"), folder=self.dir)
+            self.verdicts(control, (True, "ok"), folder=self.dir)
+            self.verdicts(guarded + control, GONE)
             self.verdicts(
                 [("terminal", {"command": only_a_subshell})], (True, "ok"), folder=self.repo
             )
@@ -1365,11 +1346,10 @@ class GoneSessionFolder(Tmp):
         model = mock.patch.object(gate, "disambiguate_unresolved", return_value=(True, 1.0))
         with model, mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
             self.verdicts(bare, (False, "unresolved"), folder=self.dir)
-            self.verdicts(bare, (False, "cwd_gone"), folder=self.gone)
-            # with the folder gone, the reading where `cd /` did not run finds the repo first
-            for folder, reason in ((self.dir, "unresolved"), (self.gone, "uncovered")):
-                self.verdicts(explicit, (False, reason), folder=folder)
-                self.verdicts(control, (False, "uncovered"), folder=folder)
+            self.verdicts(bare, GONE)
+            self.verdicts(explicit, (False, "unresolved"), folder=self.dir)
+            self.verdicts(control, (False, "uncovered"), folder=self.dir)
+            self.verdicts(explicit + control, GONE)
 
     def test_a_cd_after_a_subshell_cd_is_applied_once(self):
         # bash ends in <repo>; self.dir has no source
@@ -1382,101 +1362,29 @@ class GoneSessionFolder(Tmp):
         bare = [("terminal", {"command": f"{body}; rm -rf src"}) for body in forms]
         explicit = [(tool, {**args, "workdir": str(self.dir)}) for tool, args in bare]
         self.verdicts(bare, (False, "uncovered"), folder=self.dir)
-        for folder in (self.dir, self.gone):
-            self.verdicts(explicit, (False, "uncovered"), folder=folder)
+        self.verdicts(explicit, (False, "uncovered"), folder=self.dir)
+        self.verdicts(explicit, GONE)
         evidence.record("s", "t", "codegraph", str(self.repo))
-        for folder in (self.dir, self.gone):
-            self.verdicts(explicit, (True, "ok"), folder=folder)
+        self.verdicts(explicit, (True, "ok"), folder=self.dir)
+        self.verdicts(explicit, GONE)
 
     def in_repo(self, *commands):
         return [("terminal", {"command": c, "workdir": str(self.repo)}) for c in commands]
 
-    def test_a_skipped_cd_is_judged_when_the_folder_is_gone(self):
-        cases = self.in_repo(
-            "cd /nonexistent-aegis; rm -rf src",
-            "false && cd /; rm -rf src",
-            "if false; then cd /; fi; rm -rf src",
-            "pushd /nonexistent-aegis; rm -rf src",
-            # four is the most that is read; only the reading that skips all of them hits
-            "cd /n1; cd /n2; cd /n3; cd /n4; rm -rf src",
-        )
-        self.verdicts(cases, (False, "uncovered"))
-        evidence.record("s", "t", "codegraph", str(self.repo))
-        self.verdicts(cases, (True, "ok"))
-
-    def test_a_cd_the_search_misses_is_unresolved_when_the_folder_is_gone(self):
-        cases = self.in_repo(
-            "false && cd /; c\\d /nao-existe; rm -rf src",
-            "c\\d /nao-existe; cd /n2; rm -rf src",
-            "false && cd /; c''d /nao-existe; rm -rf src",
-            "c''d /nao-existe; cd /n2; rm -rf src",
-            'false && cd /; "pu"shd /nao-existe; rm -rf src',
-            '"pu"shd /nao-existe; cd /n2; rm -rf src',
-            "sh -c 'cd /; true'; c\\d /nao-existe; rm -rf src",
-            "echo cd; c\\d /nao-existe; rm -rf src",
-        )
-        self.verdicts(cases, (False, "unresolved"))
-        self.verdicts(cases, (True, "ok"), folder=self.repo)
-
-    def test_a_cd_that_fails_from_an_absolute_workdir_is_still_refused(self):
-        self.verdicts(self.in_repo("cd /nao-existe; rm -rf src"), (False, "uncovered"))
-
-    def test_more_than_four_cds_are_unresolved_when_the_folder_is_gone(self):
-        case = self.in_repo("cd /n1; cd /n2; cd /n3; cd /n4; cd /n5; rm -rf src")
-        self.verdicts(case, (False, "unresolved"))
-        self.verdicts(case, (True, "ok"), folder=self.repo)
-
-    def test_too_many_cds_are_named_in_the_refusal_even_for_a_scratch_target(self):
-        scratch = self.dir / "scratch"
-        scratch.mkdir()
-        os.environ["AEGIS_SCRATCH_DIRS"] = str(scratch)  # Tmp restores the environment
-        cds = "cd /n1; cd /n2; cd /n3; cd /n4; cd /n5"
-        ((tool, args),) = self.in_repo(f"{cds}; rm -rf {scratch}/a.py")
-        v = self.check(tool, args)
-        self.assertEqual((v.allow, v.reason), (False, "unresolved"), v.message)
-        self.assertIn("too many cd", v.message)
-
-    def test_an_escaped_cd_as_a_value_is_not_a_cd_to_skip_from_the_parent_folder(self):
-        command = f"x=\\cd; $x {self.repo.name}; $x /missing-x; rm -rf src"
-        case = [("terminal", {"command": command, "workdir": str(self.dir)})]
-        self.verdicts(case, (False, "unresolved"))
-
-    def test_an_escaped_cd_as_a_value_is_not_a_cd_to_skip_in_a_target(self):
-        self.src("src/cd/x.py")
-        case = self.in_repo("x=\\cd; $x /missing-x; rm -rf src/$x")
-        self.verdicts(case, (False, "unresolved"))
-
-    def test_the_word_cd_as_a_value_or_in_a_target_is_not_a_cd_to_skip(self):
-        self.src("src/cd/x.py")
-        forms = [
-            "x=cd; $x /nao-existe; rm -rf src/$x",
-            "x=cd; $x /nao-existe; rm -rf src/${x}",
-            "x=cd; $x /nao-existe; rm -rf src/$x/x.py",
-            "x='cd'; $x /nao-existe; rm -rf src/$x",
-            'x="cd"; $x /nao-existe; rm -rf src/$x',
-            "x=popd; y=cd; $y /nao-existe; rm -rf src/${y}",
-        ]
-        forms += [f"false && cd /; {c}" for c in forms[:2]]
-        self.verdicts(self.in_repo(*forms), (False, "unresolved"))
-
-    def test_cd_as_a_piece_of_a_path_does_not_count_as_a_cd(self):
+    def test_a_scratch_target_or_a_read_passes_after_any_plain_cd(self):
         scratch = self.dir / "scratch"
         scratch.mkdir()
         os.environ["AEGIS_SCRATCH_DIRS"] = str(scratch)  # Tmp restores the environment
         paths = " ".join(
             f"{scratch}/{p}" for p in ("my-cd/x", "cd/x", "cd-x/y", "a.cd/x", "my_cd/x", "b/cd.py")
         )
-        self.verdicts(self.in_repo(f"cd /nonexistent-aegis; rm -rf {paths}"), (True, "ok"))
-
-    def test_a_skipped_cd_does_not_block_what_writes_no_source(self):
-        scratch = self.dir / "scratch"
-        scratch.mkdir()
         (scratch / "a.py").write_text("x = 1\n")
-        os.environ["AEGIS_SCRATCH_DIRS"] = str(scratch)  # Tmp restores the environment
         self.verdicts(
             self.in_repo(
+                f"cd /nonexistent-aegis; rm -rf {paths}",
                 "cd /nonexistent-aegis && ls",
                 f"cd /nonexistent-aegis; rm -rf {scratch}/a.py",
+                f"cd /n1; cd /n2; cd /n3; cd /n4; cd /n5; rm -rf {scratch}/a.py",
             ),
             (True, "ok"),
         )
@@ -1495,43 +1403,25 @@ class GoneSessionFolder(Tmp):
         relative.append("rm -f src/{a,b}.py")
         absolute = [("terminal", {"command": c}) for c in commands]
         explicit = self.in_repo(*commands, *relative)
+        literal, moving = explicit[: len(commands)], explicit[len(commands) :]
         for folder in (repo, self.gone):
-            self.verdicts(absolute + explicit, (False, "uncovered"), folder=folder)
+            self.verdicts(absolute + literal, (False, "uncovered"), folder=folder)
+        self.verdicts(moving, (False, "uncovered"), folder=repo)
+        self.verdicts(moving, GONE)
         evidence.record("s", "t", "codegraph", str(repo))
         for folder in (repo, self.gone):
-            self.verdicts(absolute + explicit[: len(commands)], (True, "ok"), folder=folder)
+            self.verdicts(absolute + literal, (True, "ok"), folder=folder)
+        self.verdicts(moving, GONE)
 
     def test_a_glob_over_a_folder_without_source_or_without_recursion_passes(self):
         self.src("docs/notes.txt")
         repo = self.repo
-        cases = self.in_repo(f"rm -rf {repo}/d*", "rm -rf d*", f"rm -f {repo}/s*", "rm -f s*")
+        literal = self.in_repo(f"rm -rf {repo}/d*", f"rm -f {repo}/s*")
+        moving = self.in_repo("rm -rf d*", "rm -f s*")
         for folder in (repo, self.gone):
-            self.verdicts(cases, (True, "ok"), folder=folder)
-
-    def test_a_cd_the_parser_does_not_follow_is_unresolved_when_the_folder_is_gone(self):
-        self.glob_repo()
-        cases = self.in_repo(
-            "builtin cd src; rm a.py",
-            "eval 'cd src'; rm a.py",
-            "f() { eval 'cd src'; }; f; rm a.py",
-            "x='cd src'; $x; rm a.py",
-            "x='cd '; $x src; rm a.py",
-            'x="command cd"; $x src; rm a.py',
-            "x=\\cd; x=\\cd; $x src; rm a.py",
-            "cd /missing; rm -rf src/{cd,zz}",
-            "cd /missing; rm -rf src/'cd'",
-        )
-        self.verdicts(cases, (False, "unresolved"))
-
-    def test_a_plain_cd_before_a_delete_passes_in_an_explored_repo_with_the_folder_gone(self):
-        self.glob_repo()
-        evidence.record("s", "t", "codegraph", str(self.repo))
-        self.verdicts(self.in_repo("cd src && rm a.py"), (True, "ok"))
-
-    def test_a_skipped_cd_is_not_judged_when_the_folder_exists(self):
-        self.verdicts(
-            self.in_repo("cd /nonexistent-aegis; rm -rf src"), (True, "ok"), folder=self.repo
-        )
+            self.verdicts(literal, (True, "ok"), folder=folder)
+        self.verdicts(moving, (True, "ok"), folder=repo)
+        self.verdicts(moving, GONE)
 
     def unrecorded(self, command):
         def run(command, timeout, stdin=None):
@@ -1565,6 +1455,9 @@ class GoneSessionFolder(Tmp):
         args = {"command": "cd /nonexistent-aegis; rm -rf src", "workdir": str(self.repo)}
         space = workspace.Lazy(workspace.LocalWorkspace)
         v = gate.check("terminal", args, "s", "t", workspace=space)
+        self.assertEqual((v.allow, v.reason), GONE, v.message)
+        args["command"] = f"cd /nonexistent-aegis; rm -rf {self.repo}/src"
+        v = gate.check("terminal", args, "s", "t", workspace=space)
         self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
 
     def test_a_cd_to_its_own_folder_that_does_not_run_leaves_the_caller_where_it_is(self):
@@ -1596,9 +1489,10 @@ class GoneSessionFolder(Tmp):
         bare = [("terminal", {"command": f"{body}; rm -rf src"}) for body in absolute]
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
             self.verdicts(bare, (False, "uncovered"), folder=self.dir)
-            self.verdicts(bare, (False, "cwd_gone"), folder=self.gone)
+            self.verdicts(bare, GONE)
+            self.verdicts(calls("rm -rf src"), (False, "uncovered"), folder=self.dir)
+            self.verdicts(calls("rm -rf src"), GONE)
             for folder in (self.dir, self.gone):
-                self.verdicts(calls("rm -rf src"), (False, "uncovered"), folder=folder)
                 self.verdicts(calls("ls src"), (True, "ok"), folder=folder)
 
     def test_a_builtin_cd_that_may_not_run_in_the_caller_keeps_the_workdir_checked(self):
@@ -1608,8 +1502,8 @@ class GoneSessionFolder(Tmp):
             for cd in (f"false && builtin cd {folder}", f"builtin cd {folder} | cat")
         ]
         with mock.patch.dict(os.environ, {"HOME": str(self.dir)}):
-            for folder in (self.repo, self.gone):
-                self.verdicts(cases, (False, "uncovered"), folder=folder)
+            self.verdicts(cases, (False, "uncovered"), folder=self.repo)
+            self.verdicts(cases, GONE)
 
     def test_a_patch_body_is_read_whatever_the_mode_says(self):
         cases = [
@@ -1689,54 +1583,6 @@ class GoneSessionFolder(Tmp):
         commands = (f"cp {repo}/src/a.py{{,.new}}", f"rm -rf {repo}/{{docs,none}}")
         self.verdicts([("terminal", {"command": c}) for c in commands], (True, "ok"), self.repo)
 
-    def test_a_sourced_script_or_a_glob_command_may_move_the_gone_folder(self):
-        repo = self.brace_tree()
-        evidence.record("s", "t", "codegraph", repo)
-        self.verdicts(
-            [
-                ("terminal", {"command": c, "workdir": repo})
-                for c in ("source ./env.sh; rm a.py", ". ./env.sh; rm a.py", "c? src; rm a.py")
-            ],
-            (False, "unresolved"),
-        )
-
-    def test_a_command_that_may_be_a_cd_is_unresolved_when_the_folder_is_gone(self):
-        repo = self.brace_tree()
-        evidence.record("s", "t", "codegraph", repo)
-        self.verdicts(
-            self.in_repo(
-                "X=1 source x; rm a.py",
-                "X=1 . x; rm a.py",
-                "\\source x; rm a.py",
-                "'source' x; rm a.py",
-                "time source x; rm a.py",
-                "command -p . x; rm a.py",
-                "c[d] src; rm a.py",
-                "{c,x}d src; rm a.py",
-                "c@(d) src; rm a.py",
-                "X=1 c? src; rm a.py",
-                "builtin c? src; rm a.py",
-            ),
-            (False, "unresolved"),
-        )
-
-    def test_a_test_bracket_or_a_plain_cd_passes_when_the_folder_is_gone(self):
-        repo = self.brace_tree()
-        evidence.record("s", "t", "codegraph", repo)
-        self.verdicts(
-            self.in_repo(
-                "[ -f a.py ] && rm a.py",
-                "[[ -f a.py ]] && rm a.py",
-                "cd src && rm a.py",
-            ),
-            (True, "ok"),
-        )
-
-    def test_a_sourced_script_passes_when_the_folder_exists(self):
-        repo = self.brace_tree()
-        evidence.record("s", "t", "codegraph", repo)
-        self.verdicts(self.in_repo("source ./env.sh; rm a.py"), (True, "ok"), folder=self.repo)
-
     def test_a_negated_subshell_after_a_keyword_is_still_judged(self):
         repo = self.brace_tree()
         commands = (
@@ -1761,19 +1607,6 @@ class GoneSessionFolder(Tmp):
         commands = ("cp notes/* .", "touch log{1..3}.txt")
         self.verdicts([("terminal", {"command": c}) for c in commands], (True, "ok"), self.repo)
 
-    def test_a_cd_inside_eval_trap_or_an_escape_is_unresolved_when_the_folder_is_gone(self):
-        repo = self.brace_tree()
-        evidence.record("s", "t", "codegraph", repo)
-        self.verdicts(
-            self.in_repo(
-                "eval 'true && cd sub'; rm k.py",
-                "x='true; cd sub'; eval \"$x\"; rm k.py",
-                "trap ':; cd sub' DEBUG; rm k.py",
-                "command $'\\x63d' sub; rm k.py",
-            ),
-            (False, "unresolved"),
-        )
-
     def test_a_cut_recursive_copy_is_refused_and_a_plain_rsync_of_a_glob_passes(self):
         self.brace_tree()
         self.src("sub/src/d.py")
@@ -1786,23 +1619,167 @@ class GoneSessionFolder(Tmp):
             self.repo,
         )
 
-    def test_a_mapfile_callback_or_an_alias_may_move_the_gone_folder(self):
+    def test_a_write_without_a_literal_target_is_refused_even_with_a_workdir_and_explored(self):
         repo = self.brace_tree()
+        self.src("src/cd/x.py")
         self.src("notes/a.txt")
+        words = [
+            "x=cd; $x /nao-existe; rm -rf src/$x",
+            "x=cd; $x /nao-existe; rm -rf src/${x}",
+            "x=cd; $x /nao-existe; rm -rf src/$x/x.py",
+            "x='cd'; $x /nao-existe; rm -rf src/$x",
+            'x="cd"; $x /nao-existe; rm -rf src/$x',
+            "x=popd; y=cd; $y /nao-existe; rm -rf src/${y}",
+        ]
+        words += [f"false && cd /; {c}" for c in words[:2]]
+        tools = (
+            f"find {repo}/src -delete",
+            f"rsync -a --delete {repo}/src/ {repo}/out/",
+            f"cd {repo} && cargo fmt",
+        )
+        commands = (
+            *words,
+            *tools,
+            # a plain cd, run, skipped or failed
+            f"cd {repo} && rm -rf src",
+            "cd src && rm a.py",
+            "cd /nao-existe; rm -rf src",
+            "cd /nonexistent-aegis; rm -rf src",
+            "false && cd /; rm -rf src",
+            "if false; then cd /; fi; rm -rf src",
+            "pushd /nonexistent-aegis; rm -rf src",
+            "cd /n1; cd /n2; cd /n3; cd /n4; rm -rf src",
+            "cd /n1; cd /n2; cd /n3; cd /n4; cd /n5; rm -rf src",
+            "cd /missing; rm -rf src/{cd,zz}",
+            "cd /missing; rm -rf src/'cd'",
+            # spelled so that the search misses it
+            "false && cd /; c\\d /nao-existe; rm -rf src",
+            "c\\d /nao-existe; cd /n2; rm -rf src",
+            "false && cd /; c''d /nao-existe; rm -rf src",
+            "c''d /nao-existe; cd /n2; rm -rf src",
+            'false && cd /; "pu"shd /nao-existe; rm -rf src',
+            '"pu"shd /nao-existe; cd /n2; rm -rf src',
+            "sh -c 'cd /; true'; c\\d /nao-existe; rm -rf src",
+            "echo cd; c\\d /nao-existe; rm -rf src",
+            "command $'\\x63d' sub; rm k.py",
+            "x=\\cd; $x /missing-x; rm -rf src/$x",
+            "x=\\cd; x=\\cd; $x src; rm a.py",
+            # in a variable, eval, trap, alias or callback
+            "builtin cd src; rm a.py",
+            "eval 'cd src'; rm a.py",
+            "f() { eval 'cd src'; }; f; rm a.py",
+            "eval 'true && cd sub'; rm k.py",
+            "x='true; cd sub'; eval \"$x\"; rm k.py",
+            "trap ':; cd sub' DEBUG; rm k.py",
+            "x='cd src'; $x; rm a.py",
+            "x='cd '; $x src; rm a.py",
+            'x="command cd"; $x src; rm a.py',
+            "mapfile -c1 -C ':; cd sub; :' x <<< a; rm k.py",
+            "readarray -c1 -C ':; cd sub; :' x <<< a; rm k.py",
+            'mapfile -c1 -C "$x" y <<< a; rm k.py',
+            'readarray -c1 -C "$x" y <<< a; rm k.py',
+            "shopt -s expand_aliases\nalias q='true; cd sub'\nq\nrm k.py",
+            "shopt -s expand_aliases\nprintf -v 'BASH_ALIASES[q]' 'cd sub'\nq\nrm k.py",
+            ": ${ true; cd sub; }; rm k.py",
+            "x=${ true; cd sub; }; rm k.py",
+            # a sourced script, or a command that may be a cd
+            "source ./env.sh; rm a.py",
+            ". ./env.sh; rm a.py",
+            "X=1 source x; rm a.py",
+            "X=1 . x; rm a.py",
+            "\\source x; rm a.py",
+            "'source' x; rm a.py",
+            "time source x; rm a.py",
+            "command -p . x; rm a.py",
+            "c? src; rm a.py",
+            "c[d] src; rm a.py",
+            "{c,x}d src; rm a.py",
+            "c@(d) src; rm a.py",
+            "X=1 c? src; rm a.py",
+            "builtin c? src; rm a.py",
+            # relative targets with nothing in the way
+            "[ -f a.py ] && rm a.py",
+            "[[ -f a.py ]] && rm a.py",
+            "mapfile -t x < notes/a.txt; echo x > notes/o.txt",
+        )
+        cases = self.in_repo(*commands)
+        parent = f"x=\\cd; $x {self.repo.name}; $x /missing-x; rm -rf src"
+        cases.append(("terminal", {"command": parent, "workdir": str(self.dir)}))
+        self.verdicts(cases, GONE)
         evidence.record("s", "t", "codegraph", repo)
-        self.verdicts(
-            self.in_repo(
-                "mapfile -c1 -C ':; cd sub; :' x <<< a; rm k.py",
-                "readarray -c1 -C ':; cd sub; :' x <<< a; rm k.py",
-                'mapfile -c1 -C "$x" y <<< a; rm k.py',
-                'readarray -c1 -C "$x" y <<< a; rm k.py',
-                "shopt -s expand_aliases\nalias q='true; cd sub'\nq\nrm k.py",
-            ),
-            (False, "unresolved"),
+        self.verdicts(cases, GONE)
+        bare = (*tools, f"cd {repo} && rm -rf src")
+        self.verdicts([("terminal", {"command": c}) for c in bare], GONE)
+        self.assertEqual(self.check(*cases[0]).message, gate.CWD_GONE)
+
+    def test_a_literal_target_is_checked_as_usual_beside_a_cd_or_a_test(self):
+        repo = self.brace_tree()
+        commands = [f"cd {repo}/src && rm {repo}/src/a.py"]
+        commands += [f"{t} && rm {repo}/src/a.py" for t in ("[ -f a.py ]", "[[ -f a.py ]]")]
+        commands.append(f"mapfile -t x < notes/a.txt; echo x > {repo}/src/a.py")
+        cases = self.in_repo(*commands)
+        self.verdicts(cases, (False, "uncovered"))
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(cases, (True, "ok"))
+
+    def test_the_live_folder_is_not_held_to_literal_targets(self):
+        repo = self.brace_tree()
+        commands = (
+            "false && cd /; c\\d /nao-existe; rm -rf src",
+            "c\\d /nao-existe; cd /n2; rm -rf src",
+            "false && cd /; c''d /nao-existe; rm -rf src",
+            "c''d /nao-existe; cd /n2; rm -rf src",
+            'false && cd /; "pu"shd /nao-existe; rm -rf src',
+            '"pu"shd /nao-existe; cd /n2; rm -rf src',
+            "sh -c 'cd /; true'; c\\d /nao-existe; rm -rf src",
+            "echo cd; c\\d /nao-existe; rm -rf src",
+            "cd /n1; cd /n2; cd /n3; cd /n4; cd /n5; rm -rf src",
+            "cd /nonexistent-aegis; rm -rf src",
         )
-        self.verdicts(
-            self.in_repo("mapfile -t x < notes/a.txt; echo x > notes/o.txt"), (True, "ok")
-        )
+        self.verdicts(self.in_repo(*commands), (True, "ok"), folder=self.repo)
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(self.in_repo("source ./env.sh; rm a.py"), (True, "ok"), folder=self.repo)
+
+
+class LiveFolderHiddenWrites(Tmp):
+    """Writes that a wrong reading of the command hides; the folder exists, the repo is unexplored."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.src("src/app.py", "a = 1\n").parent.parent
+
+    def verdict(self, command):
+        git_baseline(self.repo)
+        space = workspace.Lazy(lambda: workspace.LocalWorkspace(str(self.repo)))
+        v = gate.check("terminal", {"command": command}, "s", "t", workspace=space)
+        return v.allow, v.reason
+
+    def test_a_control_escape_before_a_quote_does_not_hide_the_next_command(self):
+        for command in (
+            r"echo $'\c\\'; rm -rf src #'",
+            r"printf %s $'a\c\\'; sed -i s/a/b/ src/app.py #'",
+        ):
+            with self.subTest(command):
+                self.assertEqual(self.verdict(command), (False, "uncovered"))
+
+    def test_a_long_bracket_glob_still_finds_its_file(self):
+        # over 1000 characters of pattern for a 253 character name: one bracket per letter
+        for folder, dot, letter in (("many", "", "z"), ("hid", ".", "h")):
+            self.src(f"{folder}/{dot}{letter * 250}.py")
+        # more than the 1000 hits a glob keeps, all sorting before the file and none source
+        for n in range(1001):
+            self.src(f"many/{n:04}.txt")
+        for folder, dot, letter in (("many", "", "z"), ("hid", ".", "h")):
+            with self.subTest(folder):
+                name = dot + f"[{letter * 3}]" * 250
+                self.assertEqual(self.verdict(f"rm {folder}/{name}.py"), (False, "uncovered"))
+
+    def test_an_extglob_that_only_reads_as_a_command_is_unresolved(self):
+        command = "shopt -s extglob\necho @(#|$'\\''); rm -rf src"
+        model = mock.patch.object(gate, "disambiguate_unresolved", return_value=(True, 1.0))
+        with model:
+            self.assertEqual(self.verdict(command), (False, "unresolved"))
+        self.assertTrue(shell.parse(command, str(self.repo)).unresolved)
 
 
 class ExplicitWorkdirReadsOnce(Tmp):

@@ -13,6 +13,7 @@ Request keys (all optional):
   repos      directories whose git top level is wanted
   roots      paths where the agent looked: is the path a CodeGraph root, and which enclosing
              git repo without an index does it belong to
+  folders    directories to look for; those that cannot be entered come back under ``gone``
   scratch    scratch directories, returned as realpaths
   snapshot   a directory: fingerprints of the modified and untracked source files of its repo
   suffixes, names, max_files, max_hash_bytes, max_globs   what counts as source, and the bounds
@@ -47,6 +48,10 @@ def _git(cwd, *args):
 def _toplevel(directory):
     out = _git(directory, "rev-parse", "--show-toplevel") if os.path.isdir(directory) else None
     return os.path.realpath(out.decode("utf-8", "replace").strip()) if out else None
+
+
+def _gone(directory):
+    return not (os.path.isdir(directory) and os.access(directory, os.X_OK))
 
 
 def _is_source(path, suffixes, names):
@@ -139,9 +144,13 @@ def _parents(path):
 
 def _python_glob(pattern):
     """``pattern`` in the syntax of ``glob``, which lacks ``[^x]`` and ``[[:alpha:]]`` (read as ``?``)."""
-    # the searches below are quadratic in a name, and no real one is this long
-    names = pattern.split("/")
-    pattern = "/".join("*" if len(name) > 1000 and "[" in name else name for name in names)
+    if not re.search(r"\[[:.=]", pattern):
+        return pattern.replace("[^", "[!")
+    # the searches below are quadratic in a name; `*` does not match a leading dot, so it stays
+    pattern = "/".join(
+        ("." if name.startswith(".") else "") + "*" if len(name) > 1000 and "[" in name else name
+        for name in pattern.split("/")
+    )
     # a class mixed in another way (`[][:alpha:]]`) is read as any text
     pattern = re.sub(r"\[[!^]?\][^/]*\[[:.=][^/]*", "*", pattern)
     pattern = re.sub(
@@ -185,7 +194,8 @@ def inspect(request):
     return {
         "home": home,
         "cwd": os.path.realpath(cwd),
-        "cwd_gone": not (os.path.isdir(cwd) and os.access(cwd, os.X_OK)),
+        "cwd_gone": _gone(cwd),
+        "gone": [d for d in request.get("folders") or () if _gone(os.path.expanduser(d))],
         "paths": paths,
         "globs": globs,
         "repos": {d: _toplevel(absolute(d)) for d in request.get("repos") or ()},

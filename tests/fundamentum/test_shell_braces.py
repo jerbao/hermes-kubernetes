@@ -1,6 +1,7 @@
 """Brace expansion, and a glob that matches a folder."""
 
 import fnmatch
+import glob
 import subprocess
 import tempfile
 import time
@@ -184,6 +185,14 @@ class BracesTest(unittest.TestCase):
             with self.subTest(command):
                 self.assertTrue(parse(command, "/w").unresolved)
 
+    def test_a_control_escape_takes_the_escaped_backslash(self):
+        command = r"echo $'\c\\'; rm -rf /r/src #'"
+        self.assertIn("/r/src", self.paths(command))
+
+    def test_an_extglob_reading_that_fails_under_shopt_is_unresolved(self):
+        command = "shopt -s extglob\necho @(#|$'\\''); rm -rf src"
+        self.assertTrue(parse(command, "/w").unresolved)
+
     def test_a_negated_subshell_is_not_an_extglob(self):
         for command in (
             "!(rm -rf /r/src)",
@@ -240,11 +249,21 @@ class PythonGlobTest(unittest.TestCase):
                 self.assertTrue(fnmatch.fnmatchcase("src", _python_glob(pattern)))
 
     def test_a_huge_name_with_classes_is_translated_fast_and_still_matches(self):
-        pattern = "[]" * 32_000
         start = time.monotonic()
-        translated = _python_glob(pattern)
+        translated = _python_glob("[[:alpha:]]" * 32_000)
         self.assertTrue(fnmatch.fnmatchcase("src", translated))
         self.assertLess(time.monotonic() - start, 1)
+
+    def test_a_huge_hidden_name_with_classes_still_matches_a_hidden_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            hidden = Path(folder, ".abc")
+            hidden.write_text("x")
+            pattern = f"{folder}/." + "[[:alpha:]]" * 100
+            self.assertEqual(glob.glob(_python_glob(pattern)), [str(hidden)])
+
+    def test_a_huge_name_without_classes_is_left_as_it_is(self):
+        pattern = "/d/.[^a]" + "[b]" * 500
+        self.assertEqual(_python_glob(pattern), "/d/.[!a]" + "[b]" * 500)
 
 
 class GlobOnFoldersTest(unittest.TestCase):

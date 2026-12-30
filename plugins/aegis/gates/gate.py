@@ -273,9 +273,10 @@ def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verd
 _SOMEWHERE = "/\0aegis-cwd"
 
 CWD_GONE = (
-    "Aegis gates: the working directory no longer exists, so a relative path, or any write in a "
-    "command with cd, has no known target; call blocked. Retry with absolute paths, or in the "
-    "terminal pass an existing absolute workdir."
+    "Aegis gates: the session's folder was deleted, so only writes to literal absolute paths can be "
+    "checked, even with a workdir; call blocked. Retry with the full path of every file written or "
+    "deleted: no relative path, variable or substitution. Instead of find -delete, find -exec or "
+    "rsync --delete, name the paths in rm, cp or mv."
 )
 
 
@@ -285,60 +286,26 @@ def _targets(plan: shell.Plan) -> tuple:
 
 # not a piece of a path (`my-cd/x`), nor a value (`x=cd`): `$x` may also be part of a target
 _CD = re.compile(r"""(?<![\w./=-])(?<!=["'\\])(?:cd|pushd|popd)(?![\w./-])""")
-MAX_CDS = 4  # each one doubles the readings
-_CD_WORD = re.compile(r"(?<![\w./-])(?:cd|pushd|popd)(?![\w./-])")
-_START = r"(?:^|[;&|(\n]|(?<!\S)(?:\{|!|if|then|elif|else|while|until|do)(?=\s))[ \t]*"
-_PLAIN_CD = re.compile(_START + r"(?:cd|pushd|popd)(?![\w./-])")
-# a variable, a glob, or a script read into this shell
-_UNKNOWN_COMMAND = re.compile(
-    _START + r"(?:[\"']?[$`]|[\w./-]+[*?]|(?:(?:builtin|command)\s+)?(?:source|\.)\s)"
-)
+# deep, so that a path that climbs (`../../x`) does not meet the one read from `_SOMEWHERE`
+_ELSEWHERE = "/\0aegis-other" + "/d" * 64
 
 
-def _hides_cd(plan: shell.Plan, command: str) -> bool:
-    """A ``cd`` the parser may not follow: in ``eval``, a variable, after ``builtin``, quoted..."""
-    plain = len(_PLAIN_CD.findall(command))
-    return (
-        plain != len(_CD.findall(command))
-        or plain != len(_CD_WORD.findall(re.sub(r"[\\\"']", "", command)))
-        or _UNKNOWN_COMMAND.search(command) is not None
-        or any(
-            run.tool in ("source", ".", "builtin", "eval", "trap", "alias")
-            or re.search(r"[*?$`]|\[.", run.tool)
-            # `-C` runs its text in this shell
-            or run.tool in ("mapfile", "readarray")
-            and any(re.match(r"-\w*C|.*[$`]", arg, re.S) for arg in run.args)
-            for run in plan.runs
-        )
-    )
+def _moves_with_folder(command: str, parse: Any) -> bool:
+    """Whether a write of ``command`` lands elsewhere when the folder changes, no ``cd`` being trusted."""
+    text = _CD.sub(":", command)
+    here = parse(text, _SOMEWHERE)
+    # `moves_cwd`: a cd is left, spelled so the search misses it (`c\d`)
+    return here.unresolved or here.moves_cwd or _targets(here) != _targets(parse(text, _ELSEWHERE))
 
 
-def _add_skipped_cds(plan: shell.Plan, command: str, cwd: str, parse: Any) -> None:
-    """Add to ``plan`` what ``command`` writes when any of its ``cd`` fails or never runs."""
-    found = list(_CD.finditer(command))
-    if _hides_cd(plan, command) or not 0 < len(found) <= MAX_CDS:
-        plan.unresolved = plan.blind = True
-        return
-    for skipped in range(1, 2 ** len(found)):
-        text = command
-        for i in reversed(range(len(found))):
-            if skipped >> i & 1:
-                text = text[: found[i].start()] + ":" + text[found[i].end() :]
-        reading = parse(text, cwd)
-        plan.merge(reading)
-    # all were skipped and one is left: spelled so the search misses it (`c\d`)
-    if reading.moves_cwd:
-        plan.unresolved = plan.blind = True
-
-
-def _session_folder_gone(space: spaces.Lazy) -> bool:
+def _session_folder(space: spaces.Lazy) -> Optional[str]:
+    """The folder the session stands in; "" when it is known to be gone, None when never recorded."""
     try:
-        folder = space.get().cwd
-    except spaces.ProbeError:  # never recorded: an explicit workdir does not depend on it
-        return False
+        return space.get().cwd
+    except spaces.ProbeError:  # an explicit workdir does not depend on it
+        return None
     except FileNotFoundError:
-        return True
-    return bool(space.get().inspect(request(cwd=folder)).get("cwd_gone"))
+        return ""
 
 
 # a command longer than this is read once, from the real folder: the first reading, which spares short
@@ -376,10 +343,20 @@ def _check_shell(
     plan = draft if explicit else parse(command, cwd)
     if once and plan.empty():
         return ALLOW
-    if explicit and (plan.moves_cwd or _hides_cd(plan, command)) and _session_folder_gone(space):
-        _add_skipped_cds(plan, command, cwd, parse)
     folder = cwd if explicit else space.get().cwd  # a relative workdir may exist when this does not
-    facts = space.get().inspect(request(cwd=folder, repos=[cwd, *plan.roots], **plan.request()))
+    session_folder = _session_folder(space) if explicit else None
+    facts = space.get().inspect(
+        request(
+            cwd=folder,
+            repos=[cwd, *plan.roots],
+            folders=[session_folder] if session_folder else [],
+            **plan.request(),
+        )
+    )
+    if (session_folder == "" or session_folder in (facts.get("gone") or ())) and _moves_with_folder(
+        command, parse
+    ):
+        return Verdict(False, CWD_GONE, "cwd_gone")
     # Hermes runs the command in the nearest parent left, so a target that moves with the cwd is not the one checked
     # (a cd that fails or never runs leaves the rest of the command in that parent too)
     if (
@@ -406,8 +383,7 @@ def _check_shell(
             False,
             "A recursive delete (rm -r, mv, cp, find -delete or -exec, xargs, rsync --delete) "
             "whose target path could not be resolved (a variable, a command substitution, or a "
-            "cd into an unknown folder), or a write in a command with too many cd while the session's "
-            "folder is deleted. Retry with the literal absolute path and without cd.",
+            "cd into an unknown folder). Retry with the literal absolute path.",
             "unresolved",
         )
     scratch = facts.get("scratch") or []
