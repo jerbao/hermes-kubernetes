@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -111,6 +112,63 @@ def test_warm_cache_does_not_call_the_runner(hooks):
     assert fake.calls == []
 
 
+REPLY = "REGULA-PROJECT " + json.dumps(
+    {
+        "root": "/repo",
+        "agent_dir": ".claude",
+        "ignored": False,
+        "files": {".claude/settings.json": json.dumps(CFG)},
+    }
+)
+
+
+@pytest.mark.parametrize("path, blocked", [("ok.txt", False), (".env", True)])
+def test_cold_load_with_lost_output_is_read_again_and_applies_the_rules(hooks, path, blocked):
+    fake = setup(hooks, Fake((0, ""), (0, REPLY)), warm=False)
+    out = pre(hooks, "read_file", path=path)
+    if blocked:
+        assert out["action"] == "block" and "Read(.env)" in out["message"]
+    else:
+        assert out is None
+    assert len(fake.calls) == 2
+
+
+def test_cold_load_with_output_lost_twice_blocks(hooks):
+    fake = setup(hooks, Fake((0, ""), (0, ""), (0, REPLY)), warm=False)
+    out = pre(hooks, "read_file", path="ok.txt")
+    assert out["action"] == "block" and "without REGULA-PROJECT line" in out["message"]
+    assert len(fake.calls) == 2
+
+
+def slow_first_read(hooks, monkeypatch, cost):
+    """Cold cache, fake clock: the first read takes `cost` seconds and loses its output."""
+    now, timeouts = [1000.0], []
+
+    def run(command, timeout):
+        timeouts.append(timeout)
+        if len(timeouts) > 1:
+            return 0, REPLY
+        now[0] += cost
+        return 0, ""
+
+    monkeypatch.setattr(hooks, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    setup(hooks, lambda task_id, cwd: run, warm=False)
+    return timeouts
+
+
+def test_second_read_gets_only_the_time_left_of_the_hook(hooks, monkeypatch):
+    timeouts = slow_first_read(hooks, monkeypatch, hooks._DEADLINE - 5)
+    assert pre(hooks, "read_file", path="ok.txt") is None
+    assert timeouts == [hooks._COLD_TIMEOUT, 5]
+
+
+def test_no_second_read_once_the_hook_time_is_used(hooks, monkeypatch):
+    timeouts = slow_first_read(hooks, monkeypatch, hooks._DEADLINE)
+    out = pre(hooks, "read_file", path="ok.txt")
+    assert out["action"] == "block" and "hook time budget used" in out["message"]
+    assert len(timeouts) == 1
+
+
 def test_non_dict_args_do_not_raise(hooks):
     setup(hooks)
     for args in (None, [], "x", 3):
@@ -159,7 +217,7 @@ def test_cwd_tilde_is_resolved_by_the_runner_and_the_rules_apply(hooks):
     fake = setup(hooks, Fake((0, "motd\n/repo\n/repo\n")), cwd="~", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     assert pre(hooks, "read_file", path=".env")["action"] == "block"
-    assert fake.calls == ["cd ~ && pwd && cd ~ && pwd"]
+    assert fake.calls == ["(cd ~ && pwd && cd ~ && pwd)"]
     assert pre(hooks, "read_file", path="ok") is None and len(fake.calls) == 1
 
 
@@ -167,7 +225,7 @@ def test_cwd_tilde_with_subfolder_keeps_the_tilde_unquoted(hooks):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="~/my dir", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     pre(hooks, "read_file", path="x")
-    assert fake.calls == ["cd ~/'my dir' && pwd && cd ~ && pwd"]
+    assert fake.calls == ["(cd ~/'my dir' && pwd && cd ~ && pwd)"]
 
 
 def test_cwd_resolution_failure_blocks_read_but_not_web_search(hooks):
@@ -407,3 +465,108 @@ def test_transform_does_not_hide_result_of_ask_rule(hooks):
         ),
     )
     assert search(hooks, total_count=1, files=["docs/a.md"]) is None
+
+
+# ---- a read that always prints is run once more when its output is lost ----
+
+LOST = [(0, ""), (0, "  \n"), (0, None)]
+
+
+def foreign_read(hooks, run):
+    return hooks.project.foreign(run, "/repo").root
+
+
+def abs_read(hooks, run):
+    hooks._runner = lambda task_id, cwd: run
+    return hooks._abs("t", "sub")
+
+
+def glob_read(hooks, run):
+    hooks._runner = lambda task_id, cwd: run
+    return hooks._expander("t", None)("*.md", "/repo")
+
+
+def gate_read(hooks, run):
+    return hooks.gate._remote(run, found(), "push", "git push")
+
+
+# caller, valid reply, what it returns, calls that follow the read
+READS = [
+    pytest.param(foreign_read, 'REGULA-FOREIGN "/repo"', "/repo", [(3, "")], id="foreign"),
+    pytest.param(abs_read, "/repo/sub\n/home/u\n", "/repo/sub", [], id="abs"),
+    pytest.param(glob_read, 'REGULA-GLOB ["a.md"]', ["a.md"], [], id="expander"),
+    pytest.param(gate_read, 'REGULA-GATE {"a": 1}', {"a": 1}, [], id="gate_remote"),
+]
+
+
+def scripted(*replies):
+    calls = []
+
+    def run(command, timeout):
+        calls.append(command)
+        return replies[min(len(calls), len(replies)) - 1]
+
+    return run, calls
+
+
+def warnings(caplog):
+    return [r for r in caplog.records if "exit 0 without output" in r.getMessage()]
+
+
+@pytest.mark.parametrize("lost", LOST)
+@pytest.mark.parametrize("call, reply, result, after", READS)
+def test_lost_output_is_read_again_with_one_warning(
+    hooks, caplog, call, reply, result, after, lost
+):
+    run, calls = scripted(lost, (0, reply), *after)
+    assert call(hooks, run) == result
+    assert len(calls) == 2 + len(after) and calls[0] == calls[1]
+    assert [r.levelname for r in warnings(caplog)] == ["WARNING"]
+
+
+@pytest.mark.parametrize("call, reply, result, after", READS)
+def test_answered_read_is_not_repeated_or_warned(hooks, caplog, call, reply, result, after):
+    run, calls = scripted((0, reply), *after)
+    assert call(hooks, run) == result
+    assert len(calls) == 1 + len(after)
+    assert not warnings(caplog)
+
+
+@pytest.mark.parametrize("lost", LOST)
+@pytest.mark.parametrize("call, reply, result, after", READS)
+def test_output_lost_twice_fails_after_two_reads(hooks, call, reply, result, after, lost):
+    run, calls = scripted(lost, lost, (0, reply), *after)
+    # hooks loads its own copy of project, gate uses the top level one
+    with pytest.raises((hooks.project.ProjectError, hooks.gate.project.ProjectError)):
+        call(hooks, run)
+    assert len(calls) == 2 and calls[0] == calls[1]
+
+
+@pytest.mark.parametrize("kind", ["commit", "push"])
+def test_gate_check_refuses_when_the_output_is_lost_twice(kind):
+    run, calls = scripted((0, ""))
+    out = gate.check(kind, f"git {kind}", run, found())
+    assert out.startswith(gate.INFRA) and "REGULA-GATE" in out
+    assert len(calls) == 2
+
+
+def test_gate_reply_without_the_marker_is_not_read_again():
+    run, calls = scripted((0, "motd: hello"))
+    with pytest.raises(project.ProjectError, match="without REGULA-GATE line: 'motd: hello'"):
+        gate._remote(run, found(), "push", "git push")
+    assert len(calls) == 1
+
+
+def test_folder_check_that_prints_nothing_runs_once(hooks, tmp_path):
+    other = tmp_path / "other"
+    other.mkdir()
+    calls = []
+
+    def run(command, timeout):
+        calls.append(command)
+        # no project in the other folder; `test -d` succeeds in silence
+        return (0, "") if command.startswith("test -d ") else (3, "")
+
+    setup(hooks, lambda task_id, cwd: run, cwd=str(tmp_path))
+    assert pre(hooks, "terminal", command=f"cd {other} && git commit -m x") is None
+    assert [c for c in calls if c.startswith("test -d ")] == [f"test -d {other}"]

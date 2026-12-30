@@ -14,6 +14,7 @@ import hooks as H
 import mcp_servers as M
 import project
 from test_gate import CFG, Fake, found, pre, setup
+from test_gate_pr import git
 from test_hooks import hooks, make_repo  # noqa: F401  (fixture)
 from test_mcp_servers import env, found as mfound, go, one, srv  # noqa: F401  (env is autouse there)
 from test_project_hooks import local, mkroot, proj, trusted
@@ -60,7 +61,7 @@ def test_relative_local_cwd_gets_quoted_cd(hooks):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="my sub", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     pre(hooks, "read_file", path="x")
-    assert fake.calls == ["cd 'my sub' && pwd && cd ~ && pwd"]
+    assert fake.calls == ["(cd 'my sub' && pwd && cd ~ && pwd)"]
 
 
 def test_relative_remote_cwd_gets_only_pwd(hooks, monkeypatch):
@@ -68,7 +69,7 @@ def test_relative_remote_cwd_gets_only_pwd(hooks, monkeypatch):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="sub", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     pre(hooks, "read_file", path="x")
-    assert fake.calls == ["pwd && cd ~ && pwd"]
+    assert fake.calls == ["(pwd && cd ~ && pwd)"]
 
 
 def test_remote_tilde_cwd_keeps_cd_tilde(hooks):
@@ -76,7 +77,216 @@ def test_remote_tilde_cwd_keeps_cd_tilde(hooks):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="~", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     pre(hooks, "read_file", path="x")
-    assert fake.calls == ["cd ~ && pwd && cd ~ && pwd"]
+    assert fake.calls == ["(cd ~ && pwd && cd ~ && pwd)"]
+
+
+class CoreOps:
+    """Remote ops like Hermes core: the shell starts in HOME, `cd`s to cwd or env.cwd, and a
+    command run in the session folder moves env.cwd to wherever it ended, output kept or not."""
+
+    def __init__(self, cwd, lose=0):
+        self.env, self.lose = types.SimpleNamespace(cwd=str(cwd)), lose
+
+    def _exec(self, command, timeout=None, cwd=None):
+        start = cwd or self.env.cwd
+        if start.startswith("~/"):
+            start = os.path.expanduser(start)
+        end_read, end_write = os.pipe()
+        with os.fdopen(end_read) as end:
+            done = subprocess.run(
+                [
+                    # bash, as in the core: dash rejects `>&N` when N has two digits
+                    "bash",
+                    "-c",
+                    f'cd "$1" || exit 126\neval "$2"\nc=$?\npwd -P >&{end_write}\nexit $c',
+                    "sh",
+                    start,
+                    command,
+                ],
+                cwd=os.environ["HOME"],
+                pass_fds=(end_write,),
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            os.close(end_write)
+            ended = end.read().strip()
+        if ended and (not cwd or cwd == self.env.cwd):
+            self.env.cwd = ended
+        out, self.lose = ("", self.lose - 1) if self.lose else (done.stdout, 0)
+        return types.SimpleNamespace(exit_code=done.returncode, stdout=out)
+
+
+def remote(hooks, monkeypatch, tmp_path, ops):
+    home = tmp_path.resolve() / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(sys.modules["tools.file_tools"], "_get_file_ops", lambda task_id: ops)
+    monkeypatch.setattr(hooks, "_local", lambda: False)
+    monkeypatch.setattr(hooks, "_live", lambda task_id: True)
+    return home
+
+
+def test_core_ops_adopts_the_folder_a_command_ends_in(hooks, monkeypatch, tmp_path):
+    ops = CoreOps(tmp_path, lose=1)
+    home = remote(hooks, monkeypatch, tmp_path, ops)
+    assert ops._exec("cd ~").stdout == "" and ops.env.cwd == str(home)
+    assert ops._exec("cd /", cwd=str(tmp_path)).exit_code == 0 and ops.env.cwd == str(home)
+
+
+# (relative cwd, session env.cwd, expected folder); `top` is tmp_path
+RELATIVE = [
+    (".", "{top}/session", "{top}/session"),
+    ("sub", "sub", "{top}/home/sub"),
+    ("~/x", "{top}/session", "{top}/home/x"),
+]
+
+
+def relative(hooks, monkeypatch, tmp_path, session, want, lose):
+    top = tmp_path.resolve()
+    for folder in ("session", "home/sub", "home/x"):
+        (top / folder).mkdir(parents=True)
+    ops = CoreOps(session.format(top=top), lose)
+    home = remote(hooks, monkeypatch, top, ops)
+    return ops, str(home), want.format(top=top)
+
+
+@pytest.mark.parametrize("cwd, session, want", RELATIVE)
+def test_second_read_resolves_the_session_folder_not_home(
+    hooks, monkeypatch, tmp_path, cwd, session, want
+):
+    ops, home, want = relative(hooks, monkeypatch, tmp_path, session, want, lose=1)
+    # a relative env.cwd becomes its absolute self, as in the core
+    after = want if cwd == "sub" else ops.env.cwd
+    assert hooks._abs("t", cwd) == want
+    assert ops.env.cwd == after and ops.lose == 0
+    assert hooks._RESOLVED == {("t", cwd): want, ("t", "~"): home}
+
+
+@pytest.mark.parametrize("cwd, session, want", RELATIVE)
+def test_two_lost_reads_cache_nothing_and_the_next_call_resolves(
+    hooks, monkeypatch, tmp_path, cwd, session, want
+):
+    ops, home, want = relative(hooks, monkeypatch, tmp_path, session, want, lose=2)
+    after = want if cwd == "sub" else ops.env.cwd
+    with pytest.raises(hooks.project.ProjectError, match="cannot resolve session cwd"):
+        hooks._abs("t", cwd)
+    assert ops.env.cwd == after and ops.lose == 0 and hooks._RESOLVED == {}
+    assert hooks._abs("t", cwd) == want
+    assert hooks._RESOLVED == {("t", cwd): want, ("t", "~"): home}
+
+
+def repos(*roots):
+    for root in roots:
+        (root / ".nyra").mkdir(parents=True)
+        (root / ".nyra/pending.md").write_text("# pending\n")
+        (root / "AGENTS.md").write_text("# rules\n")
+        git(root, "init", "-q", "-b", "main")
+        git(root, "config", "user.name", "t")
+        git(root, "config", "user.email", "t@e")
+        git(root, "add", ".nyra", "AGENTS.md")
+        git(root, "commit", "-qm", "base")
+
+
+def stage_marker(repo):
+    (repo / "a.py").write_text("x = 1  # " + "shortcut: no cache, later\n")
+    git(repo, "add", "a.py")
+
+
+def blocked(hooks, command, workdir=None):
+    out = pre(hooks, "terminal", command=command, workdir=workdir)
+    return out["message"] if out and out["action"] == "block" else None
+
+
+@pytest.mark.parametrize(
+    "lose, first", [(1, "has no line in .nyra/pending.md"), (2, "cannot resolve session cwd")]
+)
+def test_lost_read_does_not_let_the_home_repo_answer_for_a_commit(
+    hooks, monkeypatch, tmp_path, lose, first
+):
+    repo, ops = tmp_path.resolve() / "work", CoreOps(tmp_path.resolve() / "work", lose)
+    home = remote(hooks, monkeypatch, tmp_path, ops)
+    repos(repo, home)  # home would let the commit through
+    stage_marker(repo)
+    hooks.state.cwd = "."  # a relative session folder, resolved from env.cwd
+
+    assert first in (blocked(hooks, "git commit -m a") or "")
+    assert ops.lose == 0 and ops.env.cwd == str(repo)
+    assert "has no line in .nyra/pending.md" in (blocked(hooks, "git commit -m a") or "")
+    assert blocked(hooks, "git commit -m a", str(home)) is None
+
+
+# ---- 5b. relative `workdir` ----
+
+
+def spied(hooks, monkeypatch, tmp_path):
+    """Remote terminal with the session in `session`; returns the commands sent to it."""
+    session = tmp_path.resolve() / "session"
+    session.mkdir()
+    ops = CoreOps(session)
+    calls, run = [], ops._exec
+    ops._exec = lambda command, **kw: calls.append(command) or run(command, **kw)
+    remote(hooks, monkeypatch, tmp_path, ops)
+    hooks.state.cwd = str(session)
+    return calls
+
+
+@pytest.mark.parametrize("home_known", [False, True])
+@pytest.mark.parametrize("workdir", [".", "sub", "../x", "~user/x"])
+@pytest.mark.parametrize("command", ["git commit -m a", "git push", "gh pr create --fill"])
+def test_remote_relative_workdir_is_refused_before_any_read(
+    hooks, monkeypatch, tmp_path, command, workdir, home_known
+):
+    calls = spied(hooks, monkeypatch, tmp_path)
+    if home_known:
+        hooks._abs("t", "~")
+        calls.clear()
+    message = blocked(hooks, command, workdir) or ""
+    assert f"the folder {workdir} is relative; pass `workdir` as an absolute path" in message
+    assert calls == []
+
+
+@pytest.mark.parametrize("marked", ["target", "session"])
+@pytest.mark.parametrize(
+    "workdir, folder", [("{top}/work", "work"), ("~", "home"), ("~/x", "home/x")]
+)
+def test_remote_absolute_or_home_workdir_is_judged_in_that_repo(
+    hooks, monkeypatch, tmp_path, workdir, folder, marked
+):
+    spied(hooks, monkeypatch, tmp_path)
+    top = tmp_path.resolve()
+    repos(top / folder, top / "session")
+    stage_marker(top / (folder if marked == "target" else "session"))
+    message = blocked(hooks, "git commit -m a", workdir.format(top=top))
+    if marked == "target":
+        assert "has no line in .nyra/pending.md" in (message or "")
+    else:
+        assert message is None
+
+
+@pytest.mark.parametrize("marked", ["work", "other"])
+@pytest.mark.parametrize("cwd, workdir", [(".", "work"), ("work", "."), ("other", "../work")])
+def test_local_relative_workdir_is_still_judged(hooks, monkeypatch, tmp_path, cwd, workdir, marked):
+    top = tmp_path.resolve()
+    repos(top / "work", top / "other")
+    stage_marker(top / marked)
+    monkeypatch.chdir(top / cwd)
+    monkeypatch.setattr(hooks, "_local", lambda: True)
+    monkeypatch.setattr(hooks, "_live", lambda task_id: True)
+    hooks.state.cwd = str(top / "other")
+    message = blocked(hooks, "git commit -m a", workdir)
+    if marked == "work":
+        assert "has no line in .nyra/pending.md" in (message or "")
+    else:
+        assert message is None
+
+
+@pytest.mark.parametrize("workdir", [".", "sub", "../x", "~user/x"])
+def test_remote_relative_workdir_is_not_refused_for_other_commands(
+    hooks, monkeypatch, tmp_path, workdir
+):
+    spied(hooks, monkeypatch, tmp_path)
+    assert blocked(hooks, "ls", workdir) is None
 
 
 # ---- 6. 25 s deadline ----
