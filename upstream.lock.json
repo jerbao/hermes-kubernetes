@@ -443,7 +443,7 @@
     },
     {
       "path": "patches/0050-redact-stored-replies.patch",
-      "sha256": "629f90f0e610742ea59b93c275d51d34a8b72c2a9f1e228f28e4f64e0b8578ce",
+      "sha256": "5875ea8855cc8bce7bd9a9da8dd90a3382195ce38c5f44797ae772bc1ab89e66",
       "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items, the goal evidence and a delivery ledger row once it is settled; the delivered text is unchanged (requires 0039, 0043, 0049: shared files live in the first group)",
       "native_tests": [
         "tests/agent/subagents/test_delegate_interrupted_partial_output.py",
@@ -461,6 +461,7 @@
         "tests/contracts/authority/test_delivery_ledger_contract.py",
         "tests/contracts/housekeeping/test_profile_identity_contract.py",
         "tests/gateway/test_delivery_ledger.py",
+        "tests/gateway/test_delivery_ledger_profile_copy.py",
         "tests/gateway/test_failure_writer_ownership.py",
         "tests/gateway/test_held_route_late_platform.py",
         "tests/gateway/test_mirror.py",
@@ -627,6 +628,7 @@
     "tests/contracts/authority/test_delivery_ledger_contract.py",
     "tests/contracts/housekeeping/test_profile_identity_contract.py",
     "tests/gateway/test_delivery_ledger.py",
+    "tests/gateway/test_delivery_ledger_profile_copy.py",
     "tests/gateway/test_failure_writer_ownership.py",
     "tests/gateway/test_held_route_late_platform.py",
     "tests/gateway/test_mirror.py",

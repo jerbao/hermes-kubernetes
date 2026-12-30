@@ -147,8 +147,10 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
   stays masked, and one registered later is not masked in that reply. A reply
   queued before this change has no copy and is masked when it settles. A reply
   that failed and is only retried at the next restart, such as one to a chat
-  that blocked the bot, keeps its exact text until then. Replies settled before
-  this change are not masked afterwards. If the
+  that blocked the bot, keeps its exact text until then. With several profiles
+  in one gateway, the copy follows the settings and known secrets of the
+  profile that wrote the reply. Replies settled before this change are not
+  masked afterwards. If the
   system clock moves back just before a crash, a reply can be sent twice, the
   second time with the possible-duplicate notice. Each stored piece is masked on
   its own, so a key split between two pieces of a cut reply, or between two
