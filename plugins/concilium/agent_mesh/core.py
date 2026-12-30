@@ -997,12 +997,11 @@ class Mesh:
             if path not in seen:
                 known.pop(path, None)
 
-    @staticmethod
-    def _no_live_or_failed(_team: Team, state: dict) -> bool:
-        return not any(
-            r["status"] in LIVE_STATUSES or (r["status"] == "failed" and not r.get("failure_seen"))
-            for r in state["agents"].values()
-        )
+    def _no_live(self, team: Team, state: dict) -> bool:
+        return not any(r["status"] in LIVE_STATUSES for r in state["agents"].values())
+
+    def _no_live_or_failed(self, team: Team, state: dict) -> bool:
+        return self._no_live(team, state) and not self._unread_failure(team, state)
 
     def _no_urgent_mail(self, team: Team, state: dict) -> bool:
         if not self._reachable(state):
@@ -1075,21 +1074,26 @@ class Mesh:
         ``or_unread_failure`` also counts a failure notice still to be injected, read from disk so a
         restart between the reconcile and the injection keeps the wake-up."""
         found = False
-        for team, state in self._active_teams(self._no_live_or_failed):
+        # two criteria, two idle caches: a team idle for the watcher may still owe a notice to the dispatch
+        idle = self._no_live_or_failed if or_unread_failure else self._no_live
+        for team, state in self._active_teams(idle):
             if any(r["status"] in LIVE_STATUSES for r in state["agents"].values()):
                 self.reconcile(team)
                 state = team.read()
                 found |= any(r["status"] in LIVE_STATUSES for r in state["agents"].values())
-            if or_unread_failure and not found:
-                found = self._unread_failure(team, state)
+                if or_unread_failure and not found:
+                    found = self._unread_failure(team, state)
+            elif or_unread_failure:
+                found = True  # not idle and nobody alive: only an unread failure is left
         return found
 
     def _unread_failure(self, team: Team, state: dict) -> bool:
+        """Depends only on the team's files: ``_active_teams`` already checked who owns it."""
         claim = state.get("injecting", {})
         read = claim.get("previous", state.get("parent_read_seq", 0))
         # a claimed batch may hold returned notices, behind ``previous``
         back = {*state.get("returned", ()), *claim.get("batch", ())}
-        if not self._injectable(state) or (not back and state.get("next_seq", 1) - 1 <= read):
+        if not self._reachable(state) or (not back and state.get("next_seq", 1) - 1 <= read):
             return False
         # no unseen failure makes every notice outdated: spare the mailbox read on each tick
         if not any(
