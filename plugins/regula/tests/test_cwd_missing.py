@@ -13,7 +13,7 @@ import pytest
 
 import project
 from test_gate import CFG, pre
-from test_hooks import hooks, make_repo  # noqa: F401  (fixture)
+from test_hooks import drop_fake_hermes, hooks, make_repo  # noqa: F401  (fixture)
 from test_live import ShOps, backend, spy_file_ops
 
 
@@ -48,6 +48,7 @@ class Marker(ShOps):
 def test_a_delegated_child_reads_its_own_folder(tmp_path):
     """Real Hermes: the child shares its parent's session key, not its folder."""
     pytest.importorskip("hermes_agent.compat").install()
+    drop_fake_hermes()
     from agent.delegation_context import delegated_child_context
     from approval.context import reset_current_session_key, set_current_session_key
     from tools import terminal_tool

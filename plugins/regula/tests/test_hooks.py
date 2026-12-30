@@ -14,6 +14,15 @@ sys.path.insert(0, str(PLUGIN))
 import project  # noqa: E402  (so that `from .project import refs` and this share nothing global)
 
 
+def drop_fake_hermes():
+    """Call inside ``mock.patch.dict(sys.modules)``, before using the real Hermes: an earlier test's
+    fake can stay under a module's new name, which the finder aliases."""
+    for name, module in list(sys.modules.items()):
+        if name.split(".")[0] in ("tools", "terminal_backends"):
+            if not getattr(module, "__file__", None):
+                del sys.modules[name]
+
+
 @pytest.fixture
 def hooks(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -34,6 +43,11 @@ def hooks(tmp_path, monkeypatch):
         "tools.terminal_tool",
         tool_session_cwd=lambda task_id: state.cwd,
         _get_env_config=lambda: {"env_type": "local"},
+        session_cwd_key=lambda task_id: task_id,
+        _plan_execution=lambda *a, **kw: types.SimpleNamespace(
+            cwd=None, env_type="local", host_cwd=None
+        ),
+        _resolve_command_cwd=lambda default_cwd, **kw: state.cwd or default_cwd,
     )
     spec = importlib.util.spec_from_file_location(
         "regula_pkg", PLUGIN / "__init__.py", submodule_search_locations=[str(PLUGIN)]

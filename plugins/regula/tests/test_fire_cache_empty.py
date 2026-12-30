@@ -16,7 +16,7 @@ class Spy:
             raise AssertionError("_get_file_ops called with an empty _CACHE")
 
         sys_fo._get_file_ops = get_file_ops
-        hooks.state.cwd = None  # tool_session_cwd -> None forces the _get_file_ops path
+        hooks.state.cwd = None  # no session record: nothing answers the folder without the terminal
         monkeypatch.setattr(hooks, "_cwd", self._cwd(hooks))
         monkeypatch.setattr(
             hooks.hooks, "run", lambda *a, **k: self.run.append(a) or {"action": "x"}

@@ -303,12 +303,22 @@ def _publication(tool_name: str, args: Any) -> str | None:
 
 
 def _cwd(task_id: str) -> str | None:
-    from tools.file_tools import _get_file_ops
     from tools.terminal_tool import tool_session_cwd
 
-    return tool_session_cwd(task_id) or (
-        getattr(_get_file_ops(task_id or "default").env, "cwd", None) if _live(task_id) else None
-    )
+    from .fundamentum.terminal import session_folder
+
+    if not _live(task_id):
+        return tool_session_cwd(task_id)
+    return session_folder(task_id, _active_env(task_id))
+
+
+def _active_env(task_id: str) -> Any:
+    """The terminal already open for this task, or None: asking for the folder must not open one."""
+    try:
+        from tools.terminal_tool_lifecycle import get_active_env
+    except ImportError:
+        return None
+    return get_active_env(task_id or "default")
 
 
 def _local() -> bool:

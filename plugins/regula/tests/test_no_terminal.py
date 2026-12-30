@@ -132,6 +132,8 @@ def test_remote_runner_runs_exec_inside_without_file_sync(hooks, monkeypatch):
     for name in ("tools.environments", "tools.environments.file_sync"):
         monkeypatch.setitem(sys.modules, name, types.ModuleType(name))
     sys.modules["tools.environments.file_sync"].without_file_sync = without_file_sync
+    # an earlier test may have loaded the real Hermes, whose new path would win over this fake
+    monkeypatch.setitem(sys.modules, "terminal_backends.file_sync", None)
     assert hooks._runner("t", None)("echo ok", 5) == (0, "ok\n")
     assert flag["during"] is True and flag["on"] is False
 
@@ -140,6 +142,7 @@ def test_remote_runner_without_without_file_sync_still_runs(hooks, monkeypatch):
     backend(monkeypatch, "ssh", object())
     spy_file_ops(hooks, monkeypatch, ShOps())
     monkeypatch.setitem(sys.modules, "tools.environments.file_sync", None)  # None => ImportError
+    monkeypatch.setitem(sys.modules, "terminal_backends.file_sync", None)
     assert hooks._runner("t", None)("echo ok", 5) == (0, "ok\n")
 
 

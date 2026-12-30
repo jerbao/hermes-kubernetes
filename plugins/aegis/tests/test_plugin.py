@@ -1621,8 +1621,14 @@ class RemoteRunSkipsFileSync(Env):
             "tools.file_tools": mod("tools.file_tools", _get_file_ops=lambda task_id: Ops()),
             "tools.terminal_tool": mod(
                 "tools.terminal_tool",
-                tool_session_cwd={"task-1": "/r"}.get,
                 _get_env_config=lambda: {"env_type": "ssh"},
+                session_cwd_key=lambda task_id: task_id,
+                _plan_execution=lambda *a, **kw: types.SimpleNamespace(
+                    cwd="/default", env_type="ssh", host_cwd=None
+                ),
+                _resolve_command_cwd=lambda default_cwd, session_key, **kw: {"task-1": "/r"}.get(
+                    session_key, default_cwd
+                ),
             ),
             "tools.environments": mod("tools.environments"),
         }
@@ -1649,6 +1655,7 @@ class RemoteRunSkipsFileSync(Env):
             mock.patch.object(workspace, "RemoteWorkspace") as remote,
         ):
             workspace.for_task("task-1")
+            self.assertEqual(remote.call_args.args[0], "/r")
             return remote.call_args.args[1]("ls", 7, *(["in"] if results else []))
 
     def test_exec_runs_inside_without_file_sync(self):
@@ -1704,11 +1711,13 @@ class RemoteProbeOnHermesShell(Env):
         for target, name, value in (
             (file_tools, "_get_file_ops", lambda task_id="default": ops),
             (terminal_tool, "_get_env_config", lambda: {**config, "env_type": "ssh"}),
-            (terminal_tool, "tool_session_cwd", lambda task_id: env.cwd),
         ):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
+        key = terminal_tool.session_cwd_key("gone-folder")
+        terminal_tool.record_session_cwd(key, str(gone))
+        self.addCleanup(terminal_tool.clear_session_cwd, key)
         gone.rmdir()
         self.assertTrue(ops._exec("true").cwd_error, "Hermes no longer reports a gone cwd")
         spy = mock.patch.object(ops, "_exec", wraps=ops._exec)
@@ -1741,6 +1750,7 @@ class RemoteProbeOnHermesShell(Env):
         # as Hermes' terminal tool runs a command without workdir: only then may it leave a gone cwd
         self.assertEqual(env.execute(way_out, allow_cwd_fallback=True)["returncode"], 0)
         self.assertEqual(env.cwd, str(self.repo), "the cd did not move the session")
+        terminal_tool.record_session_cwd(key, env.cwd)  # as the terminal tool records it
         v = check("terminal", write)
         self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
 
@@ -1798,6 +1808,199 @@ class DelegatedChildFolder(Env):
 
     def test_outside_a_subagent_the_session_key_still_rules(self):
         self.assertEqual(workspace.for_task(self.task).cwd, str(self.parent))
+
+
+class SessionFolder(Env):
+    """A command without workdir is judged where the terminal tool runs it, though another session
+    moved the shared terminal (real Hermes)."""
+
+    @classmethod
+    def setUpClass(cls):
+        modules = mock.patch.dict(sys.modules)  # later tests fake Hermes
+        modules.start()
+        cls.addClassCleanup(modules.stop)
+
+    def setUp(self):
+        super().setUp()
+        for name in [n for n in os.environ if n.startswith(("TERMINAL_", "HERMES_SESSION"))]:
+            del os.environ[name]
+        try:
+            from hermes_agent.compat import install
+
+            install()
+            from agent.delegation_context import delegated_child_context
+            from approval.context import set_current_session_key
+            from cron.scheduler import _CronRunScope
+            from gateway.session_context import _VAR_MAP
+            from tools import file_tools, terminal_tool
+            from tools.terminal_tool_lifecycle import cleanup_all_environments
+        except ImportError as e:
+            self.skipTest(f"Hermes is not importable (no Hermes checkout): {e}")
+        self.tt, self.file_tools = terminal_tool, file_tools
+        self.delegated, self.scope = delegated_child_context, _CronRunScope
+        self.set_key, self.vars = set_current_session_key, _VAR_MAP
+        self.start, self.moved = self.dir / "start", self.dir / "moved"
+        self.moved.mkdir()
+        (self.start / "src").mkdir(parents=True)
+        (self.start / "src" / "app.py").write_text("a = 1\n")
+        git_baseline(self.start)
+        Path(os.environ["HOME"]).mkdir(parents=True)
+        os.environ.update(TERMINAL_ENV="local", TERMINAL_CWD=str(self.start))
+        self.tag = self.dir.name
+
+        def forget():
+            cleanup_all_environments()
+            file_tools.clear_file_ops_cache()
+            terminal_tool.clear_session_cwd("default")
+
+        forget()
+        self.addCleanup(forget)
+
+    def bind_chat(self):
+        key = f"chat-{self.tag}"
+        self.set_key(key)
+        self.vars["HERMES_SESSION_KEY"].set(key)
+        self.addCleanup(self.tt.clear_session_cwd, key)
+
+    def terminal(self, command, task_id):
+        out = json.loads(self.tt.terminal_tool(command, task_id=task_id, force=True))
+        self.assertEqual(out["exit_code"], 0, out)
+        return out["output"].strip()
+
+    def cron(self, body, workdir=None):
+        def run():
+            scope = self.scope({"id": f"j-{self.tag}", "workdir": workdir}, "job", None)
+            scope.enter()
+            try:
+                body(scope.task_id)
+            finally:
+                scope.exit()
+                self.tt.clear_session_cwd(scope.task_id)
+
+        contextvars.copy_context().run(run)
+
+    def judged_where_it_runs(self, task_id, folder):
+        judged = workspace.for_task(task_id).cwd
+        ran = self.terminal("pwd", task_id)  # after: a command records the session's folder
+        self.assertEqual((judged, ran), (str(folder), str(folder)))
+
+    def refuses_the_delete(self, task_id):
+        from aegis.gates import gate
+
+        space = workspace.Lazy(lambda: workspace.for_task(task_id))
+        v = gate.check("terminal", {"command": "rm -rf src"}, "s", "t", workspace=space)
+        if v.allow:
+            self.terminal("rm -rf src", task_id)
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        self.assertTrue((self.start / "src" / "app.py").exists())
+
+    def scheduled(self, body):
+        def run():
+            self.terminal(f"cd {self.moved}", f"mover-{self.tag}")
+            self.cron(body)
+
+        contextvars.copy_context().run(run)
+
+    def from_a_chat(self, body):
+        def run():
+            # an earlier cron run moves the terminal cron runs share; the chat has one of its own
+            self.cron(lambda task: self.terminal(f"cd {self.moved}", task))
+            self.bind_chat()
+            self.terminal(f"cd {self.moved}", "chat-turn")
+            self.cron(body)
+
+        contextvars.copy_context().run(run)
+
+    def test_a_scheduled_cron_without_workdir(self):
+        self.scheduled(lambda task: self.judged_where_it_runs(task, self.start))
+
+    def test_a_cron_started_from_a_chat_without_workdir(self):
+        self.from_a_chat(lambda task: self.judged_where_it_runs(task, self.start))
+
+    def test_a_scheduled_cron_cannot_delete_in_an_unexplored_repo(self):
+        self.scheduled(self.refuses_the_delete)
+
+    def test_a_chats_cron_cannot_delete_in_an_unexplored_repo(self):
+        self.from_a_chat(self.refuses_the_delete)
+
+    def test_a_cron_with_workdir(self):
+        os.environ["TERMINAL_CWD"] = str(self.moved)
+
+        def run():
+            self.bind_chat()
+            self.terminal(f"cd {self.moved}", "chat-turn")
+            self.cron(lambda task: self.judged_where_it_runs(task, self.start), str(self.start))
+
+        contextvars.copy_context().run(run)
+
+    def test_a_subagent_without_a_record(self):
+        def run():
+            self.bind_chat()
+            self.terminal(f"cd {self.moved}", "chat-turn")
+            with self.delegated("child-session"):
+                self.judged_where_it_runs(f"sa-{self.tag}", self.start)
+
+        contextvars.copy_context().run(run)
+
+    def test_a_new_session_without_a_record(self):
+        self.terminal(f"cd {self.moved}", f"mover-{self.tag}")
+        self.judged_where_it_runs(f"new-{self.tag}", self.start)
+
+    def test_a_chat_and_its_subagent_keep_their_records(self):
+        def run():
+            self.bind_chat()
+            self.terminal(f"cd {self.moved}", "turn-1")
+            self.judged_where_it_runs("turn-2", self.moved)  # the key outlives the task id
+            with self.delegated("child-session"):
+                child = f"sa-{self.tag}"
+                self.addCleanup(self.tt.clear_session_cwd, child)
+                self.tt.record_session_cwd(child, str(self.start))
+                self.judged_where_it_runs(child, self.start)
+
+        contextvars.copy_context().run(run)
+
+    def test_an_empty_task_id(self):
+        for task_id in ("", None):
+            with self.subTest(task_id=task_id):
+                self.tt.clear_session_cwd("default")
+                self.terminal(f"cd {self.moved}", f"mover-{self.tag}")
+                self.judged_where_it_runs(task_id, self.start)
+                self.terminal(f"cd {self.moved}", task_id)
+                self.judged_where_it_runs(task_id, self.moved)
+
+    def test_over_ssh_the_tilde_stays_and_the_gate_still_inspects(self):
+        from tools.environments.local import LocalEnvironment
+        from tools.file_operations import ShellFileOperations
+
+        # no ssh server: a local shell stands for the remote one, and its HOME for the remote ~
+        shutil.copytree(self.start, Path(os.environ["HOME"]) / "proj")
+        del os.environ["TERMINAL_CWD"]
+        os.environ["TERMINAL_ENV"] = "ssh"
+        env = LocalEnvironment(cwd=str(self.moved), timeout=30)
+        self.addCleanup(env.cleanup)
+        ops = ShellFileOperations(env)
+        p = mock.patch.object(self.file_tools, "_get_file_ops", lambda task_id="default": ops)
+        p.start()
+        self.addCleanup(p.stop)
+        task = f"ssh-{self.tag}"
+        self.addCleanup(self.tt.clear_session_cwd, task)
+        from aegis.gates import gate
+
+        for record, folder in ((None, "~"), ("~/proj", "~/proj")):
+            with self.subTest(record=record):
+                self.tt.record_session_cwd(task, record)
+                space = workspace.for_task(task)
+                self.assertTrue(space.remote)
+                expected = self.tt._resolve_command_cwd(
+                    workdir=None,
+                    default_cwd=self.tt._get_env_config()["cwd"],
+                    session_key=task,
+                    env_type="ssh",
+                )
+                self.assertEqual((space.cwd, expected), (folder, folder))
+        lazy = workspace.Lazy(lambda: workspace.for_task(task))
+        v = gate.check("terminal", {"command": "rm -rf src"}, "s", "t", workspace=lazy)
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
 
 
 class ProfileConfig(Env):

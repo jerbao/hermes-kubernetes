@@ -3,7 +3,7 @@ version: 0.1.0
 description: "Project rules from the terminal host: loads the repo's agent folder (.claude, .agents, ...), enforces its permissions and hooks, and gates commit, push and PR on the pending ledger and the review/acceptance statuses."
 author: jerbao
 kind: standalone
-requires_hermes: ">=0.23.6"
+requires_hermes: ">=1.1.0"
 # the PR gate compares YAML through PyYAML's composer
 python_dependencies:
   - PyYAML==6.0.4
