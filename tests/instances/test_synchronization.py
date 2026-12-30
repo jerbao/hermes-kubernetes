@@ -10,7 +10,9 @@ import unittest
 from unittest.mock import patch
 
 from hermes_kubernetes.instances import cli
+from hermes_kubernetes.source import editable
 from hermes_kubernetes.terminal import versioning
+from hermes_kubernetes.terminal.guard import guard
 
 
 def git(root, *args):
@@ -146,3 +148,58 @@ class SynchronizationTests(unittest.TestCase):
         self.assertEqual(
             git(self.origin, "show", "main:" + self.skill), "independently reviewed instructions"
         )
+
+    def run_timer(self, status, publish_changes=False, quiet_seconds=0, **source):
+        output = StringIO()
+        original = versioning.publish
+        with (
+            patch.object(
+                versioning,
+                "publish",
+                side_effect=lambda root: original(root, quiet_seconds=quiet_seconds),
+            ),
+            patch.object(versioning, "reconcile", return_value={"status": status, "profiles": {}}),
+            patch.object(editable, "refresh", **source) as refresh,
+            redirect_stdout(output),
+        ):
+            code = cli.synchronize(self.root, publish_changes)
+        return code, json.loads(output.getvalue().splitlines()[-1]), refresh
+
+    def test_source_is_not_refreshed_while_the_runtime_is_not_synchronized(self):
+        for status in ("waiting-for-runtime", "waiting-for-stable-files"):
+            with self.subTest(status):
+                _, result, refresh = self.run_timer(status)
+                self.assertEqual(result["status"], status)
+                self.assertNotIn("source", result)
+                refresh.assert_not_called()
+
+    def test_source_is_not_refreshed_while_publication_waits_for_stable_files(self):
+        code, result, refresh = self.run_timer("synchronized", True, quiet_seconds=3600)
+        self.assertEqual(
+            (code, result["status"], result["phase"]),
+            (0, "waiting-for-stable-files", "publication"),
+        )
+        refresh.assert_not_called()
+
+    def test_source_is_not_refreshed_by_the_old_bundle_before_reload(self):
+        (self.root / "platform.lock.json").write_text(json.dumps({"revision": "f" * 40}))
+        _, result, refresh = self.run_timer("synchronized")
+        self.assertEqual(result["status"], "reload-distribution")
+        refresh.assert_not_called()
+
+    def test_failed_source_refresh_is_reported_without_failing_the_sync(self):
+        failed = {"state": "failed", "error": "fixture failure"}
+        code, result, refresh = self.run_timer("synchronized", True, return_value=failed)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["source"], failed)
+        refresh.assert_called_once_with(
+            cli.BUNDLE, self.root / "hermes-agent", self.root / ".local/source-refresh"
+        )
+
+    def test_source_is_refreshed_after_the_workspace_lock_is_released(self):
+        def take_lock(*args):
+            with guard(self.root / "state/workspace-sync.lock", blocking=False):
+                return {"state": "unchanged"}
+
+        code, result, _ = self.run_timer("synchronized", side_effect=take_lock)
+        self.assertEqual((code, result["source"]), (0, {"state": "unchanged"}))

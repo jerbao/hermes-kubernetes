@@ -16,6 +16,7 @@ BUNDLE = Path(__file__).resolve().parents[2]
 
 
 def synchronize(root, publish_changes=False):
+    from hermes_kubernetes.source.editable import refresh
     from hermes_kubernetes.terminal.sync import sync
     from hermes_kubernetes.terminal.versioning import (
         SocketRuntime,
@@ -55,17 +56,20 @@ def synchronize(root, publish_changes=False):
         elif result["status"] == "waiting-for-runtime":
             # Never apply projections based on a different active release.
             result["git"] = publication or {"status": "current"}
-        print(json.dumps(result))
-        if result["status"] != "synchronized":
-            return 2
-        if publish_changes and result["git"]["status"] not in {
-            "current",
-            "published",
-            "usage-only",
-            "waiting-for-stable-files",
-        }:
-            return 2
-        return 0
+    # Outside the lock: a new release downloads the core and must not block other commands.
+    if result["status"] == "synchronized":
+        result["source"] = refresh(BUNDLE, root / "hermes-agent", root / ".local/source-refresh")
+    print(json.dumps(result))
+    if result["status"] != "synchronized":
+        return 2
+    if publish_changes and result["git"]["status"] not in {
+        "current",
+        "published",
+        "usage-only",
+        "waiting-for-stable-files",
+    }:
+        return 2
+    return 0
 
 
 def main():
