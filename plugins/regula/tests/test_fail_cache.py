@@ -48,7 +48,7 @@ def fail(w, cost):
     return pre(w.hooks, "read_file", path="x")
 
 
-def test_falha_abaixo_de_1s_nao_e_guardada_e_a_proxima_chamada_tenta_de_novo(world):
+def test_failure_under_1s_is_not_cached_and_the_next_call_retries(world):
     out = fail(world, 0.2)
     assert out["action"] == "block" and out["message"].startswith(PREFIX)
     assert out["message"].endswith("; retry now)")
@@ -57,7 +57,7 @@ def test_falha_abaixo_de_1s_nao_e_guardada_e_a_proxima_chamada_tenta_de_novo(wor
     assert world.calls == 2
 
 
-def test_falha_de_exatamente_1s_ja_e_guardada_por_2s(world):
+def test_failure_of_exactly_1s_is_cached_for_2s(world):
     out = fail(world, 1.0)
     assert out["message"].endswith("; retry in 3s)") and KEY in world.hooks._FAILED
     world.clock.now += 1.9
@@ -67,7 +67,7 @@ def test_falha_de_exatamente_1s_ja_e_guardada_por_2s(world):
     assert world.calls == 2
 
 
-def test_janela_e_o_dobro_do_custo(world):
+def test_window_is_twice_the_cost(world):
     out = fail(world, 5.0)
     assert out["message"].startswith(PREFIX) and "retry in 11s" in out["message"]
     world.clock.now += 9.5
@@ -78,7 +78,7 @@ def test_janela_e_o_dobro_do_custo(world):
     assert world.calls == 2
 
 
-def test_falhas_seguidas_dobram_a_janela_ate_o_teto(world):
+def test_consecutive_failures_double_the_window_up_to_the_cap(world):
     fail(world, 1.0)
     assert world.hooks._FAILED[KEY][2] == 2.0
     world.clock.now += 3
@@ -93,13 +93,13 @@ def test_falhas_seguidas_dobram_a_janela_ate_o_teto(world):
     assert world.hooks._FAILED[KEY][2] == world.hooks._FAIL_TTL
 
 
-def test_custo_alto_e_limitado_pelo_teto(world):
+def test_high_cost_is_limited_by_the_cap(world):
     out = fail(world, 20.0)
     assert f"retry in {int(world.hooks._FAIL_TTL) + 1}s" in out["message"]
     assert world.hooks._FAILED[KEY][2] == world.hooks._FAIL_TTL
 
 
-def test_sucesso_limpa_e_a_proxima_falha_comeca_do_custo(world):
+def test_success_clears_and_the_next_failure_starts_from_the_cost(world):
     fail(world, 5.0)
     world.clock.now += 11
     world.ok = True
@@ -111,21 +111,21 @@ def test_sucesso_limpa_e_a_proxima_falha_comeca_do_custo(world):
     assert world.hooks._FAILED[KEY][2] == 2.0
 
 
-def test_a_chamada_que_falhou_continua_bloqueada_nos_dois_casos(world):
+def test_the_failed_call_stays_blocked_in_both_cases(world):
     for cost in (0.1, 3.0):
         world.hooks._FAILED.clear()
         out = fail(world, cost)
         assert out["action"] == "block" and out["message"].startswith(PREFIX)
 
 
-def test_falha_antiga_fora_de_janela_mais_ttl_nao_conta_como_repeticao(world):
+def test_old_failure_past_window_plus_ttl_is_not_a_repeat(world):
     fail(world, 1.0)
-    world.clock.now += 2.0 + world.hooks._FAIL_TTL + 1  # janela 2s + TTL: passou
+    world.clock.now += 2.0 + world.hooks._FAIL_TTL + 1  # 2 s window + TTL: expired
     fail(world, 1.0)
     assert world.hooks._FAILED[KEY][2] == 2.0  # 2*cost, not 2*previous window
 
 
-def test_falha_dentro_de_janela_mais_ttl_continua_dobrando(world):
+def test_failure_within_window_plus_ttl_keeps_doubling(world):
     fail(world, 1.0)
     world.clock.now += 2.0 + world.hooks._FAIL_TTL - 1  # still inside
     fail(world, 1.0)

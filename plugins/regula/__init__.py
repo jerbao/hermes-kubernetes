@@ -714,7 +714,7 @@ REWRITE_WHOLE_REPLY = (
 
 def pre_verify(
     final_response: Any = "", changed_paths: Any = (), attempt: int = 0, **_: Any
-) -> dict[str, str] | None:
+) -> dict[str, Any] | None:
     # one nudge per turn: a reply that only mentions the words in passing is not trapped
     if attempt or not isinstance(final_response, str):
         return None
@@ -723,6 +723,7 @@ def pre_verify(
         return None
     return {
         "action": "continue",
+        "replaces_reply": True,
         "message": (
             f"regula: your reply names a pending item ({said.group(0)!r}) but this turn wrote no ledger "
             f"line. Record each one now: {gate.LEDGER_LINE} in the repo's pending.md "

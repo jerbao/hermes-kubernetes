@@ -91,7 +91,9 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 - **Prompt cache lifetime** (`0021`). Cache markers say 5 minutes explicitly, so
   a proxy does not silently extend subagent caches to 1 hour.
 - **MiniMax thinking effort** (`0020`). MiniMax M3.1 and M4 get only
-  `output_config.effort` on the Anthropic wire, never `budget_tokens`.
+  `output_config.effort` on the Anthropic wire, never `budget_tokens`, and
+  `reasoning_effort` on the OpenAI one. The US host `api-us.minimax.io` is
+  recognized on both.
 - **Fallback hook** (`0039`). A plugin can ask for one compaction pass after the
   agent falls back to another provider.
 
@@ -130,6 +132,9 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 - **Session limits on resume** (`0033`, `0037`). `chat -c <title>
   --create-if-missing` keeps its `--max-turns` and `--run-budget`; with
   `--update-limits`, a resumed session accepts new limits.
+- **Rewritten replies** (`0049`). When a `pre_verify` hook asks for the whole
+  reply again, only the rewrite stays in the chat. The first reply comes back
+  if the turn ends without a rewrite.
 - **Shorter Kanban output** (`0044`). `kanban_show` no longer returns the body
   and comments twice.
 

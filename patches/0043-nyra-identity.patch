@@ -1722,7 +1722,7 @@ index 1acf7efb..2dae57bc 100644
  
  
 diff --git a/hermes_constants.py b/hermes_constants.py
-index 437fd47a..6df049ba 100644
+index 437fd47a..b20e7c21 100644
 --- a/hermes_constants.py
 +++ b/hermes_constants.py
 @@ -71,14 +71,24 @@ def _expand_hermes_home(path: str) -> Path:
@@ -1803,6 +1803,23 @@ index 437fd47a..6df049ba 100644
              return None
      return None
  
+@@ -874,12 +901,11 @@ def _legacy_path_has_content(path: Path) -> bool:
+     if not stat.S_ISDIR(st.st_mode):
+         return True
+     try:
+-        next(path.iterdir())
+-    except StopIteration:
+-        return False
++        # scandir stops at the first entry; Path.iterdir reads the whole directory before yielding
++        with os.scandir(path) as entries:
++            return next(entries, None) is not None
+     except OSError:
+-        pass
+-    return True
++        return True
+ 
+ 
+ def display_hermes_home(home: Path | None = None) -> str:
 diff --git a/hermes_platform/resolver/known_dirs.py b/hermes_platform/resolver/known_dirs.py
 index d2eb29b8..8fc437b1 100644
 --- a/hermes_platform/resolver/known_dirs.py
@@ -3796,6 +3813,152 @@ index 627ce48d..4df507ac 100644
 +    ]
 +    assert sorted(p.name for p in fake.iterdir()) == [".hermes"]
 +    assert sorted(p.name for p in account.iterdir()) == [".hermes"]
+diff --git a/tests/test_hermes_constants.py b/tests/test_hermes_constants.py
+index 0936341c..d75ce6ee 100644
+--- a/tests/test_hermes_constants.py
++++ b/tests/test_hermes_constants.py
+@@ -30,11 +30,11 @@ class TestGetDefaultHermesRoot:
+ 
+     @pytest.mark.platforms("linux")
+     def test_no_hermes_home_returns_native(self, tmp_path, monkeypatch):
+-        """When HERMES_HOME is not set, returns ~/.hermes."""
++        """When HERMES_HOME is not set and no data folder exists, returns ~/.nyra."""
+         monkeypatch.delenv("HERMES_HOME", raising=False)
+         monkeypatch.setattr(Path, "home", lambda: tmp_path)
+ 
+-        assert get_default_hermes_root() == tmp_path / ".hermes"
++        assert get_default_hermes_root() == tmp_path / ".nyra"
+ 
+     def test_expanded_custom_profile_returns_custom_root(self, tmp_path, monkeypatch):
+         custom_root = tmp_path / "deployment"
+@@ -154,13 +154,13 @@ class TestGetDefaultHermesRoot:
+ 
+     @pytest.mark.platforms("windows")
+     def test_no_hermes_home_returns_localappdata_root_on_windows(self, tmp_path, monkeypatch):
+-        """Native Windows falls back to %LOCALAPPDATA%\\hermes, not ~/.hermes."""
++        """Native Windows falls back to %LOCALAPPDATA%\\nyra, not ~/.nyra."""
+         local_appdata = tmp_path / "LocalAppData"
+         monkeypatch.delenv("HERMES_HOME", raising=False)
+         monkeypatch.setenv("LOCALAPPDATA", str(local_appdata))
+         monkeypatch.setattr(Path, "home", lambda: tmp_path / "Home")
+ 
+-        assert get_default_hermes_root() == local_appdata / "hermes"
++        assert get_default_hermes_root() == local_appdata / "nyra"
+ 
+     @pytest.mark.platforms("windows")
+     def test_root_for_another_environment_ignores_this_process(self, tmp_path, monkeypatch):
+@@ -171,16 +171,16 @@ class TestGetDefaultHermesRoot:
+         user = tmp_path / "user"
+         custom = tmp_path / "data"
+         cases = [
+-            ({"LOCALAPPDATA": str(local)}, local / "hermes"),
++            ({"LOCALAPPDATA": str(local)}, local / "nyra"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": str(local / "hermes" / "profiles" / "work")},
+              local / "hermes"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": str(custom / "profiles" / "work")}, custom),
+-            ({"LOCALAPPDATA": str(local), "HERMES_DATA_DIR_SUFFIX": "-magic"}, local / "hermes-magic"),
++            ({"LOCALAPPDATA": str(local), "HERMES_DATA_DIR_SUFFIX": "-magic"}, local / "nyra-magic"),
+             ({"localappdata": str(local), "HERMES_HOME": "%LocalAppData%\\data"}, local / "data"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "$LOCALAPPDATA\\data"}, local / "data"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "${LOCALAPPDATA}\\data"}, local / "data"),
+             ({"LOCALAPPDATA": str(local), "USERPROFILE": str(user), "HERMES_HOME": "~\\data"}, user / "data"),
+-            ({"USERPROFILE": str(user)}, user / "AppData" / "Local" / "hermes"),
++            ({"USERPROFILE": str(user)}, user / "AppData" / "Local" / "nyra"),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "relative\\data"}, None),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "%UNDEFINED%\\data"}, None),
+             ({"LOCALAPPDATA": str(local), "HERMES_HOME": "~\\data"}, None),
+@@ -209,14 +209,14 @@ class TestGetHermesHome:
+ 
+     @pytest.mark.platforms("windows")
+     def test_windows_fallback_uses_localappdata(self, tmp_path, monkeypatch):
+-        """When HERMES_HOME is unset on Windows, use %LOCALAPPDATA%\\hermes."""
++        """When HERMES_HOME is unset on Windows, use %LOCALAPPDATA%\\nyra."""
+         local_appdata = tmp_path / "LocalAppData"
+         monkeypatch.delenv("HERMES_HOME", raising=False)
+         monkeypatch.setenv("LOCALAPPDATA", str(local_appdata))
+         monkeypatch.setattr(Path, "home", lambda: tmp_path / "Home")
+         monkeypatch.setattr(hermes_constants, "_profile_fallback_warned", False)
+ 
+-        assert get_hermes_home() == local_appdata / "hermes"
++        assert get_hermes_home() == local_appdata / "nyra"
+ 
+ 
+ class TestGetProcessHermesHome:
+@@ -585,6 +585,74 @@ class TestGetHermesDir:
+         result = get_hermes_dir("platforms/pairing", "pairing")
+         assert result == tmp_path / "platforms/pairing"
+ 
++    def test_empty_legacy_dir_returns_new(self, tmp_path, monkeypatch):
++        self._set_home(tmp_path, monkeypatch)
++        (tmp_path / "pairing").mkdir()
++        result = get_hermes_dir("platforms/pairing", "pairing")
++        assert result == tmp_path / "platforms/pairing"
++
++    def test_single_entry_legacy_dir_returns_legacy(self, tmp_path, monkeypatch):
++        self._set_home(tmp_path, monkeypatch)
++        legacy = tmp_path / "pairing"
++        legacy.mkdir()
++        (legacy / "approved.json").write_text("[]")
++        result = get_hermes_dir("platforms/pairing", "pairing")
++        assert result == legacy
++
++    def test_populated_legacy_check_stops_at_first_entry(self, tmp_path, monkeypatch):
++        """Counts entries pulled from ``os.scandir``.
++
++        ``Path.iterdir`` drains it (3.13+) or bypasses it via ``os.listdir`` (<3.13): never 1.
++        """
++        self._set_home(tmp_path, monkeypatch)
++        legacy = tmp_path / "pairing"
++        legacy.mkdir()
++        for i in range(50):
++            (legacy / f"f{i}").touch()
++        real_scandir = os.scandir
++        pulled = []
++
++        class CountingScandir:
++            def __init__(self, path):
++                self._it = real_scandir(path)
++
++            def __enter__(self):
++                return self
++
++            def __exit__(self, *exc):
++                self._it.close()
++
++            def __iter__(self):
++                return self
++
++            def __next__(self):
++                entry = next(self._it)
++                pulled.append(entry.name)
++                return entry
++
++        monkeypatch.setattr(os, "scandir", CountingScandir)
++        assert get_hermes_dir("platforms/pairing", "pairing") == legacy
++        assert len(pulled) == 1
++
++    @pytest.mark.parametrize(
++        "error",
++        [PermissionError(errno.EACCES, "denied"), OSError(errno.EIO, "io error")],
++        ids=["permission", "io"],
++    )
++    def test_unreadable_legacy_dir_returns_legacy(self, tmp_path, monkeypatch, error):
++        """Injected rather than chmod'ed, so it holds when the suite runs as root."""
++        self._set_home(tmp_path, monkeypatch)
++        legacy = tmp_path / "pairing"
++        legacy.mkdir()
++        real_scandir = os.scandir
++
++        def scandir(path="."):
++            if os.fspath(path) == str(legacy):
++                raise error
++            return real_scandir(path)
++
++        monkeypatch.setattr(os, "scandir", scandir)
++        assert get_hermes_dir("platforms/pairing", "pairing") == legacy
+ 
+ 
+ 
 diff --git a/tests/test_nyra_data_folder.py b/tests/test_nyra_data_folder.py
 new file mode 100644
 index 00000000..0c6c3a60

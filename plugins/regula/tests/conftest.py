@@ -4,7 +4,7 @@ import types
 
 # The "regula" directory is not a valid module name: pytest imports the plugin's __init__.py as the
 # top-level module "__init__", and its `from . import project` fails. A stub avoids the import; the tests
-# importam project.py direto.
+# import project.py directly.
 sys.modules.setdefault("__init__", types.ModuleType("__init__"))
 
 # Each test file must import project/permissions/context on its own, without depending on collection order.

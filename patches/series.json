@@ -217,17 +217,24 @@
     },
     {
       "path": "patches/0020-minimax-m31-flash.patch",
-      "description": "Send only output_config.effort for MiniMax M3.1 and M4 on the Anthropic wire, never budget_tokens; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
+      "description": "Send MiniMax M3.1 and M4 the chosen effort on both wires (output_config.effort on the Anthropic one, never budget_tokens; reasoning_effort on api.minimax.io/v1 and api-us.minimax.io/v1) and the lowest level when reasoning is off; recognize api-us.minimax.io/anthropic as a MiniMax host; tests that Claude Opus 5.6 and Sonnet 5.6 keep thinking on at low effort",
       "files": [
         "agent/anthropic_adapter.py",
+        "agent/anthropic_endpoints.py",
+        "agent/model_metadata.py",
+        "agent/turn_overflow.py",
+        "plugins/model-providers/custom/__init__.py",
+        "plugins/model-providers/minimax/__init__.py",
         "tests/agent/test_minimax_effort_thinking.py",
         "tests/agent/test_anthropic_thinking_disable.py",
-        "tests/agent/test_voice_turn_route.py"
+        "tests/agent/test_voice_turn_route.py",
+        "tests/plugins/model_providers/test_minimax_profile.py"
       ],
       "native_tests": [
         "tests/agent/test_minimax_effort_thinking.py",
         "tests/agent/test_anthropic_thinking_disable.py",
-        "tests/agent/test_voice_turn_route.py"
+        "tests/agent/test_voice_turn_route.py",
+        "tests/plugins/model_providers/test_minimax_profile.py"
       ]
     },
     {
@@ -261,15 +268,19 @@
     },
     {
       "path": "patches/0023-whatsapp-bridge-cluster-bind.patch",
-      "description": "Let the WhatsApp bridge listen beyond loopback and accept named cluster hosts, opt-in by env",
+      "description": "Let the WhatsApp bridge listen beyond loopback and accept named cluster hosts, opt-in by env; refuse a bind address the local gateway cannot reach and log a bridge copy that could not be refreshed",
       "files": [
         "scripts/whatsapp-bridge/bridge.js",
+        "gateway/platforms/whatsapp_common.py",
         "plugins/platforms/whatsapp/adapter.py",
         "scripts/whatsapp-bridge/bridge.host.test.mjs",
+        "tests/gateway/test_whatsapp_bridge_copy_warning.py",
         "tests/gateway/test_whatsapp_bridge_host_env.py"
       ],
       "native_tests": [
-        "tests/gateway/test_whatsapp_bridge_host_env.py"
+        "tests/gateway/test_whatsapp_bridge_copy_warning.py",
+        "tests/gateway/test_whatsapp_bridge_host_env.py",
+        "scripts/whatsapp-bridge/bridge.host.test.mjs"
       ]
     },
     {
@@ -345,28 +356,43 @@
     },
     {
       "path": "patches/0029-remote-checkpoints.patch",
-      "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically and expire snapshots older than checkpoints.retention_days",
+      "description": "Run filesystem checkpoints (/rollback) on the ssh terminal host, prune that store periodically, expire snapshots older than checkpoints.retention_days and refuse with the reason when the host does not answer",
       "files": [
         "agent/agent_init.py",
         "agent/tool_executor.py",
         "agent/turn_explainers.py",
+        "gateway/session_tui_ops.py",
         "gateway/session_worker_construct.py",
+        "gateway/slash_commands.py",
         "hermes_cli/cli_agent_setup_mixin.py",
+        "hermes_cli/cli_commands_mixin.py",
         "hermes_cli/cli_init_mixin.py",
+        "hermes_cli/gateway_rollback.py",
         "run_agent.py",
         "agent/checkpoints/maintenance.py",
         "agent/checkpoints/manager.py",
         "agent/checkpoints/pruning.py",
+        "agent/checkpoints/undo_hint.py",
         "tools/checkpoint_remote.py",
         "agent/subagents/spawn.py",
+        "tests/agent/checkpoints/test_checkpoint_manager.py",
+        "tests/agent/checkpoints/test_checkpoint_undo_hint.py",
+        "tests/gateway/test_session_tui_ops_rollback_host.py",
         "tests/tools/test_checkpoint_inheritance.py",
         "tests/tools/test_checkpoint_remote.py",
-        "tests/tools/test_checkpoint_strict_restore.py"
+        "tests/tools/test_checkpoint_strict_restore.py",
+        "tests/tools/test_rollback_host_failures.py"
       ],
       "native_tests": [
+        "tests/agent/checkpoints/test_checkpoint_manager.py",
+        "tests/agent/checkpoints/test_checkpoint_undo_hint.py",
+        "tests/agent/test_tool_executor_checkpoint_paths.py",
+        "tests/gateway/test_session_tui_ops_rollback_host.py",
+        "tests/hermes_cli/test_gateway_rollback.py",
         "tests/tools/test_checkpoint_inheritance.py",
         "tests/tools/test_checkpoint_remote.py",
-        "tests/tools/test_checkpoint_strict_restore.py"
+        "tests/tools/test_checkpoint_strict_restore.py",
+        "tests/tools/test_rollback_host_failures.py"
       ]
     },
     {
@@ -641,6 +667,7 @@
         "tests/hermes_cli/test_source_launcher_publication.py",
         "tests/hermes_cli/test_ssh_session_token_parser.py",
         "tests/hermes_cli/test_stale_pid_guard.py",
+        "tests/test_hermes_constants.py",
         "tests/test_nyra_data_folder.py",
         "tests/scripts/test_run_in_hermes_env.py",
         "tests/agent/test_nyra_home_guards.py",
@@ -688,6 +715,7 @@
         "tests/agent/test_redact_credential_stores.py",
         "tests/agent/test_file_safety_sandbox_mirror.py",
         "tests/gateway/test_status_store_launcher.py",
+        "tests/test_hermes_constants.py",
         "tests/test_nyra_data_folder.py",
         "tests/scripts/test_run_in_hermes_env.py",
         "tests/agent/test_nyra_home_guards.py",
@@ -768,6 +796,74 @@
         "apps/desktop/src/store/session-pin-boot.test.ts"
       ],
       "native_tests": []
+    },
+    {
+      "path": "patches/0049-replaced-reply.patch",
+      "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
+      "files": [
+        "acp_adapter/gateway_reply.py",
+        "acp_adapter/gateway_server.py",
+        "acp_adapter/history.py",
+        "agent/conversation_loop.py",
+        "agent/shell_hooks/wire.py",
+        "agent/stream_delivery.py",
+        "agent/turn_final_response.py",
+        "agent/turn_finalizer.py",
+        "agent/turn_stop_gates.py",
+        "agent/turn_truncation.py",
+        "gateway/platforms/api_server_openai_routes.py",
+        "gateway/run_turn_runner.py",
+        "gateway/turn_context.py",
+        "hermes_cli/cli_commands_session_tools.py",
+        "hermes_cli/cli_session_mixin.py",
+        "hermes_cli/gateway_agent.py",
+        "hermes_cli/gateway_tools_notify.py",
+        "tui_gateway/contracts/events.py",
+        "tui_gateway/prompt_turn.py",
+        "tui_gateway/session_history.py",
+        "apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/message-stream.ts",
+        "apps/desktop/src/app/session/hooks/use-message-stream/completion-terminal-state.ts",
+        "apps/desktop/src/app/session/hooks/use-message-stream/gateway-event/types.ts",
+        "apps/desktop/src/app/session/hooks/use-message-stream/index.ts",
+        "apps/desktop/src/app/session/hooks/use-message-stream/interim-replaced.test.tsx",
+        "apps/desktop/src/app/session/hooks/use-prompt-actions/index.stop.test.tsx",
+        "apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.test.ts",
+        "apps/desktop/src/app/session/hooks/use-prompt-actions/stop-turn.ts",
+        "apps/desktop/src/app/types.ts",
+        "apps/desktop/src/lib/chat-messages/types.ts",
+        "apps/docs/content/en/user-guide/features/api-server.md",
+        "apps/docs/content/en/user-guide/features/hooks.md",
+        "ui-tui/src/app/createGatewayEventHandler.ts",
+        "ui-tui/src/app/turnController.ts",
+        "ui-tui/src/__tests__/createGatewayEventHandler.replaced.test.ts",
+        "ui-tui/src/__tests__/createGatewayEventHandler.test.ts",
+        "tests/acp_adapter/test_gateway_delivery_shapes.py",
+        "tests/acp_adapter/test_history_replay.py",
+        "tests/agent/test_shell_hooks.py",
+        "tests/agent/test_verification_continuation_budget.py",
+        "tests/gateway/test_api_server_turn_boundary.py",
+        "tests/gateway/test_local_viewer_events_turn.py",
+        "tests/hermes_cli/test_cli_copy_command.py",
+        "tests/hermes_cli/test_cli_init.py",
+        "tests/hermes_cli/test_gateway_agent.py",
+        "tests/hermes_cli/test_gateway_tools_notify.py",
+        "tests/hermes_cli/test_plugins_pre_verify.py",
+        "tests/tui_gateway/test_stream_segment_identity.py"
+      ],
+      "native_tests": [
+        "tests/acp_adapter/test_gateway_delivery_shapes.py",
+        "tests/acp_adapter/test_history_replay.py",
+        "tests/agent/test_shell_hooks.py",
+        "tests/agent/test_verification_continuation_budget.py",
+        "tests/gateway/test_api_server_turn_boundary.py",
+        "tests/gateway/test_local_viewer_events_turn.py",
+        "tests/hermes_cli/test_cli_copy_command.py",
+        "tests/hermes_cli/test_cli_init.py",
+        "tests/hermes_cli/test_gateway_agent.py",
+        "tests/hermes_cli/test_gateway_tools_notify.py",
+        "tests/hermes_cli/test_plugins_pre_verify.py",
+        "tests/tui_gateway/test_stream_segment_identity.py"
+      ]
     }
   ]
 }

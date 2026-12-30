@@ -93,6 +93,8 @@ def _project(mgr, path: str) -> tuple[str, list[dict]]:
 
 
 def _resolve(args: dict, task_id: str | None):
+    from tools import checkpoint_remote
+
     mgr = _manager()
     if mgr is None:
         return None, "Checkpoints are off for this profile (checkpoints.enabled).", "", []
@@ -101,7 +103,10 @@ def _resolve(args: dict, task_id: str | None):
     path = os.path.normpath((args.get("path") or "").strip() or _here(task_id) or ".")
     if path == ".":
         return None, "No folder given and the terminal's folder is unknown; pass path.", "", []
-    workdir, rows = _project(mgr, path)
+    try:
+        workdir, rows = _project(mgr, path)
+    except checkpoint_remote.ListFailed as exc:
+        return None, str(exc), "", []
     if not workdir:
         return None, f"No snapshots for {path}.", "", []
     return mgr, "", workdir, rows
