@@ -254,14 +254,23 @@ index 6f54bce1..392a414d 100644
              "role": role, "content": message_text, "timestamp": datetime.now().isoformat(),
              "mirror": True, "mirror_source": source_label,
 diff --git a/gateway/platforms/base_delivery_ledger.py b/gateway/platforms/base_delivery_ledger.py
-index 3a6cc074..dc660bc1 100644
+index 3a6cc074..651942cd 100644
 --- a/gateway/platforms/base_delivery_ledger.py
 +++ b/gateway/platforms/base_delivery_ledger.py
-@@ -96,9 +96,11 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
+@@ -6,6 +6,7 @@ Calls go through the adapter's ``_record_delivery_obligation`` / ``_finalize_del
+ methods so a subclass (the local session adapter) can opt out of ledgering.
+ """
+ import asyncio
++import contextlib
+ import logging
+ from typing import Any, Awaitable, Callable, Optional
+ 
+@@ -96,9 +97,12 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
      if is_ephemeral_response or reply_is_private(adapter, event) or str(event.text or "").lstrip().startswith(
          ("/", adapter.typed_command_prefix or "!")):
          return None
 +    from hermes_cli.config_backend import ConfigBackendUnavailable
++    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
      try:
          from gateway.delivery_ledger import (
              compute_obligation_id, ledger_enabled, mark_attempting, record_obligation)
@@ -269,7 +278,7 @@ index 3a6cc074..dc660bc1 100644
          if not await asyncio.to_thread(ledger_enabled):
              return None
          source = event.source
-@@ -109,16 +111,17 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
+@@ -109,16 +113,25 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
              _ledger_id = getattr(event, "message_id", "")
          obligation_id = compute_obligation_id(
              session_key, str(_ledger_id or ""), text_content)
@@ -280,7 +289,15 @@ index 3a6cc074..dc660bc1 100644
 -            content=text_content,
 -            adapter_profile=getattr(delivery_adapter, "_owner_profile", None),
 -            routing_metadata=routing_metadata)
-+        async with _profile_scope(adapter, source):  # the copy is masked as the routed profile's turn masks it
++        async with contextlib.AsyncExitStack() as stack:
++            try:  # the copy is masked as the routed profile's turn masks it
++                await stack.enter_async_context(_profile_scope(adapter, source))
++            except (Exception, ConfigBackendUnavailable):  # the home alone still finds the values the turn registered
++                logger.warning("delivery ledger: routed profile scope failed; masking with its registered values",
++                               exc_info=True)
++                home = adapter.gateway_runner._profile_scope_key_for_source(source)
++                if home is not None:
++                    stack.callback(reset_hermes_home_override, set_hermes_home_override(str(home)))
 +            await asyncio.to_thread(
 +                record_obligation, obligation_id=obligation_id, session_key=session_key,
 +                platform=str(getattr(source.platform, "value", source.platform)),
@@ -2497,10 +2514,10 @@ index 9f653042..9c9c2b12 100644
 +        assert store._entries[entry.session_key].active_turn_token
 diff --git a/tests/gateway/test_delivery_ledger_profile_copy.py b/tests/gateway/test_delivery_ledger_profile_copy.py
 new file mode 100644
-index 00000000..3f267ea3
+index 00000000..98863990
 --- /dev/null
 +++ b/tests/gateway/test_delivery_ledger_profile_copy.py
-@@ -0,0 +1,235 @@
+@@ -0,0 +1,323 @@
 +"""The masked copy of a ledgered reply is made with the ROUTED profile's secrets, while the row stays in the launch
 +profile's database, where boot reads it, and the send runs outside that scope."""
 +
@@ -2674,29 +2691,117 @@ index 00000000..3f267ea3
 +        assert conn.execute("SELECT count(*) FROM delivery_obligations").fetchone() == (1,)
 +
 +
-+@pytest.mark.asyncio
-+@pytest.mark.parametrize("error", [RuntimeError("boom"), ConfigBackendUnavailable("backend down")],
-+                         ids=["exception", "config-backend-unavailable"])
-+async def test_a_scope_that_cannot_open_still_sends_without_a_row(tmp_path, error):
-+    adapter = _adapter(_routed(tmp_path))
++ERRORS = [RuntimeError("boom"), ConfigBackendUnavailable("backend down")]
++ERROR_IDS = ["exception", "config-backend-unavailable"]
 +
++
++def _break_scope(adapter, error):
 +    @contextlib.asynccontextmanager
 +    async def broken(_source):
 +        raise error
 +        yield
 +
 +    adapter.gateway_runner._async_profile_scope_for_source = broken
++    return adapter
++
++
++async def _bracket(adapter, text="the reply"):
++    """One ledger bracket; returns the ids the send got, having checked it ran outside any profile scope."""
++    launch, sent = get_hermes_home(), []
 +    event = SimpleNamespace(text="hi", message_id="m1", ledger_message_id=None,
 +                            source=SimpleNamespace(platform="telegram", chat_id="42", thread_id=None, profile=None))
-+    sent = []
 +
 +    async def send(_adapter, obligation_id, _metadata):
++        assert (get_hermes_home(), secret_scope.current_secret_scope()) == (launch, None)
 +        sent.append(obligation_id)
 +        return "ok"
 +
-+    result, _ = await ledger_bracket(adapter, event, "sk-1", "the reply", send)
++    result, _ = await ledger_bracket(adapter, event, "sk-1", text, send)
++    assert result == "ok" and get_hermes_home() == launch
++    return sent
 +
-+    assert (result, sent) == ("ok", [None])
++
++def _rows():
++    with sqlite3.connect(get_hermes_home() / "state.db") as conn:
++        return conn.execute("SELECT obligation_id, content, masked_content FROM delivery_obligations").fetchall()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("error", ERRORS, ids=ERROR_IDS)
++async def test_a_scope_that_cannot_open_still_ledgers_the_reply(tmp_path, error):
++    routed = _routed(tmp_path)
++
++    (sent,) = await _bracket(_break_scope(_adapter(routed), error))
++
++    assert [(oid, content) for oid, content, _ in _rows()] == [(sent, "the reply")]
++    assert sent is not None and not (routed / "state.db").exists()
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("settle", ["owed", "settle"], ids=["owed", "delivered"])
++@pytest.mark.parametrize("error", ERRORS, ids=ERROR_IDS)
++async def test_with_the_scope_failing_the_routed_vault_value_is_still_masked(tmp_path, error, settle):
++    routed = _routed(tmp_path)
++    with _profile_runtime_scope(routed, {}):
++        register_vault_redaction_value(VALUE)
++        stored_in_history = redact_assistant_reply(f"{settle} {VALUE}")
++    assert VALUE not in stored_in_history
++    since = time.time() - 1
++
++    _, content, copy = await _deliver(_break_scope(_adapter(routed), error), f"{settle} {VALUE}")
++
++    if settle == "owed":
++        assert (content, copy) == (f"{settle} {VALUE}", stored_in_history)
++    else:
++        assert (content, copy) == (stored_in_history, None)
++    dl.record_crash_left_reply(obligation_id="ob-crash", session_key="sk-1", platform="telegram", chat_id="42",
++                               thread_id=None, content=stored_in_history, since=since)
++    assert len(_rows()) == 1
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("scope_fails", [False, True], ids=["scope-open", "scope-failed"])
++@pytest.mark.parametrize("error", ERRORS, ids=ERROR_IDS)
++async def test_a_record_that_raises_runs_once_restores_the_home_and_sends(tmp_path, monkeypatch, error, scope_fails):
++    routed = _routed(tmp_path)
++    adapter = _adapter(routed)
++    if scope_fails:
++        _break_scope(adapter, RuntimeError("scope"))
++    homes = []
++
++    def record(**_kwargs):
++        homes.append(get_hermes_home())
++        raise error
++
++    monkeypatch.setattr(dl, "record_obligation", record)
++
++    assert await _bracket(adapter) == [None]  # _bracket also checks the home is the previous one again
++    assert homes == [routed]
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("error", ERRORS, ids=ERROR_IDS)
++async def test_a_home_that_cannot_resolve_either_still_sends_without_a_row(tmp_path, error):
++    adapter = _break_scope(_adapter(_routed(tmp_path)), error)
++
++    def unresolved(_source):
++        raise error
++
++    adapter.gateway_runner._profile_scope_key_for_source = unresolved
++
++    assert await _bracket(adapter) == [None]
++    assert not (get_hermes_home() / "state.db").exists() or _rows() == []
++
++
++@pytest.mark.asyncio
++@pytest.mark.parametrize("error", ERRORS, ids=ERROR_IDS)
++async def test_single_profile_with_a_failing_scope_still_ledgers(tmp_path, error):
++    adapter = _break_scope(_adapter(_routed(tmp_path), multiplex=False), error)
++    assert adapter.gateway_runner._profile_scope_key_for_source(None) is None
++
++    (sent,) = await _bracket(adapter)
++
++    assert [(oid, content) for oid, content, _ in _rows()] == [(sent, "the reply")] and sent is not None
 +
 +
 +@pytest.mark.asyncio
