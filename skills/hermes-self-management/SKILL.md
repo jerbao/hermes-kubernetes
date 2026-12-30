@@ -116,7 +116,14 @@ cache to maintain a private copy of common code. Submit common fixes in a
 separate development checkout of the public repository.
 
 Use `python3 hermes.py source` to prepare `hermes-agent/` from the pinned upstream
-and patches, and `python3 hermes.py source-status` to inspect its identity. The
+and patches, and `python3 hermes.py source-status` to inspect its identity. Once it
+exists, `sync` updates it when the pinned release or its patches change and reports the result
+in `source`; `in-use`, `failed` and `retry-later` leave the old checkout in place, except when
+the check after the switch fails: the new one stays and the old one is in `source-history`. Local work
+in it gives `failed`, then `retry-later` with the same error for the next hour; while a
+process uses the checkout the result is `in-use` instead. After an
+update it keeps only the newest replaced checkout in `source-history`, plus any
+older one with local work. The
 core checkout is ignored, independent Git source. Read its native `AGENTS.md`
 before editing, preserve local work and active processes, and export intended
 changes as focused patches in a public distribution development checkout.

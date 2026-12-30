@@ -135,6 +135,30 @@ setup: the agent runs in the pod, its shell runs on a separate VM or LXC.
 - **Rewritten replies** (`0049`). When a `pre_verify` hook asks for the whole
   reply again, only the rewrite stays in the chat. The first reply comes back
   if the turn ends without a rewrite.
+- **Secrets in stored replies** (`0050`). A stopped, cut or rewritten reply is
+  stored with its secrets masked, like an ordinary reply. This includes the
+  Codex copy of the text, the copy that `hermes send` leaves in the chat, and
+  the reply lines kept as evidence for `/goal`. The copy that a webhook route
+  with `mirror_to_session` leaves in the chat is stored as sent, so the agent
+  can repeat it. The delivered text does not change. A reply waiting to be
+  delivered keeps its exact text, so it can be sent again after a crash. A
+  masked copy is stored beside it and replaces the text once the reply is
+  delivered or given up, so a secret known only to the process that crashed
+  stays masked, and one registered later is not masked in that reply. A reply
+  queued before this change has no copy and is masked when it settles. A reply
+  that failed and is only retried at the next restart, such as one to a chat
+  that blocked the bot, keeps its exact text until then. With several profiles
+  in one gateway, the copy follows the settings and known secrets of the
+  profile that wrote the reply; if that profile cannot be loaded, only the
+  secrets it already registered. If masking fails when the reply is queued, the
+  row has no copy and is masked when it settles, with the launch profile's
+  secrets. Replies settled before this change are not masked afterwards. If the
+  system clock moves back just before a crash, a reply can be sent twice, the
+  second time with the possible-duplicate notice. Each stored piece is masked on
+  its own, so a key split between two pieces of a cut reply, or between two
+  parts of a Codex message, is not recognized. The Responses API store is not
+  covered, nor are hosted rooms that run outside the gateway
+  (`dashboard.sessions: legacy`, an attach-only host or an old desktop backend).
 - **Shorter Kanban output** (`0044`). `kanban_show` no longer returns the body
   and comments twice.
 

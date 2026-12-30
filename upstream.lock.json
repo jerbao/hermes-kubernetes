@@ -79,7 +79,7 @@
     },
     {
       "path": "patches/0009-session-control-read-rpc.patch",
-      "sha256": "7e427279a148383db0f0a9a6bc9d4f5fef000d0931970b3ebaff5427bd2596a4",
+      "sha256": "bd64eb889280d1f19c65babd74a4711b3c36d7e0e33c9aeb1e2ad1491ea2a8f9",
       "description": "Keep session-control snapshots responsive under SessionDB writer contention",
       "native_tests": [
         "tests/tui_gateway/test_session_control.py",
@@ -165,7 +165,7 @@
     {
       "path": "patches/0022-read-file-truncated-continue-hint.patch",
       "sha256": "76184040cbcca15251f29403b4cb3ff264c25b6c015377ddf0254c37d20c4393",
-      "description": "Name the continuation offset when a refused read_file re-read follows a truncated read; tool.py also tells 0050 which paths the caller wrote as relative",
+      "description": "Name the continuation offset when a refused read_file re-read follows a truncated read; tool.py also tells 0051 which paths the caller wrote as relative",
       "native_tests": [
         "tests/tools/test_file_read_continue_hint.py"
       ]
@@ -308,7 +308,7 @@
     },
     {
       "path": "patches/0039-fallback-compaction-hook.patch",
-      "sha256": "58b65607f0f076233a1d64e7a848fe371abbfbe885b760d8529b2ba8281932a3",
+      "sha256": "f07abf511ec32767714c8efec62e9047018ec5ce70c868caddb34cb2ea2a14aa",
       "description": "on_fallback_activated plugin hook; a plugin may request one compaction pass after a provider fallback switch, dropped when the primary is restored first",
       "native_tests": [
         "tests/agent/test_engine_preflight_wire.py",
@@ -345,7 +345,7 @@
     },
     {
       "path": "patches/0043-nyra-identity.patch",
-      "sha256": "8a80c7229f0fce3d21e63bd83a03a312ed8a153cf241ae69305a532c590ffc63",
+      "sha256": "61610808c42fe4ae3991ac2d384b6e7016ccb502de91d8131aa15ddacf35d09e",
       "description": "Nyra identity: the default data folder is ~/.nyra, or an existing ~/.hermes when ~/.nyra is absent (Windows %LOCALAPPDATA%\\nyra, else \\hermes), safety guards recognise .nyra beside .hermes, the desktop app id is net.jerb.nyra and the command published on PATH is nyra (nyra-acp, nyra-agent) while the internal launcher stays hermes",
       "native_tests": [
         "tests/approval/test_approval_hermes_home_spellings.py",
@@ -424,7 +424,7 @@
     },
     {
       "path": "patches/0049-replaced-reply.patch",
-      "sha256": "59dfdd9d212ae47990ab98b2991a8c0b88f17450003c9a45cf104898a2fcec0b",
+      "sha256": "854e07ce0f0063c9a9afea32cf574b4c13cc4f6e684b277013068179764e2594",
       "description": "A pre_verify hook that asks for the whole reply again (replaces_reply) hides the judged reply: the desktop and the TUI drop its streamed text, it is stored visible until the rewrite is complete and hidden then, and it is shown again when the turn ends without a rewrite (requires 0008, 0039: shared files live in the first group)",
       "native_tests": [
         "tests/acp_adapter/test_gateway_delivery_shapes.py",
@@ -442,7 +442,40 @@
       ]
     },
     {
-      "path": "patches/0050-file-ops-deleted-cwd.patch",
+      "path": "patches/0050-redact-stored-replies.patch",
+      "sha256": "11e4d85181120623da06cb9318de5c80292f27ca4dd0cf53e3b4d755fdbc47d4",
+      "description": "Mask secrets in every assistant row the turn stores: a stopped or cut reply, the iteration-limit summary, a reply rewritten by a plugin, the gateway fallback row, the proxy reply, the mirrored reply, the Codex message items, the goal evidence and a delivery ledger row once it is settled; the delivered text is unchanged (requires 0039, 0043, 0049: shared files live in the first group)",
+      "native_tests": [
+        "tests/agent/subagents/test_delegate_interrupted_partial_output.py",
+        "tests/agent/test_close_interrupted_tool_sequence.py",
+        "tests/agent/test_codex_stored_secret_redaction.py",
+        "tests/agent/test_continuation_ceiling_wedge.py",
+        "tests/agent/test_iteration_summary_reasoning_details.py",
+        "tests/agent/test_reasoning_only_stop_persistence.py",
+        "tests/agent/test_redact_reuse.py",
+        "tests/agent/test_reply_line_before_silence.py",
+        "tests/agent/test_run_agent_codex_responses.py",
+        "tests/agent/test_steer.py",
+        "tests/agent/test_transform_llm_output_persistence.py",
+        "tests/agent/test_turn_api_call_interrupt.py",
+        "tests/contracts/authority/test_delivery_ledger_contract.py",
+        "tests/contracts/housekeeping/test_profile_identity_contract.py",
+        "tests/gateway/test_delivery_ledger.py",
+        "tests/gateway/test_delivery_ledger_profile_copy.py",
+        "tests/gateway/test_failure_writer_ownership.py",
+        "tests/gateway/test_held_route_late_platform.py",
+        "tests/gateway/test_mirror.py",
+        "tests/gateway/test_profile_identity_purge.py",
+        "tests/gateway/test_proxy_mode.py",
+        "tests/hermes_cli/test_goal_progress.py",
+        "tests/hermes_cli/test_profile_identity_purge_cmd.py",
+        "tests/hermes_cli/test_profile_identity_store_errors.py",
+        "tests/persistence_sqlite/authority/test_coordination_obligations.py",
+        "tests/persistence_sqlite/housekeeping/test_purge_profile_state.py"
+      ]
+    },
+    {
+      "path": "patches/0051-file-ops-deleted-cwd.patch",
       "sha256": "0b590d95c77afa908df664fbe57c076756dca952ea041bf09e8fd7b670f12b47",
       "description": "read_file, write_file and patch keep working on absolute paths after the session directory is deleted: the command is repeated from / only when every path of the operation is absolute, and a relative path still fails (search_files is not covered)",
       "native_tests": [
@@ -588,6 +621,32 @@
     "tests/hermes_cli/test_gateway_tools_notify.py",
     "tests/hermes_cli/test_plugins_pre_verify.py",
     "tests/tui_gateway/test_stream_segment_identity.py",
+    "tests/agent/subagents/test_delegate_interrupted_partial_output.py",
+    "tests/agent/test_close_interrupted_tool_sequence.py",
+    "tests/agent/test_codex_stored_secret_redaction.py",
+    "tests/agent/test_continuation_ceiling_wedge.py",
+    "tests/agent/test_iteration_summary_reasoning_details.py",
+    "tests/agent/test_reasoning_only_stop_persistence.py",
+    "tests/agent/test_redact_reuse.py",
+    "tests/agent/test_reply_line_before_silence.py",
+    "tests/agent/test_run_agent_codex_responses.py",
+    "tests/agent/test_steer.py",
+    "tests/agent/test_transform_llm_output_persistence.py",
+    "tests/agent/test_turn_api_call_interrupt.py",
+    "tests/contracts/authority/test_delivery_ledger_contract.py",
+    "tests/contracts/housekeeping/test_profile_identity_contract.py",
+    "tests/gateway/test_delivery_ledger.py",
+    "tests/gateway/test_delivery_ledger_profile_copy.py",
+    "tests/gateway/test_failure_writer_ownership.py",
+    "tests/gateway/test_held_route_late_platform.py",
+    "tests/gateway/test_mirror.py",
+    "tests/gateway/test_profile_identity_purge.py",
+    "tests/gateway/test_proxy_mode.py",
+    "tests/hermes_cli/test_goal_progress.py",
+    "tests/hermes_cli/test_profile_identity_purge_cmd.py",
+    "tests/hermes_cli/test_profile_identity_store_errors.py",
+    "tests/persistence_sqlite/authority/test_coordination_obligations.py",
+    "tests/persistence_sqlite/housekeeping/test_purge_profile_state.py",
     "tests/tools/test_file_ops_dead_cwd.py"
   ]
 }

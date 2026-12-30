@@ -43,10 +43,69 @@ index ac574249..bbce9512 100644
      # another anonymous session). Keep the existing named-account file unchanged.
      return os.path.join(base, "rate_limits", "nous-anonymous.json" if anonymous else "nous.json")
 diff --git a/agent/redact.py b/agent/redact.py
-index 74dce45d..4205b908 100644
+index 74dce45d..a545ab5b 100644
 --- a/agent/redact.py
 +++ b/agent/redact.py
-@@ -1731,7 +1731,7 @@ def _is_secret_file_arg(arg: str) -> bool:
+@@ -5,6 +5,7 @@ last 4 characters for debuggability.
+ """
+ 
+ import copy
++import hashlib
+ import json
+ import logging
+ import os
+@@ -1486,11 +1487,36 @@ def _redact_phone(m):
+     return phone[:keep] + "****" + phone[-keep:]
+ 
+ 
++_REUSED_SHAPES_MAX = 8
++_reused_shapes: dict = {}
++_reused_shapes_lock = threading.Lock()
++
++
++def _reuse_credential_shapes(text: str, **flags: bool) -> str:
++    """``redact_credential_shapes``, remembering the last few results. Keyed by digest, so a key the patterns
++    mask is not kept in memory, and by the live patterns, so a plugin that adds one is never answered from before."""
++    digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest()
++    key = (digest, _PREFIX_SUB_RE, _PREFIX_SUBSTRINGS, *sorted(flags.items()))
++    with _reused_shapes_lock:
++        if key in _reused_shapes:
++            return _reused_shapes[key]
++    masked = redact_credential_shapes(text, **flags)
++    with _reused_shapes_lock:
++        _reused_shapes[key] = masked
++        while len(_reused_shapes) > _REUSED_SHAPES_MAX:
++            del _reused_shapes[next(iter(_reused_shapes))]
++    return masked
++
++
+ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False,
+                           file_read: bool = False, secret_file: bool = False,
+-                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False) -> str:
++                          redact_url_credentials: bool = False, keep_phone_numbers: bool = False,
++                          reuse: bool = False) -> str:
+     """Apply all redaction patterns to a block of text.
+ 
++    ``reuse=True`` is for a text scrubbed several times in one turn (the agent's reply): the pattern
++    passes run once, while the registered values and the preference are still read on every call.
++
+     Safe on any string. Enabled by default (``security.redact_secrets: false``
+     disables); ``force=True`` is for safety boundaries that must never return
+     raw secrets regardless.
+@@ -1535,9 +1561,9 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
+     text = redact_secret_source_values(redact_registered_vault_values(text))
+     if not (force or _redact_enabled()):
+         return text
+-    return redact_credential_shapes(text, force=force, code_file=code_file, file_read=file_read,
+-                                    secret_file=secret_file, redact_url_credentials=redact_url_credentials,
+-                                    keep_phone_numbers=keep_phone_numbers)
++    shapes = _reuse_credential_shapes if reuse else redact_credential_shapes
++    return shapes(text, force=force, code_file=code_file, file_read=file_read, secret_file=secret_file,
++                  redact_url_credentials=redact_url_credentials, keep_phone_numbers=keep_phone_numbers)
+ 
+ 
+ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool = False,
+@@ -1731,7 +1757,7 @@ def _is_secret_file_arg(arg: str) -> bool:
      # writes under ``backups/config/`` — same contents, same secrets.
      if parts[-1] != "config.yaml" and not parts[-1].startswith(("config.yaml.good.", "config.yaml.corrupt.")):
          return False

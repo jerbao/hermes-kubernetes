@@ -20,9 +20,34 @@ index e3529dc7..9fe5bc17 100644
      )
      if is_anthropic_wire and is_minimax_route:
 diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
-index 4d17d9cf..9c141694 100644
+index 4d17d9cf..fc1d952e 100644
 --- a/agent/chat_completion_helpers.py
 +++ b/agent/chat_completion_helpers.py
+@@ -49,6 +49,7 @@ from agent.audio_eviction_policy import prepare_audio_for_route
+ from agent.process_transport import waits_like_local
+ from session_rules.turns import _IMAGE_PART_TYPES, flatten_message_text
+ from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
++from agent.redact_phone_policy import redact_assistant_reply, redact_message_items
+ from agent.message_sanitization import (
+     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
+     normalize_finish_reason as _normalize_finish_reason, strip_images_for_rejecting_model,
+@@ -1574,7 +1575,6 @@ def _assistant_content_for_storage(agent, assistant_message):
+     if isinstance(content, str) and content:
+         content = agent._strip_think_blocks(content).strip()
+         if content:
+-            from agent.redact_phone_policy import redact_assistant_reply
+             content = redact_assistant_reply(content)
+     return content
+ 
+@@ -1696,7 +1696,7 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
+     for attr in ("anthropic_content_blocks", "bedrock_content_blocks", "codex_reasoning_items", "codex_message_items"):
+         value = getattr(assistant_message, attr, None)
+         if value:
+-            msg[attr] = value
++            msg[attr] = redact_message_items(value) if attr == "codex_message_items" else value
+             if attr == "codex_reasoning_items":
+                 from agent.codex_responses_adapter import (
+                     has_replayable_native_compaction_checkpoint,
 @@ -1870,6 +1870,22 @@ def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb
      )
  
@@ -66,6 +91,15 @@ index 4d17d9cf..9c141694 100644
              # The stale-call streak measured the OLD provider; carrying it over would
              # short-circuit the fresh fallback before its first stream attempt.
              _reset_stale_streak(agent)
+@@ -2229,7 +2247,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
+                 text = re.sub(r'<think>.*?</think>\s*', '', text, flags=re.DOTALL).strip()
+             if text:
+                 summary_call_outcome = "success"
+-                append_message(messages, {"role": "assistant", "content": text})
++                append_message(messages, {"role": "assistant", "content": redact_assistant_reply(text)})
+                 final_response = text
+             break
+ 
 diff --git a/agent/turn_context_compaction.py b/agent/turn_context_compaction.py
 index 8ef5e5b6..0fb1bf5c 100644
 --- a/agent/turn_context_compaction.py
