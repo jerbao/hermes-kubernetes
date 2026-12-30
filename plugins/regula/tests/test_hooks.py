@@ -38,14 +38,25 @@ def hooks(tmp_path, monkeypatch):
 
     ops = types.SimpleNamespace(env=types.SimpleNamespace(cwd=None))
     fake("tools")
+    fake("tools.environments")
+    # the simulated folders need not be on this disk: the shell is taken to be able to enter them all
+    fake(
+        "tools.environments.local",
+        _resolve_safe_cwd=lambda cwd: cwd,
+        # no launch folder either: a relative one stays as the test wrote it
+        _resolve_local_initial_cwd=lambda cwd: "",
+    )
     fake("tools.file_tools", _get_file_ops=lambda task_id: ops)
     fake(
         "tools.terminal_tool",
         tool_session_cwd=lambda task_id: state.cwd,
         _get_env_config=lambda: {"env_type": "local"},
         session_cwd_key=lambda task_id: task_id,
+        # a test that swaps _get_env_config changes the backend of the plan too, as in Hermes
         _plan_execution=lambda *a, **kw: types.SimpleNamespace(
-            cwd=None, env_type="local", host_cwd=None
+            cwd="/",  # Hermes always has a default folder
+            env_type=sys.modules["tools.terminal_tool"]._get_env_config()["env_type"],
+            host_cwd=None,
         ),
         _resolve_command_cwd=lambda default_cwd, **kw: state.cwd or default_cwd,
     )

@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -62,6 +63,8 @@ def test_a_delegated_child_reads_its_own_folder(tmp_path):
     spec.loader.exec_module(regula)
     key, task = f"parent-{tmp_path}", f"sa-{tmp_path}"
     parent, child = str(tmp_path / "parent"), str(tmp_path / "child")
+    os.mkdir(parent)
+    os.mkdir(child)
     token = set_current_session_key(key)
     try:
         terminal_tool.record_session_cwd(key, parent)

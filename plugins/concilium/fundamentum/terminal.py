@@ -127,7 +127,7 @@ def session_folder(task_id: str, env: Any = None) -> str:
     plan = _plan_execution(
         "true", task_id=task_id, timeout=None, background=False, _host_local=False
     )
-    return _resolve_command_cwd(
+    folder = _resolve_command_cwd(
         workdir=None,
         default_cwd=plan.cwd,
         session_key=session_cwd_key(task_id),
@@ -135,6 +135,14 @@ def session_folder(task_id: str, env: Any = None) -> str:
         mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
         env=env,
     )
+    # `~` stays: the terminal's home may not be this process's. A deleted folder stays: the caller decides
+    if plan.env_type != "local" or os.path.isabs(folder) or folder.startswith("~"):
+        return folder
+    from tools.environments.local import _resolve_local_initial_cwd, _resolve_safe_cwd
+
+    # the shell enters a relative folder from the one it stands in, which for a new shell is that same folder
+    base = getattr(env, "cwd", None) or _resolve_local_initial_cwd(folder)
+    return _resolve_safe_cwd(os.path.normpath(os.path.join(base, folder)))
 
 
 def for_task(task_id: str) -> Workspace:

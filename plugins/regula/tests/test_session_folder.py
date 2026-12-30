@@ -29,6 +29,12 @@ def regula():
 
 
 @pytest.fixture
+def folders(regula):
+    """regula's copy of fundamentum.terminal."""
+    return importlib.import_module("regula_folder.fundamentum.terminal")
+
+
+@pytest.fixture
 def hermes(regula, tmp_path, monkeypatch):
     from agent.delegation_context import delegated_child_context
     from approval.context import set_current_session_key
@@ -188,3 +194,137 @@ def test_over_ssh_the_tilde_stays(hermes, monkeypatch, record, folder):
         env_type="ssh",
     )
     assert hermes.cwd(task) == expected == folder
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_relative_folder_is_judged_where_the_terminal_enters_it(
+    hermes, folders, monkeypatch, inside
+):
+    base = Path(hermes.start).parent
+    (base / "proj").mkdir()
+    if inside:  # what the folder another session moved to holds under the same name
+        (Path(hermes.moved) / "proj").mkdir()
+    monkeypatch.chdir(base)
+    monkeypatch.setenv("TERMINAL_CWD", "proj")
+    proj = str(base / "proj")
+
+    def judged(task, folder):
+        by_regula = hermes.cwd(task)  # first: for_task opens the terminal
+        by_workspace = folders.for_task(task).cwd
+        ran = hermes.terminal("pwd", task)
+        assert (by_regula, by_workspace, ran) == (folder, folder, folder)
+
+    assert hermes.life.get_active_env("default") is None
+    judged(f"first-{hermes.tag}", proj)
+    assert hermes.life.get_active_env("default") is not None
+    judged(f"open-{hermes.tag}", proj)
+    hermes.terminal(f"cd {hermes.moved}", f"mover-{hermes.tag}")
+    judged(f"after-{hermes.tag}", f"{hermes.moved}/proj" if inside else hermes.moved)
+
+
+def test_a_folder_holding_its_own_name_is_judged_where_the_terminal_enters_it(hermes, monkeypatch):
+    base = Path(hermes.start).parent
+    (base / "proj" / "proj").mkdir(parents=True)
+    monkeypatch.chdir(base)
+    monkeypatch.setenv("TERMINAL_CWD", "proj")
+    task = f"first-{hermes.tag}"
+    judged = hermes.cwd(task)  # no terminal yet
+    assert judged == hermes.terminal("pwd", task)
+
+
+def test_a_tilde_record_stays_for_the_terminals_own_home(hermes, folders, monkeypatch):
+    monkeypatch.setenv("TERMINAL_HOME_MODE", "profile")  # the shell's HOME is HERMES_HOME/home
+    home = Path(os.environ["HOME"])
+    (home / "p").mkdir()
+    (home / "home" / "p").mkdir(parents=True)
+    task = f"sa-{hermes.tag}"
+    hermes.tt.record_session_cwd(task, "~/p")
+    assert (folders.session_folder(task), hermes.cwd(task)) == ("~/p", "~/p")
+    assert hermes.terminal("pwd", task) == str(home / "home" / "p")
+
+
+@pytest.mark.xfail(strict=True, reason="known limit (.nyra/pending.md): no local path evicts so")
+def test_a_dropped_terminal_with_live_file_ops_is_judged_where_the_command_runs(hermes, folders):
+    maker, task = f"maker-{hermes.tag}", f"new-{hermes.tag}"
+    hermes.tt.record_session_cwd(maker, hermes.moved)
+    folders.for_task(maker)  # the terminal is born in that session's folder
+    hermes.life._evict_environment_for_task(maker)  # the file ops cache stays
+    judged = hermes.cwd(task)
+    hermes.files._get_file_ops(task)  # as read_file, for_task or regula's own runner do
+    assert judged == hermes.terminal("pwd", task)
+
+
+@pytest.mark.parametrize("opened", [False, True])
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_deleted_folder_does_not_block_the_way_out(regula, hermes, monkeypatch, opened, recorded):
+    base = Path(hermes.start).parent
+    dead = base / "dead"
+    dead.mkdir()
+    monkeypatch.setenv("TERMINAL_CWD", str(dead))
+    task = f"sa-{hermes.tag}"
+    if opened:
+        hermes.terminal("true", f"first-{hermes.tag}")
+    if recorded:
+        hermes.tt.record_session_cwd(task, str(dead))
+    dead.rmdir()
+    for tool, args in (
+        ("terminal", {"command": f"cd {hermes.moved}"}),
+        ("terminal", {"command": f"mkdir -p {dead}"}),
+        ("read_file", {"path": f"{hermes.moved}/x"}),
+    ):
+        assert regula.pre_tool_call(tool_name=tool, args=args, task_id=task) is None, args
+    hermes.same(task, str(base))
+
+
+@pytest.mark.parametrize(
+    "configured, resolved",
+    [
+        ("~/.hermes", None),
+        ("~/.hermes", "/remote/home/.hermes"),
+        ("~/data", "/remote/home/data"),  # only the terminal's home makes this the state folder
+    ],
+)
+def test_over_ssh_a_tilde_folder_still_guards_the_state_folder(
+    regula, hermes, monkeypatch, configured, resolved
+):
+    # the state folder has the same path on both machines
+    monkeypatch.setenv("HERMES_HOME", resolved or str(Path(os.environ["HOME"]) / ".hermes"))
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setenv("TERMINAL_CWD", configured)
+    task = f"ssh-{hermes.tag}"
+    if resolved:
+        monkeypatch.setitem(regula._RESOLVED, (task, configured), resolved)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("the state-folder check must not open or query a terminal")
+
+    env = type("Env", (), {"cwd": "/remote/elsewhere", "execute": forbidden})()
+    monkeypatch.setattr(hermes.life, "get_active_env", lambda task_id: env)
+    monkeypatch.setattr(hermes.files, "_get_file_ops", forbidden)
+    monkeypatch.setattr(hermes.tt, "terminal_tool", forbidden)
+    assert hermes.cwd(task) == configured  # no record: the `~` reaches the check as written
+    for command in ("rm -rf regula", "mv regula old", "cp -r /x/. regula", "rm regula/OFF"):
+        assert regula._store_targets("terminal", {"command": command}, task), command
+    assert regula._store_targets("terminal", {"command": "rm -rf other"}, task) is None
+
+
+@pytest.mark.parametrize("plugin", ["regula", "workspace"])
+def test_in_a_container_the_mounted_folder_is_translated(hermes, folders, monkeypatch, plugin):
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    # the live environment knows the mount; the config, with cwd mounting off, does not
+    mount = {"cwd": "/mnt/repo", "host_cwd": "/srv/proj", "host_cwd_mount": "/mnt/repo"}
+    env = type("Env", (), mount)()
+    monkeypatch.setattr(hermes.life, "get_active_env", lambda task_id: env)
+    monkeypatch.setattr(hermes.files, "_get_file_ops", lambda *a: type("Ops", (), {"env": env})())
+    task = f"sa-{hermes.tag}"
+    hermes.tt.record_session_cwd(task, "/srv/proj")
+    expected = hermes.tt._resolve_command_cwd(
+        workdir=None,
+        default_cwd=hermes.tt._get_env_config()["cwd"],
+        session_key=task,
+        env_type="docker",
+        mounted_host=env.host_cwd,
+        env=env,
+    )
+    judged = hermes.cwd(task) if plugin == "regula" else folders.for_task(task).cwd
+    assert judged == expected == "/mnt/repo"

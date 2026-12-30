@@ -309,7 +309,12 @@ def _cwd(task_id: str) -> str | None:
 
     if not _live(task_id):
         return tool_session_cwd(task_id)
-    return session_folder(task_id, _active_env(task_id))
+    folder = session_folder(task_id, _active_env(task_id))
+    if not _local() or not os.path.isabs(folder) or os.path.isdir(folder):
+        return folder
+    from tools.environments.local import _resolve_safe_cwd
+
+    return _resolve_safe_cwd(folder)  # where Hermes runs the command when the folder is gone
 
 
 def _active_env(task_id: str) -> Any:
@@ -1350,6 +1355,9 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
     try:
         cwd = args.get("workdir") if tool_name == "terminal" else None
         cwd = cwd or _cwd(task_id)
+        if isinstance(cwd, str) and cwd.startswith("~"):
+            # the terminal's home when already known: this check must not open or query a terminal
+            cwd = _abs(task_id, cwd, False) or os.path.expanduser(cwd)
     except Exception:
         cwd = None
     cwd = cwd if isinstance(cwd, str) and posixpath.isabs(cwd) else _NO_CWD

@@ -1844,7 +1844,8 @@ class SessionFolder(Env):
         (self.start / "src").mkdir(parents=True)
         (self.start / "src" / "app.py").write_text("a = 1\n")
         git_baseline(self.start)
-        Path(os.environ["HOME"]).mkdir(parents=True)
+        # Hermes' first import may have created it
+        Path(os.environ["HOME"]).mkdir(parents=True, exist_ok=True)
         os.environ.update(TERMINAL_ENV="local", TERMINAL_CWD=str(self.start))
         self.tag = self.dir.name
 
@@ -1884,15 +1885,18 @@ class SessionFolder(Env):
         ran = self.terminal("pwd", task_id)  # after: a command records the session's folder
         self.assertEqual((judged, ran), (str(folder), str(folder)))
 
-    def refuses_the_delete(self, task_id):
+    def check(self, command, task_id):
         from aegis.gates import gate
 
         space = workspace.Lazy(lambda: workspace.for_task(task_id))
-        v = gate.check("terminal", {"command": "rm -rf src"}, "s", "t", workspace=space)
+        return gate.check("terminal", {"command": command}, "s", "t", workspace=space)
+
+    def refuses_the_delete(self, task_id, command="rm -rf src", repo=None):
+        v = self.check(command, task_id)
         if v.allow:
-            self.terminal("rm -rf src", task_id)
+            self.terminal(command, task_id)
         self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
-        self.assertTrue((self.start / "src" / "app.py").exists())
+        self.assertEqual(((repo or self.start) / "src" / "app.py").read_text(), "a = 1\n")
 
     def scheduled(self, body):
         def run():
@@ -1967,6 +1971,39 @@ class SessionFolder(Env):
                 self.judged_where_it_runs(task_id, self.start)
                 self.terminal(f"cd {self.moved}", task_id)
                 self.judged_where_it_runs(task_id, self.moved)
+
+    def test_a_relative_folder_is_judged_where_the_terminal_enters_it(self):
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.dir)
+        os.environ["TERMINAL_CWD"] = "start"
+        # the folder another session moves to holds an unexplored repo of the same name
+        other = self.moved / "start"
+        shutil.copytree(self.start, other)
+
+        def judge(state, repo):
+            task = f"{state}-{self.tag}"
+            for command in ("rm -rf src", "rm src/app.py", "echo x > src/app.py"):
+                with self.subTest(state=state, command=command):
+                    self.refuses_the_delete(task, command, repo)
+            self.judged_where_it_runs(task, repo)
+
+        judge("first", self.start)  # not open yet: the gate is the first to reach the terminal
+        judge("open", self.start)
+        self.terminal(f"cd {self.moved}", f"mover-{self.tag}")
+        judge("moved", other)
+
+    def test_a_deleted_configured_folder_refuses_the_delete_and_allows_the_cd(self):
+        gone = self.dir / "gone"
+        os.environ["TERMINAL_CWD"] = str(gone)
+        for record in (None, str(gone)):
+            with self.subTest(record=record):
+                task = f"gone-{self.tag}"
+                self.tt.record_session_cwd(task, record)
+                self.addCleanup(self.tt.clear_session_cwd, task)
+                v = self.check("rm -rf src", task)
+                self.assertEqual((v.allow, v.reason), (False, "cwd_gone"), v.message)
+                v = self.check(f"cd {self.start}", task)
+                self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
 
     def test_over_ssh_the_tilde_stays_and_the_gate_still_inspects(self):
         from tools.environments.local import LocalEnvironment
