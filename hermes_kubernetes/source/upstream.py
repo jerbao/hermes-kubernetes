@@ -10,8 +10,12 @@ from pathlib import Path, PurePosixPath
 
 
 def git(root, *args):
+    # The timer runs this in an editable checkout, whose config can name a command here.
     return subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, check=True, timeout=300
+        ["git", "-c", "core.fsmonitor=false", "-C", str(root), *args],
+        capture_output=True,
+        check=True,
+        timeout=300,
     ).stdout
 
 
@@ -101,7 +105,7 @@ def locked_tree(root, output):
 
         def indexed(*args):
             return subprocess.run(
-                ["git", "-C", str(output), *args],
+                ["git", "-c", "core.fsmonitor=false", "-C", str(output), *args],
                 env=env,
                 capture_output=True,
                 check=True,
@@ -237,7 +241,10 @@ def checkout(root, output):
     if output.exists():
         raise FileExistsError("Existing source is preserved; choose another checkout directory")
     output.parent.mkdir(parents=True, exist_ok=True)
-    git(output.parent, "init", "-q", str(output))
+    # The user's template and reflog settings would make a clean checkout look edited.
+    git(output.parent, "init", "-q", "--template=", str(output))
+    (output / ".git/info").mkdir(exist_ok=True)
+    git(output, "config", "core.logAllRefUpdates", "true")
     git(output, "remote", "add", "origin", value["repository"])
     release = value.get("release")
     fetch_ref = "refs/tags/" + release["tag"] if release else value["revision"]

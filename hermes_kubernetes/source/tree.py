@@ -39,6 +39,8 @@ def source_files(root):
         result = subprocess.run(
             [
                 "git",
+                "-c",
+                "core.fsmonitor=false",
                 "-C",
                 str(root),
                 "ls-files",

@@ -6,8 +6,12 @@ import json
 import os
 import re
 import shlex
+import shutil
+import signal
 import subprocess
 import tempfile
+import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 try:
@@ -46,8 +50,23 @@ def lock(handle):
                     raise
 
 
+RETRY_SECONDS = 3600
+ARCHIVE_NAME = re.compile(r"\d{8}T\d{6}\.\d{6}Z-[0-9a-f]{12}")
+DISCARDED = ".discarded-"
+
+
 class SourceUpdateError(ValueError):
     pass
+
+
+class Terminated(BaseException):
+    """Not an Exception, so no handler on the way can swallow a termination request."""
+
+
+def terminate(*_):
+    # systemd can signal the group again while the rollback is still running.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise Terminated("The service stopped the update before it finished")
 
 
 def windows_processes(source):
@@ -85,6 +104,21 @@ def windows_processes(source):
     ]
 
 
+def is_inside(argument, source):
+    """Compare the path as written and resolved: venv or venv/bin/python can link outside."""
+    if not argument.startswith("/"):
+        return False
+    folder, name = os.path.split(argument)
+    return any(
+        Path(path).is_relative_to(source)
+        for path in (
+            os.path.normpath(argument),
+            os.path.realpath(argument),
+            os.path.join(os.path.realpath(folder), name),
+        )
+    )
+
+
 def running_processes(source):
     """Only inspect command paths; never read process environments or print arguments."""
     source = source.resolve()
@@ -114,9 +148,7 @@ def running_processes(source):
             arguments = shlex.split(command)
         except ValueError:
             arguments = command.split()
-        referenced = any(
-            arg == str(source) or arg.startswith(str(source) + "/") for arg in arguments
-        )
+        referenced = any(is_inside(arg, source) for arg in arguments)
         proc_cwd = Path(f"/proc/{pid}/cwd")
         try:
             referenced = referenced or proc_cwd.resolve(strict=True).is_relative_to(source)
@@ -224,31 +256,62 @@ def status(root, source=None):
     return report
 
 
+def has_local_git_state(source):
+    """Branches, stashes, notes and linked worktrees live only in this repository's .git."""
+    if git(source, "for-each-ref", "refs/heads", "refs/stash", "refs/notes").strip():
+        return True
+    entries = git(source, "worktree", "list", "--porcelain").splitlines()
+    return sum(line.startswith(b"worktree ") for line in entries) > 1
+
+
 def install_candidate(candidate, source, archive):
     if archive is None:
         candidate.rename(source)
         return
     # Keep the source directory inode: Kubernetes subPath mounts used by
     # Codegraph would otherwise remain attached to the archived directory.
-    archive.mkdir(mode=0o700)
     retained, installed = [], []
     try:
+        archive.mkdir(mode=0o700)
+        # Recorded before each rename: a signal can arrive between the two statements.
         for child in list(source.iterdir()):
-            child.rename(archive / child.name)
             retained.append(child.name)
+            child.rename(archive / child.name)
         for child in list(candidate.iterdir()):
-            child.rename(source / child.name)
             installed.append(child.name)
+            child.rename(source / child.name)
+        if signal.getsignal(signal.SIGTERM) is terminate:
+            # Inside the try: a stop request either rolls back or finds the switch complete.
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
     except BaseException:
         for name in reversed(installed):
-            (source / name).rename(candidate / name)
+            if not os.path.lexists(candidate / name):
+                (source / name).rename(candidate / name)
         for name in reversed(retained):
-            (archive / name).rename(source / name)
-        archive.rmdir()
+            if os.path.lexists(archive / name):
+                (archive / name).rename(source / name)
+        if archive.is_dir():
+            archive.rmdir()
         raise
 
 
-def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=False):
+@contextmanager
+def exclusive(folder):
+    """Serialize distributions that share one source; each has its own private lock file."""
+    if not fcntl:
+        yield
+        return
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def ensure(
+    root, source=None, *, allow_local_edits=False, preserve_existing=False, unattended=False
+):
     root = Path(root).resolve()
     source = Path(source or root / "hermes-agent").absolute()
     if source.resolve() == root or root.is_relative_to(source.resolve()):
@@ -257,7 +320,8 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
     if private.is_symlink():
         raise SourceUpdateError("Private source metadata must not be a symlink")
     private.mkdir(exist_ok=True, mode=0o700)
-    with (private / "source-update.lock").open("a") as guard:
+    source.parent.mkdir(parents=True, exist_ok=True)
+    with (private / "source-update.lock").open("a") as guard, exclusive(source.parent):
         os.chmod(guard.name, 0o600)
         lock(guard)
         before = status(root, source)
@@ -288,6 +352,7 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
             reproducible = (
                 before["managed"]
                 and not before["branch"]
+                and not has_local_git_state(source)
                 and before["actual_revision"] == before["recorded_revision"]
                 and before["actual_tree_sha256"] == before["recorded_tree_sha256"]
             )
@@ -295,9 +360,15 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
                 raise SourceUpdateError(
                     f"Source {before['state']}: expected {before['expected_revision']}, "
                     f"installed {before['actual_revision']}. Local work or an unmanaged checkout "
-                    "is preserved. Use a separate --output, or explicitly --preserve-existing to archive it before switching."
+                    "is preserved; a branch, stash, note or linked worktree counts as local work, and "
+                    "`git worktree prune` forgets deleted worktrees. Use a separate --output, or explicitly --preserve-existing to archive it before switching."
                 )
-        source.parent.mkdir(parents=True, exist_ok=True)
+            if unattended and has_local_work(source):
+                raise SourceUpdateError(
+                    "Source has local work that the timer does not move: a nested repository, a staged "
+                    "or unpublished change, a ref, tag or Git hook of your own, a `.env`, or an incomplete "
+                    "HEAD reflog. Run `python3 hermes.py source` to archive it and switch."
+                )
         with tempfile.TemporaryDirectory(prefix=".hermes-source-", dir=source.parent) as temporary:
             candidate = Path(temporary) / "checkout"
             checkout(root, candidate)
@@ -312,6 +383,8 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
                     or git(source, "rev-parse", "HEAD").decode().strip()
                     != before["actual_revision"]
                     or running_processes(source)
+                    or (has_local_git_state(source) and not preserve_existing)
+                    or (unattended and has_local_work(source))
                 ):
                     raise SourceUpdateError(
                         "Source changed or entered use during preparation; no source was switched"
@@ -336,3 +409,173 @@ def ensure(root, source=None, *, allow_local_edits=False, preserve_existing=Fals
             previous_source=str(archive) if archive else None,
         )
         return after
+
+
+def has_unpublished_commits(archive):
+    # Tags do not tell: fetched ones also point outside the remote branches.
+    # The first entry of a complete reflog has no previous commit; Git expires old entries.
+    reflog = archive / ".git/logs/HEAD"
+    if not reflog.is_file() or not reflog.read_bytes().startswith(b"0" * 40):
+        return True
+    visited = git(archive, "log", "--walk-reflogs", "--format=%H", "HEAD").decode().split()
+    return bool(git(archive, "rev-list", *visited, "--not", "HEAD", "--remotes").strip())
+
+
+def has_environment_file(archive):
+    ignored = ("ls-files", "--others", "--ignored", "--exclude-standard", "--")
+    dependencies = [f":(exclude,glob)**/{name}/**" for name in ("node_modules", ".venv", "venv")]
+    return bool(git(archive, *ignored, ":(glob)**/.env", *dependencies).strip())
+
+
+LEFTHOOK_START = b"""#!/bin/sh
+
+if [ "$LEFTHOOK_VERBOSE" = "1" -o "$LEFTHOOK_VERBOSE" = "true" ]; then
+  set -x
+fi
+
+if [ "$LEFTHOOK" = "0" ]; then
+  exit 0
+fi
+
+call_lefthook()
+{
+"""
+
+
+def is_generated_hook(path):
+    """Installing the core's dependencies writes these hooks."""
+    # shortcut: an edit inside call_lefthook() is not seen, compare the body if someone edits it there
+    end = b'}\n\ncall_lefthook run "' + path.name.encode() + b'" "$@"'
+    shape = re.escape(LEFTHOOK_START) + rb"(?:  .*\n)+" + re.escape(end) + rb"\s*"
+    return path.is_file() and re.fullmatch(shape, path.read_bytes()) is not None
+
+
+def has_own_hook(source):
+    settings = git(source, "config", "--show-scope", "--includes", "--name-only", "--list")
+    for line in settings.splitlines():
+        scope, _, name = line.partition(b"\t")
+        # An include, conditional or not, can stop resolving once the copy is archived elsewhere.
+        if scope in (b"local", b"worktree") and name.startswith((b"core.hookspath", b"include")):
+            return True
+    hooks = source / ".git/hooks"
+    return hooks.is_dir() and any(
+        path.suffix != ".sample" and not is_generated_hook(path) for path in hooks.iterdir()
+    )
+
+
+def has_own_tag(source):
+    """Only tags on HEAD can be told apart: other ones may have been fetched."""
+    # shortcut: a second release of one revision leaves the first tag here and the timer refuses, record the tag object if upstream does that
+    # shortcut: the release tag is known by name, so one rewritten on HEAD is not seen, same upgrade
+    record = json.loads((source / ".git/hermes-personal-source.json").read_text())
+    tags = git(source, "for-each-ref", "--points-at", "HEAD", "--format=%(refname)", "refs/tags")
+    return bool(set(tags.decode().split()) - {f"refs/tags/{record.get('upstream_release')}"})
+
+
+def has_own_ref(source):
+    refs = git(source, "for-each-ref", "--format=%(refname)").decode().split()
+    return any(not ref.startswith(("refs/tags/", "refs/remotes/")) for ref in refs)
+
+
+def has_local_work(source):
+    """What the source fingerprint does not see and the lock cannot rebuild."""
+    return (
+        has_local_git_state(source)
+        or has_unpublished_commits(source)
+        or bool(git(source, "status", "--porcelain", "--untracked-files=all").strip())
+        or has_environment_file(source)
+        or has_own_hook(source)
+        or has_own_tag(source)
+        or has_own_ref(source)
+    )
+
+
+def is_disposable(archive):
+    """Only a copy that the lock can rebuild; anything unreadable or edited is kept."""
+    try:
+        record = json.loads((archive / ".git/hermes-personal-source.json").read_text())
+        revision = record.get("derived_revision") or record["upstream_revision"]
+        return (
+            git(archive, "rev-parse", "HEAD").decode().strip() == revision
+            and not has_local_work(archive)
+            and fingerprint(archive) == record["source_tree_sha256"]
+            and not running_processes(archive)
+        )
+    except (AttributeError, KeyError, TypeError, OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def prune_history(instance, latest):
+    """Keep the newest archived source; every distribution of the instance has its own history."""
+    platform = instance / ".local/platform"
+    histories = [
+        path
+        for path in platform.glob("*/.local/source-history")
+        if path.resolve() == platform.resolve() / path.relative_to(platform)
+    ]
+    discarded, errors = 0, []
+    with ExitStack() as guards:
+        # A manual update of another --output archives here under its distribution lock only.
+        for history in sorted(histories):
+            lock(guards.enter_context((history.parent / "source-update.lock").open("a")))
+        entries = [
+            path for history in histories for path in history.iterdir() if not path.is_symlink()
+        ]
+        archives = sorted(path.name for path in entries if ARCHIVE_NAME.fullmatch(path.name))
+        # The clock can go back, and another distribution can switch before this cleanup.
+        kept = {latest, *archives[-1:]}
+        for path in entries:
+            leftover = path.name.startswith(DISCARDED)
+            if not leftover and (
+                path.name in kept or path.name not in archives or not is_disposable(path)
+            ):
+                continue
+            try:
+                if not leftover:
+                    # Renamed first: an interrupted removal must not look like local edits.
+                    path = path.rename(path.with_name(DISCARDED + path.name))
+                shutil.rmtree(path)
+                discarded += 1
+            except OSError as error:
+                errors.append(str(error))
+    return {"discarded": discarded, **({"history_error": "; ".join(errors)} if errors else {})}
+
+
+def refresh(root, source, marker):
+    """Follow a changed lock from the timer without scanning the whole tree on every run."""
+    record = source / ".git/hermes-personal-source.json"
+    if not record.is_file():
+        return {"state": "not-managed"}
+    try:
+        expected = inputs_digest(root)
+        if json.loads(record.read_text()).get("source_inputs_sha256") == expected:
+            return {"state": "unchanged"}
+        if running_processes(source):
+            return {"state": "in-use"}
+        if marker.exists():
+            attempted, _, reason = marker.read_text().partition("\n")
+            if attempted == expected and time.time() - marker.stat().st_mtime < RETRY_SECONDS:
+                return {"state": "retry-later", "error": reason or "The last attempt was killed"}
+        # Written before the attempt: SIGKILL ends the process without raising.
+        marker.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        marker.write_text(expected)
+        previous = signal.signal(signal.SIGTERM, terminate)
+        try:
+            after = ensure(root, source, unattended=True)
+        except (OSError, ValueError, subprocess.SubprocessError, Terminated) as error:
+            marker.write_text(f"{expected}\n{error}")
+            return {"state": "failed", "error": str(error)}
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        marker.unlink(missing_ok=True)
+    except (AttributeError, OSError, ValueError, subprocess.SubprocessError) as error:
+        return {"state": "failed", "error": str(error)}
+    result = {"state": after.get("action", "unchanged"), "release": after["expected_release"]}
+    if result["state"] == "updated":
+        try:
+            with exclusive(source.parent):
+                latest = Path(after["previous_source"]).name
+                result.update(prune_history(source.parent, latest))
+        except OSError as error:
+            result["history_error"] = str(error)
+    return result
