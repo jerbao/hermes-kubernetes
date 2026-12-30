@@ -442,6 +442,9 @@ def foreign(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
 def load(run: Runner, cwd: str, timeout: int = TIMEOUT) -> Project | None:
     try:
         code, out = run(_command(cwd), timeout)
+        if code == 0 and not (out or "").strip():
+            # the program always prints before it exits 0, so the terminal lost the output
+            code, out = run(_command(cwd), timeout)
         if code == 3:
             return None
         if code == 5:

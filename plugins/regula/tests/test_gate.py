@@ -5,6 +5,7 @@ import os
 import shlex
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -109,6 +110,63 @@ def test_warm_cache_does_not_call_the_runner(hooks):
     pre(hooks, "read_file", path="a")
     pre(hooks, "terminal", command="ls")
     assert fake.calls == []
+
+
+REPLY = "REGULA-PROJECT " + json.dumps(
+    {
+        "root": "/repo",
+        "agent_dir": ".claude",
+        "ignored": False,
+        "files": {".claude/settings.json": json.dumps(CFG)},
+    }
+)
+
+
+@pytest.mark.parametrize("path, blocked", [("ok.txt", False), (".env", True)])
+def test_cold_load_with_lost_output_is_read_again_and_applies_the_rules(hooks, path, blocked):
+    fake = setup(hooks, Fake((0, ""), (0, REPLY)), warm=False)
+    out = pre(hooks, "read_file", path=path)
+    if blocked:
+        assert out["action"] == "block" and "Read(.env)" in out["message"]
+    else:
+        assert out is None
+    assert len(fake.calls) == 2
+
+
+def test_cold_load_with_output_lost_twice_blocks(hooks):
+    fake = setup(hooks, Fake((0, ""), (0, ""), (0, REPLY)), warm=False)
+    out = pre(hooks, "read_file", path="ok.txt")
+    assert out["action"] == "block" and "without REGULA-PROJECT line" in out["message"]
+    assert len(fake.calls) == 2
+
+
+def slow_first_read(hooks, monkeypatch, cost):
+    """Cold cache, fake clock: the first read takes `cost` seconds and loses its output."""
+    now, timeouts = [1000.0], []
+
+    def run(command, timeout):
+        timeouts.append(timeout)
+        if len(timeouts) > 1:
+            return 0, REPLY
+        now[0] += cost
+        return 0, ""
+
+    monkeypatch.setattr(hooks, "time", types.SimpleNamespace(monotonic=lambda: now[0]))
+    setup(hooks, lambda task_id, cwd: run, warm=False)
+    return timeouts
+
+
+def test_second_read_gets_only_the_time_left_of_the_hook(hooks, monkeypatch):
+    timeouts = slow_first_read(hooks, monkeypatch, hooks._DEADLINE - 5)
+    assert pre(hooks, "read_file", path="ok.txt") is None
+    assert timeouts == [hooks._COLD_TIMEOUT, 5]
+
+
+def test_no_second_read_once_the_hook_time_is_used(hooks, monkeypatch):
+    timeouts = slow_first_read(hooks, monkeypatch, hooks._DEADLINE)
+    out = pre(hooks, "read_file", path="ok.txt")
+    assert out["action"] == "block" and "hook time budget used" in out["message"]
+    assert len(timeouts) == 1
 
 
 def test_non_dict_args_do_not_raise(hooks):

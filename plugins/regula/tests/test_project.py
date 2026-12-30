@@ -179,6 +179,61 @@ def test_exit_0_with_marker_after_noise_loads():
     assert p.root == "/r" and p.files == {}
 
 
+def scripted(*replies):
+    """Runner that answers in order and repeats the last reply, so an extra read is counted."""
+    calls = []
+
+    def run_(command, timeout):
+        calls.append(command)
+        return replies[min(len(calls), len(replies)) - 1]
+
+    return run_, calls
+
+
+@pytest.mark.parametrize("empty", ["", "  \n\t\n ", None])
+def test_empty_exit_0_is_read_again_and_loads(empty):
+    runner, calls = scripted((0, empty), (0, VALID))
+    assert project.load(runner, "/r").root == "/r"
+    assert len(calls) == 2 and calls[0] == calls[1]
+
+
+@pytest.mark.parametrize("empty", ["", " \n", None])
+def test_empty_exit_0_twice_fails_after_two_reads(empty):
+    runner, calls = scripted((0, empty), (0, empty), (0, VALID))
+    with pytest.raises(project.ProjectError, match="without REGULA-PROJECT line"):
+        project.load(runner, "/r")
+    assert len(calls) == 2
+
+
+def test_empty_exit_0_then_exit_3_is_none():
+    runner, calls = scripted((0, ""), (3, ""))
+    assert project.load(runner, "/r") is None
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "code, error, snippet",
+    [(5, project.ForeignBare, "bare repository"), (1, project.ProjectError, "exit code 1: boom")],
+)
+def test_empty_exit_0_then_failure_reports_the_second_reply(code, error, snippet):
+    runner, calls = scripted((0, ""), (code, "boom"))
+    with pytest.raises(error, match=snippet) as e:
+        project.load(runner, "/r")
+    assert type(e.value) is error and len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "reply", [(1, ""), (3, ""), (5, ""), (255, ""), (0, "garbage"), (0, VALID)]
+)
+def test_any_other_reply_is_read_only_once(reply):
+    runner, calls = scripted(reply)
+    try:
+        project.load(runner, "/r")
+    except project.ProjectError:
+        pass
+    assert len(calls) == 1
+
+
 def test_exit_3_not_a_repo_is_none():
     assert project.load(lambda c, t: (3, ""), "/r") is None
 
