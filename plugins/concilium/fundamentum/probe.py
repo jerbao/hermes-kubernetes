@@ -139,7 +139,10 @@ def _parents(path):
 
 def _python_glob(pattern):
     """``pattern`` in the syntax of ``glob``, which lacks ``[^x]`` and ``[[:alpha:]]`` (read as ``?``)."""
-    # a class mixed in another way (`[][:alpha:]]`) matches more here, never less
+    # the searches below are quadratic in a name, and no real one is this long
+    names = pattern.split("/")
+    pattern = "/".join("*" if len(name) > 1000 and "[" in name else name for name in names)
+    # a class mixed in another way (`[][:alpha:]]`) is read as any text
     pattern = re.sub(r"\[[!^]?\][^/]*\[[:.=][^/]*", "*", pattern)
     pattern = re.sub(
         r"\[[!^]?(?:[^\]\[/]|\[(?![:.=]))*(?:\[([:.=])[^\]/]*\1\][^\]\[/]*)+\]", "?", pattern

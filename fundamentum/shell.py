@@ -114,11 +114,12 @@ def _balanced(text: str, i: int, open_: str, close: str) -> int:
     raise ValueError("unbalanced " + open_)
 
 
-def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
+def tokenize(command: str, extglob: bool = False) -> Tuple[List[Tok], List[str]]:
     """Shell words and operators, plus the text of every ``$(...)``, backquote and ``<(...)``.
 
     Quotes are removed from words, and an operator inside quotes stays a word: ``echo '>' a``
-    writes nothing. Raises ValueError on unbalanced quoting.
+    writes nothing. With ``extglob``, ``!(a)`` in an argument is a pattern, read as ``*``.
+    Raises ValueError on unbalanced quoting.
     """
     toks: List[Tok] = []
     subs: List[str] = []
@@ -164,9 +165,7 @@ def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
             continue
         last = toks[-1] if toks else None
         operand = last is not None and last.op and last.text not in _SEPARATORS
-        # `function f {`, `for i do`, `[[ 1 ]] then`: a command starts after the keyword
-        opened = last is not None and not last.op and last.text in _KEYWORDS
-        word, i = _word(command, i, subs, operand or (named and not opened))
+        word, i = _word(command, i, subs, extglob, operand or named)
         if not named and not operand:
             text = word.replace("\0", "")
             if _ASSIGN.fullmatch(text):  # the shell expands no braces in an assignment
@@ -183,11 +182,12 @@ def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
 
 
 _BRACE = re.compile(r"\0([{,}])")
-_NO_PATTERN = re.compile(r"\(\s*\)")  # `a+() {` defines a function
+_EXTGLOB = re.compile(r"[?*+@!]\(")
 _RANGE = re.compile(r"(?:-?\d+\.\.-?\d+|[A-Za-z]\.\.[A-Za-z])(?:\.\.-?\d+)?")
 _COUNT = re.compile(r"([0-9]{1,6})\.\.([0-9]{1,6})")
 _ESCAPE = re.compile(
-    r"\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))"
+    r"\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8})"
+    r"|x\{[0-9a-fA-F]*\}?|c[^'])"  # these two stay unknown
 )
 _MAX_BRACES = 1024  # words the braces of one command may add
 _MAX_GROUPS = 64  # `{` in one word
@@ -195,7 +195,8 @@ _MAX_GROUPS = 64  # `{` in one word
 
 def _braces(word: str, room: int = _MAX_BRACES) -> List[str]:
     """The words an unquoted ``{a,b}`` (marked by ``_word``) expands to, the last one last as in the
-    shell. A range reads as ``*``; past a limit, as a variable nobody knows."""
+    shell. A short range of numbers gives its words, any other reads as ``*``; past a limit, the
+    word reads as a variable nobody knows."""
     if word.count("\0{") > _MAX_GROUPS:
         return ["${}"]
     out: List[str] = []
@@ -246,22 +247,17 @@ def _braces(word: str, room: int = _MAX_BRACES) -> List[str]:
     return [w for w in out if w] or out[:1]
 
 
-def _word(command: str, i: int, subs: List[str], argument: bool = False) -> Tuple[str, int]:
+def _word(
+    command: str, i: int, subs: List[str], extglob: bool = False, argument: bool = False
+) -> Tuple[str, int]:
     """The word at ``i`` and the index after it; an unquoted ``{``, ``,`` or ``}`` follows a NUL."""
     out: List[str] = []
     n = len(command)
     while i < n:
         ch = command[i]
-        if (
-            ch in "?*+@!"
-            and command.startswith("(", i + 1)
-            and (out or argument)
-            and not _NO_PATTERN.match(command, i + 1)
-        ):  # extglob
-            end = _balanced(command, i + 1, "(", ")")
-            subs.append(command[i + 2 : end - 1])  # `!(rm x)` may also be a negated subshell
+        if extglob and (out or argument) and _EXTGLOB.match(command, i):
+            i = _balanced(command, i + 1, "(", ")")
             out.append("*")
-            i = end
             continue
         if ch in " \t\r" or ch in _OP_CHARS:
             break
@@ -286,7 +282,8 @@ def _word(command: str, i: int, subs: List[str], argument: bool = False) -> Tupl
             while j < n and command[j] != "'":
                 code = _ESCAPE.match(command, j)
                 if code:
-                    value = int(code[2], 8) if code[2] else int(code[1] or code[3] or code[4], 16)
+                    digits = code[1] or code[3] or code[4] or "0"
+                    value = int(code[2], 8) if code[2] else int(digits, 16)
                     # a NUL cuts the word short, and a byte may be a piece of a character
                     known = 0 < value < (0xD800 if code[3] or code[4] else 0x80)
                     out.append(chr(value) if known else "${}")
@@ -1068,14 +1065,13 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
     else:
         return
     plan.copy(dest, sources, cwd)
-    flags = [o for o in opts if o[:2] != "--"]
-    if (
-        cmd in ("mv", "rsync")
-        or any(o in ("--recursive", "--archive") for o in opts)
-        or any(set(o[1:]) & set("rRa") for o in flags)
-    ):
+    # a long option may be cut short: `--recurs` is `--recursive`
+    recursive = any(
+        re.match(r"--(?:rec|ar)", o) if o[:2] == "--" else set(o[1:]) & set("rRa") for o in opts
+    )
+    if cmd in ("mv", "rsync") or recursive:
         plan.tree(dest, cwd)  # a file or a folder: cannot tell
-        if cmd != "mv":  # writes inside the folders it finds there; `mv` refuses a full one
+        if recursive and cmd != "mv":  # writes inside the folders it finds there
             names = [posixpath.basename(s.rstrip("/")) for s in sources]
             inside = [posixpath.join(dest, name) for name in names if _glob(name)]
             plan.tool(inside, cwd, recursive=True, required=False)
@@ -1497,16 +1493,23 @@ def parse(command: str, cwd: Optional[str] = ".", depth: int = 0) -> Plan:
 
 
 def _read(command: str, cwd: Optional[str], depth: int) -> Plan:
-    plan, home_cd = _parse(command, cwd, depth, True)
-    if home_cd:
-        # that `cd` may not run (`false && cd /x`, `cd /x | cat`): also read the caller as not moved
-        extra, _ = _parse(command, cwd, depth, False)
-        extra.runs.clear()
-        plan.merge(extra)
+    plan = Plan()
+    # `!(x)` is a pattern or a negated subshell, `a+()` a pattern or a function, as `shopt extglob`
+    # says: the pattern reading only adds to the other, so it cannot hide a command
+    for extglob in (False, True) if _EXTGLOB.search(command) else (False,):
+        part, home_cd = _parse(command, cwd, depth, True, extglob)
+        plan.merge(part)
+        if home_cd:
+            # that `cd` may not run (`false && cd /x`, `cd /x | cat`): also read the caller as not moved
+            extra, _ = _parse(command, cwd, depth, False, extglob)
+            extra.runs.clear()
+            plan.merge(extra)
     return plan
 
 
-def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> Tuple[Plan, bool]:
+def _parse(
+    command: str, cwd: Optional[str], depth: int, follow_home: bool, extglob: bool = False
+) -> Tuple[Plan, bool]:
     """The plan, and whether a body has a `cd` to the folder it is already in (followed if ``follow_home``)."""
     plan, home_cd = Plan(), False
     command, bodies = _strip_heredocs(command)
@@ -1524,8 +1527,10 @@ def _parse(command: str, cwd: Optional[str], depth: int, follow_home: bool) -> T
             else:
                 plan.merge(parse(body, cwd, depth + 1))
     try:
-        tokens, subs = _tokens(command)
+        tokens, subs = _tokens(command, extglob)
     except ValueError:
+        if extglob:  # not a pattern (`print('a!(')`): the other reading stands
+            return Plan(), False
         plan.unresolved = True
         plan.pending.append(command)
         return plan, False

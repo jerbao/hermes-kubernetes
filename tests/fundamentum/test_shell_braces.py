@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 from fundamentum.probe import _python_glob
-from fundamentum.shell import _MAX_BRACES, parse, scan, tokenize
+from fundamentum.shell import _MAX_BRACES, _parse, parse, parse_code, scan, tokenize
 
 
 def words(args):
@@ -140,7 +140,49 @@ class BracesTest(unittest.TestCase):
     def test_an_extglob_argument_reads_as_a_star(self):
         for args, word in (("@(src)", "*"), ("!(zz)", "*"), ("s@(rc)", "s*"), ("+(a|b)", "*")):
             with self.subTest(args):
-                self.assertEqual(words(args), [word])
+                toks = tokenize("printf " + args, extglob=True)[0]
+                self.assertEqual([t.text for t in toks][1:], [word])
+        self.assertIn("/r/*", self.paths("rm -rf /r/@(src)"))
+
+    def test_a_keyword_or_a_split_parenthesis_does_not_hide_a_command(self):
+        for command in (
+            "cd /r; function f { time !(rm -rf src); }; f",
+            "set -- 1; cd /r; for i do time !(rm -rf src); done",
+            "cd /r; if [[ 1 ]] then time -p !(rm -rf src); fi",
+            "cd /r; function f { coproc !(rm -rf src); }; f",
+            "a+(\\\n) { rm -rf /r/src; }; a+",
+        ):
+            with self.subTest(command):
+                self.assertIn("/r/src", self.paths(command))
+
+    def test_the_extglob_reading_only_adds_to_the_plain_one(self):
+        def every(plan):
+            found = {p for a in plan.args for p in a.paths} | set(plan.files) | set(plan.trees)
+            for dest, sources in plan.copies:
+                found |= {dest, *sources}
+            return found
+
+        for command in (
+            "!(rm -rf /r/src)",
+            "ls @($(rm -rf /r/src))",
+            "a+() { rm -rf /r/src; }; a+",
+            "cd /r; function f { time !(rm -rf src); }; f",
+            "echo x > /r/@(a); rm -rf /r/!(b) /r/c",
+            "cp /s/+(a) /t; mv /u/?(b) /v; echo y | tee /e/*(c)",
+            "cd /r; if :; then !(rm -rf src; cd sub; rm -rf k); fi",
+        ):
+            with self.subTest(command):
+                plain = every(_parse(command, "/w", 0, True, False)[0])
+                self.assertTrue(plain)
+                self.assertLessEqual(plain, every(parse(command, "/w")))
+
+    def test_an_unclosed_pattern_in_python_text_is_not_unresolved(self):
+        self.assertFalse(parse_code("print('total!(' + str(1) + ')')", "/w").unresolved)
+
+    def test_a_braced_hex_or_a_control_escape_is_unresolved(self):
+        for command in (r"rm -rf $'\x{73}rc'", r"rm -rf $'src\cAx'"):
+            with self.subTest(command):
+                self.assertTrue(parse(command, "/w").unresolved)
 
     def test_a_negated_subshell_is_not_an_extglob(self):
         for command in (
@@ -196,6 +238,13 @@ class PythonGlobTest(unittest.TestCase):
         for pattern in ("s[][:alpha:]]c", "s[[:alpha:][]c"):
             with self.subTest(pattern):
                 self.assertTrue(fnmatch.fnmatchcase("src", _python_glob(pattern)))
+
+    def test_a_huge_name_with_classes_is_translated_fast_and_still_matches(self):
+        pattern = "[]" * 32_000
+        start = time.monotonic()
+        translated = _python_glob(pattern)
+        self.assertTrue(fnmatch.fnmatchcase("src", translated))
+        self.assertLess(time.monotonic() - start, 1)
 
 
 class GlobOnFoldersTest(unittest.TestCase):

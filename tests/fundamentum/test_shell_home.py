@@ -359,12 +359,12 @@ class NestedReadingCacheTest(unittest.TestCase):
         together = threading.Barrier(len(commands), timeout=10)
         real, kept, got = shell._parse, [], [None] * len(commands)
 
-        def meet(text, cwd, depth, follow_home):
+        def meet(text, cwd, depth, follow_home, extglob=False):
             if not depth:  # every thread is inside its outermost parse here
                 together.wait()
                 kept.append(shell._reading.plans)
                 together.wait()
-            return real(text, cwd, depth, follow_home)
+            return real(text, cwd, depth, follow_home, extglob)
 
         def read(i):
             got[i] = parse(commands[i], "/w")

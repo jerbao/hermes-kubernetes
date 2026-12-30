@@ -1774,6 +1774,36 @@ class GoneSessionFolder(Tmp):
             (False, "unresolved"),
         )
 
+    def test_a_cut_recursive_copy_is_refused_and_a_plain_rsync_of_a_glob_passes(self):
+        self.brace_tree()
+        self.src("sub/src/d.py")
+        self.src("notes/n.txt")
+        cut = [("terminal", {"command": "cp --recurs sub/* ."})]
+        self.verdicts(cut, (False, "uncovered"), self.repo)
+        self.verdicts(
+            [("terminal", {"command": c}) for c in ("rsync notes/* .", "rsync sub/* .")],
+            (True, "ok"),
+            self.repo,
+        )
+
+    def test_a_mapfile_callback_or_an_alias_may_move_the_gone_folder(self):
+        repo = self.brace_tree()
+        self.src("notes/a.txt")
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(
+            self.in_repo(
+                "mapfile -c1 -C ':; cd sub; :' x <<< a; rm k.py",
+                "readarray -c1 -C ':; cd sub; :' x <<< a; rm k.py",
+                'mapfile -c1 -C "$x" y <<< a; rm k.py',
+                'readarray -c1 -C "$x" y <<< a; rm k.py',
+                "shopt -s expand_aliases\nalias q='true; cd sub'\nq\nrm k.py",
+            ),
+            (False, "unresolved"),
+        )
+        self.verdicts(
+            self.in_repo("mapfile -t x < notes/a.txt; echo x > notes/o.txt"), (True, "ok")
+        )
+
 
 class ExplicitWorkdirReadsOnce(Tmp):
     def test_an_absolute_workdir_reads_the_command_once_and_no_workdir_twice(self):
