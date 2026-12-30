@@ -1,5 +1,5 @@
 diff --git a/hermes_cli/goals/manager.py b/hermes_cli/goals/manager.py
-index 96be6b2e..6cb4aafa 100644
+index 96be6b2e..5ad4b2f7 100644
 --- a/hermes_cli/goals/manager.py
 +++ b/hermes_cli/goals/manager.py
 @@ -868,6 +868,37 @@ def _session_waiting(session_id: str) -> bool:
@@ -40,7 +40,18 @@ index 96be6b2e..6cb4aafa 100644
  _JSON_OBJECT_RE = re.compile(r"\{.*?\}", re.DOTALL)
  
  
-@@ -1664,24 +1695,12 @@ class GoalManager:
+@@ -1005,6 +1036,10 @@ def judge_goal(
+         logger.debug("goal judge: auxiliary client import failed: %s", exc)
+         return "continue", "auxiliary client unavailable", False, None, False
+ 
++    # The goal state stores the judge's reason and the lines it cites, so the judge reads the masked report.
++    from agent.redact_phone_policy import redact_assistant_reply
++    last_response = redact_assistant_reply(last_response)
++
+     # Prompt priority: contract > subgoals > plain. With both, subgoals fold into the contract
+     # block as extra criteria so the judge sees a single source of truth.
+     clean_subgoals = [s.strip() for s in (subgoals or []) if s and s.strip()]
+@@ -1664,24 +1699,12 @@ class GoalManager:
              return False
          if resuming and count_active_delegations(self.session_id):
              return True  # a CLI reminder must not run ahead of the results
