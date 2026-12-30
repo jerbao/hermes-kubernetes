@@ -162,8 +162,12 @@ def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
             i += len(op)
             named = named and op not in _SEPARATORS
             continue
-        word, i = _word(command, i, subs, named)
-        if not named:
+        last = toks[-1] if toks else None
+        operand = last is not None and last.op and last.text not in _SEPARATORS
+        # `function f {`, `for i do`, `[[ 1 ]] then`: a command starts after the keyword
+        opened = last is not None and not last.op and last.text in _KEYWORDS
+        word, i = _word(command, i, subs, operand or (named and not opened))
+        if not named and not operand:
             text = word.replace("\0", "")
             if _ASSIGN.fullmatch(text):  # the shell expands no braces in an assignment
                 word = text
@@ -179,7 +183,12 @@ def tokenize(command: str) -> Tuple[List[Tok], List[str]]:
 
 
 _BRACE = re.compile(r"\0([{,}])")
-_RANGE = re.compile(r"-?\w+\.\.-?\w+(?:\.\.-?\d+)?")
+_NO_PATTERN = re.compile(r"\(\s*\)")  # `a+() {` defines a function
+_RANGE = re.compile(r"(?:-?\d+\.\.-?\d+|[A-Za-z]\.\.[A-Za-z])(?:\.\.-?\d+)?")
+_COUNT = re.compile(r"([0-9]{1,6})\.\.([0-9]{1,6})")
+_ESCAPE = re.compile(
+    r"\\(?:x([0-9a-fA-F]{1,2})|([0-7]{1,3})|u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))"
+)
 _MAX_BRACES = 1024  # words the braces of one command may add
 _MAX_GROUPS = 64  # `{` in one word
 
@@ -197,24 +206,40 @@ def _braces(word: str, room: int = _MAX_BRACES) -> List[str]:
         if start < 0:
             out.append(word.replace("\0", ""))
             continue
-        depth, cuts, end = 0, [start], None  # the outermost group first, as the shell does
+        # the outermost group first, as the shell does
+        opened: List[int] = []
+        cuts, end = [start], None
         for mark in _BRACE.finditer(word, start):
-            depth += {"{": 1, ",": 0, "}": -1}[mark[1]]
-            if depth == 0:
-                end = mark.start()
-                break
-            if depth == 1 and mark[1] == ",":
+            if mark[1] == "{":
+                opened.append(mark.start())
+            elif mark[1] == "}":
+                opened.pop()
+                if not opened:
+                    end = mark.start()
+                    break
+            elif len(opened) == 1:
                 cuts.append(mark.start())
-        if end is None:  # never closed: a plain `{`
-            todo.append(word[:start] + word[start + 1 :])
+        if end is None:  # never closed: each is a plain `{`
+            for at in reversed(opened):
+                word = word[:at] + word[at + 1 :]
+            todo.append(word)
             continue
         choices = [word[a + 2 : b] for a, b in zip(cuts, cuts[1:] + [end])]
         if len(choices) == 1:
             rest = word[end + 2 :]
-            if "\0," in rest and "\0}" in rest:  # `{a},b}`: the shell may close it further on
+            count = _COUNT.fullmatch(choices[0])
+            first, last = (int(count[1]), int(count[2])) if count else (0, room)
+            if count and len(out) + len(todo) + abs(last - first) < min(room, 100):
+                step = 1 if last >= first else -1
+                padded = any(len(x) > 1 and x[0] == "0" for x in count.groups())
+                width = max(map(len, count.groups())) if padded else 0
+                choices = [str(x).zfill(width) for x in range(first, last + step, step)]
+            elif _RANGE.fullmatch(choices[0]):
+                choices = ["*"]
+            elif "\0," in rest and "\0}" in rest:  # `{a},b}`: the shell may close it further on
                 choices = ["${}"]
             else:
-                choices = ["*" if _RANGE.fullmatch(choices[0]) else "{" + choices[0] + "}"]
+                choices = ["{" + choices[0] + "}"]
         elif len(out) + len(todo) + len(choices) > room:
             choices = ["${}"]
         todo += [word[:start] + c + word[end + 2 :] for c in reversed(choices)]
@@ -227,7 +252,12 @@ def _word(command: str, i: int, subs: List[str], argument: bool = False) -> Tupl
     n = len(command)
     while i < n:
         ch = command[i]
-        if ch in "?*+@!" and command.startswith("(", i + 1) and (out or argument):  # extglob
+        if (
+            ch in "?*+@!"
+            and command.startswith("(", i + 1)
+            and (out or argument)
+            and not _NO_PATTERN.match(command, i + 1)
+        ):  # extglob
             end = _balanced(command, i + 1, "(", ")")
             subs.append(command[i + 2 : end - 1])  # `!(rm x)` may also be a negated subshell
             out.append("*")
@@ -254,7 +284,14 @@ def _word(command: str, i: int, subs: List[str], argument: bool = False) -> Tupl
         elif command.startswith("$'", i):
             j = i + 2
             while j < n and command[j] != "'":
-                if command[j] == "\\" and j + 1 < n:
+                code = _ESCAPE.match(command, j)
+                if code:
+                    value = int(code[2], 8) if code[2] else int(code[1] or code[3] or code[4], 16)
+                    # a NUL cuts the word short, and a byte may be a piece of a character
+                    known = 0 < value < (0xD800 if code[3] or code[4] else 0x80)
+                    out.append(chr(value) if known else "${}")
+                    j = code.end()
+                elif command[j] == "\\" and j + 1 < n:
                     out.append(_ANSI.get(command[j + 1], command[j + 1]))
                     j += 2
                 else:
@@ -1038,6 +1075,10 @@ def _copy(cmd: str, args: List[str], cwd: Optional[str], plan: Plan) -> None:
         or any(set(o[1:]) & set("rRa") for o in flags)
     ):
         plan.tree(dest, cwd)  # a file or a folder: cannot tell
+        if cmd != "mv":  # writes inside the folders it finds there; `mv` refuses a full one
+            names = [posixpath.basename(s.rstrip("/")) for s in sources]
+            inside = [posixpath.join(dest, name) for name in names if _glob(name)]
+            plan.tool(inside, cwd, recursive=True, required=False)
     if cmd == "mv":  # the sources go away too
         plan.tool(sources, cwd, recursive=True, required=False)
 
@@ -1888,7 +1929,8 @@ def resolve(plan: Plan, facts: Mapping[str, Any]) -> Writes:
         info = paths.get(dest) or {}
         if info.get("dir"):
             for source in sources:
-                place(posixpath.join(dest, posixpath.basename(source.rstrip("/"))), True, False)
+                name = posixpath.basename(source.rstrip("/"))
+                place(posixpath.join(dest, name), not _glob(name), False)
         else:
             place(dest, False, True)
     return writes

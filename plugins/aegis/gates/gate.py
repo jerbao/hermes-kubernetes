@@ -303,7 +303,8 @@ def _hides_cd(plan: shell.Plan, command: str) -> bool:
         or plain != len(_CD_WORD.findall(re.sub(r"[\\\"']", "", command)))
         or _UNKNOWN_COMMAND.search(command) is not None
         or any(
-            run.tool in ("source", ".", "builtin") or re.search(r"[*?$`]|\[.", run.tool)
+            run.tool in ("source", ".", "builtin", "eval", "trap")
+            or re.search(r"[*?$`]|\[.", run.tool)
             for run in plan.runs
         )
     )

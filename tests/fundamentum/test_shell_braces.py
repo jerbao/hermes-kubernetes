@@ -1,5 +1,6 @@
 """Brace expansion, and a glob that matches a folder."""
 
+import fnmatch
 import subprocess
 import tempfile
 import time
@@ -55,9 +56,64 @@ class BracesTest(unittest.TestCase):
                 self.assertEqual(words(args), bash(args))
 
     def test_a_range_reads_as_a_star_and_a_variable_is_left_alone(self):
-        self.assertEqual(words("f{1..3}"), ["f*"])
-        self.assertEqual(words("{a,{1..3}}"), ["a", "*"])
+        for args, expected in (
+            ("f{1..500}", ["f*"]),
+            ("{a..c}", ["*"]),
+            ("{1..9..2}", ["*"]),
+            ("{a,{1..500}}", ["a", "*"]),
+        ):
+            with self.subTest(args):
+                self.assertEqual(words(args), expected)
         self.assertEqual(words("${x}"), ["${x}"])
+
+    def test_a_short_numeric_range_gives_the_words_of_bash(self):
+        for args in ("f{1..3}", "{a,{1..3}}", "{01..03}", "{3..1}", "{008..11}"):
+            with self.subTest(args):
+                self.assertEqual(words(args), bash(args))
+        plan = parse("rm -rf out{1..3}/{a,b}", "/w")
+        self.assertEqual(
+            sorted(p for a in plan.args for p in a.paths),
+            [f"/w/out{n}/{c}" for n in "123" for c in "ab"],
+        )
+        self.assertFalse(plan.unresolved)
+
+    def test_many_unclosed_groups_are_read_fast(self):
+        start = time.monotonic()
+        parse("rm -rf " + "{" * 64 + "," * 190_000, "/w")
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_a_function_named_like_an_extglob_is_read(self):
+        for command in (
+            "a+() { rm -rf /r/src; }; a+",
+            "a@() { rm -rf /r/src; }; a@",
+            "a+()\n{\n  rm -rf /r/src\n}\na+",
+        ):
+            with self.subTest(command):
+                self.assertIn("/r/src", self.paths(command))
+
+    def test_a_negated_subshell_after_a_function_for_or_test_keyword_is_read(self):
+        for command in (
+            "cd /r; function f { !(rm -rf src); }; f",
+            "set -- 1; cd /r; for i do !(rm -rf src); done",
+            "cd /r; if [[ 1 ]] then !(rm -rf src); fi",
+        ):
+            with self.subTest(command):
+                paths = self.paths(command)
+                self.assertIn("/r/src", paths)
+                self.assertNotIn("/w/src", paths)
+
+    def test_an_ansi_c_escape_is_decoded_or_unresolved(self):
+        for command in (
+            r"rm -rf $'/r/\x73rc'",
+            r"rm -rf $'/r/\163rc'",
+            r"rm -rf $'/r/\u0073rc'",
+            r"rm -rf $'/r/\U00000073rc'",
+        ):
+            with self.subTest(command):
+                self.assertIn("/r/src", self.paths(command))
+        for escape in (r"\xff", r"\0", r"\uD800"):
+            with self.subTest(escape):
+                self.assertTrue(parse(f"rm -rf $'/r/{escape}'", "/w").unresolved)
 
     def test_past_a_limit_the_delete_is_unresolved_fast_and_bounded(self):
         for name, args in (
@@ -136,6 +192,11 @@ class PythonGlobTest(unittest.TestCase):
             with self.subTest(pattern):
                 self.assertEqual(_python_glob(pattern), expected)
 
+    def test_a_class_mixed_another_way_still_matches(self):
+        for pattern in ("s[][:alpha:]]c", "s[[:alpha:][]c"):
+            with self.subTest(pattern):
+                self.assertTrue(fnmatch.fnmatchcase("src", _python_glob(pattern)))
+
 
 class GlobOnFoldersTest(unittest.TestCase):
     def setUp(self):
@@ -152,6 +213,15 @@ class GlobOnFoldersTest(unittest.TestCase):
     def test_a_recursive_delete_of_a_glob_takes_the_folders_that_hold_source(self):
         self.assertEqual(self.trees("rm -rf *"), [str(self.dir / "src")])
         self.assertEqual(self.trees("rm -rf s* s??"), [str(self.dir / "src")])
+
+    def test_only_a_recursive_copy_of_a_glob_takes_the_folders_it_matches(self):
+        (self.dir / "in/src").mkdir(parents=True)
+        for command in ("cp -r in/* .", "cp -a in/* .", "rsync -a in/* ."):
+            with self.subTest(command):
+                self.assertIn(str(self.dir / "src"), self.trees(command))
+        for command in ("cp docs/* .", "mv docs/* ."):
+            with self.subTest(command):
+                self.assertNotIn(str(self.dir / "src"), self.trees(command))
 
     def test_a_folder_without_source_or_a_plain_rm_is_no_tree(self):
         self.assertEqual(self.trees("rm -rf d*"), [])

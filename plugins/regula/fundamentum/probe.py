@@ -139,9 +139,12 @@ def _parents(path):
 
 def _python_glob(pattern):
     """``pattern`` in the syntax of ``glob``, which lacks ``[^x]`` and ``[[:alpha:]]`` (read as ``?``)."""
+    # a class mixed in another way (`[][:alpha:]]`) matches more here, never less
+    pattern = re.sub(r"\[[!^]?\][^/]*\[[:.=][^/]*", "*", pattern)
     pattern = re.sub(
         r"\[[!^]?(?:[^\]\[/]|\[(?![:.=]))*(?:\[([:.=])[^\]/]*\1\][^\]\[/]*)+\]", "?", pattern
     )
+    pattern = re.sub(r"\[[^/]*\[[:.=][^/]*", "*", pattern)
     return pattern.replace("[^", "[!")
 
 

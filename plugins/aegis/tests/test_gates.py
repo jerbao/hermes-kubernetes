@@ -1748,6 +1748,32 @@ class GoneSessionFolder(Tmp):
             [("terminal", {"command": c}) for c in commands], (False, "uncovered"), self.repo
         )
 
+    def test_a_plus_function_or_a_recursive_glob_copy_is_refused_with_the_folder_alive(self):
+        self.brace_tree()
+        commands = ("a+() { rm -rf src; }; a+", "cp -r sub/* .")
+        self.verdicts(
+            [("terminal", {"command": c}) for c in commands], (False, "uncovered"), self.repo
+        )
+
+    def test_a_flat_glob_copy_or_a_touched_range_passes_with_the_folder_alive(self):
+        self.brace_tree()
+        self.src("notes/n.txt")
+        commands = ("cp notes/* .", "touch log{1..3}.txt")
+        self.verdicts([("terminal", {"command": c}) for c in commands], (True, "ok"), self.repo)
+
+    def test_a_cd_inside_eval_trap_or_an_escape_is_unresolved_when_the_folder_is_gone(self):
+        repo = self.brace_tree()
+        evidence.record("s", "t", "codegraph", repo)
+        self.verdicts(
+            self.in_repo(
+                "eval 'true && cd sub'; rm k.py",
+                "x='true; cd sub'; eval \"$x\"; rm k.py",
+                "trap ':; cd sub' DEBUG; rm k.py",
+                "command $'\\x63d' sub; rm k.py",
+            ),
+            (False, "unresolved"),
+        )
+
 
 class ExplicitWorkdirReadsOnce(Tmp):
     def test_an_absolute_workdir_reads_the_command_once_and_no_workdir_twice(self):
