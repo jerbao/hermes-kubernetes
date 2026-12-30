@@ -175,15 +175,8 @@ def test_two_lost_reads_cache_nothing_and_the_next_call_resolves(
     assert hooks._RESOLVED == {("t", cwd): want, ("t", "~"): home}
 
 
-@pytest.mark.parametrize(
-    "lose, first", [(1, "has no line in .nyra/pending.md"), (2, "cannot resolve session cwd")]
-)
-def test_lost_read_does_not_let_the_home_repo_answer_for_a_commit(
-    hooks, monkeypatch, tmp_path, lose, first
-):
-    repo, ops = tmp_path.resolve() / "work", CoreOps(tmp_path.resolve() / "work", lose)
-    home = remote(hooks, monkeypatch, tmp_path, ops)
-    for root in (repo, home):  # home would let the commit through
+def repos(*roots):
+    for root in roots:
         (root / ".nyra").mkdir(parents=True)
         (root / ".nyra/pending.md").write_text("# pending\n")
         (root / "AGENTS.md").write_text("# rules\n")
@@ -192,18 +185,107 @@ def test_lost_read_does_not_let_the_home_repo_answer_for_a_commit(
         git(root, "config", "user.email", "t@e")
         git(root, "add", ".nyra", "AGENTS.md")
         git(root, "commit", "-qm", "base")
+
+
+def stage_marker(repo):
     (repo / "a.py").write_text("x = 1  # " + "shortcut: no cache, later\n")
     git(repo, "add", "a.py")
-    hooks.state.cwd = str(repo)
 
-    def commit(workdir):
-        out = pre(hooks, "terminal", command="git commit -m a", workdir=workdir)
-        return out["message"] if out and out["action"] == "block" else None
 
-    assert first in (commit(".") or "")
+def blocked(hooks, command, workdir=None):
+    out = pre(hooks, "terminal", command=command, workdir=workdir)
+    return out["message"] if out and out["action"] == "block" else None
+
+
+@pytest.mark.parametrize(
+    "lose, first", [(1, "has no line in .nyra/pending.md"), (2, "cannot resolve session cwd")]
+)
+def test_lost_read_does_not_let_the_home_repo_answer_for_a_commit(
+    hooks, monkeypatch, tmp_path, lose, first
+):
+    repo, ops = tmp_path.resolve() / "work", CoreOps(tmp_path.resolve() / "work", lose)
+    home = remote(hooks, monkeypatch, tmp_path, ops)
+    repos(repo, home)  # home would let the commit through
+    stage_marker(repo)
+    hooks.state.cwd = "."  # a relative session folder, resolved from env.cwd
+
+    assert first in (blocked(hooks, "git commit -m a") or "")
     assert ops.lose == 0 and ops.env.cwd == str(repo)
-    assert "has no line in .nyra/pending.md" in (commit(".") or "")
-    assert commit(str(home)) is None
+    assert "has no line in .nyra/pending.md" in (blocked(hooks, "git commit -m a") or "")
+    assert blocked(hooks, "git commit -m a", str(home)) is None
+
+
+# ---- 5b. relative `workdir` ----
+
+
+def spied(hooks, monkeypatch, tmp_path):
+    """Remote terminal with the session in `session`; returns the commands sent to it."""
+    session = tmp_path.resolve() / "session"
+    session.mkdir()
+    ops = CoreOps(session)
+    calls, run = [], ops._exec
+    ops._exec = lambda command, **kw: calls.append(command) or run(command, **kw)
+    remote(hooks, monkeypatch, tmp_path, ops)
+    hooks.state.cwd = str(session)
+    return calls
+
+
+@pytest.mark.parametrize("home_known", [False, True])
+@pytest.mark.parametrize("workdir", [".", "sub", "../x", "~user/x"])
+@pytest.mark.parametrize("command", ["git commit -m a", "git push", "gh pr create --fill"])
+def test_remote_relative_workdir_is_refused_before_any_read(
+    hooks, monkeypatch, tmp_path, command, workdir, home_known
+):
+    calls = spied(hooks, monkeypatch, tmp_path)
+    if home_known:
+        hooks._abs("t", "~")
+        calls.clear()
+    message = blocked(hooks, command, workdir) or ""
+    assert f"the folder {workdir} is relative; pass `workdir` as an absolute path" in message
+    assert calls == []
+
+
+@pytest.mark.parametrize("marked", ["target", "session"])
+@pytest.mark.parametrize(
+    "workdir, folder", [("{top}/work", "work"), ("~", "home"), ("~/x", "home/x")]
+)
+def test_remote_absolute_or_home_workdir_is_judged_in_that_repo(
+    hooks, monkeypatch, tmp_path, workdir, folder, marked
+):
+    spied(hooks, monkeypatch, tmp_path)
+    top = tmp_path.resolve()
+    repos(top / folder, top / "session")
+    stage_marker(top / (folder if marked == "target" else "session"))
+    message = blocked(hooks, "git commit -m a", workdir.format(top=top))
+    if marked == "target":
+        assert "has no line in .nyra/pending.md" in (message or "")
+    else:
+        assert message is None
+
+
+@pytest.mark.parametrize("marked", ["work", "other"])
+@pytest.mark.parametrize("cwd, workdir", [(".", "work"), ("work", "."), ("other", "../work")])
+def test_local_relative_workdir_is_still_judged(hooks, monkeypatch, tmp_path, cwd, workdir, marked):
+    top = tmp_path.resolve()
+    repos(top / "work", top / "other")
+    stage_marker(top / marked)
+    monkeypatch.chdir(top / cwd)
+    monkeypatch.setattr(hooks, "_local", lambda: True)
+    monkeypatch.setattr(hooks, "_live", lambda task_id: True)
+    hooks.state.cwd = str(top / "other")
+    message = blocked(hooks, "git commit -m a", workdir)
+    if marked == "work":
+        assert "has no line in .nyra/pending.md" in (message or "")
+    else:
+        assert message is None
+
+
+@pytest.mark.parametrize("workdir", [".", "sub", "../x", "~user/x"])
+def test_remote_relative_workdir_is_not_refused_for_other_commands(
+    hooks, monkeypatch, tmp_path, workdir
+):
+    spied(hooks, monkeypatch, tmp_path)
+    assert blocked(hooks, "ls", workdir) is None
 
 
 # ---- 6. 25 s deadline ----

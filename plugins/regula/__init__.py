@@ -789,7 +789,14 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
             "message": "regula: the terminal is not open yet; run `pwd` first, then repeat the command",
         }
     try:
-        raw = (a.get("workdir") if tool_name == "terminal" else None) or _cwd(task_id) or "."
+        workdir = a.get("workdir") if tool_name == "terminal" else None
+        if workdir and not _local() and not re.match(r"/|~(?:/|$)", workdir):
+            # the remote shell enters it from its home, not from the session's folder
+            return {
+                "action": "block",
+                "message": f"{_FOLDER} {workdir} is relative; pass `workdir` as an absolute path",
+            }
+        raw = workdir or _cwd(task_id) or "."
         base = _abs(task_id, raw, _live(task_id), deadline)
         for k in (k for k in found_kinds if k != "status"):
             for folder in gate.where(text, base, k) if tool_name == "terminal" else [None]:
