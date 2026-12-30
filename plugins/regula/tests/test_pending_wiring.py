@@ -95,7 +95,8 @@ class CoreOps:
         with os.fdopen(end_read) as end:
             done = subprocess.run(
                 [
-                    "sh",
+                    # bash, as in the core: dash rejects `>&N` when N has two digits
+                    "bash",
                     "-c",
                     f'cd "$1" || exit 126\neval "$2"\nc=$?\npwd -P >&{end_write}\nexit $c',
                     "sh",
