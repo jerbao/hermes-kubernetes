@@ -342,18 +342,11 @@ def _adrift(tool_name: str, args: Any, task_id: str) -> str:
     try:
         if not _local():
             return ""
-        from tools.terminal_tool import tool_session_cwd
-
-        from .fundamentum.terminal import session_folder
+        from .fundamentum.terminal import session_folder, terminal_moved
 
         env = _active_env(task_id)
         folder = session_folder(task_id, env)
-        at = getattr(env, "cwd", None)
-        moved = (
-            at
-            and not tool_session_cwd(task_id)
-            and os.path.realpath(at) != os.path.realpath(os.path.expanduser(folder))
-        )
+        moved = terminal_moved(task_id, folder, env)
     except Exception:
         return ""  # `_rules` asks the same question and refuses the call
     workdir = str(args.get("workdir") or "")

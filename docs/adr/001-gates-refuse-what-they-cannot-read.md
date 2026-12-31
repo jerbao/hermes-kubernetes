@@ -29,6 +29,10 @@ running process is refused, reads and full paths included, because each tool fal
 folder and the project rules would be read from another one. A relative `terminal.cwd` counts as a
 deleted folder until a `cd` records a full path.
 
+Second use: a session without a recorded folder, on a local terminal that another session moved. Hermes
+starts a relative `workdir` from where the terminal stands, so `aegis` refuses a write that uses one, and
+`regula` refuses any command that uses one and a relative path in `search_files`. A full path passes.
+
 ## Consequences
 
 - Some harmless commands are refused and need one more step, such as `rm /full/path/a.txt` with the

@@ -115,7 +115,7 @@ RECIPE = (
 class Verdict:
     allow: bool
     message: str = ""
-    reason: str = "ok"  # ok | not_source | scratch | covered | uncovered | unresolved | cwd_gone | bad_input | error
+    reason: str = "ok"  # ok | not_source | scratch | covered | uncovered | unresolved | cwd_gone | cwd_moved | bad_input | error
 
     def as_hook(self) -> Optional[Dict[str, str]]:
         return None if self.allow else {"action": "block", "message": self.message}
@@ -278,6 +278,10 @@ CWD_GONE = (
     "`cd /a/folder/that/exists` in the terminal, alone and without a workdir, then retry. "
     "write_file and patch also accept a full path."
 )
+CWD_MOVED = (
+    "Aegis gates: another session moved this terminal, so a relative workdir does not start from this "
+    "session's folder; call blocked. Retry with a full path in workdir."
+)
 
 
 def _session_folder(space: spaces.Lazy) -> Optional[str]:
@@ -340,6 +344,8 @@ def _check_shell(
     # Hermes runs the command in another folder then, and no reading tells for sure which targets move with it
     if session_folder in (facts.get("gone") or ()) or (facts.get("cwd_gone") and not explicit):
         return Verdict(False, CWD_GONE, "cwd_gone")
+    if workdir and not explicit and space.get().moved:
+        return Verdict(False, CWD_MOVED, "cwd_moved")
     writes = shell.resolve(plan, facts)
     verdict = _uncovered(
         facts, [t for t in writes.targets if t in writes.existing], writes.trees, entries, space

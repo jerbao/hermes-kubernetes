@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 import threading
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2043,6 +2044,128 @@ class SessionFolder(Env):
         lazy = workspace.Lazy(lambda: workspace.for_task(task))
         v = gate.check("terminal", {"command": "rm -rf src"}, "s", "t", workspace=lazy)
         self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+
+    WRITES = (("rm -rf src", "."), ("rm -rf ../src", "in"), ("echo x > src/app.py", "."))
+
+    def moved_by_another(self):
+        """A repo here and one where another session left the shared terminal; a task with no record."""
+        (self.moved / "src").mkdir()
+        (self.moved / "in").mkdir()
+        (self.moved / "src" / "app.py").write_text("a = 1\n")
+        git_baseline(self.moved)
+        self.terminal(f"cd {self.moved}", f"mover-{self.tag}")
+        task = f"new-{self.tag}"
+        self.addCleanup(self.tt.clear_session_cwd, task)
+        return task
+
+    def verdict(self, command, task_id, **args):
+        v = self.check(command, task_id, **args)
+        return v.allow, v.reason
+
+    def test_on_a_moved_terminal_a_relative_workdir_write_is_refused(self):
+        from aegis.gates import gate
+
+        task = self.moved_by_another()
+        for command, workdir in self.WRITES:
+            for background in (False, True):
+                with self.subTest(command=command, background=background):
+                    v = self.check(command, task, workdir=workdir, background=background)
+                    self.assertEqual((v.allow, v.reason), (False, "cwd_moved"), v.message)
+                    self.assertEqual(v.message, gate.CWD_MOVED)
+        # the premise, last because it records a folder: Hermes starts a relative workdir over there
+        out = json.loads(self.tt.terminal_tool("pwd", task_id=task, workdir=".", force=True))
+        self.assertEqual(out["output"].strip(), str(self.moved), out)
+
+    def test_on_a_moved_terminal_reads_full_paths_and_no_workdir_get_no_moved_refusal(self):
+        task = self.moved_by_another()
+        for command in ("ls", "cat src/app.py", "git status"):
+            with self.subTest(command=command):
+                self.assertEqual(self.verdict(command, task, workdir="."), (True, "ok"))
+        for args in ({"workdir": str(self.start)}, {}):
+            with self.subTest(args=args):
+                self.assertEqual(self.verdict("rm -rf src", task, **args), (False, "uncovered"))
+        home = os.environ["HOME"]
+        for workdir in (home, "~"):
+            with self.subTest(workdir=workdir):
+                got = self.verdict("rm -rf nothing", task, workdir=workdir)
+                self.assertEqual(got, (True, "ok"))
+
+    def test_a_recorded_session_is_not_refused_on_a_moved_terminal(self):
+        task = self.moved_by_another()
+        self.tt.record_session_cwd(task, str(self.start))
+        self.assertFalse(workspace.for_task(task).moved)
+        for command, workdir in self.WRITES:
+            with self.subTest(command=command):
+                self.assertNotEqual(self.verdict(command, task, workdir=workdir)[1], "cwd_moved")
+        self.assertEqual(self.verdict("rm -rf src", task, workdir="."), (False, "uncovered"))
+
+    def test_an_unmoved_terminal_takes_a_relative_workdir(self):
+        self.terminal("true", f"other-{self.tag}")
+        task = f"new-{self.tag}"
+        self.assertFalse(workspace.for_task(task).moved)
+        self.assertEqual(self.verdict("rm -rf src", task, workdir="."), (False, "uncovered"))
+
+    def test_one_session_repeating_a_relative_workdir_is_not_refused(self):
+        task = f"solo-{self.tag}"
+        self.addCleanup(self.tt.clear_session_cwd, task)
+        for turn in range(3):
+            with self.subTest(turn=turn):
+                self.assertEqual(self.verdict("touch new.txt", task, workdir="src"), (True, "ok"))
+                out = json.loads(
+                    self.tt.terminal_tool("pwd", task_id=task, workdir="src", force=True)
+                )
+                self.assertEqual(out["output"].strip(), str(self.start / "src"), out)
+
+    def test_a_remote_terminal_gets_no_moved_refusal(self):
+        from tools.environments.local import LocalEnvironment
+        from tools.file_operations import ShellFileOperations
+
+        # no ssh server or container: a local shell another session moved stands for both
+        env = LocalEnvironment(cwd=str(self.moved), timeout=30)
+        self.addCleanup(env.cleanup)
+        ops = ShellFileOperations(env)
+        p = mock.patch.object(self.file_tools, "_get_file_ops", lambda task_id="default": ops)
+        p.start()
+        self.addCleanup(p.stop)
+        for backend in ("ssh", "docker"):
+            with self.subTest(backend=backend):
+                os.environ["TERMINAL_ENV"] = backend
+                task = f"{backend}-{self.tag}"
+                space = workspace.for_task(task)
+                self.assertEqual((space.remote, space.moved), (True, False))
+                self.assertNotEqual(self.verdict("rm -rf src", task, workdir=".")[1], "cwd_moved")
+
+    def test_a_lost_folder_stays_cwd_gone_on_a_moved_terminal(self):
+        task = self.moved_by_another()
+        for configured in (str(self.dir / "deleted"), "proj"):
+            os.environ["TERMINAL_CWD"] = configured
+            for command, workdir in self.WRITES:
+                with self.subTest(configured=configured, command=command):
+                    got = self.verdict(command, task, workdir=workdir)
+                    self.assertEqual(got, (False, "cwd_gone"))
+
+    def test_terminal_moved_needs_a_folder_and_a_terminal_that_left_it(self):
+        task = f"new-{self.tag}"
+        start, at = str(self.start), types.SimpleNamespace(cwd=str(self.moved))
+        self.assertTrue(workspace.terminal_moved(task, start, at))
+        for folder, env in (("", at), (start, None), (start, types.SimpleNamespace())):
+            with self.subTest(folder=folder, env=env):
+                self.assertFalse(workspace.terminal_moved(task, folder, env))
+
+        home = types.SimpleNamespace(cwd=os.environ["HOME"])
+        self.assertFalse(workspace.terminal_moved(task, "~", home))
+        self.assertTrue(workspace.terminal_moved(task, "~", at))
+
+        link = self.dir / "link"
+        link.symlink_to(self.start)
+        for folder, cwd in ((link, self.start), (self.start, link)):
+            with self.subTest(folder=folder):
+                env = types.SimpleNamespace(cwd=str(cwd))
+                self.assertFalse(workspace.terminal_moved(task, str(folder), env))
+
+        self.tt.record_session_cwd(task, start)
+        self.addCleanup(self.tt.clear_session_cwd, task)
+        self.assertFalse(workspace.terminal_moved(task, start, at))
 
 
 class ProfileConfig(Env):

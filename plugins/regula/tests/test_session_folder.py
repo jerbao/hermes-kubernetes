@@ -853,3 +853,29 @@ def test_a_shell_in_a_deleted_folder_of_unknown_name_stays_off_the_state_folder(
         assert not done()
     finally:
         _handle_process({"action": "kill", "session_id": shell}, task_id=task)
+
+
+def test_with_the_process_folder_deleted_a_lost_folder_is_still_refused(
+    regula, hermes, monkeypatch
+):
+    start = ruled_start(hermes)
+    hermes.terminal(f"cd {hermes.moved}", f"mover-{hermes.tag}")
+    monkeypatch.setenv("TERMINAL_CWD", "./")
+    gone = start.parent / "process"
+    gone.mkdir()
+    monkeypatch.chdir(gone)  # restored at teardown
+    gone.rmdir()
+    with pytest.raises(FileNotFoundError):
+        os.path.realpath("")
+    task = f"sa-{hermes.tag}"
+    for tool, args in (
+        ("terminal", {"command": "cat secret.txt"}),
+        ("terminal", {"command": "cat secret.txt", "workdir": "."}),
+        ("terminal", {"command": "cat secret.txt", "background": True}),
+        ("execute_code", {"code": "print(open('secret.txt').read())"}),
+        ("search_files", {"pattern": "TOP"}),
+        ("search_files", {"pattern": "TOP", "path": "."}),
+        ("read_file", {"path": "secret.txt"}),
+    ):
+        got = regula.pre_tool_call(tool_name=tool, args=args, task_id=task)
+        assert got == {"action": "block", "message": regula._LOST}, (tool, args, got)

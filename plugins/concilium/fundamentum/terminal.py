@@ -28,6 +28,7 @@ class ProbeError(RuntimeError):
 
 class Workspace:
     remote = False
+    moved = False  # see ``terminal_moved``
 
     def __init__(self, cwd: Optional[str] = None) -> None:
         self._cwd = cwd
@@ -143,6 +144,17 @@ def session_folder(task_id: str, env: Any = None) -> str:
     return ""
 
 
+def terminal_moved(task_id: str, folder: str, env: Any) -> bool:
+    """This session has no recorded folder and another one left the shared local terminal outside
+    ``folder``: Hermes starts a relative workdir from there."""
+    from tools.terminal_tool import tool_session_cwd
+
+    at = getattr(env, "cwd", None)
+    if not folder or not at or tool_session_cwd(task_id):
+        return False
+    return os.path.realpath(at) != os.path.realpath(os.path.expanduser(folder))
+
+
 def for_task(task_id: str) -> Workspace:
     """The terminal host as Hermes' own file tools reach it: local, or over ssh/docker/kubernetes.
     The backend comes from Hermes' terminal config, never from a plugin setting."""
@@ -153,7 +165,9 @@ def for_task(task_id: str) -> Workspace:
     cwd = session_folder(task_id, ops.env)
     if (_get_env_config().get("env_type") or "local") == "local":
         # an unknown folder counts as a deleted one: nothing can exist below a file
-        return LocalWorkspace(cwd or "/dev/null/unknown-folder")
+        space = LocalWorkspace(cwd or "/dev/null/unknown-folder")
+        space.moved = terminal_moved(task_id, cwd, ops.env)
+        return space
 
     where: Dict[str, str] = {}
 
