@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import contextvars
 import datetime
@@ -2295,13 +2296,13 @@ class SessionFolder(Env):
     def outside_any_repo(self):
         return Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
 
-    def test_over_ssh_a_retargeted_link_is_read_again_once_the_terminal_moves(self):
+    def test_over_ssh_a_retargeted_link_is_read_again_though_the_terminal_stays(self):
         link = self.linked()
         (self.moved / "a").mkdir()
         (self.moved / "src").mkdir()
         (self.moved / "src" / "app.py").write_text("a = 1\n")
         git_baseline(self.moved)
-        env, ops = self.over_ssh_at(str(link), link)
+        env, _ = self.over_ssh_at(str(link), link)
         env.cwd = str(self.start / "a")  # a remote shell reports the link's target
         task = f"new-{self.tag}"
         v = self.check("rm -rf ../src", task)
@@ -2310,15 +2311,115 @@ class SessionFolder(Env):
 
         link.unlink()
         link.symlink_to(self.moved / "a")
-        with mock.patch.object(ops, "_exec", wraps=ops._exec) as execs:
-            self.assertEqual(workspace.for_task(task).cwd, str(self.start / "a"))
-        self.assertEqual(execs.call_count, 0, execs.call_args_list)
+        self.assertEqual(workspace.for_task(task).cwd, str(self.moved / "a"))
 
         env.cwd = str(self.moved / "a")
         v = self.check("rm -rf ../src", task)
         self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
         self.assertIn(f"{self.moved / 'src'}:", v.message)
         self.assertEqual(workspace.for_task(task).cwd, str(self.moved / "a"))
+
+    def second_repo(self):
+        (self.moved / "a").mkdir()
+        (self.moved / "src").mkdir()
+        (self.moved / "src" / "app.py").write_text("a = 1\n")
+        git_baseline(self.moved)
+
+    def retarget(self, link, to):
+        link.unlink()
+        link.symlink_to(to)
+
+    def refuses_the_delete_above(self, task, repo):
+        # the gate only: the command is never run
+        v = self.check("rm -rf ../src", task)
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        self.assertIn(f"{repo / 'src'}:", v.message)
+
+    def test_over_ssh_a_link_retargeted_to_where_the_terminal_stands_is_read_again(self):
+        link = self.linked()
+        self.second_repo()
+        env, _ = self.over_ssh_at(str(link), link)
+        env.cwd = str(self.moved / "a")
+        task = f"new-{self.tag}"
+        self.refuses_the_delete_above(task, self.start)
+        self.retarget(link, self.moved / "a")
+        self.refuses_the_delete_above(task, self.moved)
+
+    def test_over_ssh_a_removed_link_refuses_the_delete(self):
+        link = self.linked()
+        env, _ = self.over_ssh_at(str(link), link)
+        env.cwd = str(self.start)  # where the command would run: `src` there is the repo's
+        task = f"new-{self.tag}"
+        self.refuses_the_delete_above(task, self.start)
+        link.unlink()
+        self.assertEqual(self.verdict("rm -rf src", task), (False, "cwd_gone"))
+
+    def test_over_ssh_one_lost_answer_does_not_clear_a_deleted_relative_folder(self):
+        target = self.outside_any_repo() / "app.py"
+        target.write_text("a = 1\n")
+        command, args = f"rm -f {target}", {"workdir": str(self.moved)}
+        folder = self.dir / "proj"
+        folder.mkdir()
+        _, ops = self.over_ssh_at("proj", folder)
+        task = f"new-{self.tag}"
+        self.assertEqual(self.verdict(command, task, **args), (True, "ok"))
+        folder.rmdir()
+        real, lost = ops._exec, []
+
+        def first_pwd_times_out(sent, *a, **kwargs):
+            if "pwd -P" in sent and not lost:
+                lost.append(sent)
+                return types.SimpleNamespace(exit_code=124, stdout="")
+            return real(sent, *a, **kwargs)
+
+        with mock.patch.object(ops, "_exec", first_pwd_times_out):
+            self.assertEqual(self.verdict(command, task, **args), (False, "error"))
+        self.assertEqual(len(lost), 1)
+
+    def test_over_ssh_a_test_run_after_a_retargeted_link_credits_the_new_repo(self):
+        link = self.linked()
+        self.second_repo()
+        env, _ = self.over_ssh_at(str(link), link)
+        env.cwd = str(self.start / "a")
+        self.mode(verify="on")
+        p = mock.patch.object(plugin, "_WORKSPACE", workspace.for_task)
+        p.start()
+        self.addCleanup(p.stop)
+        marks = {str(self.start): True, str(self.moved): True}
+        call = {"task_id": f"new-{self.tag}", "tool_call_id": "c"}
+        args = {"command": "pytest -q"}
+        for repo in (self.start, self.moved):
+            with self.subTest(repo=repo.name):
+                if repo == self.moved:
+                    self.retarget(link, self.moved / "a")
+                plugin._CHECKS["s"] = dict(marks)
+                plugin.pre_tool_call("terminal", args, "s", "t", **call)
+                plugin.post_tool_call("terminal", args, "s", "t", "ok", **call)
+                self.assertEqual(plugin._CHECKS["s"], {**marks, str(repo): False})
+
+    def test_a_repo_the_probes_tops_had_no_time_for_is_still_refused(self):
+        from aegis.gates import gate
+
+        root = self.outside_any_repo()
+        files = [root / "a" / "app.py", root / "zz" / "app.py"]
+        for path in files:
+            path.parent.mkdir()
+            path.write_text("a = 1\n")
+        git_baseline(root / "zz")
+        asked = []
+
+        def host(command, timeout, stdin=None):
+            # the probe runs in this process, where its budget can be set to spent
+            asked.append(json.loads(base64.b64decode(stdin)))
+            return 0, workspace.MARKER + json.dumps(workspace.probe.inspect(asked[-1]))
+
+        space = workspace.Lazy(lambda: workspace.RemoteWorkspace(str(root), host))
+        command = "rm -f " + " ".join(map(str, files))
+        with mock.patch.object(workspace.probe, "TOPS_BUDGET", 0):
+            v = gate.check("terminal", {"command": command}, "s", "t", workspace=space)
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        self.assertIn(str(files[-1]), v.message)
+        self.assertEqual(len(asked), 2)
 
     def test_over_ssh_the_first_check_takes_at_most_two_trips(self):
         from aegis.gates import gate

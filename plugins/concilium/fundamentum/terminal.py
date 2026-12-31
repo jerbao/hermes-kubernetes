@@ -80,11 +80,11 @@ class RemoteWorkspace(Workspace):
     remote = True
 
     def __init__(
-        self, cwd: Optional[str], run: Runner, target: Optional[Callable[..., str]] = None
+        self, cwd: Optional[str], run: Runner, target: Optional[Callable[[], str]] = None
     ) -> None:
         super().__init__(cwd)
         self._run = run
-        self._target = target  # resolves the links of ``cwd``, or keeps the answer a probe brought
+        self._target = target  # resolves the links of ``cwd``
 
     @property
     def cwd(self) -> str:
@@ -114,7 +114,7 @@ class RemoteWorkspace(Workspace):
                 except ValueError:
                     break
                 if joined and not facts.get("cwd_gone"):
-                    self._cwd, self._target = joined(facts["cwd"]), None
+                    self._cwd, self._target = facts["cwd"], None
                 return facts
         tail = (output or "").strip().splitlines()[-1:] or [""]
         raise ProbeError(f"probe exited {code}: {tail[0][:120]}")
@@ -182,10 +182,6 @@ def terminal_moved(task_id: str, folder: str, env: Any) -> bool:
     return os.path.realpath(at) != os.path.realpath(os.path.expanduser(folder))
 
 
-# (task, configured folder, where the terminal stood) -> the folder with its links resolved by the host
-_TARGETS: Dict[Tuple[str, str, str], str] = {}
-
-
 def for_task(task_id: str) -> Workspace:
     """The terminal host as Hermes' own file tools reach it: local, or over ssh/docker/kubernetes.
     The backend comes from Hermes' terminal config, never from a plugin setting."""
@@ -213,17 +209,11 @@ def for_task(task_id: str) -> Workspace:
                 result = ops._exec(command, timeout=timeout, stdin_data=stdin, **where)
         return result.exit_code, result.stdout
 
-    # asked again once the terminal stands elsewhere: the link may have a new target
-    key = (task_id, cwd, str(getattr(ops.env, "cwd", "")))
     if not cwd or tool_session_cwd(task_id):
         return RemoteWorkspace(cwd, run)
-    if key in _TARGETS:
-        return RemoteWorkspace(_TARGETS[key], run)
 
-    def target(found: str = "") -> str:
-        if found:
-            _TARGETS[key] = found
-            return found
+    def target() -> str:
+        # never kept between calls: a link can change target while the terminal stands still
         # as in ``session_folder``, but only the host can read its links; a subshell keeps env.cwd
         quoted = "~/" + shlex.quote(cwd[2:]) if cwd.startswith("~/") else shlex.quote(cwd)
         # a relative folder was entered from the login folder; `_exec` already stands in it
@@ -233,7 +223,7 @@ def for_task(task_id: str) -> Workspace:
         if where and not cd:
             return "/dev/null/unknown-folder"  # deleted, and the answer came from `/`
         if code == 0 and real and real[0].startswith("/"):
-            return target(real[0])
+            return real[0]
         if code != 1:  # 1: `cd` found no such folder, which the probe reports as gone
             raise ProbeError(f"the session's folder could not be read (exit {code})")
         return cwd

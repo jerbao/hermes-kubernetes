@@ -28,9 +28,11 @@ import os
 import re
 import stat
 import subprocess
+import time
 
 GIT_TIMEOUT = 5.0
 MAX_TOPS = 20  # each one runs git; the caller asks again for what is missing
+TOPS_BUDGET = 2.0  # chosen, not measured: seconds after which no other git starts for ``tops``
 
 
 def _git(cwd, *args):
@@ -223,7 +225,11 @@ def inspect(request):
             for i in paths.values()
             if i.get("has_source") or (i["exists"] and _is_source(i["real"], suffixes, names))
         ]
+        near = [d for d in near if not any(d == s or d.startswith(s + "/") for s in scratch)]
+        until = time.monotonic() + TOPS_BUDGET
         for folder in list(dict.fromkeys(near))[:MAX_TOPS]:
+            if time.monotonic() >= until:
+                break
             if folder not in repos:
                 repos[folder] = _toplevel(folder)
     snapshot = request.get("snapshot")

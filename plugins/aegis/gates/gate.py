@@ -295,8 +295,6 @@ def _session_folder(space: spaces.Lazy, explicit: bool) -> Optional[str]:
     """The folder the session stands in; "" when it is known to be gone, None when never recorded."""
     try:
         return space.get().named if explicit else space.get().cwd
-    except spaces.ProbeError:  # an explicit workdir does not depend on it
-        return None
     except FileNotFoundError:
         return ""
 

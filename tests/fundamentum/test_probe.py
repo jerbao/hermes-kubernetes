@@ -163,6 +163,32 @@ class TopsAndPhysicalTests(unittest.TestCase):
         near = [os.path.dirname(p) for p in paths[: probe.MAX_TOPS]]
         self.assertEqual(list(repos), [asked, *near])
 
+    def test_tops_runs_no_git_for_a_folder_in_scratch(self):
+        repo = os.path.join(self.root, "repo")
+        paths = [
+            self.source("repo", "bench", "a.py"),
+            self.source("repo", "bench", "deep", "b.py"),
+            self.source("repo", "bench2", "c.py"),  # a sibling that only starts alike
+        ]
+        git(repo, "init", "-q")
+        scratch = [os.path.join(repo, "bench")]
+        repos = self.inspect(paths=paths, scratch=scratch, tops=True)["repos"]
+        self.assertEqual(repos, {os.path.join(repo, "bench2"): repo})
+
+    def test_tops_starts_no_git_once_its_budget_is_spent(self):
+        paths = [self.source(f"d{n}", "a.py") for n in range(4)]
+        now = [100.0]
+
+        def slow_git(folder):
+            now[0] += probe.TOPS_BUDGET / 2
+
+        clock = unittest.mock.patch.object(probe.time, "monotonic", lambda: now[0])
+        toplevel = unittest.mock.patch.object(probe, "_toplevel", side_effect=slow_git)
+        with clock, toplevel as ran:
+            repos = self.inspect(paths=paths, tops=True)["repos"]
+        near = [os.path.dirname(p) for p in paths[:2]]
+        self.assertEqual((list(repos), ran.call_count), (near, 2))
+
     def test_physical_resolves_the_link_of_cwd_before_dot_dot(self):
         target = self.source("repo", "src", "a.py")
         os.mkdir(os.path.join(self.root, "repo", "sub"))

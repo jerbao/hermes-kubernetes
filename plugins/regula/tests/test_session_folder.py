@@ -751,14 +751,19 @@ def test_over_ssh_a_linked_terminal_cwd_is_judged_in_the_links_target(
     assert env.cwd == before
 
 
-def test_over_ssh_the_host_resolves_a_folder_once(regula, hermes, monkeypatch, ssh_shell):
+def test_over_ssh_the_host_resolves_a_folder_once_per_hook_call(
+    regula, hermes, monkeypatch, ssh_shell
+):
     repo, link = linked_repo(hermes)
     monkeypatch.setenv("TERMINAL_CWD", str(link))
     _, ops = ssh_shell(link)
-    # _abs alone: the file tools' own query is for_task's, not cached
-    for _ in range(3):
-        assert regula._abs(f"once-{hermes.tag}", str(link)) == str(repo / "a")
-    assert ops._exec.call_count == 1, ops._exec.call_args_list
+    # _abs alone: for_task asks on its own. A hook call is known by its deadline.
+    deadline = time.monotonic() + 60
+    for asked, given in ((1, [deadline] * 3), (2, [deadline + 1] * 3), (3, [None]), (4, [None])):
+        for each in given:
+            got = regula._abs(f"once-{hermes.tag}", str(link), deadline=each)
+            assert got == str(repo / "a")
+        assert ops._exec.call_count == asked, ops._exec.call_args_list
 
 
 def test_over_ssh_an_unreadable_command_is_blocked_without_asking_the_terminal(
@@ -809,7 +814,7 @@ def test_over_ssh_a_linked_home_is_judged_in_the_links_target(
         assert got and "Read(./secret.txt)" in got["message"], (call, got)
 
 
-def test_over_ssh_a_retargeted_link_is_read_again_once_the_terminal_moves(
+def test_over_ssh_a_retargeted_link_is_read_again_though_the_terminal_stays(
     regula, hermes, monkeypatch, ssh_shell
 ):
     repo, link = linked_repo(hermes)
@@ -821,7 +826,7 @@ def test_over_ssh_a_retargeted_link_is_read_again_once_the_terminal_moves(
     (other / "other.txt").write_text("TOP-SECRET\n")
     subprocess.run(["git", "init", "-q", str(other)], check=True)
     monkeypatch.setenv("TERMINAL_CWD", str(link))
-    env, ops = ssh_shell(link)
+    env, _ = ssh_shell(link)
     env.cwd = str(repo / "a")  # a remote shell reports the link's target
     task = f"retarget-{hermes.tag}"
     args = {"command": "cat ../other.txt"}
@@ -829,14 +834,46 @@ def test_over_ssh_a_retargeted_link_is_read_again_once_the_terminal_moves(
 
     link.unlink()
     link.symlink_to(other / "a")
-    ops._exec.reset_mock()
-    assert regula._abs(task, str(link)) == str(repo / "a")
-    assert ops._exec.call_count == 0, ops._exec.call_args_list
+    assert regula._abs(task, str(link)) == str(other / "a")
 
     env.cwd = str(other / "a")
     got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=task)
     assert got and "Read(./other.txt)" in got["message"], got
     assert regula._abs(task, str(link)) == str(other / "a")
+
+
+def test_over_ssh_a_link_retargeted_to_where_the_terminal_stands_is_read_again(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    repo, link = linked_repo(hermes)
+    plain = Path(hermes.moved) / "a"  # no rules there
+    plain.mkdir()
+    link.unlink()
+    link.symlink_to(plain)
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    env, _ = ssh_shell(link)
+    env.cwd = str(repo / "a")
+    task = f"there-{hermes.tag}"
+    args = {"command": "cat ../secret.txt"}
+    assert regula.pre_tool_call(tool_name="terminal", args=args, task_id=task) is None
+
+    link.unlink()
+    link.symlink_to(repo / "a")
+    got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=task)
+    assert got and "Read(./secret.txt)" in got["message"], got
+
+
+def test_over_ssh_a_missing_home_leaves_a_linked_folder_judged_in_its_target(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    repo, link = linked_repo(hermes)
+    monkeypatch.setenv("HOME", str(repo.parent / "no-home"))
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    ssh_shell(link)
+    args = {"command": "cat ../secret.txt"}
+    for call in range(2):
+        got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=f"nohome-{hermes.tag}")
+        assert got and "Read(./secret.txt)" in got["message"], (call, got)
 
 
 @pytest.mark.parametrize("mode", ["on", "off"])
