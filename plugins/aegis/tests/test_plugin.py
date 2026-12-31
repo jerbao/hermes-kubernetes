@@ -2030,7 +2030,8 @@ class SessionFolder(Env):
         self.addCleanup(self.tt.clear_session_cwd, task)
         from aegis.gates import gate
 
-        for record, folder in ((None, "~"), ("~/proj", "~/proj")):
+        home = os.path.realpath(os.environ["HOME"])  # without a record the host resolves ~
+        for record, folder in ((None, home), ("~/proj", "~/proj")):
             with self.subTest(record=record):
                 self.tt.record_session_cwd(task, record)
                 space = workspace.for_task(task)
@@ -2041,7 +2042,7 @@ class SessionFolder(Env):
                     session_key=task,
                     env_type="ssh",
                 )
-                self.assertEqual((space.cwd, expected), (folder, folder))
+                self.assertEqual((space.cwd, expected), (folder, record or "~"))
         lazy = workspace.Lazy(lambda: workspace.for_task(task))
         v = gate.check("terminal", {"command": "rm -rf src"}, "s", "t", workspace=lazy)
         self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
@@ -2244,6 +2245,169 @@ class SessionFolder(Env):
         with mock.patch.object(ops, "_exec", wraps=ops._exec) as execs:
             self.assertEqual(workspace.for_task(task).cwd, str(link))
         self.assertEqual(execs.call_count, 0)
+
+    def over_ssh_at(self, configured, at):
+        os.environ["TERMINAL_CWD"] = configured
+        return self.ssh_shell(at)
+
+    def test_over_ssh_a_linked_home_is_judged_in_the_links_target(self):
+        (self.start / "a").mkdir()
+        home = self.dir / "home-link"
+        home.symlink_to(self.start / "a")
+        os.environ["HOME"] = str(home)
+        self.over_ssh_at("~", home)
+        task = f"new-{self.tag}"
+        self.assertEqual(workspace.for_task(task).cwd, str(self.start / "a"))
+        # the gate only: the command is never run
+        self.assertEqual(self.verdict("rm -rf ../src", task), (False, "uncovered"))
+
+    def test_over_ssh_a_relative_folder_is_read_where_the_shell_stands(self):
+        (self.start / "start" / "src").mkdir(parents=True)
+        self.over_ssh_at("start", self.start)
+        task = f"new-{self.tag}"
+        self.assertEqual(workspace.for_task(task).cwd, str(self.start))
+        self.assertEqual(self.verdict("rm -rf src", task), (False, "uncovered"))
+
+    def test_over_ssh_an_unreadable_folder_refuses_the_write(self):
+        link = self.linked()
+        _, ops = self.over_ssh_at(str(link), link)
+        real = ops._exec
+        for code in (124, 0):  # a timeout, and an exit 0 that lost its output
+
+            def lost(command, *args, **kwargs):
+                if "pwd -P" in command:
+                    return types.SimpleNamespace(exit_code=code, stdout="")
+                return real(command, *args, **kwargs)
+
+            with self.subTest(code=code), mock.patch.object(ops, "_exec", lost):
+                task = f"lost{code}-{self.tag}"
+                with self.assertRaises(workspace.ProbeError):
+                    workspace.for_task(task).cwd
+                self.assertEqual(self.verdict("rm -rf ../src", task), (False, "error"))
+
+    def test_over_ssh_a_plain_home_stays_usable(self):
+        home = Path(os.environ["HOME"])
+        self.over_ssh_at("~", home)
+        task = f"new-{self.tag}"
+        self.assertEqual(workspace.for_task(task).cwd, str(home))
+        self.assertEqual(self.verdict("ls", task), (True, "ok"))
+
+    def outside_any_repo(self):
+        return Path(os.path.realpath(self.enterContext(tempfile.TemporaryDirectory())))
+
+    def test_over_ssh_a_retargeted_link_is_read_again_once_the_terminal_moves(self):
+        link = self.linked()
+        (self.moved / "a").mkdir()
+        (self.moved / "src").mkdir()
+        (self.moved / "src" / "app.py").write_text("a = 1\n")
+        git_baseline(self.moved)
+        env, ops = self.over_ssh_at(str(link), link)
+        env.cwd = str(self.start / "a")  # a remote shell reports the link's target
+        task = f"new-{self.tag}"
+        v = self.check("rm -rf ../src", task)
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        self.assertIn(f"{self.start / 'src'}:", v.message)
+
+        link.unlink()
+        link.symlink_to(self.moved / "a")
+        with mock.patch.object(ops, "_exec", wraps=ops._exec) as execs:
+            self.assertEqual(workspace.for_task(task).cwd, str(self.start / "a"))
+        self.assertEqual(execs.call_count, 0, execs.call_args_list)
+
+        env.cwd = str(self.moved / "a")
+        v = self.check("rm -rf ../src", task)
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        self.assertIn(f"{self.moved / 'src'}:", v.message)
+        self.assertEqual(workspace.for_task(task).cwd, str(self.moved / "a"))
+
+    def test_over_ssh_the_first_check_takes_at_most_two_trips(self):
+        from aegis.gates import gate
+
+        plain = self.outside_any_repo()
+        (plain / "src").mkdir()
+        (plain / "src" / "app.py").write_text("a = 1\n")
+        ok, uncovered = (True, "ok"), (False, "uncovered")
+        for root, in_repo in ((self.start, True), (plain, False)):
+            (root / "a").mkdir()
+            link = self.dir / f"link-{in_repo}"
+            link.symlink_to(root / "a")
+            _, ops = self.over_ssh_at(str(link), link)
+            file_verdict = uncovered if in_repo else ok
+            calls = (
+                ("write_file", {"path": "../src/app.py", "content": "x"}, file_verdict),
+                ("terminal", {"command": "rm -rf ../src"}, uncovered),  # a tree: outside too
+                ("terminal", {"command": "rm -f ../src/app.py"}, file_verdict),
+                ("terminal", {"command": "rm -f src/app.py", "workdir": str(root)}, file_verdict),
+            )
+            for n, (tool, args, expected) in enumerate(calls):
+                with self.subTest(in_repo=in_repo, tool=tool, args=args):
+                    task = f"trips{n}-{in_repo}-{self.tag}"
+                    space = workspace.Lazy(lambda: workspace.for_task(task))
+                    with mock.patch.object(ops, "_exec", wraps=ops._exec) as execs:
+                        v = gate.check(tool, args, "s", "t", workspace=space)
+                    self.assertEqual((v.allow, v.reason), expected, v.message)
+                    self.assertIn(execs.call_count, (1, 2), execs.call_args_list)
+
+    def lost_pwd(self, ops):
+        """The host answers everything but ``pwd -P``, which times out."""
+        real = ops._exec
+
+        def exec_(command, *args, **kwargs):
+            if "pwd -P" in command:
+                return types.SimpleNamespace(exit_code=124, stdout="")
+            return real(command, *args, **kwargs)
+
+        return mock.patch.object(ops, "_exec", exec_)
+
+    def deleted_over_ssh(self, relative):
+        """The session's folder is configured, entered and then deleted."""
+        folder = self.dir / "proj"
+        folder.mkdir(exist_ok=True)
+        _, ops = self.over_ssh_at("proj" if relative else str(folder), folder)
+        folder.rmdir()
+        return ops
+
+    def test_over_ssh_a_delete_from_a_deleted_folder_is_refused(self):
+        # allowed from any folder that exists: only the lost folder can refuse it
+        target = self.outside_any_repo() / "app.py"
+        target.write_text("a = 1\n")
+        command = f"rm -f {target}"
+        for relative in (False, True):
+            ops = self.deleted_over_ssh(relative)
+            for n, args in enumerate(({"workdir": str(self.moved)}, {})):
+                with self.subTest(relative=relative, args=args):
+                    got = self.verdict(command, f"del{n}-{relative}-{self.tag}", **args)
+                    self.assertEqual(got, (False, "cwd_gone"))
+            with self.subTest(relative=relative, pwd=124), self.lost_pwd(ops):
+                task = f"del124-{relative}-{self.tag}"
+                got = self.verdict(command, task, workdir=str(self.moved))
+                # a relative folder cannot even be named without the host
+                self.assertEqual(got, (False, "error" if relative else "cwd_gone"))
+
+    def test_over_ssh_the_answer_from_the_root_is_never_the_deleted_relative_folder(self):
+        self.deleted_over_ssh(relative=True)
+        task = f"new-{self.tag}"
+        for turn in range(2):  # nothing wrong may have been kept by the first
+            with self.subTest(turn=turn):
+                cwd = workspace.for_task(task).cwd
+                self.assertNotEqual(cwd, "/")
+                self.assertFalse(os.path.exists(cwd), cwd)
+                self.assertEqual(self.verdict("rm -rf tmp", task), (False, "cwd_gone"))
+
+    def test_over_ssh_a_repo_past_the_probes_tops_is_still_refused(self):
+        root = self.outside_any_repo()
+        files = [root / f"d{n:02}" / "app.py" for n in range(workspace.probe.MAX_TOPS)]
+        files.append(root / "zz" / "app.py")  # last both as written and sorted
+        for path in files:
+            path.parent.mkdir()
+            path.write_text("a = 1\n")
+        git_baseline(root / "zz")
+        link = self.linked()
+        self.over_ssh_at(str(link), link)
+        command = "rm -f " + " ".join(map(str, files))
+        v = self.check(command, f"new-{self.tag}")
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        self.assertIn(str(files[-1]), v.message)
 
     def test_on_a_moved_terminal_a_test_run_with_a_relative_workdir_credits_no_repo(self):
         task = self.moved_by_another()

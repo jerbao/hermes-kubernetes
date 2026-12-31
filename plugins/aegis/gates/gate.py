@@ -203,11 +203,18 @@ def check(
         return Verdict(False, "Aegis gates: the check failed; call blocked.", "error")
 
 
-def _tree_message(tree: str, scratch: Sequence[str], space: Optional[spaces.Lazy]) -> str:
-    # from "/": the path is absolute, and the session's folder may be gone or unknown
-    if space is None or (
-        space.get().inspect(request(cwd="/", repos=[tree])).get("repos") or {}
-    ).get(tree):
+def _repos(facts: Dict[str, Any], dirs: Sequence[str], space: spaces.Lazy) -> Dict[str, Any]:
+    known = facts.get("repos") or {}
+    if all(d in known for d in dirs):
+        return known
+    # from "/": the paths are absolute, and the session's folder may be gone or unknown
+    return space.get().inspect(request(cwd="/", repos=list(dirs))).get("repos") or {}
+
+
+def _tree_message(
+    tree: str, scratch: Sequence[str], space: Optional[spaces.Lazy], facts: Dict[str, Any]
+) -> str:
+    if space is None or _repos(facts, [tree], space).get(tree):
         return f"{tree}: {RECIPE}"
     where = ", ".join(scratch) or "none (AEGIS_SCRATCH_DIRS is empty)"
     return (
@@ -227,7 +234,7 @@ def _uncovered(
     for tree in trees:
         # a tree can hold whole repos below it: no exemption outside a repo
         if not _scratch(tree, scratch) and not evidence.covers(entries, "codegraph", tree):
-            return Verdict(False, _tree_message(tree, scratch, space), "uncovered")
+            return Verdict(False, _tree_message(tree, scratch, space, facts), "uncovered")
     blocked = [
         p
         for p in files
@@ -241,7 +248,7 @@ def _uncovered(
         return Verdict(False, f"{blocked[0]}: {RECIPE}", "uncovered")
     # asked only when about to block: outside a git repo neither CodeGraph nor a search can cover a file
     dirs = sorted({posixpath.dirname(p) for p in blocked})
-    repos = space.get().inspect(request(cwd="/", repos=dirs)).get("repos") or {}
+    repos = _repos(facts, dirs, space)
     for path in blocked:
         if repos.get(posixpath.dirname(path)):
             return Verdict(False, f"{path}: {RECIPE}", "uncovered")
@@ -284,10 +291,10 @@ CWD_MOVED = (
 )
 
 
-def _session_folder(space: spaces.Lazy) -> Optional[str]:
+def _session_folder(space: spaces.Lazy, explicit: bool) -> Optional[str]:
     """The folder the session stands in; "" when it is known to be gone, None when never recorded."""
     try:
-        return space.get().cwd
+        return space.get().named if explicit else space.get().cwd
     except spaces.ProbeError:  # an explicit workdir does not depend on it
         return None
     except FileNotFoundError:
@@ -323,7 +330,7 @@ def _check_shell(
     draft = None if once else parse(command, workdir if explicit else _SOMEWHERE)
     if draft is not None and draft.empty():
         return ALLOW  # writes nothing: no need to ask the terminal anything
-    session_folder = _session_folder(space)
+    session_folder = _session_folder(space, explicit)
     if session_folder == "":
         return Verdict(False, CWD_GONE, "cwd_gone")
     cwd = (
@@ -337,6 +344,7 @@ def _check_shell(
         request(
             cwd=folder,
             repos=[cwd, *plan.roots],
+            tops=space.get().remote,  # spares a trip to the host when the answer is a refusal
             folders=[session_folder] if explicit and session_folder else [],
             **plan.request(),
         )

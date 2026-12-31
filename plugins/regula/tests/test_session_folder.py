@@ -179,7 +179,7 @@ def test_a_local_terminal_not_open_yet_is_not_opened(hermes, monkeypatch, record
     assert hermes.life.get_active_env(task) is None
 
 
-@pytest.mark.parametrize("record, folder", [(None, "~"), ("~/proj", "~/proj")])
+@pytest.mark.parametrize("record, folder", [(None, "~/."), ("~/proj", "~/proj")])
 def test_over_ssh_the_tilde_stays(hermes, monkeypatch, record, folder):
     monkeypatch.delenv("TERMINAL_CWD")
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
@@ -196,7 +196,7 @@ def test_over_ssh_the_tilde_stays(hermes, monkeypatch, record, folder):
         session_key=task,
         env_type="ssh",
     )
-    assert hermes.cwd(task) == expected == folder
+    assert (hermes.cwd(task), expected) == (folder, record or "~")
 
 
 @pytest.mark.parametrize(
@@ -794,6 +794,119 @@ def test_over_ssh_a_deleted_configured_folder_raises_nothing_new(
     for tool, args in (("terminal", {"command": "ls"}), ("read_file", {"path": "x"})):
         got = regula.pre_tool_call(tool_name=tool, args=args, task_id=task)
         assert got is None, (tool, args, got)
+
+
+def test_over_ssh_a_linked_home_is_judged_in_the_links_target(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    _, link = linked_repo(hermes)
+    monkeypatch.setenv("HOME", str(link))
+    monkeypatch.setenv("TERMINAL_CWD", "~")
+    ssh_shell(link)
+    args = {"command": "cat ../secret.txt"}
+    for call in range(3):
+        got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=f"home-{hermes.tag}")
+        assert got and "Read(./secret.txt)" in got["message"], (call, got)
+
+
+def test_over_ssh_a_retargeted_link_is_read_again_once_the_terminal_moves(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    repo, link = linked_repo(hermes)
+    other = Path(hermes.moved)
+    (other / "a").mkdir()
+    (other / ".claude").mkdir()
+    rules = {"permissions": {"deny": ["Read(./other.txt)"]}}
+    (other / ".claude" / "settings.json").write_text(json.dumps(rules))
+    (other / "other.txt").write_text("TOP-SECRET\n")
+    subprocess.run(["git", "init", "-q", str(other)], check=True)
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    env, ops = ssh_shell(link)
+    env.cwd = str(repo / "a")  # a remote shell reports the link's target
+    task = f"retarget-{hermes.tag}"
+    args = {"command": "cat ../other.txt"}
+    assert regula.pre_tool_call(tool_name="terminal", args=args, task_id=task) is None
+
+    link.unlink()
+    link.symlink_to(other / "a")
+    ops._exec.reset_mock()
+    assert regula._abs(task, str(link)) == str(repo / "a")
+    assert ops._exec.call_count == 0, ops._exec.call_args_list
+
+    env.cwd = str(other / "a")
+    got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=task)
+    assert got and "Read(./other.txt)" in got["message"], got
+    assert regula._abs(task, str(link)) == str(other / "a")
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+@pytest.mark.parametrize("command", ["touch OFF", "echo x > trust.json"])
+def test_over_ssh_a_link_to_the_state_folder_stays_guarded(
+    regula, hermes, monkeypatch, ssh_shell, command, mode
+):
+    state = Path(os.environ["HERMES_HOME"]) / "regula"
+    state.mkdir(exist_ok=True)
+    link = Path(hermes.start) / "state-link"
+    link.symlink_to(state)
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    _, ops = ssh_shell(state)  # a remote shell reports the link's target as its cwd
+    monkeypatch.setattr(regula, "mode", lambda: mode)
+    args = {"command": command}
+    got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=f"state-{hermes.tag}")
+    assert got and "user-only" in got["message"], got
+    assert ops._exec.call_count == 0, ops._exec.call_args_list
+
+
+def test_over_ssh_a_recorded_tilde_link_keeps_the_name_the_rules_use(regula, hermes, ssh_shell):
+    repo = ruled_start(hermes)
+    rules = {"permissions": {"deny": ["Read(~/x/secret.txt)"]}}
+    (repo / ".claude" / "settings.json").write_text(json.dumps(rules))
+    link = Path(os.environ["HOME"]) / "x"
+    link.symlink_to(repo)
+    ssh_shell(link)
+    task = f"tilde-{hermes.tag}"
+    hermes.tt.record_session_cwd(task, "~/x")
+    args = {"command": "cat secret.txt"}
+    got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=task)
+    assert got and "Read(~/x/secret.txt)" in got["message"], got
+
+
+@pytest.mark.parametrize("code", [124, 0])  # a timeout, and an exit 0 that lost its output
+def test_over_ssh_an_unreadable_folder_is_not_judged_by_the_links_text(
+    regula, hermes, monkeypatch, ssh_shell, code
+):
+    _, link = linked_repo(hermes)
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    _, ops = ssh_shell(link)
+
+    def lost(command, *args, **kwargs):
+        if "pwd -P" in command:
+            return mock.Mock(exit_code=code, stdout="")
+        return mock.DEFAULT  # the wrapped shell runs it
+
+    ops._exec.side_effect = lost
+    with pytest.raises(regula.project.ProjectError, match="cannot resolve session cwd"):
+        regula._abs(f"abs-{hermes.tag}", str(link))
+    args = {"command": "cat ../secret.txt"}
+    got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=f"lost-{hermes.tag}")
+    assert got and got["action"] == "block", got
+    assert "cannot resolve session cwd" in got["message"], got
+
+
+def test_over_ssh_a_plain_home_keeps_its_tilde_rules(regula, hermes, monkeypatch, ssh_shell):
+    home = ruled_start(hermes)
+    rules = {"permissions": {"deny": ["Read(~/secret.txt)"]}}
+    (home / ".claude" / "settings.json").write_text(json.dumps(rules))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("TERMINAL_CWD", "~")
+    ssh_shell(home)
+    task = f"plain-{hermes.tag}"
+    args = {"command": "ls"}
+    assert regula.pre_tool_call(tool_name="terminal", args=args, task_id=task) is None
+    for command in ("cat secret.txt", "cat ~/secret.txt"):
+        args = {"command": command}
+        got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=task)
+        assert got and "Read(~/secret.txt)" in got["message"], (command, got)
 
 
 @pytest.mark.parametrize("how", ["deleted", "unknown"])

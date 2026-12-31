@@ -11,6 +11,8 @@ Request keys (all optional):
              holds existing source (tracked source inside a repo)
   globs      patterns to expand; each hit is also described under ``paths``
   repos      directories whose git top level is wanted
+  tops       also answer ``repos`` for the folders of the source found in ``paths`` and ``globs``
+  physical   resolve the links of ``cwd`` before anything is read from it
   roots      paths where the agent looked: is the path a CodeGraph root, and which enclosing
              git repo without an index does it belong to
   folders    directories to look for; those that cannot be entered come back under ``gone``
@@ -28,6 +30,7 @@ import stat
 import subprocess
 
 GIT_TIMEOUT = 5.0
+MAX_TOPS = 20  # each one runs git; the caller asks again for what is missing
 
 
 def _git(cwd, *args):
@@ -184,6 +187,8 @@ def _python_glob(pattern):
 def inspect(request):
     home = os.path.expanduser("~")
     cwd = os.path.expanduser(request.get("cwd") or os.getcwd())
+    if request.get("physical"):  # `..` starts in the target of a linked folder
+        cwd = os.path.realpath(cwd)
     suffixes = set(request.get("suffixes") or ())
     names = set(request.get("names") or ())
     scratch = [os.path.realpath(os.path.expanduser(d)) for d in request.get("scratch") or ()]
@@ -211,6 +216,16 @@ def inspect(request):
     for path in request.get("roots") or ():
         real = os.path.realpath(absolute(path))
         roots[path] = {"codegraph": _codegraph_root(real), "search": _search_root(real)}
+    repos = {d: _toplevel(absolute(d)) for d in request.get("repos") or ()}
+    if request.get("tops"):
+        near = [
+            i["real"] if i["dir"] else os.path.dirname(i["real"])
+            for i in paths.values()
+            if i.get("has_source") or (i["exists"] and _is_source(i["real"], suffixes, names))
+        ]
+        for folder in list(dict.fromkeys(near))[:MAX_TOPS]:
+            if folder not in repos:
+                repos[folder] = _toplevel(folder)
     snapshot = request.get("snapshot")
     return {
         "home": home,
@@ -219,7 +234,7 @@ def inspect(request):
         "gone": [d for d in request.get("folders") or () if _gone(os.path.expanduser(d))],
         "paths": paths,
         "globs": globs,
-        "repos": {d: _toplevel(absolute(d)) for d in request.get("repos") or ()},
+        "repos": repos,
         "roots": roots,
         "scratch": scratch,
         "snapshot": _snapshot(

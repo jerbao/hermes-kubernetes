@@ -217,7 +217,7 @@ def test_cwd_tilde_is_resolved_by_the_runner_and_the_rules_apply(hooks):
     fake = setup(hooks, Fake((0, "motd\n/repo\n/repo\n")), cwd="~", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     assert pre(hooks, "read_file", path=".env")["action"] == "block"
-    assert fake.calls == ["(cd ~ && pwd -P && cd ~ && pwd)"]
+    assert fake.calls == ["(cd ~ && pwd && cd ~ && pwd)"]
     assert pre(hooks, "read_file", path="ok") is None and len(fake.calls) == 1
 
 
@@ -225,7 +225,7 @@ def test_cwd_tilde_with_subfolder_keeps_the_tilde_unquoted(hooks):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="~/my dir", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     pre(hooks, "read_file", path="x")
-    assert fake.calls == ["(cd ~/'my dir' && pwd -P && cd ~ && pwd)"]
+    assert fake.calls == ["(cd ~/'my dir' && pwd && cd ~ && pwd)"]
 
 
 def test_cwd_resolution_failure_blocks_read_but_not_web_search(hooks):

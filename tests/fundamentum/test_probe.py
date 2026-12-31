@@ -117,6 +117,71 @@ class GoneFoldersTests(unittest.TestCase):
         self.assertEqual(probe.inspect({"cwd": "/nonexistent-aegis"})["gone"], [])
 
 
+class TopsAndPhysicalTests(unittest.TestCase):
+    def setUp(self):
+        self.root = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def source(self, *parts):
+        path = os.path.join(self.root, *parts)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write("x = 1\n")
+        return path
+
+    def inspect(self, **request):
+        return probe.inspect({"cwd": self.root, "suffixes": [".py"], **request})
+
+    def test_tops_answers_for_the_folder_of_each_source_found(self):
+        repo = os.path.join(self.root, "repo")
+        named = self.source("repo", "named", "a.py")
+        self.source("repo", "globbed", "b.py")
+        loose = self.source("loose", "c.py")
+        self.source("repo", "other", "notes.txt")
+        git(repo, "init", "-q")
+        request = {
+            "paths": [named, loose, "repo/other/notes.txt", "repo/absent/d.py"],
+            "globs": ["repo/globbed/*.py"],
+        }
+        before = self.inspect(**request)
+        self.assertEqual(before["repos"], {})
+        after = self.inspect(**request, tops=True)
+        self.assertEqual(
+            after.pop("repos"),
+            {
+                os.path.join(repo, "named"): repo,
+                os.path.join(repo, "globbed"): repo,
+                os.path.dirname(loose): None,
+            },
+        )
+        before.pop("repos")
+        self.assertEqual(after, before)
+
+    def test_tops_stops_at_its_limit_and_keeps_the_repos_asked_for(self):
+        paths = [self.source(f"d{n:02}", "a.py") for n in range(probe.MAX_TOPS + 3)]
+        asked = os.path.join(self.root, "asked")
+        repos = self.inspect(paths=paths, repos=[asked], tops=True)["repos"]
+        near = [os.path.dirname(p) for p in paths[: probe.MAX_TOPS]]
+        self.assertEqual(list(repos), [asked, *near])
+
+    def test_physical_resolves_the_link_of_cwd_before_dot_dot(self):
+        target = self.source("repo", "src", "a.py")
+        os.mkdir(os.path.join(self.root, "repo", "sub"))
+        link = os.path.join(self.root, "link")
+        os.symlink(os.path.join(self.root, "repo", "sub"), link)
+        request = {"cwd": link, "paths": ["../src/a.py"]}
+        plain = self.inspect(**request)
+        found = plain["paths"]["../src/a.py"]
+        self.assertEqual(
+            (found["real"], found["exists"]), (os.path.join(self.root, "src", "a.py"), False)
+        )
+        physical = self.inspect(**request, physical=True)
+        found = physical["paths"]["../src/a.py"]
+        self.assertEqual(
+            (physical["cwd"], found["real"], found["exists"]),
+            (os.path.join(self.root, "repo", "sub"), target, True),
+        )
+
+
 class UserHomeTests(unittest.TestCase):
     def test_tilde_with_a_user_name_is_expanded_only_for_a_real_user(self):
         root = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))

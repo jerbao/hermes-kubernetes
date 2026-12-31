@@ -71,7 +71,7 @@ def test_relative_remote_cwd_gets_only_pwd(hooks, monkeypatch):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="sub", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     pre(hooks, "read_file", path="x")
-    assert fake.calls == ["(pwd -P && cd ~ && pwd)"]
+    assert fake.calls == ["(pwd && cd ~ && pwd)"]
 
 
 def test_remote_tilde_cwd_keeps_cd_tilde(hooks):
@@ -79,7 +79,7 @@ def test_remote_tilde_cwd_keeps_cd_tilde(hooks):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="~", warm=False)
     hooks._CACHE["/repo"] = ("", found())
     pre(hooks, "read_file", path="x")
-    assert fake.calls == ["(cd ~ && pwd -P && cd ~ && pwd)"]
+    assert fake.calls == ["(cd ~ && pwd && cd ~ && pwd)"]
 
 
 class CoreOps:

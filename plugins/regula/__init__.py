@@ -48,6 +48,7 @@ _DEADLINE = 25  # under Hermes' 30 s hook limit (hermes_cli/plugins_dispatch.py:
 NOTES_FLOOR = 4000
 _GLOB_TIMEOUT = 10
 _RESOLVED: dict[tuple[str, str], str] = {}
+_STOOD: dict[tuple[str, str], str | None] = {}  # where the terminal was when _RESOLVED was asked
 _STATE_FILES = ("OFF", "SHADOW", "trust.json")
 _META_CMDS = {"chmod", "chown", "chgrp", "chattr", "setfacl", "ln", "link", "mkfifo", "mknod"}
 _POD_HOME = (
@@ -477,16 +478,21 @@ def _runner(task_id: str, cwd: str | None) -> project.Runner:
 
 
 def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None) -> str | None:
+    from tools.terminal_tool import tool_session_cwd
+
     full = posixpath.isabs(cwd)
     if full:
-        from tools.terminal_tool import tool_session_cwd
-
         # without a record a remote shell stands in the target of a link, and `..` starts there
         if _local() or not _live(task_id) or tool_session_cwd(task_id) or cwd != _cwd(task_id):
             return cwd
     key = (task_id, cwd)
+    at = None
+    if cwd != "~" and not _local() and not tool_session_cwd(task_id):
+        at = getattr(_active_env(task_id), "cwd", None)
     with _LOCK:
         hit = _RESOLVED.get(key)
+        if run and at != _STOOD.get(key):
+            hit = None  # the terminal stands elsewhere: the link may have a new target
     if hit or not run:
         return hit or (cwd if full else None)
     # `~` stays unquoted so the remote shell expands it (tools/terminal_tool.py:752)
@@ -503,15 +509,17 @@ def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None
     # one round trip also caches the home, so a later `~` check costs no extra cold call
     run_pwd = _bounded(_runner(task_id, "/" if full else None), deadline)
     # in a subshell: Hermes adopts the folder a command ends in, and a second read would start there
-    code, out = project.read(run_pwd, f"({cd}pwd -P && cd ~ && pwd)", _COLD_TIMEOUT)
+    pwd = "pwd" if tool_session_cwd(task_id) else "pwd -P"
+    code, out = project.read(run_pwd, f"({cd}{pwd} && cd ~ && pwd)", _COLD_TIMEOUT)
     lines = out.strip().splitlines()
     path, home = (lines[-2], lines[-1]) if len(lines) >= 2 else ("", "")
     if code != 0 or not posixpath.isabs(path) or not posixpath.isabs(home):
-        if full:
+        if full and code == 1:
             return cwd  # a deleted folder: the caller decides
         raise project.ProjectError(f"cannot resolve session cwd {cwd!r}")
     with _LOCK:
         _RESOLVED[key] = path
+        _STOOD[key] = at
         _RESOLVED[(task_id, "~")] = home
     return path
 
@@ -1419,6 +1427,19 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
     """The first write the call makes into regula's state folder, else None."""
     if not isinstance(args, dict):
         return None
+    if hit := _store_hit(tool_name, args, task_id):
+        return hit
+    try:
+        from tools.terminal_tool import tool_session_cwd
+
+        # the target of a linked folder, as the remote terminal reported it: this check must not ask
+        at = None if _local() or tool_session_cwd(task_id) else _active_env(task_id).cwd
+    except Exception:
+        return None
+    return _store_hit(tool_name, args, task_id, at) if at and not args.get("workdir") else None
+
+
+def _store_hit(tool_name: str, args: dict, task_id: str, at: str | None = None) -> str | None:
     try:
         cwd = args.get("workdir") if tool_name == "terminal" else None
         if tool_name != "terminal" and _live(task_id):
@@ -1427,7 +1448,7 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
             # a gone folder still counts: the file tools create it again, a running process stays in it
             env = _active_env(task_id)
             cwd = session_folder(task_id, env) or getattr(env, "cwd", None)
-        cwd = cwd or _cwd(task_id)
+        cwd = at or cwd or _cwd(task_id)
         if isinstance(cwd, str) and cwd.startswith("~"):
             # the terminal's home when already known: this check must not open or query a terminal
             cwd = _abs(task_id, cwd, False) or os.path.expanduser(cwd)

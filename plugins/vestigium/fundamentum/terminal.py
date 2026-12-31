@@ -38,6 +38,11 @@ class Workspace:
     def cwd(self) -> str:
         return self._cwd or os.getcwd()
 
+    @property
+    def named(self) -> Optional[str]:
+        """The folder as configured, its links unresolved: enough to ask whether it still exists."""
+        return (self._cwd or None) if self.remote else self.cwd
+
     def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
         raise NotImplementedError
 
@@ -74,17 +79,26 @@ def _payload(request: Dict[str, Any]) -> str:
 class RemoteWorkspace(Workspace):
     remote = True
 
-    def __init__(self, cwd: Optional[str], run: Runner) -> None:
+    def __init__(
+        self, cwd: Optional[str], run: Runner, target: Optional[Callable[..., str]] = None
+    ) -> None:
         super().__init__(cwd)
         self._run = run
+        self._target = target  # resolves the links of ``cwd``, or keeps the answer a probe brought
 
     @property
     def cwd(self) -> str:
         if not self._cwd:
             raise ProbeError("terminal working directory unknown")
+        if self._target:
+            self._cwd, self._target = self._target(), None
         return self._cwd
 
     def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
+        # one trip to the host resolves the folder and answers the request
+        joined = self._target if not request.get("cwd") else None
+        if joined:
+            request = {**request, "cwd": self._cwd, "physical": True}
         try:
             code, output = self._run(
                 _command(), TIMEOUT, _payload({**request, "cwd": request.get("cwd") or self.cwd})
@@ -96,9 +110,12 @@ class RemoteWorkspace(Workspace):
         for line in reversed((output or "").splitlines()):
             if line.startswith(MARKER):
                 try:
-                    return json.loads(line[len(MARKER) :])
+                    facts = json.loads(line[len(MARKER) :])
                 except ValueError:
                     break
+                if joined and not facts.get("cwd_gone"):
+                    self._cwd, self._target = joined(facts["cwd"]), None
+                return facts
         tail = (output or "").strip().splitlines()[-1:] or [""]
         raise ProbeError(f"probe exited {code}: {tail[0][:120]}")
 
@@ -144,7 +161,10 @@ def session_folder(task_id: str, env: Any = None) -> str:
         return folder if tool_session_cwd(task_id) else os.path.realpath(folder)
     # `~` stays: the terminal's home may not be this process's. A deleted folder stays: the caller decides
     if plan.env_type != "local" or os.path.isabs(folder) or folder.startswith("~"):
-        return folder
+        from tools.terminal_tool import tool_session_cwd
+
+        # `~/.`: the home as a folder to resolve, apart from the home that `~/` rules expand to
+        return "~/." if folder == "~" and not tool_session_cwd(task_id) else folder
     # a relative folder is entered from a different place by the foreground shell, by background
     # commands and by the file tools: no single answer holds until a `cd` records a full path
     return ""
@@ -160,6 +180,10 @@ def terminal_moved(task_id: str, folder: str, env: Any) -> bool:
     if not folder or not at or tool_session_cwd(task_id):
         return False
     return os.path.realpath(at) != os.path.realpath(os.path.expanduser(folder))
+
+
+# (task, configured folder, where the terminal stood) -> the folder with its links resolved by the host
+_TARGETS: Dict[Tuple[str, str, str], str] = {}
 
 
 def for_task(task_id: str) -> Workspace:
@@ -189,14 +213,34 @@ def for_task(task_id: str) -> Workspace:
                 result = ops._exec(command, timeout=timeout, stdin_data=stdin, **where)
         return result.exit_code, result.stdout
 
-    if cwd not in ("", "~") and not tool_session_cwd(task_id):
+    # asked again once the terminal stands elsewhere: the link may have a new target
+    key = (task_id, cwd, str(getattr(ops.env, "cwd", "")))
+    if not cwd or tool_session_cwd(task_id):
+        return RemoteWorkspace(cwd, run)
+    if key in _TARGETS:
+        return RemoteWorkspace(_TARGETS[key], run)
+
+    def target(found: str = "") -> str:
+        if found:
+            _TARGETS[key] = found
+            return found
         # as in ``session_folder``, but only the host can read its links; a subshell keeps env.cwd
-        target = "~/" + shlex.quote(cwd[2:]) if cwd.startswith("~/") else shlex.quote(cwd)
-        code, output = run(f"(cd {target} && pwd -P)", TIMEOUT)
+        quoted = "~/" + shlex.quote(cwd[2:]) if cwd.startswith("~/") else shlex.quote(cwd)
+        # a relative folder was entered from the login folder; `_exec` already stands in it
+        cd = f"cd {quoted} && " if cwd.startswith(("/", "~")) else ""
+        code, output = run(f"({cd}pwd -P)", TIMEOUT)
         real = (output or "").strip().splitlines()[-1:]
+        if where and not cd:
+            return "/dev/null/unknown-folder"  # deleted, and the answer came from `/`
         if code == 0 and real and real[0].startswith("/"):
-            cwd = real[0]
-    return RemoteWorkspace(cwd, run)
+            return target(real[0])
+        if code != 1:  # 1: `cd` found no such folder, which the probe reports as gone
+            raise ProbeError(f"the session's folder could not be read (exit {code})")
+        return cwd
+
+    if cwd.startswith(("/", "~")):
+        return RemoteWorkspace(cwd, run, target)
+    return RemoteWorkspace(target(), run)
 
 
 def _without_file_sync():
