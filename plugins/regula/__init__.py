@@ -316,52 +316,69 @@ def _cwd(task_id: str) -> str | None:
     from tools.environments.local import _resolve_local_initial_cwd, _resolve_safe_cwd
     from tools.terminal_tool import _get_env_config
 
-    if not folder:  # unknown: `_adrift` already refused what depends on it
+    if not folder:  # unknown: `_adrift` lets only a lone `cd` get here
         folder = getattr(env, "cwd", None) or _resolve_local_initial_cwd(
             _get_env_config().get("cwd") or ""
         )
     return _resolve_safe_cwd(folder)  # where Hermes runs the command when the folder is gone
 
 
-def _adrift(tool_name: str, args: Any, task_id: str) -> bool:
-    """The session's local folder is gone or unknown, and this call would run somewhere the rules
-    were not read from: only the terminal falls back to the nearest folder that exists."""
+_LOST = (
+    "regula: the session's folder was deleted or is not a full path, so the project rules for this "
+    "call cannot be told; run `cd /a/folder/that/exists` alone in the terminal, then repeat the call"
+)
+_MOVED = (
+    "regula: another session moved this terminal, so a relative path here does not start from this "
+    "session's folder; pass a full path, or run `cd /the/folder` alone in the terminal first"
+)
+
+
+def _adrift(tool_name: str, args: Any, task_id: str) -> str:
+    """Why the rules for this call cannot be told from the session's local folder, else ""."""
     if tool_name not in _GATED or not isinstance(args, dict):
-        return False
+        return ""
     if tool_name == "process_manage" and args.get("action") not in ("write", "submit"):
-        return False
+        return ""
     try:
         if not _local():
-            return False
+            return ""
+        from tools.terminal_tool import tool_session_cwd
+
         from .fundamentum.terminal import session_folder
 
-        folder = session_folder(task_id, _active_env(task_id))
-    except Exception:
-        return False  # `_rules` asks the same question and refuses the call
-    if folder.startswith("~") or os.path.isdir(folder):
-        return False
-    if tool_name in ("execute_code", "process_manage"):
-        return True
-
-    def full(path: Any) -> bool:
-        return path == "~" or str(path).startswith(("/", "~/"))
-
-    if tool_name == "terminal":
-        workdir = str(args.get("workdir") or "")
-        if workdir.startswith("~"):  # the rules read it as the session's folder, Hermes as the home
-            return True
-        alone = re.fullmatch(
-            r"""\s*cd[ \t]+(?:[\w/~.+@-]+|'[^'\n]+'|"[^"$`\\\n]+")\s*""",
-            str(args.get("command") or ""),
+        env = _active_env(task_id)
+        folder = session_folder(task_id, env)
+        at = getattr(env, "cwd", None)
+        moved = (
+            at
+            and not tool_session_cwd(task_id)
+            and os.path.realpath(at) != os.path.realpath(os.path.expanduser(folder))
         )
-        return not folder and not workdir.startswith("/") and not alone
-    paths = [args.get("path") or "."]
-    if tool_name == "patch" and isinstance(args.get("patch"), str):
-        paths = permissions._v4a_paths(args["patch"]) + [p for p in [args.get("path")] if p]
-    if tool_name == "search_files":  # Hermes splits one string into several paths
-        paths = re.split(r"[\s,]+", str(paths[0]))
-    # not stripped: the file tools keep a leading space, which makes the path relative
-    return not all(full(p) for p in paths)
+    except Exception:
+        return ""  # `_rules` asks the same question and refuses the call
+    workdir = str(args.get("workdir") or "")
+    if not folder.startswith("~") and not os.path.isdir(folder):
+        # each tool falls back to a different folder, so nothing else is accepted, full paths included
+        way_out = (
+            tool_name == "terminal"
+            and not workdir
+            and not args.get("background")
+            and re.fullmatch(
+                r"""\s*cd[ \t]+(?:~|~?/[\w/~.+@-]*|'/[^'\n]*'|"/[^"$`\\\n]*")\s*""",
+                str(args.get("command") or ""),
+            )
+        )
+        return "" if way_out else _LOST
+    if not moved:
+        return ""
+    # these two start from where another session left the shared terminal, not from the session's folder
+    if tool_name == "terminal":
+        paths = [workdir] if workdir else []
+    elif tool_name == "search_files":  # Hermes splits one string into several paths
+        paths = re.split(r"[\s,]+", str(args.get("path") or "."))
+    else:
+        return ""
+    return "" if all(p == "~" or p.startswith(("/", "~/")) for p in paths) else _MOVED
 
 
 def _active_env(task_id: str) -> Any:
@@ -934,15 +951,8 @@ def pre_tool_call(
 ) -> dict[str, str] | None:
     deadline = time.monotonic() + _DEADLINE
     gated = tool_name in _GATED
-    if _adrift(tool_name, args, task_id):
-        return {
-            "action": "block",
-            "message": (
-                "regula: the session's folder was deleted or is not a full path, so the project rules "
-                "for this call cannot be told; run `cd /a/folder/that/exists` alone in the terminal, "
-                "or pass a full path to the file tools"
-            ),
-        }
+    if adrift := _adrift(tool_name, args, task_id):
+        return {"action": "block", "message": adrift}
     blocked = _gate(tool_name, args, task_id, deadline)
     if blocked:
         return blocked
@@ -1414,7 +1424,8 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
             from .fundamentum.terminal import session_folder
 
             # a gone folder still counts: the file tools create it again, a running process stays in it
-            cwd = session_folder(task_id, _active_env(task_id))
+            env = _active_env(task_id)
+            cwd = session_folder(task_id, env) or getattr(env, "cwd", None)
         cwd = cwd or _cwd(task_id)
         if isinstance(cwd, str) and cwd.startswith("~"):
             # the terminal's home when already known: this check must not open or query a terminal
