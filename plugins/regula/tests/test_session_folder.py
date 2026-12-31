@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -354,7 +355,7 @@ def test_in_an_unknown_folder_what_names_its_own_place_passes(regula, hermes, mo
     spaced.mkdir()
     task = f"sa-{hermes.tag}"
     for tool, args in (
-        ("terminal", {"command": "pwd", "workdir": "~"}),
+        ("terminal", {"command": "pwd", "workdir": hermes.moved}),
         ("read_file", {"path": "~"}),
         ("search_files", {"pattern": "x", "path": "~"}),
         ("terminal", {"command": f"cd {hermes.moved}"}),
@@ -373,6 +374,7 @@ def test_in_an_unknown_folder_what_names_its_own_place_passes(regula, hermes, mo
         "cd\n./x.sh",
     ):
         assert blocked(regula, "terminal", {"command": command}, task), command
+    assert blocked(regula, "terminal", {"command": "pwd", "workdir": "~"}, task)
 
 
 @pytest.mark.parametrize("alive", [True, False])
@@ -414,6 +416,99 @@ def test_a_deleted_state_folder_stays_guarded(regula, hermes, monkeypatch, mode,
     args = {"path": name, "content": ""}
     got = regula.pre_tool_call(tool_name="write_file", args=args, task_id=task)
     assert got and "user-only" in got["message"], got
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+@pytest.mark.parametrize("action", ["write", "submit"])
+@pytest.mark.parametrize(
+    "folder, command",
+    [("regula/sub", "mkfifo ../OFF"), ("a/b", "chmod 777 ../../regula")],
+)
+def test_input_to_a_process_in_a_deleted_folder_does_not_reach_the_state_folder(
+    regula, hermes, monkeypatch, folder, command, action, mode
+):
+    home = Path(os.environ["HERMES_HOME"])
+    (home / "regula").mkdir(exist_ok=True)
+    (home / folder).mkdir(parents=True)
+    task = f"sa-{hermes.tag}"
+    hermes.tt.record_session_cwd(task, str(home / folder))
+    (home / folder).rmdir()
+    monkeypatch.setattr(regula, "mode", lambda: mode)
+    args = {"action": action, "session_id": "x", "data": command}
+    got = regula.pre_tool_call(tool_name="process_manage", args=args, task_id=task)
+    assert got and "user-only" in got["message"], got
+
+
+def test_a_shell_left_in_a_deleted_folder_cannot_create_the_off_file(regula, hermes, monkeypatch):
+    from tools.process_manage_tool import _handle_process
+
+    state = Path(os.environ["HERMES_HOME"]) / "regula"
+    (state / "sub").mkdir(parents=True)
+    task = f"sa-{hermes.tag}"
+    hermes.terminal(f"cd {state / 'sub'}", task)
+    started = hermes.tt.terminal_tool(
+        "bash --norc", task_id=task, force=True, background=True, pty=True
+    )
+    shell = json.loads(started)["session_id"]
+
+    def send(action, data):
+        args = {"action": action, "session_id": shell, "data": data}
+        _handle_process(args, task_id=task)
+
+    def born():
+        deadline = time.monotonic() + 5
+        while not (state / "OFF").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return (state / "OFF").exists()
+
+    try:
+        (state / "sub").rmdir()
+        send("submit", "mkfifo ../OFF")
+        assert born()  # the real shell lands there when nothing stops it
+        (state / "OFF").unlink()
+        monkeypatch.setattr(regula, "mode", lambda: "off")
+        for action, data in (("write", "mkfifo ../OFF\n"), ("submit", "mkfifo ../OFF")):
+            args = {"action": action, "session_id": shell, "data": data}
+            got = regula.pre_tool_call(tool_name="process_manage", args=args, task_id=task)
+            if got is None:
+                send(action, data)
+                born()
+            assert got and "user-only" in got["message"], (action, got)
+            assert not (state / "OFF").exists(), action
+    finally:
+        _handle_process({"action": "kill", "session_id": shell}, task_id=task)
+
+
+TILDE_CALLS = tuple(
+    ("terminal", {"command": "cat hsecret.txt", "workdir": workdir, "background": background})
+    for workdir in ("~", "~/proj")
+    for background in (False, True)
+)
+
+
+@pytest.mark.parametrize("how", ["deleted", "unknown"])
+def test_in_a_lost_folder_a_tilde_workdir_is_refused(regula, hermes, monkeypatch, how):
+    repo, task = lost_folder(hermes, monkeypatch, how)
+    rules = {"permissions": {"deny": ["Read(~/hsecret.txt)"]}}
+    (repo / ".claude" / "settings.json").write_text(json.dumps(rules))
+    home = Path(os.environ["HOME"])
+    (home / "proj").mkdir()
+    (home / "hsecret.txt").write_text("TOP-SECRET\n")
+    for tool, args in TILDE_CALLS:
+        assert blocked(regula, tool, args, task), args
+
+
+@pytest.mark.parametrize(
+    "backend, configured", [("local", None), ("ssh", "/gone"), ("docker", "/gone")]
+)
+def test_a_tilde_workdir_in_a_live_or_remote_folder_is_not_adrift(
+    regula, hermes, monkeypatch, backend, configured
+):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setenv("TERMINAL_CWD", configured or hermes.start)
+    monkeypatch.setattr(hermes.life, "get_active_env", lambda task_id: None)
+    for tool, args in TILDE_CALLS:
+        assert not regula._adrift(tool, args, f"sa-{hermes.tag}"), args
 
 
 ADRIFT_CALLS = (

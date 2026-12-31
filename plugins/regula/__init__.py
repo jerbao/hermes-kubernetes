@@ -347,11 +347,14 @@ def _adrift(tool_name: str, args: Any, task_id: str) -> bool:
         return path == "~" or str(path).startswith(("/", "~/"))
 
     if tool_name == "terminal":
+        workdir = str(args.get("workdir") or "")
+        if workdir.startswith("~"):  # the rules read it as the session's folder, Hermes as the home
+            return True
         alone = re.fullmatch(
             r"""\s*cd[ \t]+(?:[\w/~.+@-]+|'[^'\n]+'|"[^"$`\\\n]+")\s*""",
             str(args.get("command") or ""),
         )
-        return not folder and not full(args.get("workdir")) and not alone
+        return not folder and not workdir.startswith("/") and not alone
     paths = [args.get("path") or "."]
     if tool_name == "patch" and isinstance(args.get("patch"), str):
         paths = permissions._v4a_paths(args["patch"]) + [p for p in [args.get("path")] if p]
@@ -1407,10 +1410,10 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
         return None
     try:
         cwd = args.get("workdir") if tool_name == "terminal" else None
-        if tool_name not in ("terminal", "process_manage") and _live(task_id):
+        if tool_name != "terminal" and _live(task_id):
             from .fundamentum.terminal import session_folder
 
-            # the file tools write below the recorded folder even when it is gone, and create it again
+            # a gone folder still counts: the file tools create it again, a running process stays in it
             cwd = session_folder(task_id, _active_env(task_id))
         cwd = cwd or _cwd(task_id)
         if isinstance(cwd, str) and cwd.startswith("~"):
@@ -1428,9 +1431,8 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
         for p in paths:
             if isinstance(p, str) and p.strip():
                 plan.file(p.strip(), cwd)
-                plan.file(
-                    p, cwd
-                )  # the file tools keep a leading space, which makes the path relative
+                # the file tools keep a leading space, which makes the path relative
+                plan.file(p, cwd)
         return _plan_hit(plan, json.dumps(paths, default=str), roots)
     if tool_name == "terminal" or (
         tool_name == "process_manage" and args.get("action") in ("write", "submit")
