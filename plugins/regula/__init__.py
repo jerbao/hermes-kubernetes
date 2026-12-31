@@ -328,7 +328,7 @@ _LOST = (
     "call cannot be told; run `cd /a/folder/that/exists` alone in the terminal, then repeat the call"
 )
 _MOVED = (
-    "regula: another session moved this terminal, so a relative path here does not start from this "
+    "regula: this terminal stands in another folder, so a relative path here does not start from this "
     "session's folder; pass a full path, or run `cd /the/folder` alone in the terminal first"
 )
 
@@ -477,13 +477,18 @@ def _runner(task_id: str, cwd: str | None) -> project.Runner:
 
 
 def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None) -> str | None:
-    if posixpath.isabs(cwd):
-        return cwd
+    full = posixpath.isabs(cwd)
+    if full:
+        from tools.terminal_tool import tool_session_cwd
+
+        # without a record a remote shell stands in the target of a link, and `..` starts there
+        if _local() or not _live(task_id) or tool_session_cwd(task_id) or cwd != _cwd(task_id):
+            return cwd
     key = (task_id, cwd)
     with _LOCK:
         hit = _RESOLVED.get(key)
     if hit or not run:
-        return hit
+        return hit or (cwd if full else None)
     # `~` stays unquoted so the remote shell expands it (tools/terminal_tool.py:752)
     target = (
         "~"
@@ -493,14 +498,17 @@ def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None
         else shlex.quote(cwd)
     )
     # a remote ops._exec already cd's into env.cwd (tools/file_operations.py:229-239), so a relative cwd needs `pwd` only
-    cd = "" if target == shlex.quote(cwd) and cwd != "~" and not _local() else f"cd {target} && "
+    bare = target == shlex.quote(cwd) and cwd != "~" and not full
+    cd = "" if bare and not _local() else f"cd {target} && "
     # one round trip also caches the home, so a later `~` check costs no extra cold call
-    run_pwd = _bounded(_runner(task_id, None), deadline)
+    run_pwd = _bounded(_runner(task_id, "/" if full else None), deadline)
     # in a subshell: Hermes adopts the folder a command ends in, and a second read would start there
-    code, out = project.read(run_pwd, f"({cd}pwd && cd ~ && pwd)", _COLD_TIMEOUT)
+    code, out = project.read(run_pwd, f"({cd}pwd -P && cd ~ && pwd)", _COLD_TIMEOUT)
     lines = out.strip().splitlines()
     path, home = (lines[-2], lines[-1]) if len(lines) >= 2 else ("", "")
     if code != 0 or not posixpath.isabs(path) or not posixpath.isabs(home):
+        if full:
+            return cwd  # a deleted folder: the caller decides
         raise project.ProjectError(f"cannot resolve session cwd {cwd!r}")
     with _LOCK:
         _RESOLVED[key] = path

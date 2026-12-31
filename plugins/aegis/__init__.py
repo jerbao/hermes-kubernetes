@@ -137,6 +137,8 @@ def _run_dir(host: workspace.Workspace, workdir: Any) -> str:
     workdir = workdir if isinstance(workdir, str) else ""
     if workdir.startswith("/"):
         return workdir
+    if workdir and not workdir.startswith("~") and host.moved:
+        raise workspace.ProbeError("a relative workdir does not start from the session's folder")
     return posixpath.normpath(posixpath.join(host.cwd, workdir or "."))
 
 

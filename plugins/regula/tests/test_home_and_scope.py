@@ -101,7 +101,7 @@ def test_absolute_cwd_with_tilde_makes_exactly_one_call(hooks):
     fake = tilde(hooks)
     pre(hooks, "read_file", path="~/repo/ok")
     pre(hooks, "terminal", command="cat ~/repo/ok")
-    assert fake.calls == ["(cd ~ && pwd && cd ~ && pwd)"]
+    assert fake.calls == ["(cd ~ && pwd -P && cd ~ && pwd)"]
 
 
 def test_absolute_cwd_without_tilde_does_not_call_the_runner(hooks):

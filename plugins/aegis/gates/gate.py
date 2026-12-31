@@ -279,8 +279,8 @@ CWD_GONE = (
     "write_file and patch also accept a full path."
 )
 CWD_MOVED = (
-    "Aegis gates: another session moved this terminal, so a relative workdir does not start from this "
-    "session's folder; call blocked. Retry with a full path in workdir."
+    "Aegis gates: this terminal stands in another folder, so a relative workdir does not start from "
+    "this session's folder; call blocked. Retry with a full path in workdir."
 )
 
 

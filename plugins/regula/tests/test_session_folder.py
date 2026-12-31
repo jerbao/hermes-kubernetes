@@ -677,6 +677,125 @@ def test_in_a_lost_folder_every_gated_tool_is_refused(regula, hermes, monkeypatc
         assert got == {"action": "block", "message": regula._LOST}, (tool, args, got)
 
 
+def linked_repo(hermes):
+    """A project denying secret.txt, and a link to its folder a."""
+    repo = ruled_start(hermes)
+    (repo / "a").mkdir()
+    link = repo.parent / "link"
+    link.symlink_to(repo / "a")
+    return repo, link
+
+
+LINKED_READS = (
+    ("terminal", {"command": "cat ../secret.txt"}),
+    ("terminal", {"command": "cat ../secret.txt", "workdir": "."}),
+    ("terminal", {"command": "cat ../secret.txt", "background": True}),
+    ("read_file", {"path": "../secret.txt"}),
+    ("search_files", {"pattern": "TOP", "path": "../secret.txt"}),
+)
+
+
+def denies_the_reads(regula, calls, label):
+    for n, (tool, args) in enumerate(calls):
+        got = regula.pre_tool_call(tool_name=tool, args=args, task_id=f"{label}-{n}")
+        assert got and "Read(./secret.txt)" in got["message"], (label, tool, args, got)
+
+
+@pytest.mark.parametrize("used", [False, True])
+def test_a_linked_terminal_cwd_is_judged_in_the_links_target(regula, hermes, monkeypatch, used):
+    _, link = linked_repo(hermes)
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    if used:
+        hermes.terminal("ls", f"other-{hermes.tag}")
+    denies_the_reads(regula, LINKED_READS, f"new-{hermes.tag}")
+    assert hermes.terminal("cat ../secret.txt", f"ran-{hermes.tag}") == "TOP-SECRET"
+
+
+@pytest.fixture
+def ssh_shell(hermes, monkeypatch):
+    """No ssh server: a local shell standing in ``cwd`` plays the remote one."""
+    from tools.environments.local import LocalEnvironment
+    from tools.file_operations import ShellFileOperations
+
+    made = []
+
+    def open_at(cwd):
+        monkeypatch.setenv("TERMINAL_ENV", "ssh")
+        env = LocalEnvironment(cwd=str(cwd), timeout=30)
+        made.append(env)
+        ops = ShellFileOperations(env)
+        monkeypatch.setattr(ops, "_exec", mock.Mock(wraps=ops._exec))
+        monkeypatch.setattr(hermes.files, "_get_file_ops", lambda task_id="default": ops)
+        monkeypatch.setattr(hermes.life, "get_active_env", lambda task_id: env)
+        return env, ops
+
+    yield open_at
+    for env in made:
+        env.cleanup()
+
+
+@pytest.mark.parametrize("tilde", [False, True])
+def test_over_ssh_a_linked_terminal_cwd_is_judged_in_the_links_target(
+    regula, hermes, monkeypatch, ssh_shell, tilde
+):
+    repo, link = linked_repo(hermes)
+    if tilde:
+        link = Path(os.environ["HOME"]) / "link"
+        link.symlink_to(repo / "a")
+    monkeypatch.setenv("TERMINAL_CWD", "~/link" if tilde else str(link))
+    env, _ = ssh_shell(link)
+    before = env.cwd
+    # the remote shell takes no relative workdir
+    calls = [c for c in LINKED_READS if "workdir" not in c[1]]
+    denies_the_reads(regula, calls, f"ssh-{tilde}-{hermes.tag}")
+    assert env.cwd == before
+
+
+def test_over_ssh_the_host_resolves_a_folder_once(regula, hermes, monkeypatch, ssh_shell):
+    repo, link = linked_repo(hermes)
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    _, ops = ssh_shell(link)
+    # _abs alone: the file tools' own query is for_task's, not cached
+    for _ in range(3):
+        assert regula._abs(f"once-{hermes.tag}", str(link)) == str(repo / "a")
+    assert ops._exec.call_count == 1, ops._exec.call_args_list
+
+
+def test_over_ssh_an_unreadable_command_is_blocked_without_asking_the_terminal(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    _, link = linked_repo(hermes)
+    monkeypatch.setenv("TERMINAL_CWD", str(link))
+    _, ops = ssh_shell(link)
+    args = {"command": 'gh pr create --title "x'}
+    got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=f"unread-{hermes.tag}")
+    assert got and "could not read the command" in got["message"], got
+    assert ops._exec.call_count == 0, ops._exec.call_args_list
+
+
+def test_over_ssh_a_recorded_folder_is_not_asked_to_the_host(regula, hermes, ssh_shell):
+    _, link = linked_repo(hermes)
+    _, ops = ssh_shell(link)
+    task = f"rec-{hermes.tag}"
+    hermes.tt.record_session_cwd(task, str(link))
+    assert regula._abs(task, str(link)) == str(link)
+    assert ops._exec.call_count == 0, ops._exec.call_args_list
+    hermes.tt.clear_session_cwd(task)
+
+
+def test_over_ssh_a_deleted_configured_folder_raises_nothing_new(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    gone = str(Path(hermes.start) / "gone")
+    monkeypatch.setenv("TERMINAL_CWD", gone)
+    ssh_shell(hermes.moved)
+    task = f"gone-{hermes.tag}"
+    assert regula._abs(task, gone) == gone
+    for tool, args in (("terminal", {"command": "ls"}), ("read_file", {"path": "x"})):
+        got = regula.pre_tool_call(tool_name=tool, args=args, task_id=task)
+        assert got is None, (tool, args, got)
+
+
 @pytest.mark.parametrize("how", ["deleted", "unknown"])
 @pytest.mark.parametrize(
     "command",

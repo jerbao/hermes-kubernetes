@@ -11,6 +11,7 @@ import base64
 import contextlib
 import json
 import os
+import shlex
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -136,6 +137,11 @@ def session_folder(task_id: str, env: Any = None) -> str:
         mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
         env=env,
     )
+    if plan.env_type == "local" and os.path.isabs(folder):
+        from tools.terminal_tool import tool_session_cwd
+
+        # without a record the shell stands in the target of a link, and `..` starts there
+        return folder if tool_session_cwd(task_id) else os.path.realpath(folder)
     # `~` stays: the terminal's home may not be this process's. A deleted folder stays: the caller decides
     if plan.env_type != "local" or os.path.isabs(folder) or folder.startswith("~"):
         return folder
@@ -145,8 +151,9 @@ def session_folder(task_id: str, env: Any = None) -> str:
 
 
 def terminal_moved(task_id: str, folder: str, env: Any) -> bool:
-    """This session has no recorded folder and another one left the shared local terminal outside
-    ``folder``: Hermes starts a relative workdir from there."""
+    """This session has no recorded folder and the shared local terminal stands outside ``folder``:
+    Hermes starts a relative workdir from there. Another session moved it, or a call of this one that
+    named a workdir, which Hermes does not record."""
     from tools.terminal_tool import tool_session_cwd
 
     at = getattr(env, "cwd", None)
@@ -159,7 +166,7 @@ def for_task(task_id: str) -> Workspace:
     """The terminal host as Hermes' own file tools reach it: local, or over ssh/docker/kubernetes.
     The backend comes from Hermes' terminal config, never from a plugin setting."""
     from tools.file_tools import _get_file_ops
-    from tools.terminal_tool import _get_env_config
+    from tools.terminal_tool import _get_env_config, tool_session_cwd
 
     ops = _get_file_ops(task_id or "default")
     cwd = session_folder(task_id, ops.env)
@@ -182,6 +189,13 @@ def for_task(task_id: str) -> Workspace:
                 result = ops._exec(command, timeout=timeout, stdin_data=stdin, **where)
         return result.exit_code, result.stdout
 
+    if cwd not in ("", "~") and not tool_session_cwd(task_id):
+        # as in ``session_folder``, but only the host can read its links; a subshell keeps env.cwd
+        target = "~/" + shlex.quote(cwd[2:]) if cwd.startswith("~/") else shlex.quote(cwd)
+        code, output = run(f"(cd {target} && pwd -P)", TIMEOUT)
+        real = (output or "").strip().splitlines()[-1:]
+        if code == 0 and real and real[0].startswith("/"):
+            cwd = real[0]
     return RemoteWorkspace(cwd, run)
 
 

@@ -1623,6 +1623,7 @@ class RemoteRunSkipsFileSync(Env):
             "tools.terminal_tool": mod(
                 "tools.terminal_tool",
                 _get_env_config=lambda: {"env_type": "ssh"},
+                tool_session_cwd=lambda task_id: {"task-1": "/r"}.get(task_id),
                 session_cwd_key=lambda task_id: task_id,
                 _plan_execution=lambda *a, **kw: types.SimpleNamespace(
                     cwd="/default", env_type="ssh", host_cwd=None
@@ -2166,6 +2167,114 @@ class SessionFolder(Env):
         self.tt.record_session_cwd(task, start)
         self.addCleanup(self.tt.clear_session_cwd, task)
         self.assertFalse(workspace.terminal_moved(task, start, at))
+
+    def linked(self):
+        """terminal.cwd is a link to a folder of the repo: from there `..` is the repo."""
+        (self.start / "a").mkdir()
+        link = self.dir / "link"
+        link.symlink_to(self.start / "a")
+        os.environ["TERMINAL_CWD"] = str(link)
+        return link
+
+    def refuses_the_writes_through_the_link(self, label):
+        from aegis.gates import gate
+
+        calls = [
+            ("terminal", {"command": command, **how})
+            for command in ("rm -rf ../src", "echo x > ../src/app.py")
+            for how in ({}, {"workdir": "."}, {"background": True})
+        ]
+        calls.append(("write_file", {"path": "../src/app.py", "content": "x"}))
+        calls.append(("patch", {"path": "../src/app.py", "old_string": "a", "new_string": "b"}))
+        for n, (tool, args) in enumerate(calls):
+            with self.subTest(label=label, tool=tool, args=args):
+                task = f"w{n}-{len(label)}-{self.tag}"
+                space = workspace.Lazy(lambda: workspace.for_task(task))
+                v = gate.check(tool, args, "s", "t", workspace=space)
+                self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+
+    def test_a_linked_terminal_cwd_is_judged_in_the_links_target(self):
+        self.linked()
+        for label in ("new", "used"):
+            if label == "used":
+                self.terminal("ls", f"other-{self.tag}")
+            self.refuses_the_writes_through_the_link(label)
+            self.assertEqual(workspace.for_task(f"new-{self.tag}").cwd, str(self.start / "a"))
+        # the premise, last because it records a folder: the shell's `..` is the repo
+        self.assertEqual(self.terminal("ls ../src", f"ran-{self.tag}"), "app.py")
+
+    def ssh_shell(self, cwd):
+        """No ssh server: a local shell standing in ``cwd`` plays the remote one."""
+        from tools.environments.local import LocalEnvironment
+        from tools.file_operations import ShellFileOperations
+
+        os.environ["TERMINAL_ENV"] = "ssh"
+        env = LocalEnvironment(cwd=str(cwd), timeout=30)
+        self.addCleanup(env.cleanup)
+        ops = ShellFileOperations(env)
+        p = mock.patch.object(self.file_tools, "_get_file_ops", lambda task_id="default": ops)
+        p.start()
+        self.addCleanup(p.stop)
+        return env, ops
+
+    def test_over_ssh_a_linked_terminal_cwd_is_judged_in_the_links_target(self):
+        link = self.linked()
+        home_link = Path(os.environ["HOME"]) / "link"
+        home_link.symlink_to(self.start / "a")
+        for configured, at in ((str(link), link), ("~/link", home_link)):
+            os.environ["TERMINAL_CWD"] = configured
+            env, _ = self.ssh_shell(at)
+            before = env.cwd
+            self.assertEqual(workspace.for_task(f"new-{self.tag}").cwd, str(self.start / "a"))
+            self.refuses_the_writes_through_the_link(configured)
+            self.assertEqual(env.cwd, before, "the check moved the session")
+
+    def test_over_ssh_a_deleted_configured_folder_stays_cwd_gone(self):
+        os.environ["TERMINAL_CWD"] = str(self.dir / "gone")
+        self.ssh_shell(self.moved)
+        got = self.verdict("rm -rf src", f"new-{self.tag}")
+        self.assertEqual(got, (False, "cwd_gone"))
+
+    def test_over_ssh_a_recorded_folder_is_not_asked_to_the_host(self):
+        link = self.linked()
+        _, ops = self.ssh_shell(link)
+        task = f"ssh-{self.tag}"
+        self.tt.record_session_cwd(task, str(link))
+        self.addCleanup(self.tt.clear_session_cwd, task)
+        with mock.patch.object(ops, "_exec", wraps=ops._exec) as execs:
+            self.assertEqual(workspace.for_task(task).cwd, str(link))
+        self.assertEqual(execs.call_count, 0)
+
+    def test_on_a_moved_terminal_a_test_run_with_a_relative_workdir_credits_no_repo(self):
+        task = self.moved_by_another()
+        self.mode(verify="on")
+        marks = {str(self.start): True, str(self.moved): True}
+        p = mock.patch.object(plugin, "_WORKSPACE", workspace.for_task)
+        p.start()
+        self.addCleanup(p.stop)
+        for extra, expected in (
+            ({"workdir": "."}, marks),
+            ({}, {**marks, str(self.start): False}),
+        ):
+            with self.subTest(extra=extra):
+                plugin._CHECKS["s"] = dict(marks)
+                args = {"command": "pytest -q", **extra}
+                call = {"task_id": task, "tool_call_id": "c"}
+                plugin.pre_tool_call("terminal", args, "s", "t", **call)
+                plugin.post_tool_call("terminal", args, "s", "t", "ok", **call)
+                self.assertEqual(plugin._CHECKS["s"], expected)
+
+    def test_one_session_that_left_its_folder_with_a_workdir_is_refused(self):
+        (self.start / "a").mkdir()
+        task = f"solo-{self.tag}"
+        self.addCleanup(self.tt.clear_session_cwd, task)
+        out = json.loads(
+            self.tt.terminal_tool("cd a && ls", task_id=task, workdir=str(self.start), force=True)
+        )
+        self.assertEqual(out["exit_code"], 0, out)
+        v = self.check("echo x > src/app.py", task, workdir=".")
+        self.assertEqual((v.allow, v.reason), (False, "cwd_moved"), v.message)
+        self.assertIn("this terminal stands in another folder", v.message)
 
 
 class ProfileConfig(Env):
