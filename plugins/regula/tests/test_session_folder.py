@@ -288,6 +288,120 @@ def test_in_a_deleted_folder_what_the_rules_cannot_place_is_refused(regula, herm
         assert regula.pre_tool_call(tool_name=tool, args=args, task_id=task) is None, (tool, args)
 
 
+def lost_folder(hermes, monkeypatch, how):
+    """deleted_folder, or the same project with a session whose folder is unknown."""
+    repo, task = deleted_folder(hermes)
+    if how == "unknown":
+        monkeypatch.setenv("TERMINAL_CWD", "proj")
+        task = f"new-{hermes.tag}"
+    return repo, task
+
+
+def test_in_a_deleted_folder_a_leading_space_keeps_the_path_relative(regula, hermes):
+    repo, task = deleted_folder(hermes)
+    path = " /../../secret.txt"
+    for tool, args in (
+        ("read_file", {"path": path}),
+        ("write_file", {"path": path, "content": "x"}),
+        ("patch", {"path": path, "old_string": "a", "new_string": "b"}),
+    ):
+        assert blocked(regula, tool, args, task), (tool, args)
+
+
+def test_a_v4a_header_drops_the_leading_space_as_hermes_does(regula, hermes):
+    from tools.builtin.files.v4a import parse_v4a_patch
+
+    repo, task = deleted_folder(hermes)
+    permissions = importlib.import_module("regula_folder.permissions")
+    for path in (" ../secret.txt", f" {repo / 'secret.txt'}", " /../../secret.txt"):
+        operations, error = parse_v4a_patch(v4a(path))
+        assert not error
+        assert [o.file_path for o in operations] == permissions._v4a_paths(v4a(path))
+
+    assert blocked(regula, "patch", {"mode": "patch", "patch": v4a(" ../secret.txt")}, task)
+    args = {"mode": "patch", "patch": v4a(f" {repo / 'secret.txt'}")}
+    got = regula.pre_tool_call(tool_name="patch", args=args, task_id=task)
+    assert got and "Read(./secret.txt)" in got["message"], got
+
+
+@pytest.mark.parametrize("how", ["deleted", "unknown"])
+def test_in_a_lost_folder_input_to_a_process_is_refused(regula, hermes, monkeypatch, how):
+    _, task = lost_folder(hermes, monkeypatch, how)
+    for action in ("write", "submit"):
+        args = {"action": action, "session_id": "x", "data": "cat secret.txt"}
+        assert blocked(regula, "process_manage", args, task), action
+    for action in ("list", "poll", "log", "kill"):
+        args = {"action": action, "session_id": "x"}
+        got = regula.pre_tool_call(tool_name="process_manage", args=args, task_id=task)
+        assert got is None, (action, got)
+
+
+@pytest.mark.parametrize("how", ["deleted", "unknown"])
+def test_in_a_lost_folder_every_path_of_a_search_must_be_full(regula, hermes, monkeypatch, how):
+    repo, task = lost_folder(hermes, monkeypatch, how)
+    other = str(repo / "other.txt")
+    for separator in (" ", ",", ", "):
+        args = {"pattern": "TOP", "path": f"{other}{separator}secret.txt"}
+        assert blocked(regula, "search_files", args, task), separator
+        args = {"pattern": "TOP", "path": f"{other}{separator}{repo / 'src'}"}
+        got = regula.pre_tool_call(tool_name="search_files", args=args, task_id=task)
+        assert got is None, (separator, got)
+
+
+def test_in_an_unknown_folder_what_names_its_own_place_passes(regula, hermes, monkeypatch):
+    monkeypatch.setenv("TERMINAL_CWD", "proj")
+    spaced = Path(hermes.start) / "with space"
+    spaced.mkdir()
+    task = f"sa-{hermes.tag}"
+    for tool, args in (
+        ("terminal", {"command": "pwd", "workdir": "~"}),
+        ("read_file", {"path": "~"}),
+        ("search_files", {"pattern": "x", "path": "~"}),
+        ("terminal", {"command": f"cd {hermes.moved}"}),
+        ("terminal", {"command": f"cd '{hermes.moved}'"}),
+        ("terminal", {"command": f'cd "{hermes.moved}"'}),
+        ("terminal", {"command": f"cd '{spaced}'"}),
+        ("terminal", {"command": f'cd "{spaced}"'}),
+    ):
+        got = regula.pre_tool_call(tool_name=tool, args=args, task_id=task)
+        assert got is None, (tool, args, got)
+    for command in (
+        'cd "$X"',
+        'cd "$(pwd)"',
+        f"cd {hermes.moved}; ls",
+        f"cd {hermes.moved} && ls",
+        "cd\n./x.sh",
+    ):
+        assert blocked(regula, "terminal", {"command": command}, task), command
+
+
+@pytest.mark.parametrize("alive", [True, False])
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_a_leading_space_does_not_reach_the_state_folder(regula, hermes, monkeypatch, mode, alive):
+    from tools.builtin.files import tool
+
+    # regula alone: the core denies the folder too, once any test has called register()
+    file_safety = importlib.import_module("agent.file_safety")
+    monkeypatch.setattr(file_safety, "_PLUGIN_PROTECTED_SUBPATHS", [])
+    state = Path(os.environ["HERMES_HOME"]) / "regula"
+    (state / "sub").mkdir(parents=True)
+    task = f"sa-{hermes.tag}"
+    hermes.tt.record_session_cwd(task, str(state / "sub"))
+    if not alive:
+        (state / "sub").rmdir()
+    args = {"path": " /../../OFF", "content": ""}
+    wrote = tool._handle_write_file(args, task_id=task)
+    assert (state / "OFF").exists(), wrote  # the real tool lands there when nothing stops it
+    assert (state / "sub").exists() is alive
+    (state / "OFF").unlink()
+    monkeypatch.setattr(regula, "mode", lambda: mode)
+    got = regula.pre_tool_call(tool_name="write_file", args=args, task_id=task)
+    if got is None:
+        tool._handle_write_file(args, task_id=task)
+    assert got and "user-only" in got["message"], got
+    assert not (state / "OFF").exists()
+
+
 @pytest.mark.parametrize("mode", ["on", "off"])
 @pytest.mark.parametrize("name", ["OFF", "trust.json"])
 def test_a_deleted_state_folder_stays_guarded(regula, hermes, monkeypatch, mode, name):
@@ -309,6 +423,9 @@ ADRIFT_CALLS = (
     ("write_file", {"path": "x", "content": ""}),
     ("patch", {"mode": "patch", "patch": v4a("x")}),
     ("search_files", {"pattern": "x"}),
+    ("process_manage", {"action": "submit", "session_id": "x", "data": "y"}),
+    ("read_file", {"path": " /x"}),
+    ("search_files", {"pattern": "x", "path": "/a b"}),
 )
 
 

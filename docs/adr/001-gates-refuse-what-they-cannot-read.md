@@ -24,6 +24,9 @@ a publishing `gh`), `9c086b6` (a recursive delete with an unknown target), `9fa7
 First use: when the session's folder was deleted, `aegis` refuses every write it sees in a terminal
 command or in `execute_code`, even with an explicit `workdir` or a full path, until a lone `cd` moves
 the session to a folder that exists. `write_file` and `patch` with a full path are checked as usual.
+In the same case `regula` refuses `execute_code`, input to a running process and relative paths in the
+file tools, reads included, because the project rules would be read from another folder. On the local
+terminal a relative `terminal.cwd` counts as a deleted folder until a `cd` records a full path.
 
 ## Consequences
 

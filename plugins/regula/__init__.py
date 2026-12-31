@@ -326,7 +326,9 @@ def _cwd(task_id: str) -> str | None:
 def _adrift(tool_name: str, args: Any, task_id: str) -> bool:
     """The session's local folder is gone or unknown, and this call would run somewhere the rules
     were not read from: only the terminal falls back to the nearest folder that exists."""
-    if tool_name not in _GATED or tool_name == "process_manage" or not isinstance(args, dict):
+    if tool_name not in _GATED or not isinstance(args, dict):
+        return False
+    if tool_name == "process_manage" and args.get("action") not in ("write", "submit"):
         return False
     try:
         if not _local():
@@ -338,16 +340,25 @@ def _adrift(tool_name: str, args: Any, task_id: str) -> bool:
         return False  # `_rules` asks the same question and refuses the call
     if folder.startswith("~") or os.path.isdir(folder):
         return False
-    if tool_name == "execute_code":
+    if tool_name in ("execute_code", "process_manage"):
         return True
+
+    def full(path: Any) -> bool:
+        return path == "~" or str(path).startswith(("/", "~/"))
+
     if tool_name == "terminal":
-        full = str(args.get("workdir") or "").startswith(("/", "~/"))
-        alone = re.fullmatch(r"\s*cd\s+[\w/~.+@-]+\s*", str(args.get("command") or ""))
-        return not folder and not full and not alone
+        alone = re.fullmatch(
+            r"""\s*cd[ \t]+(?:[\w/~.+@-]+|'[^'\n]+'|"[^"$`\\\n]+")\s*""",
+            str(args.get("command") or ""),
+        )
+        return not folder and not full(args.get("workdir")) and not alone
     paths = [args.get("path") or "."]
     if tool_name == "patch" and isinstance(args.get("patch"), str):
         paths = permissions._v4a_paths(args["patch"]) + [p for p in [args.get("path")] if p]
-    return any(not str(p).strip().startswith(("/", "~/")) for p in paths)
+    if tool_name == "search_files":  # Hermes splits one string into several paths
+        paths = re.split(r"[\s,]+", str(paths[0]))
+    # not stripped: the file tools keep a leading space, which makes the path relative
+    return not all(full(p) for p in paths)
 
 
 def _active_env(task_id: str) -> Any:
@@ -1417,6 +1428,9 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
         for p in paths:
             if isinstance(p, str) and p.strip():
                 plan.file(p.strip(), cwd)
+                plan.file(
+                    p, cwd
+                )  # the file tools keep a leading space, which makes the path relative
         return _plan_hit(plan, json.dumps(paths, default=str), roots)
     if tool_name == "terminal" or (
         tool_name == "process_manage" and args.get("action") in ("write", "submit")
