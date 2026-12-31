@@ -273,8 +273,8 @@ def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verd
 _SOMEWHERE = "/\0aegis-cwd"
 
 CWD_GONE = (
-    "Aegis gates: the session's folder was deleted, so a write from the terminal or execute_code "
-    "cannot be checked, even with a workdir or a full path; call blocked. First run "
+    "Aegis gates: the session's folder was deleted or is not a full path, so a write from the "
+    "terminal or execute_code cannot be checked, even with a workdir or a full path; call blocked. First run "
     "`cd /a/folder/that/exists` in the terminal, alone and without a workdir, then retry. "
     "write_file and patch also accept a full path."
 )

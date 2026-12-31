@@ -1885,11 +1885,11 @@ class SessionFolder(Env):
         ran = self.terminal("pwd", task_id)  # after: a command records the session's folder
         self.assertEqual((judged, ran), (str(folder), str(folder)))
 
-    def check(self, command, task_id):
+    def check(self, command, task_id, **args):
         from aegis.gates import gate
 
         space = workspace.Lazy(lambda: workspace.for_task(task_id))
-        return gate.check("terminal", {"command": command}, "s", "t", workspace=space)
+        return gate.check("terminal", {"command": command, **args}, "s", "t", workspace=space)
 
     def refuses_the_delete(self, task_id, command="rm -rf src", repo=None):
         v = self.check(command, task_id)
@@ -1972,25 +1972,30 @@ class SessionFolder(Env):
                 self.terminal(f"cd {self.moved}", task_id)
                 self.judged_where_it_runs(task_id, self.moved)
 
-    def test_a_relative_folder_is_judged_where_the_terminal_enters_it(self):
+    def test_a_relative_folder_is_refused_until_a_cd_records_a_full_path(self):
         self.addCleanup(os.chdir, os.getcwd())
-        os.chdir(self.dir)
-        os.environ["TERMINAL_CWD"] = "start"
-        # the folder another session moves to holds an unexplored repo of the same name
-        other = self.moved / "start"
-        shutil.copytree(self.start, other)
-
-        def judge(state, repo):
-            task = f"{state}-{self.tag}"
-            for command in ("rm -rf src", "rm src/app.py", "echo x > src/app.py"):
-                with self.subTest(state=state, command=command):
-                    self.refuses_the_delete(task, command, repo)
-            self.judged_where_it_runs(task, repo)
-
-        judge("first", self.start)  # not open yet: the gate is the first to reach the terminal
-        judge("open", self.start)
-        self.terminal(f"cd {self.moved}", f"mover-{self.tag}")
-        judge("moved", other)
+        os.chdir(self.start)
+        proj = self.start / "proj"
+        for configured, nested in (("proj", False), ("proj", True), ("../start/proj", False)):
+            with self.subTest(configured=configured, nested=nested):
+                shutil.rmtree(proj, ignore_errors=True)
+                (proj / "src").mkdir(parents=True)
+                (proj / "src" / "app.py").write_text("a = 1\n")
+                git_baseline(proj)
+                if nested:
+                    (proj / "proj").mkdir()
+                os.environ["TERMINAL_CWD"] = configured
+                task = f"rel-{nested}-{len(configured)}-{self.tag}"
+                self.addCleanup(self.tt.clear_session_cwd, task)
+                for background in (True, False):
+                    v = self.check("rm -rf src", task, background=background)
+                    self.assertEqual((v.allow, v.reason), (False, "cwd_gone"), v.message)
+                    self.assertEqual((proj / "src" / "app.py").read_text(), "a = 1\n")
+                v = self.check(f"cd {proj}", task)
+                self.assertEqual((v.allow, v.reason), (True, "ok"), v.message)
+                self.terminal(f"cd {proj}", task)
+                self.refuses_the_delete(task, repo=proj)
+                self.judged_where_it_runs(task, proj)
 
     def test_a_deleted_configured_folder_refuses_the_delete_and_allows_the_cd(self):
         gone = self.dir / "gone"

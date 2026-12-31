@@ -138,11 +138,9 @@ def session_folder(task_id: str, env: Any = None) -> str:
     # `~` stays: the terminal's home may not be this process's. A deleted folder stays: the caller decides
     if plan.env_type != "local" or os.path.isabs(folder) or folder.startswith("~"):
         return folder
-    from tools.environments.local import _resolve_local_initial_cwd, _resolve_safe_cwd
-
-    # the shell enters a relative folder from the one it stands in, which for a new shell is that same folder
-    base = getattr(env, "cwd", None) or _resolve_local_initial_cwd(folder)
-    return _resolve_safe_cwd(os.path.normpath(os.path.join(base, folder)))
+    # a relative folder is entered from a different place by the foreground shell, by background
+    # commands and by the file tools: no single answer holds until a `cd` records a full path
+    return ""
 
 
 def for_task(task_id: str) -> Workspace:
@@ -154,7 +152,8 @@ def for_task(task_id: str) -> Workspace:
     ops = _get_file_ops(task_id or "default")
     cwd = session_folder(task_id, ops.env)
     if (_get_env_config().get("env_type") or "local") == "local":
-        return LocalWorkspace(cwd)
+        # an unknown folder counts as a deleted one: nothing can exist below a file
+        return LocalWorkspace(cwd or "/dev/null/unknown-folder")
 
     where: Dict[str, str] = {}
 

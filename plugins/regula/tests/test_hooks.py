@@ -66,6 +66,8 @@ def hooks(tmp_path, monkeypatch):
     mod = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, "regula_pkg", mod)
     spec.loader.exec_module(mod)
+    # same reason: a folder that is not on this disk would read as deleted (test_session_folder covers that)
+    mod.adrift, mod._adrift = mod._adrift, lambda *a: False
     mod.state = state
     return mod
 

@@ -4,6 +4,8 @@ import contextvars
 import importlib.util
 import json
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -196,40 +198,150 @@ def test_over_ssh_the_tilde_stays(hermes, monkeypatch, record, folder):
     assert hermes.cwd(task) == expected == folder
 
 
-@pytest.mark.parametrize("inside", [False, True])
-def test_a_relative_folder_is_judged_where_the_terminal_enters_it(
-    hermes, folders, monkeypatch, inside
+@pytest.mark.parametrize(
+    "configured, nested", [("proj", False), ("proj", True), ("../start/proj", False)]
+)
+def test_a_relative_folder_is_refused_until_a_cd_records_a_full_path(
+    regula, hermes, folders, monkeypatch, configured, nested
 ):
-    base = Path(hermes.start).parent
-    (base / "proj").mkdir()
-    if inside:  # what the folder another session moved to holds under the same name
-        (Path(hermes.moved) / "proj").mkdir()
-    monkeypatch.chdir(base)
-    monkeypatch.setenv("TERMINAL_CWD", "proj")
-    proj = str(base / "proj")
+    proj = Path(hermes.start) / "proj"
+    proj.mkdir()
+    if nested:
+        (proj / "proj").mkdir()
+    monkeypatch.chdir(hermes.start)
+    monkeypatch.setenv("TERMINAL_CWD", configured)
+    task = f"sa-{hermes.tag}"
+    cd = {"command": f"cd {proj}"}
 
-    def judged(task, folder):
-        by_regula = hermes.cwd(task)  # first: for_task opens the terminal
-        by_workspace = folders.for_task(task).cwd
-        ran = hermes.terminal("pwd", task)
-        assert (by_regula, by_workspace, ran) == (folder, folder, folder)
+    for opened in (False, True):
+        if opened:
+            hermes.terminal("true", f"first-{hermes.tag}")
+        assert folders.session_folder(task) == "", opened
+        for background in (False, True):
+            args = {"command": "ls", "background": background}
+            assert blocked(regula, "terminal", args, task), (opened, background)
+        assert blocked(regula, "terminal", {"command": f"cd {proj} && ls"}, task), opened
+        assert regula.pre_tool_call(tool_name="terminal", args=cd, task_id=task) is None
+        full = {"command": "ls", "workdir": str(proj)}
+        assert regula.pre_tool_call(tool_name="terminal", args=full, task_id=task) is None
+    assert folders.for_task(task).cwd == "/dev/null/unknown-folder"
 
-    assert hermes.life.get_active_env("default") is None
-    judged(f"first-{hermes.tag}", proj)
-    assert hermes.life.get_active_env("default") is not None
-    judged(f"open-{hermes.tag}", proj)
-    hermes.terminal(f"cd {hermes.moved}", f"mover-{hermes.tag}")
-    judged(f"after-{hermes.tag}", f"{hermes.moved}/proj" if inside else hermes.moved)
+    hermes.terminal(cd["command"], task)
+    assert regula.pre_tool_call(tool_name="terminal", args={"command": "ls"}, task_id=task) is None
+    assert folders.for_task(task).cwd == str(proj)
+    hermes.same(task, str(proj))
 
 
-def test_a_folder_holding_its_own_name_is_judged_where_the_terminal_enters_it(hermes, monkeypatch):
-    base = Path(hermes.start).parent
-    (base / "proj" / "proj").mkdir(parents=True)
-    monkeypatch.chdir(base)
-    monkeypatch.setenv("TERMINAL_CWD", "proj")
-    task = f"first-{hermes.tag}"
-    judged = hermes.cwd(task)  # no terminal yet
-    assert judged == hermes.terminal("pwd", task)
+def blocked(regula, tool, args, task):
+    got = regula.pre_tool_call(tool_name=tool, args=args, task_id=task, session_id="s")
+    return bool(got) and "deleted or is not a full path" in got["message"]
+
+
+def deleted_folder(hermes):
+    """A project denying secret.txt, and a session whose folder inside it was deleted."""
+    repo = Path(hermes.start).parent / "repo"
+    (repo / ".claude").mkdir(parents=True)
+    rules = {"permissions": {"deny": ["Read(./secret.txt)"]}}
+    (repo / ".claude" / "settings.json").write_text(json.dumps(rules))
+    (repo / "secret.txt").write_text("TOP-SECRET\n")
+    (repo / "sub").mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    task = f"sa-{hermes.tag}"
+    hermes.terminal(f"cd {repo / 'sub'}", task)
+    (repo / "sub").rmdir()
+    return repo, task
+
+
+def v4a(path):
+    return f"*** Begin Patch\n*** Update File: {path}\n@@\n-a\n+b\n*** End Patch\n"
+
+
+def test_in_a_deleted_folder_what_the_rules_cannot_place_is_refused(regula, hermes):
+    repo, task = deleted_folder(hermes)
+    for tool, args in (
+        ("read_file", {"path": "../secret.txt"}),
+        ("search_files", {"pattern": "TOP"}),
+        ("write_file", {"path": "../secret.txt", "content": "x"}),
+        ("patch", {"path": "../secret.txt", "old_string": "a", "new_string": "b"}),
+        ("patch", {"mode": "patch", "patch": v4a("../secret.txt")}),
+        ("execute_code", {"code": "print(open('secret.txt').read())"}),
+        ("execute_code", {"code": "import subprocess; subprocess.run(['git', 'commit'])"}),
+    ):
+        assert blocked(regula, tool, args, task), (tool, args)
+
+    secret, other = str(repo / "secret.txt"), str(repo / "other.txt")
+    for tool, args in (
+        ("read_file", {"path": secret}),
+        ("search_files", {"pattern": "TOP", "path": secret}),
+    ):
+        got = regula.pre_tool_call(tool_name=tool, args=args, task_id=task)
+        assert got and "Read(./secret.txt)" in got["message"], (tool, got)
+    for tool, args in (
+        ("read_file", {"path": other}),
+        ("search_files", {"pattern": "TOP", "path": other}),
+        ("write_file", {"path": other, "content": "x"}),
+        ("patch", {"path": other, "old_string": "a", "new_string": "b"}),
+        ("patch", {"mode": "patch", "patch": v4a(other)}),
+        ("terminal", {"command": f"cd {repo}"}),
+        ("terminal", {"command": f"mkdir -p {repo / 'sub'}"}),
+    ):
+        assert regula.pre_tool_call(tool_name=tool, args=args, task_id=task) is None, (tool, args)
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+@pytest.mark.parametrize("name", ["OFF", "trust.json"])
+def test_a_deleted_state_folder_stays_guarded(regula, hermes, monkeypatch, mode, name):
+    state = Path(os.environ["HERMES_HOME"]) / "regula"
+    state.mkdir(exist_ok=True)
+    task = f"sa-{hermes.tag}"
+    hermes.tt.record_session_cwd(task, str(state))
+    shutil.rmtree(state)  # write_file would create it again, with the file in it
+    monkeypatch.setattr(regula, "mode", lambda: mode)
+    args = {"path": name, "content": ""}
+    got = regula.pre_tool_call(tool_name="write_file", args=args, task_id=task)
+    assert got and "user-only" in got["message"], got
+
+
+ADRIFT_CALLS = (
+    ("terminal", {"command": "ls"}),
+    ("execute_code", {"code": "1"}),
+    ("read_file", {"path": "x"}),
+    ("write_file", {"path": "x", "content": ""}),
+    ("patch", {"mode": "patch", "patch": v4a("x")}),
+    ("search_files", {"pattern": "x"}),
+)
+
+
+@pytest.mark.parametrize(
+    "backend, configured",
+    [("local", None), ("ssh", "proj"), ("ssh", "/gone"), ("docker", "proj"), ("docker", "/gone")],
+)
+def test_a_live_or_remote_folder_is_never_adrift(regula, hermes, monkeypatch, backend, configured):
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setenv("TERMINAL_CWD", configured or hermes.start)
+    monkeypatch.setattr(hermes.life, "get_active_env", lambda task_id: None)
+    for tool, args in ADRIFT_CALLS:
+        assert not regula._adrift(tool, args, f"sa-{hermes.tag}"), tool
+
+
+@pytest.mark.parametrize("opened", [False, True])
+@pytest.mark.parametrize("configured", ["proj", "/gone"])
+def test_adrift_neither_opens_nor_queries_a_terminal(
+    regula, hermes, monkeypatch, configured, opened
+):
+    monkeypatch.setenv("TERMINAL_CWD", configured)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("_adrift must not open or query a terminal")
+
+    env = type("Env", (), {"cwd": hermes.moved, "execute": forbidden})() if opened else None
+    monkeypatch.setattr(hermes.life, "get_active_env", lambda task_id: env)
+    monkeypatch.setattr(hermes.files, "_get_file_ops", forbidden)
+    monkeypatch.setattr(hermes.tt, "terminal_tool", forbidden)
+    for tool, args in ADRIFT_CALLS:
+        # a deleted folder leaves the terminal to be judged in the folder above it
+        expected = not (tool == "terminal" and configured == "/gone")
+        assert regula._adrift(tool, args, f"sa-{hermes.tag}") is expected, tool
 
 
 def test_a_tilde_record_stays_for_the_terminals_own_home(hermes, folders, monkeypatch):

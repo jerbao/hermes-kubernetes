@@ -309,12 +309,45 @@ def _cwd(task_id: str) -> str | None:
 
     if not _live(task_id):
         return tool_session_cwd(task_id)
-    folder = session_folder(task_id, _active_env(task_id))
-    if not _local() or not os.path.isabs(folder) or os.path.isdir(folder):
+    env = _active_env(task_id)
+    folder = session_folder(task_id, env)
+    if not _local() or folder.startswith("~") or os.path.isdir(folder):
         return folder
-    from tools.environments.local import _resolve_safe_cwd
+    from tools.environments.local import _resolve_local_initial_cwd, _resolve_safe_cwd
+    from tools.terminal_tool import _get_env_config
 
+    if not folder:  # unknown: `_adrift` already refused what depends on it
+        folder = getattr(env, "cwd", None) or _resolve_local_initial_cwd(
+            _get_env_config().get("cwd") or ""
+        )
     return _resolve_safe_cwd(folder)  # where Hermes runs the command when the folder is gone
+
+
+def _adrift(tool_name: str, args: Any, task_id: str) -> bool:
+    """The session's local folder is gone or unknown, and this call would run somewhere the rules
+    were not read from: only the terminal falls back to the nearest folder that exists."""
+    if tool_name not in _GATED or tool_name == "process_manage" or not isinstance(args, dict):
+        return False
+    try:
+        if not _local():
+            return False
+        from .fundamentum.terminal import session_folder
+
+        folder = session_folder(task_id, _active_env(task_id))
+    except Exception:
+        return False  # `_rules` asks the same question and refuses the call
+    if folder.startswith("~") or os.path.isdir(folder):
+        return False
+    if tool_name == "execute_code":
+        return True
+    if tool_name == "terminal":
+        full = str(args.get("workdir") or "").startswith(("/", "~/"))
+        alone = re.fullmatch(r"\s*cd\s+[\w/~.+@-]+\s*", str(args.get("command") or ""))
+        return not folder and not full and not alone
+    paths = [args.get("path") or "."]
+    if tool_name == "patch" and isinstance(args.get("patch"), str):
+        paths = permissions._v4a_paths(args["patch"]) + [p for p in [args.get("path")] if p]
+    return any(not str(p).strip().startswith(("/", "~/")) for p in paths)
 
 
 def _active_env(task_id: str) -> Any:
@@ -887,6 +920,15 @@ def pre_tool_call(
 ) -> dict[str, str] | None:
     deadline = time.monotonic() + _DEADLINE
     gated = tool_name in _GATED
+    if _adrift(tool_name, args, task_id):
+        return {
+            "action": "block",
+            "message": (
+                "regula: the session's folder was deleted or is not a full path, so the project rules "
+                "for this call cannot be told; run `cd /a/folder/that/exists` alone in the terminal, "
+                "or pass a full path to the file tools"
+            ),
+        }
     blocked = _gate(tool_name, args, task_id, deadline)
     if blocked:
         return blocked
@@ -1354,6 +1396,11 @@ def _store_targets(tool_name: str, args: dict, task_id: str = "") -> str | None:
         return None
     try:
         cwd = args.get("workdir") if tool_name == "terminal" else None
+        if tool_name not in ("terminal", "process_manage") and _live(task_id):
+            from .fundamentum.terminal import session_folder
+
+            # the file tools write below the recorded folder even when it is gone, and create it again
+            cwd = session_folder(task_id, _active_env(task_id))
         cwd = cwd or _cwd(task_id)
         if isinstance(cwd, str) and cwd.startswith("~"):
             # the terminal's home when already known: this check must not open or query a terminal

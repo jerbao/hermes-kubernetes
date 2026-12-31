@@ -57,11 +57,13 @@ def test_gate_asks_approval_for_rule_file_via_process_manage(hooks):
 # ---- 5. relative cwd ----
 
 
-def test_relative_local_cwd_gets_quoted_cd(hooks):
+def test_relative_local_cwd_is_refused_without_a_read(hooks):
     fake = setup(hooks, Fake((0, "/repo\n/home/nyra\n")), cwd="my sub", warm=False)
     hooks._CACHE["/repo"] = ("", found())
-    pre(hooks, "read_file", path="x")
-    assert fake.calls == ["(cd 'my sub' && pwd && cd ~ && pwd)"]
+    hooks._adrift = hooks.adrift
+    out = pre(hooks, "read_file", path="x")
+    assert out["action"] == "block" and "not a full path" in out["message"]
+    assert fake.calls == []
 
 
 def test_relative_remote_cwd_gets_only_pwd(hooks, monkeypatch):
