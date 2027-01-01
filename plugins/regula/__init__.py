@@ -612,9 +612,10 @@ def _fire(
         return None
     cwd = _cwd(task_id)
     cwd = cwd and _abs(task_id, cwd, cold, deadline)
+    stands = _stands(task_id)
     found: dict[str, tuple[str, project.Project]] = {}
     with _LOCK:
-        for folder in (_stands(task_id), cwd):
+        for folder in (stands, cwd):
             if folder and (hit := _CACHE.get(folder)):
                 # one repository runs its hooks once
                 found.setdefault(hit[1].root, (folder, hit[1]))
@@ -623,7 +624,7 @@ def _fire(
         # both repositories share the time one had
         end = time.monotonic() + hooks.BUDGET
         deadline = end if deadline is None else min(end, deadline)
-    for n, (root, (folder, loaded)) in enumerate(found.items()):
+    for root, (folder, loaded) in found.items():
         payload = {"session_id": session_id, "cwd": folder, **extra}
         got = hooks.run(event, payload, loaded, lambda at=folder: _runner(task_id, at), deadline)
         # a pinned script changed: reload so the new hashes show up as untrusted
@@ -638,9 +639,8 @@ def _fire(
         if not got:
             continue
         if got.get("action") == "block":
-            late = deadline is not None and deadline - time.monotonic() < 1
-            if got.pop("unfinished", None) and n and late:
-                # the configured folder only adds refusals: no time left for it leaves the first answer
+            if got.pop("unfinished", None) and stands and folder != stands:
+                # the configured folder only adds refusals: no answer from it leaves the first one
                 log.warning("regula: configured folder's hooks not finished: %s", got["message"])
                 continue
             return got
@@ -716,6 +716,9 @@ def pre_llm_call(
                 try:
                     _load(_bounded(_runner(task_id, at), deadline - _HOOK_SPARE), at)
                 except Exception as exc:
+                    # old rules would miss a deny added there; the next call loads again or refuses
+                    with _LOCK:
+                        _STALE.add(at)
                     log.warning("regula: rules where the terminal stands not refreshed: %s", exc)
         if found is None:
             return None

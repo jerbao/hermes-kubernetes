@@ -1904,9 +1904,13 @@ DENY = "echo '%s'" % json.dumps(
 @pytest.mark.parametrize("matcher", ["", "(Edit|Write)"])
 @pytest.mark.parametrize(
     "terminal_ends, does, runs",
-    [(24.5, None, ["terminal"]), (23.5, "lost-late", ["terminal", "configured"])],
+    [
+        (24.5, None, ["terminal"]),
+        (23.5, "lost-late", ["terminal", "configured"]),
+        (1, "lost-early", ["terminal", "configured"]),
+    ],
 )
-def test_over_ssh_a_configured_hook_out_of_time_leaves_the_terminals_answer(
+def test_over_ssh_a_configured_hook_without_an_answer_leaves_the_terminals_answer(
     regula, hermes, monkeypatch, ssh_shell, terminal_ends, does, runs, matcher
 ):
     configured, stands, ops, task = two_hooked(
@@ -1922,10 +1926,9 @@ def test_over_ssh_a_configured_hook_out_of_time_leaves_the_terminals_answer(
     "in_terminal, terminal_ends, does, why",
     [
         ("true", 23.5, "deny-late", "denied: no"),
-        ("true", 1, "lost-early", "could not run"),
         ("true", 25, "terminal-lost", "could not run"),
     ],
-    ids=["configured-denies-late", "configured-fails-early", "terminal-unanswered"],
+    ids=["configured-denies-late", "terminal-unanswered"],
 )
 def test_over_ssh_a_hook_refusal_stands_and_carries_no_internal_key(
     regula, hermes, monkeypatch, ssh_shell, in_terminal, terminal_ends, does, why
@@ -2005,3 +2008,151 @@ def test_over_ssh_a_glob_lost_in_the_configured_folder_keeps_its_other_rules(
     else:
         assert got and got["action"] == action, got
         assert why in got.get("rule_key", got["message"]), got
+
+
+def costs(ops, now, seconds):
+    """Every trip takes `seconds(command)`; one allowed less than that ends in 124 when its time is up."""
+
+    def trip(command, *args, **kwargs):
+        need, given = seconds(command), kwargs["timeout"]
+        now[0] += min(need, given)
+        return mock.Mock(exit_code=124, stdout="") if need > given else mock.DEFAULT
+
+    ops._exec.side_effect = trip
+
+
+@pytest.mark.parametrize(
+    "every, configured_only", [(4, 0), (5, 0), (6, 0), (8, 0), (0, 8)], ids="4 5 6 8 conf".split()
+)
+def test_over_ssh_a_slow_host_does_not_hide_a_rule_added_where_the_terminal_stands(
+    regula, hermes, monkeypatch, ssh_shell, every, configured_only
+):
+    configured = Path(hermes.start)
+    subprocess.run(["git", "init", "-q", str(configured)], check=True)
+    stands = denying(Path(hermes.moved), "Read(./other.txt)")
+    ops, task = stands_apart(hermes, monkeypatch, ssh_shell, configured, stands)
+    now = simulated_clock(regula, monkeypatch)
+    turn(regula, task)
+    assert str(stands) in regula._CACHE
+    assert pre(regula, "read_file", {"path": "secret.txt"}, task) is None
+    rules = {"permissions": {"deny": ["Read(./secret.txt)"]}}
+    (stands / ".claude" / "settings.json").write_text(json.dumps(rules))
+    costs(ops, now, lambda c: max(every, configured_only if str(configured) in c else 0))
+    for number in (2, 3, 4):
+        turn(regula, task)
+        for tool, args in SECRET_CALLS[:2]:
+            got = pre(regula, tool, args, task)
+            assert got and "Read(./secret.txt)" in got["message"], (number, tool, got)
+
+
+@pytest.mark.parametrize("back", [True, False], ids=["host-back", "still-silent"])
+def test_over_ssh_after_a_failed_reload_the_next_call_loads_again_or_refuses(
+    regula, hermes, monkeypatch, ssh_shell, back
+):
+    stands = denying(Path(hermes.moved), "Read(./other.txt)")
+    ops, task = stands_apart(hermes, monkeypatch, ssh_shell, hermes.start, stands)
+    turn(regula, task)
+    rules = {"permissions": {"deny": ["Read(./secret.txt)"]}}
+    (stands / ".claude" / "settings.json").write_text(json.dumps(rules))
+    lost = []
+
+    def lose(command, *args, **kwargs):
+        if str(stands) in command:
+            lost.append(command)
+            return mock.Mock(exit_code=255, stdout="")
+        return mock.DEFAULT
+
+    ops._exec.side_effect = lose
+    turn(regula, task)
+    assert lost
+    harmless = {"path": "harmless.txt"}
+    if back:
+        ops._exec.side_effect = None
+        got = pre(regula, "read_file", harmless, task)
+        assert got is None, got
+        got = pre(regula, "read_file", {"path": "secret.txt"}, task)
+        assert got and "Read(./secret.txt)" in got["message"], got
+    else:
+        got = pre(regula, "read_file", harmless, task)
+        assert got and "could not be loaded" in got["message"], got
+
+
+def configured_hook_apart(hermes, monkeypatch, ssh_shell, command, term):
+    """terminal.cwd has a PreToolUse hook; the terminal stands in a folder with none."""
+    configured = hooks_repo(Path(hermes.start), "PreToolUse", command)
+    stands = Path(hermes.moved)
+    if term == "repository":
+        subprocess.run(["git", "init", "-q", str(stands)], check=True)
+    ops, task = stands_apart(hermes, monkeypatch, ssh_shell, configured, stands)
+    return configured, ops, task
+
+
+TERMS = ["plain", "repository"]
+
+
+@pytest.mark.parametrize("term", TERMS)
+@pytest.mark.parametrize("how", ["raises", "exit 124"])
+def test_over_ssh_a_silent_configured_hook_refuses_nothing_without_terminal_hooks(
+    regula, hermes, monkeypatch, ssh_shell, how, term
+):
+    command = "true" if how == "raises" else how
+    configured, ops, task = configured_hook_apart(hermes, monkeypatch, ssh_shell, command, term)
+    trust_loaded(regula, task, configured)
+    ran = []
+
+    def lose(sent, *args, **kwargs):
+        if runs_hook(sent, configured):
+            ran.append(sent)
+            if how == "raises":
+                raise TimeoutError("no answer")
+        return mock.DEFAULT
+
+    ops._exec.side_effect = lose
+    got = pre(regula, "terminal", {"command": "ls"}, task)
+    assert ran
+    assert got is None, got
+
+
+@pytest.mark.parametrize("term", TERMS)
+@pytest.mark.parametrize(
+    "command, why",
+    [(DENY, "denied: no"), ("echo nope >&2; exit 2", "blocked: nope")],
+    ids=["deny", "exit-2"],
+)
+def test_over_ssh_a_configured_hook_that_refuses_holds_without_terminal_hooks(
+    regula, hermes, monkeypatch, ssh_shell, command, why, term
+):
+    configured, _, task = configured_hook_apart(hermes, monkeypatch, ssh_shell, command, term)
+    trust_loaded(regula, task, configured)
+    got = pre(regula, "terminal", {"command": "ls"}, task)
+    assert got and got["action"] == "block" and why in got["message"], got
+
+
+@pytest.mark.parametrize("term", TERMS)
+def test_over_ssh_a_changed_configured_script_refuses_without_terminal_hooks(
+    regula, hermes, monkeypatch, ssh_shell, term
+):
+    configured, _, task = configured_hook_apart(hermes, monkeypatch, ssh_shell, "sh hook.sh", term)
+    (configured / "hook.sh").write_text("true\n")
+    git(configured, "add", "-A")
+    trust_loaded(regula, task, configured)
+    (configured / "hook.sh").write_text("true # changed\n")
+    got = pre(regula, "terminal", {"command": "ls"}, task)
+    assert got and "script changed since trust" in got["message"], got
+
+
+@pytest.mark.parametrize("session", ["recorded", "local"])
+def test_a_silent_hook_of_the_sessions_own_folder_still_refuses(
+    regula, hermes, monkeypatch, ssh_shell, session
+):
+    configured = hooks_repo(Path(hermes.start), "PreToolUse", "exit 124")
+    monkeypatch.setenv("TERMINAL_CWD", str(configured))
+    task = f"own-{hermes.tag}"
+    if session == "recorded":
+        ssh_shell(hermes.moved)
+        hermes.tt.record_session_cwd(task, str(configured))
+    trust_loaded(regula, task, configured)
+    got = pre(regula, "terminal", {"command": "ls"}, task)
+    hermes.tt.clear_session_cwd(task)
+    assert got and "timed out" in got["message"], got
+    assert set(got) == {"action", "message"}, got

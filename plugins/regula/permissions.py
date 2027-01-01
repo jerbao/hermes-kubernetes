@@ -254,7 +254,7 @@ def _scan(command: str, depth: int = 0, st: dict | None = None) -> tuple[list[st
     st = st or {"wd": None, "lost": False, "vars": {}, "home": None, "root": "/"}
     sub = lambda s: _VAR.sub(lambda v: st["vars"].get(v[1] or v[2], v[0]), s)
     child = lambda: dict(st, vars=dict(st["vars"]))
-    subs, pieces, cur = [], [], []
+    subs, pieces, cur, up = [], [], [], []
     for body in (re.findall(r"`([^`]*)`", command) + _dollar(command)) if depth < 3 else ():
         s, k = _scan(body, depth + 1, child())
         subs += s
@@ -286,6 +286,8 @@ def _scan(command: str, depth: int = 0, st: dict | None = None) -> tuple[list[st
             pieces += _pieces(x, st, i > len(cur) - len(w) and not x.startswith("-"))
         if w:
             subs.append(" ".join(w))
+            if "ran" in st:
+                st["ran"].append((subs[-1], st["wd"]))
             if depth < 3 and (p := _payload(w)):
                 s, k = _scan(p, depth + 1, child())
                 subs += s
@@ -293,6 +295,12 @@ def _scan(command: str, depth: int = 0, st: dict | None = None) -> tuple[list[st
             if w[0] in ("cd", "pushd"):
                 a = [x for x in w[1:] if x == "-" or not x.startswith("-")]
                 _cd(st, a[0] if a else "~")
+        for c in t if "ran" in st else "":
+            # a `cd` inside `( )` ends with it
+            if c == "(":
+                up.append((st["wd"], st["lost"]))
+            elif c == ")" and up:
+                st["wd"], st["lost"] = up.pop()
         cur = []
     return subs, pieces
 
@@ -381,21 +389,26 @@ class Rules:
         return rules
 
     def for_workdir(self, workdir: object, command: object = "") -> "Rules":
-        """These rules for a call that names its own folder: when neither it nor a `cd` in the command
-        enters this repository the `Bash` ones do not hold, the file ones still do."""
+        """These rules for a call that names its own folder: outside this repository a `Bash` one holds
+        only for what the command runs after a `cd` into it, the file ones always do."""
         if not isinstance(workdir, str) or not posixpath.isabs(workdir):
             return self
-        st = {"wd": workdir, "lost": False, "vars": {}, "home": None, "root": self.root}
-        pieces = _scan(command, 0, st)[1] if isinstance(command, str) else []
         top = self.root.rstrip("/") + "/"
-        for folder in (workdir, st["wd"], *(p[1] for p in pieces)):
-            # normpath keeps a double slash at the start
-            if folder and ("/" + posixpath.normpath(folder).lstrip("/") + "/").startswith(top):
-                return self
+        # normpath keeps a double slash at the start
+        inside = lambda at: ("/" + posixpath.normpath(at).lstrip("/") + "/").startswith(top)
+        if inside(workdir):
+            return self
+        # shortcut: a `cd` through `~`, an unknown variable, a link, a glob or `-` is not followed; upgrade: a real shell parser
+        ran = []
+        st = {"wd": workdir, "lost": False, "vars": {}, "home": None, "root": self.root, "ran": ran}
+        if isinstance(command, str):
+            _scan(command, 0, st)
+        here = [c for c, at in ran if inside(at)]
+        holds = lambda r: r[1] != "Bash" or any(r[2].fullmatch(c) for c in here)
         rules = Rules([], [], self.root)
         rules.broken, rules.homed = self.broken, self.homed
-        rules.deny = [r for r in self.deny if r[1] != "Bash"]
-        rules.ask = [r for r in self.ask if r[1] != "Bash"]
+        rules.deny = [r for r in self.deny if holds(r)]
+        rules.ask = [r for r in self.ask if holds(r)]
         return rules
 
     def _full(self, path: str, cwd: str | None, home: str | None) -> str:

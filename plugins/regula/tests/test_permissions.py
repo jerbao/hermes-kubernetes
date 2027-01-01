@@ -302,3 +302,63 @@ def test_for_workdir_keeps_homed_and_broken_outside_the_repository(homed):
     r.broken = "why"
     got = r.for_workdir("/b", "cd /c && ls")
     assert got is not r and (got.homed, got.broken) == (homed, "why")
+
+
+def verdict(r, command, workdir="/b"):  # judged only, never run
+    args = {"command": command, **({"workdir": workdir} if workdir else {})}
+    got = r.for_workdir(workdir, command).decide("terminal", args)
+    return got and got[0]
+
+
+BASH_KINDS = [("deny", "block"), ("ask", "approve")]
+
+
+@pytest.mark.parametrize("kind, action", BASH_KINDS)
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cd /a/repo && make deploy",
+        "(cd /a/repo && make deploy)",
+        "(cd /a/repo; (cd /b && ls); make deploy)",
+        "cd /a/repo && (cd /b && ls) && make deploy",
+        "cd /a/repo; (ls); make deploy",
+        "echo $(cd /a/repo && make deploy)",
+        "bash -c 'cd /a/repo && make deploy'",
+    ],
+)
+def test_for_workdir_holds_a_bash_rule_for_what_runs_inside(command, kind, action):
+    assert verdict(rules({kind: ["Bash(make deploy)"]}, root="/a/repo"), command) == action
+
+
+@pytest.mark.parametrize("kind", ["deny", "ask"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "(cd /a/repo && ls); make deploy",
+        "((cd /a/repo && ls)); make deploy",
+        "make deploy; cd /a/repo && ls",
+        "cd /a/repo && git status; cd /b && make deploy",
+        "echo $(cd /a/repo && ls); make deploy",
+    ],
+)
+def test_for_workdir_frees_what_runs_outside_the_repository(command, kind):
+    assert verdict(rules({kind: ["Bash(make deploy)"]}, root="/a/repo"), command) is None
+
+
+@pytest.mark.parametrize("kind, action", BASH_KINDS)
+@pytest.mark.parametrize("workdir", [None, "/a/repo", "/a/repo/sub"])
+@pytest.mark.parametrize(
+    "command", ["(cd /a/repo && ls); make deploy", "cd /b && make deploy", "make deploy"]
+)
+def test_without_an_outside_workdir_a_bash_rule_holds_for_the_whole_command(
+    command, workdir, kind, action
+):
+    r = rules({kind: ["Bash(make deploy)"]}, root="/a/repo")
+    assert verdict(r, command, workdir) == action
+
+
+@pytest.mark.parametrize("workdir", [None, "/a/repo"])
+def test_a_file_deny_still_follows_a_cd_out_of_its_parentheses(workdir):
+    # only `for_workdir` ends a `cd` at `)`: the file rules keep reading the later words in `sub`
+    r = rules({"deny": ["Read(sub/secret)"]}, root="/a/repo")
+    assert verdict(r, "(cd sub); cat secret", workdir) == "block"
