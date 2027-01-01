@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from test_gate_pr import git, mkrepo
 from test_hooks import drop_fake_hermes
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -795,7 +796,7 @@ def test_over_ssh_a_deleted_configured_folder_raises_nothing_new(
     monkeypatch.setenv("TERMINAL_CWD", gone)
     ssh_shell(hermes.moved)
     task = f"gone-{hermes.tag}"
-    assert regula._abs(task, gone) == gone
+    assert regula._abs(task, gone) == hermes.moved  # gone: where the terminal stands
     for tool, args in (("terminal", {"command": "ls"}), ("read_file", {"path": "x"})):
         got = regula.pre_tool_call(tool_name=tool, args=args, task_id=task)
         assert got is None, (tool, args, got)
@@ -855,7 +856,8 @@ def test_over_ssh_a_link_retargeted_to_where_the_terminal_stands_is_read_again(
     env.cwd = str(repo / "a")
     task = f"there-{hermes.tag}"
     args = {"command": "cat ../secret.txt"}
-    assert regula.pre_tool_call(tool_name="terminal", args=args, task_id=task) is None
+    got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=task)
+    assert got and "Read(./secret.txt)" in got["message"], got
 
     link.unlink()
     link.symlink_to(repo / "a")
@@ -912,9 +914,9 @@ def test_over_ssh_a_recorded_tilde_link_keeps_the_name_the_rules_use(regula, her
 def test_over_ssh_an_unreadable_folder_is_not_judged_by_the_links_text(
     regula, hermes, monkeypatch, ssh_shell, code
 ):
-    _, link = linked_repo(hermes)
+    repo, link = linked_repo(hermes)
     monkeypatch.setenv("TERMINAL_CWD", str(link))
-    _, ops = ssh_shell(link)
+    _, ops = ssh_shell(repo / "a")  # a remote shell reports the link's target
 
     def lost(command, *args, **kwargs):
         if "pwd -P" in command:
@@ -922,12 +924,10 @@ def test_over_ssh_an_unreadable_folder_is_not_judged_by_the_links_text(
         return mock.DEFAULT  # the wrapped shell runs it
 
     ops._exec.side_effect = lost
-    with pytest.raises(regula.project.ProjectError, match="cannot resolve session cwd"):
-        regula._abs(f"abs-{hermes.tag}", str(link))
+    assert regula._abs(f"abs-{hermes.tag}", str(link)) == str(repo / "a")
     args = {"command": "cat ../secret.txt"}
     got = regula.pre_tool_call(tool_name="terminal", args=args, task_id=f"lost-{hermes.tag}")
-    assert got and got["action"] == "block", got
-    assert "cannot resolve session cwd" in got["message"], got
+    assert got and "Read(./secret.txt)" in got["message"], got
 
 
 def test_over_ssh_a_plain_home_keeps_its_tilde_rules(regula, hermes, monkeypatch, ssh_shell):
@@ -1148,3 +1148,188 @@ def test_with_the_process_folder_deleted_a_lost_folder_is_still_refused(
     ):
         got = regula.pre_tool_call(tool_name=tool, args=args, task_id=task)
         assert got == {"action": "block", "message": regula._LOST}, (tool, args, got)
+
+
+def stands_apart(hermes, monkeypatch, ssh_shell, configured, stands):
+    """terminal.cwd and a shared ssh terminal standing in ``stands``, for a session with no record."""
+    monkeypatch.setenv("TERMINAL_CWD", str(configured))
+    _, ops = ssh_shell(stands)
+    return ops, f"apart-{hermes.tag}"
+
+
+def denying(folder, *rules):
+    (folder / ".claude").mkdir(parents=True)
+    settings = {"permissions": {"deny": list(rules) or ["Read(./secret.txt)"]}}
+    (folder / ".claude" / "settings.json").write_text(json.dumps(settings))
+    (folder / "secret.txt").write_text("TOP-SECRET\n")
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    return folder
+
+
+def pre(regula, tool, args, task):
+    return regula.pre_tool_call(tool_name=tool, args=args, task_id=task, session_id="s")
+
+
+def searched(regula, task):
+    """What is left of a search that found the denied file and another one."""
+    args = {"pattern": "TOP"}
+    assert pre(regula, "search_files", args, task) is None
+    matches = [{"path": "secret.txt"}, {"path": "other.txt"}]
+    got = regula.transform_tool_result(
+        tool_name="search_files", args=args, result=json.dumps({"matches": matches}), task_id=task
+    )
+    return [m["path"] for m in json.loads(got)["matches"]] if got else ["secret.txt", "other.txt"]
+
+
+SECRET_CALLS = (
+    ("read_file", {"path": "secret.txt"}),
+    ("terminal", {"command": "cat secret.txt"}),
+    ("write_file", {"path": "secret.txt", "content": "x"}),
+    ("patch", {"path": "secret.txt", "old_string": "a", "new_string": "b"}),
+)
+
+
+@pytest.mark.parametrize("loaded", [False, True])
+def test_over_ssh_a_removed_link_leaves_the_rules_where_the_terminal_stands(
+    regula, hermes, monkeypatch, ssh_shell, loaded
+):
+    repo = denying(Path(hermes.start), "Read(./secret.txt)", "Edit(./secret.txt)")
+    link = Path(hermes.moved) / "link"
+    link.symlink_to(hermes.moved)
+    _, task = stands_apart(hermes, monkeypatch, ssh_shell, link, repo)
+    if loaded:
+        assert pre(regula, "read_file", {"path": "other.txt"}, task) is None
+    assert (str(repo) in regula._CACHE) is loaded
+    link.unlink()
+    for tool, args in SECRET_CALLS:
+        got = pre(regula, tool, args, task)
+        assert got and "(./secret.txt)" in got["message"], (tool, got)
+    assert searched(regula, task) == ["other.txt"]
+
+
+@pytest.mark.parametrize("configured_denies", [False, True])
+def test_over_ssh_either_folder_refuses(regula, hermes, monkeypatch, ssh_shell, configured_denies):
+    repo = denying(Path(hermes.start))
+    plain = Path(hermes.moved)
+    folders = (repo, plain) if configured_denies else (plain, repo)
+    _, task = stands_apart(hermes, monkeypatch, ssh_shell, *folders)
+    for tool, args in SECRET_CALLS[:2]:
+        got = pre(regula, tool, args, task)
+        assert got and "Read(./secret.txt)" in got["message"], (tool, got)
+    assert searched(regula, task) == ["other.txt"]
+
+
+@pytest.mark.parametrize("name", ["proj ", "u\u2028v", "x\x0by"])
+def test_over_ssh_an_odd_folder_name_reaches_the_configured_rules_whole(
+    regula, hermes, monkeypatch, ssh_shell, name
+):
+    (Path(hermes.start) / "proj").mkdir()  # what trimming "proj " would name: no rules there
+    repo = denying(Path(hermes.start) / name, "Read(./secret.txt)", "Bash(rm -rf src)")
+    (repo / "src").mkdir()
+    link = Path(hermes.moved) / "link"  # Hermes itself trims the configured text
+    link.symlink_to(repo)
+    _, task = stands_apart(hermes, monkeypatch, ssh_shell, link, hermes.moved)
+    for command, rule in (("cat secret.txt", "Read(./secret.txt)"), ("rm -rf src", "Bash(rm")):
+        # judged only, never run
+        got = pre(regula, "terminal", {"command": command}, task)
+        assert got and rule in got["message"], (command, got)
+
+
+@pytest.mark.parametrize("terminal_denies", [False, True])
+@pytest.mark.parametrize("code", [124, 255, 0, "raises"])
+def test_over_ssh_a_lost_configured_folder_leaves_the_terminals_rules(
+    regula, hermes, monkeypatch, ssh_shell, code, terminal_denies
+):
+    repo, plain = denying(Path(hermes.start)), Path(hermes.moved)
+    folders = (plain, repo) if terminal_denies else (repo, plain)
+    ops, task = stands_apart(hermes, monkeypatch, ssh_shell, *folders)
+
+    def lost(command, *args, **kwargs):
+        if "pwd -P" in command:
+            if code == "raises":
+                raise TimeoutError("no answer")
+            return mock.Mock(exit_code=code, stdout="")
+        return mock.DEFAULT
+
+    ops._exec.side_effect = lost
+    for _turn in range(2):
+        got = pre(regula, "terminal", {"command": "cat secret.txt"}, task)
+        if terminal_denies:
+            assert got and "Read(./secret.txt)" in got["message"], got
+        else:
+            assert got is None, got
+    # a refusal from the terminal's folder needs no second look
+    assert any("pwd -P" in c.args[0] for c in ops._exec.call_args_list) is not terminal_denies
+
+
+def test_over_ssh_the_terminals_hooks_run_and_keep_their_time(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    repo, configured = Path(hermes.start), Path(hermes.moved) / "configured"
+    configured.mkdir()
+    (repo / ".claude").mkdir()
+    deny = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "no"}}
+    hook = {"type": "command", "command": f"echo '{json.dumps(deny)}'"}
+    settings = {"hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [hook]}]}}
+    (repo / ".claude" / "settings.json").write_text(json.dumps(settings))
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    ops, task = stands_apart(hermes, monkeypatch, ssh_shell, configured, repo)
+    args = {"command": "ls"}
+    pre(regula, "terminal", args, task)  # loads the project, whose hook is not trusted yet
+    regula.hooks.trust(regula.hooks.items(regula._CACHE[str(repo)][1])[0]["id"])
+
+    now = [1000.0]
+    clock = mock.Mock(monotonic=lambda: now[0])
+    monkeypatch.setattr(regula, "time", clock)
+    monkeypatch.setattr(regula.hooks, "time", clock)
+
+    def slow(command, *a, **kwargs):
+        if str(configured) in command:
+            now[0] += kwargs["timeout"]  # every command about that folder takes all it is given
+        return mock.DEFAULT
+
+    ops._exec.side_effect = slow
+    left, real = [], regula.hooks.run
+
+    def run(event, payload, found, make_runner, deadline=None):
+        left.append(deadline - now[0])
+        return real(event, payload, found, make_runner, deadline)
+
+    monkeypatch.setattr(regula.hooks, "run", run)
+    got = pre(regula, "terminal", args, task)
+    assert now[0] > 1000.0
+    assert got == {"action": "block", "message": got["message"]} and "no" in got["message"], got
+    assert left and left[0] >= 10, left  # _HOOK_SPARE, written out so that zeroing it fails
+
+
+def unbooked(base):
+    """A repository whose staged file has a shortcut no ledger books, on a branch."""
+    root = mkrepo(base, {".claude/settings.json": "{}", ".claude/pending.md": "# Pending\n"})
+    git(root, "checkout", "-q", "-b", "feat")
+    (root / "a.py").write_text("x = 1  # " + "shortcut: x, y\n")
+    git(root, "add", "-A")
+    return root
+
+
+PUBLISH = ("git commit -m x", "gh pr create --base main --title t --body 'TODO later'")
+
+
+@pytest.mark.parametrize("configured_dirty", [False, True])
+def test_over_ssh_commit_and_pr_are_judged_in_both_folders(
+    regula, hermes, monkeypatch, ssh_shell, configured_dirty
+):
+    dirty, plain = unbooked(Path(hermes.start)), Path(hermes.moved)
+    folders = (dirty, plain) if configured_dirty else (plain, dirty)
+    _, task = stands_apart(hermes, monkeypatch, ssh_shell, *folders)
+    for command in PUBLISH:  # judged only, never run
+        got = pre(regula, "terminal", {"command": command}, task)
+        assert got and "blocked" in got["message"], (command, got)
+        assert "could not evaluate" not in got["message"], (command, got)
+    if configured_dirty:
+        judged, real = [], regula._gate
+        monkeypatch.setattr(regula, "_gate", lambda *a: judged.append(a[4:]) or real(*a))
+        for command in PUBLISH:
+            args = {"command": command, "workdir": str(plain)}
+            got = pre(regula, "terminal", args, task)
+            assert not got or got["action"] == "approve", (command, got)
+        assert judged == [()] * len(PUBLISH)  # once each: no second folder

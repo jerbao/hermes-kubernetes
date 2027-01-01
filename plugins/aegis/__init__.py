@@ -156,10 +156,19 @@ def _gate_call(
     watch: bool,
     allowed: threading.Event,
     record: threading.Lock,
+    deadline: float,
 ) -> Optional[Dict[str, str]]:
     space = _space(task_id)
     if mode != "off":
-        verdict = gate.check(tool_name, args, session_id, turn_id, workspace=space, fork=_in_fork())
+        verdict = gate.check(
+            tool_name,
+            args,
+            session_id,
+            turn_id,
+            workspace=space,
+            fork=_in_fork(),
+            deadline=deadline,
+        )
         if not verdict.allow and record.acquire(blocking=False):
             refusals.refusal(
                 "aegis",
@@ -286,6 +295,7 @@ def pre_tool_call(
                 watch,
                 allowed,
                 record,
+                deadline,
             )
         except BaseException as exc:  # re-raised below, so Hermes treats it as before
             box["e"] = exc

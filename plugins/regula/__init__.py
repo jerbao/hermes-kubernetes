@@ -47,6 +47,9 @@ _SHELL = {"terminal", "execute_code", "process_manage"}
 _DEADLINE = 25  # under Hermes' 30 s hook limit (hermes_cli/plugins_dispatch.py:26-44, 299-312)
 NOTES_FLOOR = 4000
 _GLOB_TIMEOUT = 10
+_HOOK_SPARE = (
+    10  # chosen, not measured: what the configured folder's check leaves for PreToolUse hooks
+)
 _RESOLVED: dict[tuple[str, str], str] = {}
 _ASKED: dict[tuple[str, str], float | None] = {}  # deadline of the hook call that filled _RESOLVED
 _STATE_FILES = ("OFF", "SHADOW", "trust.json")
@@ -510,16 +513,26 @@ def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None
     pwd = "pwd" if tool_session_cwd(task_id) else "pwd -P"
     # one round trip also caches the home, so a later `~` check costs no extra cold call; a full path
     # does without it, or a missing home would read as a deleted folder
-    tail = "" if full else " && cd ~ && pwd"
-    code, out = project.read(run_pwd, f"({cd}{pwd}{tail})", _COLD_TIMEOUT)
-    lines = out.strip().splitlines()
+    # the dot keeps a space at the end of the name from being trimmed on the way
+    tail = " && echo ." if full else " && cd ~ && pwd"
+    # a configured folder that is gone or cannot be read leaves where the terminal stands
+    at = _stands(task_id) if once else None
+    try:
+        code, out = project.read(run_pwd, f"({cd}{pwd}{tail})", _COLD_TIMEOUT)
+    except Exception:
+        if not at:
+            raise
+        code, out = None, ""
+    lines = (out or "").rstrip("\n").split("\n")
+    path, home = (lines[-2], lines[-1]) if code == 0 and len(lines) >= 2 else ("", "")
     if full:
-        # exit 1: a deleted folder, the caller decides
-        path, home = (cwd if code == 1 else lines[-1] if lines and code == 0 else ""), None
-    else:
-        path, home = (lines[-2], lines[-1]) if code == 0 and len(lines) >= 2 else ("", "")
+        home = None
+        if code == 1:
+            path = at or cwd  # exit 1: a deleted folder
     if not posixpath.isabs(path) or home is not None and not posixpath.isabs(home):
-        raise project.ProjectError(f"cannot resolve session cwd {cwd!r}")
+        if not at:
+            raise project.ProjectError(f"cannot resolve session cwd {cwd!r}")
+        path, home = at, None
     with _LOCK:
         _RESOLVED[key] = path
         _ASKED[key] = deadline
@@ -575,6 +588,9 @@ def _fire(
     cwd = cwd and _abs(task_id, cwd, cold, deadline)
     with _LOCK:
         hit = _CACHE.get(cwd) if cwd else None
+    if not hit and (at := _stands(task_id)):
+        with _LOCK:
+            cwd, hit = at, _CACHE.get(at)
     if not hit:
         return None
     payload = {"session_id": session_id, "cwd": cwd, **extra}
@@ -691,10 +707,21 @@ def pre_llm_call(
         return None
 
 
+def _stands(task_id: str) -> str | None:
+    """Where a shared remote terminal is, when this session has no recorded folder: its calls may run
+    there, so the rules of that folder hold too."""
+    from tools.terminal_tool import tool_session_cwd
+
+    if _local() or tool_session_cwd(task_id):
+        return None
+    at = getattr(_active_env(task_id), "cwd", None)
+    return at if isinstance(at, str) and posixpath.isabs(at) else None
+
+
 def _rules(
-    task_id: str, cold_load: bool, deadline: float | None = None
+    task_id: str, cold_load: bool, deadline: float | None = None, folder: str | None = None
 ) -> tuple[permissions.Rules, str] | None:
-    raw = _cwd(task_id)
+    raw = folder or _cwd(task_id)
     if not raw:
         return None
     with _LOCK:
@@ -703,7 +730,7 @@ def _rules(
         raise project.ProjectError(f"{failed[1]}; retry in {int(left) + 1}s")
     began = time.monotonic()
     try:
-        cwd = _abs(task_id, raw, cold_load, deadline)
+        cwd = folder or _abs(task_id, raw, cold_load, deadline)
         if not cwd:
             return None
         with _LOCK:
@@ -827,7 +854,9 @@ def pre_verify(
     }
 
 
-def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str, str] | None:
+def _gate(
+    tool_name: str, args: Any, task_id: str, deadline: float, folder: str | None = None
+) -> dict[str, str] | None:
     a = args if isinstance(args, dict) else {}
     if tool_name.startswith("mcp__") and tool_name.endswith("create_commit_status"):
         got = gate.signed(json.dumps(a, default=str))
@@ -887,8 +916,10 @@ def _gate(tool_name: str, args: Any, task_id: str, deadline: float) -> dict[str,
                 "action": "block",
                 "message": f"{_FOLDER} {workdir} is relative; pass `workdir` as an absolute path",
             }
-        raw = workdir or _cwd(task_id) or "."
-        base = _abs(task_id, raw, _live(task_id), deadline)
+        base = None if workdir else folder or _stands(task_id)
+        if not base:
+            raw = workdir or _cwd(task_id) or "."
+            base = _abs(task_id, raw, _live(task_id), deadline)
         for k in (k for k in found_kinds if k != "status"):
             for folder in gate.where(text, base, k) if tool_name == "terminal" else [None]:
                 if folder and re.search(r"[$`]", folder.removeprefix(base)):
@@ -972,30 +1003,55 @@ def pre_tool_call(
     mcp = tool_name.startswith("mcp__")
     if not gated and not mcp:
         return _hooks(tool_name, args, task_id, session_id, deadline)
-    live = False
+    live, at = False, None
     try:
         live = _live(task_id)
         # shortcut: without a terminal, uncached rules are not checked (it is born on this call); fixed once a hook can wait for it
-        got = rules = _rules(task_id, live, deadline)
-        # `~` needs the terminal home only when a deny/ask rule could match; without rules it never calls the terminal
-        ruled = bool(got and (got[0].deny or got[0].ask))
-        # `~/` rules need the terminal home for every path; resolving it fails closed like any `~` path
-        needs_home = ruled and gated and ("~" in str(args) or got[0].homed)
-        # without a terminal only a home already resolved is used; an unresolvable `~` path or glob fails closed
-        home = _abs(task_id, "~", live, deadline) if needs_home else None
         extra = (
             {"expand": _expander(task_id, deadline) if live else None}
             if "expand" in inspect.signature(permissions.Rules.decide).parameters
             else {}
         )
-        verdict = got and got[0].decide(
-            tool_name, args if isinstance(args, dict) else {}, cwd=got[1], home=home, **extra
-        )
+
+        def decide(got: tuple[permissions.Rules, str] | None) -> tuple[str, str] | None:
+            # `~` needs the terminal home only when a deny/ask rule could match; without rules it never calls the terminal
+            ruled = bool(got and (got[0].deny or got[0].ask))
+            # `~/` rules need the terminal home for every path; resolving it fails closed like any `~` path
+            needs_home = ruled and gated and ("~" in str(args) or got[0].homed)
+            # without a terminal only a home already resolved is used; an unresolvable `~` path or glob fails closed
+            home = _abs(task_id, "~", live, deadline) if needs_home else None
+            return got and got[0].decide(
+                tool_name, args if isinstance(args, dict) else {}, cwd=got[1], home=home, **extra
+            )
+
+        at = _stands(task_id) if live else None
+        rules = _rules(task_id, live, deadline, at)
+        verdict = decide(rules)
+        if at and not (verdict and verdict[0] == "block"):
+            # the configured folder only adds refusals: one that cannot be read leaves the first answer
+            until = deadline - _HOOK_SPARE
+            try:
+                other = _abs(task_id, _cwd(task_id) or at, True, until)
+                if other and other != at:
+                    there = _rules(task_id, True, until)
+                    second = decide(there)
+                    if second and second[1].startswith("regula: could not evaluate"):
+                        second = None
+                    if second and (not verdict or second[0] == "block"):
+                        verdict = second
+                    if there and not (rules and rules[0].broken):
+                        rules = there if there[0].broken or not rules else rules
+                    if not (isinstance(args, dict) and args.get("workdir")):
+                        blocked = _gate(tool_name, args, task_id, until, other)
+                        if blocked and not blocked["message"].startswith(gate.INFRA):
+                            return blocked
+            except Exception as exc:
+                log.warning("regula: configured folder not checked: %s", exc)
     except Exception as exc:
         log.warning("regula: permissions failed: %s", exc)
         verdict = rules = None
         try:
-            if old := _rules(task_id, False):
+            if old := _rules(task_id, False, None, at):
                 verdict = old[0].decide(
                     tool_name,
                     args if isinstance(args, dict) else {},
@@ -1067,11 +1123,17 @@ def transform_tool_result(
     if tool_name != "search_files" or not isinstance(result, str):
         return None
     try:
-        got = _rules(task_id, False)
+        at = _stands(task_id)
+        found = [_rules(task_id, False), _rules(task_id, False, None, at) if at else None]
         data = json.loads(result)
-        if not got or not isinstance(data, dict):
+        checks = [_hidden(*got, task_id) for got in found if got]
+        if not checks or not isinstance(data, dict):
             return None
-        denied, hidden = _hidden(*got, task_id), 0
+        hidden = 0
+
+        def denied(path: Any) -> bool:
+            return any(check(path) for check in checks)
+
         if isinstance(data.get("matches"), list):
             keep = [
                 m

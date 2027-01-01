@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -169,9 +170,11 @@ def check(
     turn: str = "",
     workspace: Optional[spaces.Lazy] = None,
     fork: bool = False,
+    deadline: Optional[float] = None,
 ) -> Verdict:
     """The verdict for one tool call. ``workspace`` defaults to this machine. ``fork``: the call
-    comes from a detached fork, which also counts what it looked at itself."""
+    comes from a detached fork, which also counts what it looked at itself. ``deadline``: when the
+    caller stops waiting."""
     try:
         if not applies(tool, args):
             return ALLOW
@@ -179,20 +182,19 @@ def check(
             return Verdict(False, "Aegis gates: invalid arguments; call blocked.", "bad_input")
         space = workspace or spaces.Lazy(spaces.LocalWorkspace)
         entries = evidence.seen(session, turn if fork else "")
-        if tool in EDIT_TOOLS:
-            return _check_edit(tool, args, entries, space)
-        if tool == "execute_code":
-            return _check_shell(
-                {"command": args.get("code", "")},
-                entries,
-                space,
-                session=session,
-                turn=turn,
-                parse=shell.parse_code,
-            )
-        if tool == "process_manage":
-            args = {"command": args.get("data", "")}  # stdin of a shell is a shell command
-        return _check_shell(args, entries, space, session=session, turn=turn)
+        if _full_workdir(tool, args):
+            return _judge(tool, args, entries, space, session, turn)
+        # a remote terminal without a recorded folder runs this where it stands or in the configured
+        # folder: both must allow it, and one that cannot be read in time leaves the first answer
+        until = (deadline or time.monotonic() + _WAIT) - _SPARE
+        verdict = _judge(tool, args, entries, space.standing(), session, turn)
+        if not verdict.allow:
+            return verdict
+        try:
+            other = space.elsewhere(until)
+            return _judge(tool, args, entries, other, session, turn) if other else verdict
+        except spaces.ProbeError:
+            return verdict
     except spaces.ProbeError as exc:
         return Verdict(
             False,
@@ -201,6 +203,34 @@ def check(
         )
     except Exception:
         return Verdict(False, "Aegis gates: the check failed; call blocked.", "error")
+
+
+_WAIT = 20.0  # without a caller's deadline
+_SPARE = 2.0  # chosen, not measured: a command stopped by its timeout takes a moment to return
+
+
+def _full_workdir(tool: str, args: dict) -> bool:
+    workdir = args.get("workdir") if tool == "terminal" else None
+    return isinstance(workdir, str) and (workdir == "~" or workdir.startswith(("/", "~/")))
+
+
+def _judge(
+    tool: str, args: dict, entries: set, space: spaces.Lazy, session: str, turn: str
+) -> Verdict:
+    if tool in EDIT_TOOLS:
+        return _check_edit(tool, args, entries, space)
+    if tool == "execute_code":
+        return _check_shell(
+            {"command": args.get("code", "")},
+            entries,
+            space,
+            session=session,
+            turn=turn,
+            parse=shell.parse_code,
+        )
+    if tool == "process_manage":
+        args = {"command": args.get("data", "")}  # stdin of a shell is a shell command
+    return _check_shell(args, entries, space, session=session, turn=turn)
 
 
 def _repos(facts: Dict[str, Any], dirs: Sequence[str], space: spaces.Lazy) -> Dict[str, Any]:
@@ -268,7 +298,7 @@ def _check_edit(tool: str, args: dict, entries: set, space: spaces.Lazy) -> Verd
         return Verdict(False, "Aegis gates: invalid path; call blocked.", "bad_input")
     if not paths:
         return ALLOW
-    facts = space.get().inspect(request(paths=paths))
+    facts = space.get().inspect(request(paths=paths, tops=space.get().remote))
     if facts.get("cwd_gone") and not all(p.startswith(("/", "~/")) for p in paths):
         return Verdict(False, CWD_GONE, "cwd_gone")
     infos = [facts["paths"].get(p) or {} for p in paths]

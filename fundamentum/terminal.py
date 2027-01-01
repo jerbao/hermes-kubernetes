@@ -12,6 +12,7 @@ import contextlib
 import json
 import os
 import shlex
+import time
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Tuple
 
@@ -30,6 +31,9 @@ class ProbeError(RuntimeError):
 class Workspace:
     remote = False
     moved = False  # see ``terminal_moved``
+    stands: Optional[str] = (
+        None  # where a shared remote terminal is, when the session has no record
+    )
 
     def __init__(self, cwd: Optional[str] = None) -> None:
         self._cwd = cwd
@@ -80,7 +84,7 @@ class RemoteWorkspace(Workspace):
     remote = True
 
     def __init__(
-        self, cwd: Optional[str], run: Runner, target: Optional[Callable[[], str]] = None
+        self, cwd: Optional[str], run: Runner, target: Optional[Callable[[Runner], str]] = None
     ) -> None:
         super().__init__(cwd)
         self._run = run
@@ -91,8 +95,32 @@ class RemoteWorkspace(Workspace):
         if not self._cwd:
             raise ProbeError("terminal working directory unknown")
         if self._target:
-            self._cwd, self._target = self._target(), None
+            self._cwd, self._target = self._target(self._run), None
         return self._cwd
+
+    def standing(self) -> "RemoteWorkspace":
+        """This host from where the terminal stands, when that may not be the configured folder."""
+        return RemoteWorkspace(self.stands, self._run) if self.stands else self
+
+    def elsewhere(self, deadline: float) -> Optional["RemoteWorkspace"]:
+        """This host from the configured folder, or None when the terminal stands there. ProbeError when
+        the host does not tell it before ``deadline``: where the terminal stands is then the folder."""
+        if not self.stands:
+            return None
+
+        def run(command: str, timeout: int, stdin: Optional[str] = None) -> Tuple[int, str]:
+            left = int(deadline - time.monotonic())
+            if left < 1:
+                raise ProbeError("no time left for the configured folder")
+            return self._run(command, min(timeout, left), stdin)
+
+        other = RemoteWorkspace(self._cwd, run, self._target)
+        try:
+            self._cwd, self._target = other.cwd, None
+        except Exception as exc:
+            self._cwd, self._target = self.stands, None
+            raise ProbeError(f"configured folder unknown: {type(exc).__name__}") from None
+        return None if self._cwd == self.stands else other
 
     def inspect(self, request: Dict[str, Any]) -> Dict[str, Any]:
         # one trip to the host resolves the folder and answers the request
@@ -136,6 +164,21 @@ class Lazy:
             except Exception as exc:
                 raise ProbeError(f"terminal unavailable: {type(exc).__name__}") from None
         return self._made
+
+    def standing(self) -> "Lazy":
+        """See ``RemoteWorkspace.standing``."""
+
+        def factory() -> Workspace:
+            made = self.get()
+            return made.standing() if isinstance(made, RemoteWorkspace) else made
+
+        return Lazy(factory)
+
+    def elsewhere(self, deadline: float) -> Optional["Lazy"]:
+        """See ``RemoteWorkspace.elsewhere``; None too when no check needed the terminal."""
+        made = self._made
+        other = made.elsewhere(deadline) if isinstance(made, RemoteWorkspace) else None
+        return Lazy(lambda: other) if other else None
 
 
 def session_folder(task_id: str, env: Any = None) -> str:
@@ -212,25 +255,31 @@ def for_task(task_id: str) -> Workspace:
     if not cwd or tool_session_cwd(task_id):
         return RemoteWorkspace(cwd, run)
 
-    def target() -> str:
+    def target(run: Runner) -> str:
         # never kept between calls: a link can change target while the terminal stands still
         # as in ``session_folder``, but only the host can read its links; a subshell keeps env.cwd
         quoted = "~/" + shlex.quote(cwd[2:]) if cwd.startswith("~/") else shlex.quote(cwd)
         # a relative folder was entered from the login folder; `_exec` already stands in it
         cd = f"cd {quoted} && " if cwd.startswith(("/", "~")) else ""
-        code, output = run(f"({cd}pwd -P)", TIMEOUT)
-        real = (output or "").strip().splitlines()[-1:]
+        # the dot keeps a space at the end of the name from being trimmed on the way
+        code, output = run(f"({cd}pwd -P && echo .)", TIMEOUT)
+        real = (output or "").rstrip("\n").split("\n")[-2:]
         if where and not cd:
             return "/dev/null/unknown-folder"  # deleted, and the answer came from `/`
-        if code == 0 and real and real[0].startswith("/"):
+        if code == 0 and len(real) == 2 and real[0].startswith("/"):
             return real[0]
         if code != 1:  # 1: `cd` found no such folder, which the probe reports as gone
             raise ProbeError(f"the session's folder could not be read (exit {code})")
         return cwd
 
-    if cwd.startswith(("/", "~")):
-        return RemoteWorkspace(cwd, run, target)
-    return RemoteWorkspace(target(), run)
+    stands = getattr(ops.env, "cwd", None)
+    stands = stands if isinstance(stands, str) and stands.startswith("/") else None
+    if not cwd.startswith(("/", "~")):
+        # entered from the login folder: where the terminal stands is the only answer the host has
+        return RemoteWorkspace(stands or target(run), run)
+    space = RemoteWorkspace(cwd, run, target)
+    space.stands = stands
+    return space
 
 
 def _without_file_sync():

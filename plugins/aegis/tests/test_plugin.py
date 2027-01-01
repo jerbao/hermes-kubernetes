@@ -2284,7 +2284,7 @@ class SessionFolder(Env):
                 task = f"lost{code}-{self.tag}"
                 with self.assertRaises(workspace.ProbeError):
                     workspace.for_task(task).cwd
-                self.assertEqual(self.verdict("rm -rf ../src", task), (False, "error"))
+                self.assertEqual(self.verdict("rm -rf ../src", task), (False, "uncovered"))
 
     def test_over_ssh_a_plain_home_stays_usable(self):
         home = Path(os.environ["HOME"])
@@ -2341,7 +2341,7 @@ class SessionFolder(Env):
         env, _ = self.over_ssh_at(str(link), link)
         env.cwd = str(self.moved / "a")
         task = f"new-{self.tag}"
-        self.refuses_the_delete_above(task, self.start)
+        self.refuses_the_delete_above(task, self.moved)
         self.retarget(link, self.moved / "a")
         self.refuses_the_delete_above(task, self.moved)
 
@@ -2352,7 +2352,7 @@ class SessionFolder(Env):
         task = f"new-{self.tag}"
         self.refuses_the_delete_above(task, self.start)
         link.unlink()
-        self.assertEqual(self.verdict("rm -rf src", task), (False, "cwd_gone"))
+        self.assertEqual(self.verdict("rm -rf src", task), (False, "uncovered"))
 
     def test_over_ssh_one_lost_answer_does_not_clear_a_deleted_relative_folder(self):
         target = self.outside_any_repo() / "app.py"
@@ -2373,8 +2373,8 @@ class SessionFolder(Env):
             return real(sent, *a, **kwargs)
 
         with mock.patch.object(ops, "_exec", first_pwd_times_out):
-            self.assertEqual(self.verdict(command, task, **args), (False, "error"))
-        self.assertEqual(len(lost), 1)
+            self.assertEqual(self.verdict(command, task, **args), (False, "cwd_gone"))
+        self.assertEqual(len(lost), 0)  # the terminal's folder refuses: no lookup goes out
 
     def test_over_ssh_a_test_run_after_a_retargeted_link_credits_the_new_repo(self):
         link = self.linked()
@@ -2432,7 +2432,8 @@ class SessionFolder(Env):
             (root / "a").mkdir()
             link = self.dir / f"link-{in_repo}"
             link.symlink_to(root / "a")
-            _, ops = self.over_ssh_at(str(link), link)
+            env, ops = self.over_ssh_at(str(link), link)
+            env.cwd = str(root / "a")  # a remote shell reports the link's target
             file_verdict = uncovered if in_repo else ok
             calls = (
                 ("write_file", {"path": "../src/app.py", "content": "x"}, file_verdict),
@@ -2482,8 +2483,7 @@ class SessionFolder(Env):
             with self.subTest(relative=relative, pwd=124), self.lost_pwd(ops):
                 task = f"del124-{relative}-{self.tag}"
                 got = self.verdict(command, task, workdir=str(self.moved))
-                # a relative folder cannot even be named without the host
-                self.assertEqual(got, (False, "error" if relative else "cwd_gone"))
+                self.assertEqual(got, (False, "cwd_gone"))
 
     def test_over_ssh_the_answer_from_the_root_is_never_the_deleted_relative_folder(self):
         self.deleted_over_ssh(relative=True)
@@ -2540,6 +2540,100 @@ class SessionFolder(Env):
         v = self.check("echo x > src/app.py", task, workdir=".")
         self.assertEqual((v.allow, v.reason), (False, "cwd_moved"), v.message)
         self.assertIn("this terminal stands in another folder", v.message)
+
+    def over_ssh_apart(self, configured, stands):
+        """terminal.cwd and a shared terminal standing in ``stands``, for a session with no record."""
+        env, ops = self.over_ssh_at(str(configured), stands)
+        return env, ops, f"apart-{self.tag}"
+
+    def code_folder(self, folder):
+        (folder / "src").mkdir(parents=True)
+        (folder / "src" / "app.py").write_text("a = 1\n")
+        git_baseline(folder)
+        return folder
+
+    def refuses_in(self, task, repo):
+        # the gate only: the command is never run
+        v = self.check("rm -rf src", task)
+        self.assertEqual((v.allow, v.reason), (False, "uncovered"), v.message)
+        self.assertIn(f"{repo / 'src'}:", v.message)
+
+    def test_over_ssh_the_configured_folder_refuses_when_the_terminal_stands_in_an_empty_one(self):
+        _, _, task = self.over_ssh_apart(self.start, self.outside_any_repo())
+        self.refuses_in(task, self.start)
+
+    def test_over_ssh_the_terminals_folder_refuses_when_the_configured_one_is_empty(self):
+        _, _, task = self.over_ssh_apart(self.outside_any_repo(), self.start)
+        self.refuses_in(task, self.start)
+
+    def test_over_ssh_an_odd_folder_name_reaches_the_configured_check_whole(self):
+        base, empty = self.outside_any_repo(), self.outside_any_repo()
+        (base / "proj").mkdir()  # what trimming "proj " would name: nothing to lose there
+        for n, name in enumerate(("proj ", "u\u2028v", "x\x0by")):
+            with self.subTest(name=name):
+                folder = self.code_folder(base / name)
+                # by a link: Hermes itself trims the configured text (coerce_ssh_remote_cwd)
+                link = base / f"link{n}"
+                link.symlink_to(folder)
+                _, _, task = self.over_ssh_apart(link, empty)
+                self.refuses_in(task, folder)
+
+    def lost_lookup(self, ops, code):
+        real = ops._exec
+
+        def exec_(command, *args, **kwargs):
+            if "pwd -P" in command:
+                return types.SimpleNamespace(exit_code=code, stdout="")
+            return real(command, *args, **kwargs)
+
+        return mock.patch.object(ops, "_exec", mock.Mock(side_effect=exec_))
+
+    def test_over_ssh_a_lost_configured_folder_leaves_the_terminals_verdict(self):
+        empty = self.outside_any_repo()
+        for code in (124, 255, 0):
+            for stands, expected in ((empty, (True, "ok")), (self.start, (False, "uncovered"))):
+                configured = self.start if stands == empty else empty
+                _, ops, task = self.over_ssh_apart(configured, stands)
+                with self.subTest(code=code, stands=stands.name), self.lost_lookup(ops, code):
+                    for _turn in range(2):  # a failure must not be kept as a refusal
+                        command = "echo x > new.txt" if expected[0] else "rm -rf src"
+                        self.assertEqual(self.verdict(command, task), expected)
+                    asked = [c for c in ops._exec.call_args_list if "pwd -P" in c.args[0]]
+                    self.assertEqual(len(asked), 2 if expected[0] else 0, asked)
+
+    def test_over_ssh_a_spent_deadline_keeps_the_terminals_verdict(self):
+        from aegis.gates import gate
+
+        _, ops, task = self.over_ssh_apart(self.start, self.outside_any_repo())
+        real = ops._exec
+        for cost, expected, lookups in ((0, (False, "uncovered"), 1), (19, (True, "ok"), 0)):
+            now = [1000.0]
+            clock = types.SimpleNamespace(monotonic=lambda: now[0])
+
+            def slow(command, *args, **kwargs):
+                now[0] += cost
+                return real(command, *args, **kwargs)
+
+            with (
+                self.subTest(cost=cost),
+                mock.patch.object(ops, "_exec", mock.Mock(side_effect=slow)),
+                mock.patch.object(gate, "time", clock),
+                mock.patch.object(workspace, "time", clock),
+            ):
+                space = workspace.Lazy(lambda: workspace.for_task(task))
+                args = {"command": "rm -rf src"}
+                v = gate.check("terminal", args, "s", "t", workspace=space, deadline=1020.0)
+                self.assertEqual((v.allow, v.reason), expected, v.message)
+                asked = [c for c in ops._exec.call_args_list if "pwd -P" in c.args[0]]
+                self.assertEqual(len(asked), lookups, asked)
+
+    def test_over_ssh_a_full_workdir_gets_no_second_check(self):
+        empty = self.outside_any_repo()
+        _, ops, task = self.over_ssh_apart(self.start, empty)
+        with mock.patch.object(ops, "_exec", wraps=ops._exec) as execs:
+            self.assertEqual(self.verdict("rm -rf src", task, workdir=str(empty)), (True, "ok"))
+        asked = [c for c in execs.call_args_list if "pwd -P" in c.args[0]]
+        self.assertEqual(asked, [])
 
 
 class ProfileConfig(Env):
