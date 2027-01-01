@@ -33,8 +33,10 @@ _TOUCHED: dict[tuple[str, str], set[str]] = {}
 _SENT: dict[str, str] = {}
 _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
-# cwds whose last reload was refused or got no answer: old rules may only add a block or an ask; trusted hooks of the loaded version still run
+# cwds whose old rules may only add a block or an ask, after a refused reload of another owner's repository or a lost one where a shared remote terminal stands; trusted hooks of the loaded version still run
 _STALE: set[str] = set()
+# cwds read only as the configured folder, with the terminal elsewhere: read again once a call runs there
+_SECOND: set[str] = set()
 _FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
 _FAIL_TTL = 30  # cap of a cached failure's window
@@ -567,7 +569,16 @@ def _entered(task_id: str, workdir: str, deadline: float) -> str:
     return workdir
 
 
-def _load(run: project.Runner, cwd: str) -> project.Project | None:
+def _fresh(cwd: str, second: bool) -> None:
+    """The rules of `cwd` were just read; call under _LOCK, before they enter _CACHE."""
+    _STALE.discard(cwd)
+    if not second:
+        _SECOND.discard(cwd)
+    elif cwd not in _CACHE:
+        _SECOND.add(cwd)
+
+
+def _load(run: project.Runner, cwd: str, second: bool = False) -> project.Project | None:
     docs = (f"{d}/{n}" for d in project.doc_roots() for n in project.DOC_NAMES)
     # a linked worktree reads an excluded own folder from the main checkout, `$m` in _STAMP
     main = (f'"$m"/{project.own_dir()}/{n}' for n in project.DOC_NAMES)
@@ -580,6 +591,8 @@ def _load(run: project.Runner, cwd: str) -> project.Project | None:
         code, out = run(_STAMP.format(cwd=shlex.quote(cwd), dirs=watched), project.TIMEOUT)
         stamp = out.strip() if code == 0 else ""
     if hit and stamp and hit[0] == stamp:
+        with _LOCK:
+            _fresh(cwd, second)
         return hit[1]
     try:
         found = project.load(run, cwd)
@@ -592,8 +605,8 @@ def _load(run: project.Runner, cwd: str) -> project.Project | None:
     if found is None:
         return None
     with _LOCK:
+        _fresh(cwd, second)
         _CACHE[cwd] = (stamp, found)
-        _STALE.discard(cwd)
     return found
 
 
@@ -711,7 +724,8 @@ def pre_llm_call(
         cwd = cwd and _abs(task_id, cwd, True, deadline)
         at = _stands(task_id)
         try:
-            found = _load(_bounded(_runner(task_id, cwd), deadline), cwd) if cwd else None
+            second = bool(at and at != cwd)
+            found = _load(_bounded(_runner(task_id, cwd), deadline), cwd, second) if cwd else None
         except Exception:
             if at and at == cwd:
                 with _LOCK:
@@ -794,8 +808,10 @@ def _rules(
         cwd = folder or _abs(task_id, raw, cold_load, deadline)
         if not cwd:
             return None
+        second = (_stands(task_id) or cwd) != cwd
         with _LOCK:
-            hit = None if cold_load and cwd in _STALE else _CACHE.get(cwd)
+            old = cwd in _STALE or (cwd in _SECOND and not second)
+            hit = None if cold_load and old else _CACHE.get(cwd)
         found = hit[1] if hit else None
         if found is None and cold_load:
             # one load, no stamp call: stamp + load could pass Hermes' pre_tool_call limit
@@ -813,8 +829,8 @@ def _rules(
         raise project.ProjectError(f"{exc}; retry in {int(window) + 1}s") from exc
     if found is not None and not hit:
         with _LOCK:
+            _fresh(cwd, second)
             _CACHE[cwd] = ("", found)
-            _STALE.discard(cwd)
             _FAILED.pop((task_id, raw), None)
     if found is None:
         return None

@@ -2437,3 +2437,175 @@ def test_over_ssh_a_first_hook_that_uses_the_time_leaves_the_others_unrun(
     else:
         why = NO_ANSWER[silence] if first == "silent" else "skipped, time budget used"
         verdict_is(got, "block", why)
+
+
+def elsewhere(hermes, monkeypatch, ssh_shell):
+    """terminal.cwd is a repository with rules; the shared terminal stands in another one."""
+    conf = denying(Path(hermes.start), "Read(./other.txt)")
+    term = Path(hermes.moved)
+    subprocess.run(["git", "init", "-q", str(term)], check=True)
+    monkeypatch.setenv("TERMINAL_CWD", str(conf))
+    env, ops = ssh_shell(term)
+    return conf, env, ops, f"second-{hermes.tag}"
+
+
+def cd(hermes, env, folder, task, record=False):
+    env.execute(f"cd {folder}")
+    assert env.cwd == str(folder)
+    if record:
+        hermes.tt.record_session_cwd(task, env.cwd)
+
+
+def reads_of(regula, monkeypatch, folder):
+    """How many times the rules of `folder` have been read since this call."""
+    spy = mock.Mock(wraps=regula.project.load)
+    monkeypatch.setattr(regula.project, "load", spy)
+    return lambda: sum(call.args[1] == str(folder) for call in spy.call_args_list)
+
+
+@pytest.mark.parametrize("record", [False, True], ids=["no-record", "recorded"])
+@pytest.mark.parametrize("lost", ["nothing", "the-rules", "every-command"])
+def test_over_ssh_a_cd_into_the_configured_folder_reads_its_rules_again(
+    regula, hermes, monkeypatch, ssh_shell, lost, record
+):
+    conf, env, ops, task = elsewhere(hermes, monkeypatch, ssh_shell)
+    turn(regula, task)
+    assert str(conf) in regula._CACHE
+    add_secret_deny(conf)
+    if lost != "nothing":
+        silent = []
+
+        def lose(command, *args, **kwargs):
+            resolves = f"(cd {conf} && pwd -P" in command
+            if str(conf) in command and (lost == "every-command" or not resolves):
+                silent.append(command)
+                return mock.Mock(exit_code=255, stdout="")
+            return mock.DEFAULT
+
+        ops._exec.side_effect = lose
+        turn(regula, task)  # the reload at the start of the turn gets no answer
+        assert silent
+        ops._exec.side_effect = None
+    cd(hermes, env, conf, task, record)
+    try:
+        rules_back(regula, task)
+    finally:
+        hermes.tt.clear_session_cwd(task)
+
+
+def test_over_ssh_rules_first_read_by_a_call_are_read_again_after_a_cd(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    conf, env, _, task = elsewhere(hermes, monkeypatch, ssh_shell)
+    assert pre(regula, "read_file", {"path": "harmless.txt"}, task) is None
+    assert str(conf) in regula._CACHE
+    add_secret_deny(conf)
+    cd(hermes, env, conf, task)
+    rules_back(regula, task)
+
+
+def test_over_ssh_the_configured_folder_is_read_again_only_once_after_a_cd(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    conf, env, _, task = elsewhere(hermes, monkeypatch, ssh_shell)
+    turn(regula, task)
+    cd(hermes, env, conf, task)
+    reads = reads_of(regula, monkeypatch, conf)
+    for _ in (1, 2):
+        assert pre(regula, "read_file", {"path": "harmless.txt"}, task) is None
+        assert reads() == 1
+
+
+def test_over_ssh_a_failed_read_after_a_cd_refuses_until_the_host_is_back(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    conf, env, ops, task = elsewhere(hermes, monkeypatch, ssh_shell)
+    turn(regula, task)
+    add_secret_deny(conf)
+    cd(hermes, env, conf, task)
+    lost = lose_folder(ops, conf)
+    refused_unloaded(regula, task)
+    assert lost
+    ops._exec.side_effect = None
+    rules_back(regula, task)
+
+
+@pytest.mark.parametrize("first", ["turn", "call"])
+def test_over_ssh_calls_from_outside_do_not_read_the_configured_folder_again(
+    regula, hermes, monkeypatch, ssh_shell, first
+):
+    conf, _, _, task = elsewhere(hermes, monkeypatch, ssh_shell)
+    reads = reads_of(regula, monkeypatch, conf)
+    if first == "turn":
+        turn(regula, task)
+    for _ in (1, 2, 3):
+        assert pre(regula, "read_file", {"path": "harmless.txt"}, task) is None
+    assert reads() == 1
+
+
+@pytest.mark.parametrize("turn_outside", [False, True], ids=["same-turn", "turn-outside"])
+def test_over_ssh_a_terminal_back_in_the_configured_folder_keeps_the_cache(
+    regula, hermes, monkeypatch, ssh_shell, turn_outside
+):
+    # today's behaviour, as on main: a folder first cached with the terminal in it is not marked
+    conf, env, _, task = elsewhere(hermes, monkeypatch, ssh_shell)
+    term = env.cwd
+    cd(hermes, env, conf, task)
+    turn(regula, task)
+    cd(hermes, env, term, task)
+    if turn_outside:
+        turn(regula, task)
+    assert pre(regula, "read_file", {"path": "harmless.txt"}, task) is None
+    add_secret_deny(conf)
+    cd(hermes, env, conf, task)
+    reads = reads_of(regula, monkeypatch, conf)
+    assert pre(regula, "read_file", {"path": "secret.txt"}, task) is None
+    assert reads() == 0
+
+
+def test_over_ssh_a_turn_with_the_same_stamp_forgets_a_lost_reload(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    folder, ops, task = stale_apart(hermes, monkeypatch, ssh_shell)
+    turn(regula, task)
+    lost = lose_folder(ops, folder)
+    turn(regula, task)
+    assert lost
+    refused_unloaded(regula, task)
+    ops._exec.side_effect = None
+    turn(regula, task)  # nothing changed, so the cache is kept
+    lose_folder(ops, folder)
+    got = pre(regula, "read_file", {"path": "harmless.txt"}, task)
+    assert got is None, got
+
+
+@pytest.mark.parametrize("session", ["recorded", "local"])
+def test_a_session_with_its_own_folder_reads_its_rules_no_more_than_before(
+    regula, hermes, monkeypatch, ssh_shell, session
+):
+    folder, _, task = stale_apart(hermes, monkeypatch, ssh_shell)
+    if session == "recorded":
+        hermes.tt.record_session_cwd(task, str(folder))
+    else:
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+    reads, stamps, real = reads_of(regula, monkeypatch, folder), [], regula._runner
+
+    def runner(task_id, cwd):
+        run = real(task_id, cwd)
+
+        def seen(command, timeout):
+            if command.endswith("| sort | cksum"):
+                stamps.append(command)
+            return run(command, timeout)
+
+        return seen
+
+    monkeypatch.setattr(regula, "_runner", runner)
+    try:
+        for _ in (1, 2):
+            turn(regula, task)
+            for name in ("harmless.txt", "harmless.txt"):
+                assert pre(regula, "read_file", {"path": name}, task) is None
+        assert (reads(), len(stamps)) == (1, 2)
+    finally:
+        hermes.tt.clear_session_cwd(task)
