@@ -380,13 +380,18 @@ class Rules:
             ]
         return rules
 
-    def for_workdir(self, workdir: object) -> "Rules":
-        """These rules for a call that names its own folder: outside this repository the `Bash` ones
-        do not hold, the file ones still do."""
+    def for_workdir(self, workdir: object, command: object = "") -> "Rules":
+        """These rules for a call that names its own folder: when neither it nor a `cd` in the command
+        enters this repository the `Bash` ones do not hold, the file ones still do."""
         if not isinstance(workdir, str) or not posixpath.isabs(workdir):
             return self
-        if (posixpath.normpath(workdir) + "/").startswith(self.root.rstrip("/") + "/"):
-            return self
+        st = {"wd": workdir, "lost": False, "vars": {}, "home": None, "root": self.root}
+        pieces = _scan(command, 0, st)[1] if isinstance(command, str) else []
+        top = self.root.rstrip("/") + "/"
+        for folder in (workdir, st["wd"], *(p[1] for p in pieces)):
+            # normpath keeps a double slash at the start
+            if folder and ("/" + posixpath.normpath(folder).lstrip("/") + "/").startswith(top):
+                return self
         rules = Rules([], [], self.root)
         rules.broken, rules.homed = self.broken, self.homed
         rules.deny = [r for r in self.deny if r[1] != "Bash"]

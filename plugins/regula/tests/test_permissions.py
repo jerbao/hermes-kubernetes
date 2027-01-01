@@ -277,3 +277,28 @@ def test_for_workdir_drops_only_the_bash_rules_and_only_outside_the_repository()
         assert judged(inside) == ("block", "approve"), inside
     for outside in ("/a/repo2", "/a", "/b", "/a/repo/..", "/a/repo/../repo2", "/a/repo/s/../../x"):
         assert judged(outside) == (None, None), outside
+
+
+@pytest.mark.parametrize(
+    "command, kept",
+    [
+        ("cd /a/repo && make deploy", True),
+        ("cd /a/repo/sub; make deploy", True),
+        ("cd ../a/repo && make deploy", True),
+        ("make deploy", False),
+        ("cd /a && make deploy", False),
+        ("cd /a/repo2 && make deploy", False),
+    ],
+)
+def test_for_workdir_follows_a_cd_into_the_repository(command, kept):
+    r = rules({"deny": ["Bash(make deploy)"]}, root="/a/repo")
+    got = r.for_workdir("/b", command).decide("terminal", {"command": "make deploy"})
+    assert (got is not None) is kept, got
+
+
+@pytest.mark.parametrize("homed", [False, True])
+def test_for_workdir_keeps_homed_and_broken_outside_the_repository(homed):
+    r = rules({"deny": ["Read(~/x)" if homed else "Read(x)", "Bash(ls)"]}, root="/a/repo")
+    r.broken = "why"
+    got = r.for_workdir("/b", "cd /c && ls")
+    assert got is not r and (got.homed, got.broken) == (homed, "why")

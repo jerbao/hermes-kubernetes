@@ -368,7 +368,9 @@ def run(
         if fail:
             log.warning("regula: hook %s %s", name, fail)
             if pre:
-                return {"action": "block", "message": f"regula: hook {name} {fail}"}
+                got = {"action": "block", "message": f"regula: hook {name} {fail}"}
+                # no answer, unlike a refusal or a changed script
+                return got if fail.startswith("not run: ") else {**got, "unfinished": "1"}
             continue
         if pre and code == 2:
             return {
