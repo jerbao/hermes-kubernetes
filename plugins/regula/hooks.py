@@ -331,7 +331,7 @@ def run(
         todo = [i for i in todo if _trusted(i, store)]
     if not todo:
         return None
-    runner, ask, out = make_runner(), None, []
+    runner, ask, out, lost = make_runner(), None, [], None
     deadline = min(time.monotonic() + BUDGET, deadline if deadline is not None else float("inf"))
     payload = {**payload, "hook_event_name": event}
     for it in todo:
@@ -369,8 +369,10 @@ def run(
             log.warning("regula: hook %s %s", name, fail)
             if pre:
                 got = {"action": "block", "message": f"regula: hook {name} {fail}"}
-                # no answer, unlike a refusal or a changed script
-                return got if fail.startswith("not run: ") else {**got, "unfinished": "1"}
+                if fail.startswith("not run: "):
+                    return got
+                # no answer: a later hook may still deny
+                lost = lost or {**got, "unfinished": "1"}
             continue
         if pre and code == 2:
             return {
@@ -407,6 +409,8 @@ def run(
                 }
         elif stdout:
             out.append(stdout)
+    if lost:
+        return {**lost, "asked": ask} if ask else lost
     return ask or ({"context": "\n".join(out)} if out else None)
 
 

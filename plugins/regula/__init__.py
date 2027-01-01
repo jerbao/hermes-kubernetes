@@ -33,7 +33,7 @@ _TOUCHED: dict[tuple[str, str], set[str]] = {}
 _SENT: dict[str, str] = {}
 _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
-# cwds whose last reload was refused: old rules may only add a block or an ask; trusted hooks of the loaded version still run
+# cwds whose last reload was refused or got no answer: old rules may only add a block or an ask; trusted hooks of the loaded version still run
 _STALE: set[str] = set()
 _FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
@@ -638,10 +638,12 @@ def _fire(
                         _CACHE.pop(at)
         if not got:
             continue
+        asked = got.pop("asked", None)
         if got.get("action") == "block":
             if got.pop("unfinished", None) and stands and folder != stands:
                 # the configured folder only adds refusals: no answer from it leaves the first one
                 log.warning("regula: configured folder's hooks not finished: %s", got["message"])
+                ask = ask or asked
                 continue
             return got
         if "action" in got:
@@ -710,6 +712,11 @@ def pre_llm_call(
         at = _stands(task_id)
         try:
             found = _load(_bounded(_runner(task_id, cwd), deadline), cwd) if cwd else None
+        except Exception:
+            if at and at == cwd:
+                with _LOCK:
+                    _STALE.add(at)
+            raise
         finally:
             if at and at != cwd:
                 # its rules hold for this session's calls too, so a rule added there must be seen

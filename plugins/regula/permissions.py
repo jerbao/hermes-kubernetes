@@ -398,7 +398,7 @@ class Rules:
         inside = lambda at: ("/" + posixpath.normpath(at).lstrip("/") + "/").startswith(top)
         if inside(workdir):
             return self
-        # shortcut: a `cd` through `~`, an unknown variable, a link, a glob or `-` is not followed; upgrade: a real shell parser
+        # shortcut: a `cd` through `~`, an unknown variable, a link, a glob, `-`, `popd` or `eval` is not followed, one in a pipe, `&`, after `false &&`, in an uncalled function or a heredoc counts as run, and a `)` that closes no subshell or a quoted substitution is misplaced; upgrade: a real shell parser
         ran = []
         st = {"wd": workdir, "lost": False, "vars": {}, "home": None, "root": self.root, "ran": ran}
         if isinstance(command, str):
