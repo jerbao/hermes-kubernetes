@@ -480,7 +480,14 @@ def _runner(task_id: str, cwd: str | None) -> project.Runner:
     return run
 
 
-def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None) -> str | None:
+def _abs(
+    task_id: str,
+    cwd: str,
+    run: bool = True,
+    deadline: float | None = None,
+    named: bool = False,
+) -> str | None:
+    """`named`: the call itself asked for this folder, so no other one can answer for it."""
     from tools.terminal_tool import tool_session_cwd
 
     full = posixpath.isabs(cwd)
@@ -516,7 +523,7 @@ def _abs(task_id: str, cwd: str, run: bool = True, deadline: float | None = None
     # the dot keeps a space at the end of the name from being trimmed on the way
     tail = " && echo ." if full else " && cd ~ && pwd"
     # a configured folder that is gone or cannot be read leaves where the terminal stands
-    at = _stands(task_id) if once else None
+    at = _stands(task_id) if once and not named else None
     try:
         code, out = project.read(run_pwd, f"({cd}{pwd}{tail})", _COLD_TIMEOUT)
     except Exception:
@@ -586,25 +593,33 @@ def _fire(
         return None
     cwd = _cwd(task_id)
     cwd = cwd and _abs(task_id, cwd, cold, deadline)
+    found: dict[str, tuple[str, project.Project]] = {}
     with _LOCK:
-        hit = _CACHE.get(cwd) if cwd else None
-    if not hit and (at := _stands(task_id)):
-        with _LOCK:
-            cwd, hit = at, _CACHE.get(at)
-    if not hit:
-        return None
-    payload = {"session_id": session_id, "cwd": cwd, **extra}
-    got = hooks.run(event, payload, hit[1], lambda: _runner(task_id, cwd), deadline)
-    if (
-        hit[1].root in hooks.STALE
-    ):  # a pinned script changed: reload so the new hashes show up as untrusted
-        hooks.STALE.discard(hit[1].root)
-        with _LOCK:
-            if hit[1].foreign:
-                _STALE.add(cwd)
-            else:
-                _CACHE.pop(cwd, None)
-    return got
+        for folder in (_stands(task_id), cwd):
+            if folder and (hit := _CACHE.get(folder)):
+                # one repository runs its hooks once
+                found.setdefault(hit[1].root, (folder, hit[1]))
+    ask, notes = None, []
+    for root, (folder, loaded) in found.items():
+        payload = {"session_id": session_id, "cwd": folder, **extra}
+        got = hooks.run(event, payload, loaded, lambda at=folder: _runner(task_id, at), deadline)
+        # a pinned script changed: reload so the new hashes show up as untrusted
+        if root in hooks.STALE:
+            hooks.STALE.discard(root)
+            with _LOCK:
+                if loaded.foreign:
+                    _STALE.add(folder)
+                else:
+                    _CACHE.pop(folder, None)
+        if not got:
+            continue
+        if got.get("action") == "block":
+            return got
+        if "action" in got:
+            ask = ask or got
+        elif "context" in got:
+            notes.append(got["context"])
+    return ask or ({"context": "\n".join(notes)} if notes else None)
 
 
 def post_tool_call(
@@ -663,6 +678,12 @@ def pre_llm_call(
             return None
         cwd = _cwd(task_id)
         cwd = cwd and _abs(task_id, cwd, True, deadline)
+        if (at := _stands(task_id)) and at != cwd:
+            # its rules hold for this session's calls too, so a rule added there must be seen
+            try:
+                _load(_bounded(_runner(task_id, at), deadline - _HOOK_SPARE), at)
+            except Exception as exc:
+                log.warning("regula: rules where the terminal stands not refreshed: %s", exc)
         if not cwd:
             return None
         found = _load(_bounded(_runner(task_id, cwd), deadline), cwd)
@@ -919,7 +940,7 @@ def _gate(
         base = None if workdir else folder or _stands(task_id)
         if not base:
             raw = workdir or _cwd(task_id) or "."
-            base = _abs(task_id, raw, _live(task_id), deadline)
+            base = _abs(task_id, raw, _live(task_id), deadline, bool(workdir))
         for k in (k for k in found_kinds if k != "status"):
             for folder in gate.where(text, base, k) if tool_name == "terminal" else [None]:
                 if folder and re.search(r"[$`]", folder.removeprefix(base)):
@@ -1007,26 +1028,25 @@ def pre_tool_call(
     try:
         live = _live(task_id)
         # shortcut: without a terminal, uncached rules are not checked (it is born on this call); fixed once a hook can wait for it
-        extra = (
-            {"expand": _expander(task_id, deadline) if live else None}
-            if "expand" in inspect.signature(permissions.Rules.decide).parameters
-            else {}
-        )
+        expands = "expand" in inspect.signature(permissions.Rules.decide).parameters
 
-        def decide(got: tuple[permissions.Rules, str] | None) -> tuple[str, str] | None:
+        def decide(
+            got: tuple[permissions.Rules, str] | None, until: float
+        ) -> tuple[str, str] | None:
+            extra = {"expand": _expander(task_id, until) if live else None} if expands else {}
             # `~` needs the terminal home only when a deny/ask rule could match; without rules it never calls the terminal
             ruled = bool(got and (got[0].deny or got[0].ask))
             # `~/` rules need the terminal home for every path; resolving it fails closed like any `~` path
             needs_home = ruled and gated and ("~" in str(args) or got[0].homed)
             # without a terminal only a home already resolved is used; an unresolvable `~` path or glob fails closed
-            home = _abs(task_id, "~", live, deadline) if needs_home else None
+            home = _abs(task_id, "~", live, until) if needs_home else None
             return got and got[0].decide(
                 tool_name, args if isinstance(args, dict) else {}, cwd=got[1], home=home, **extra
             )
 
         at = _stands(task_id) if live else None
         rules = _rules(task_id, live, deadline, at)
-        verdict = decide(rules)
+        verdict = decide(rules, deadline)
         if at and not (verdict and verdict[0] == "block"):
             # the configured folder only adds refusals: one that cannot be read leaves the first answer
             until = deadline - _HOOK_SPARE
@@ -1034,8 +1054,11 @@ def pre_tool_call(
                 other = _abs(task_id, _cwd(task_id) or at, True, until)
                 if other and other != at:
                     there = _rules(task_id, True, until)
-                    second = decide(there)
-                    if second and second[1].startswith("regula: could not evaluate"):
+                    named = args.get("workdir") if isinstance(args, dict) else None
+                    second = decide(there and (there[0].for_workdir(named), there[1]), until)
+                    if second and second[1].startswith(
+                        ("regula: could not evaluate", "regula: glob expansion failed")
+                    ):
                         second = None
                     if second and (not verdict or second[0] == "block"):
                         verdict = second

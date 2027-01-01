@@ -254,3 +254,26 @@ def test_patch_deny_on_another_file_wins_over_an_unresolved_path(paths):
     asked = v4a("*** Update File: ~bob/x", "*** Update File: ask.txt")
     verdict, message = r.decide("patch", asked)
     assert verdict == "block" and "cannot resolve" in message
+
+
+def test_for_workdir_drops_only_the_bash_rules_and_only_outside_the_repository():
+    r = rules(
+        {"deny": ["Bash(make deploy)", "Read(secret)"], "ask": ["Bash(git push)", "Edit(d)"]},
+        root="/a/repo",
+    )
+    r.broken = "why"
+
+    def judged(workdir):
+        got = r.for_workdir(workdir)
+        assert got.broken == "why"
+        assert got.decide("read_file", {"path": "secret"})[0] == "block", workdir
+        assert got.decide("write_file", {"path": "d"})[0] == "approve", workdir
+        return tuple(
+            (got.decide("terminal", {"command": c}) or (None,))[0]
+            for c in ("make deploy", "git push")
+        )
+
+    for inside in (None, "rel", "/a/repo", "/a/repo/", "/a/repo/sub", "/a/x/../repo/sub"):
+        assert judged(inside) == ("block", "approve"), inside
+    for outside in ("/a/repo2", "/a", "/b", "/a/repo/..", "/a/repo/../repo2", "/a/repo/s/../../x"):
+        assert judged(outside) == (None, None), outside

@@ -380,6 +380,19 @@ class Rules:
             ]
         return rules
 
+    def for_workdir(self, workdir: object) -> "Rules":
+        """These rules for a call that names its own folder: outside this repository the `Bash` ones
+        do not hold, the file ones still do."""
+        if not isinstance(workdir, str) or not posixpath.isabs(workdir):
+            return self
+        if (posixpath.normpath(workdir) + "/").startswith(self.root.rstrip("/") + "/"):
+            return self
+        rules = Rules([], [], self.root)
+        rules.broken, rules.homed = self.broken, self.homed
+        rules.deny = [r for r in self.deny if r[1] != "Bash"]
+        rules.ask = [r for r in self.ask if r[1] != "Bash"]
+        return rules
+
     def _full(self, path: str, cwd: str | None, home: str | None) -> str:
         if path.startswith("~") and (self.deny or self.ask):
             # the terminal's home, never the pod's; ~user is not expandable, so it is unresolvable

@@ -2360,7 +2360,7 @@ class SessionFolder(Env):
         command, args = f"rm -f {target}", {"workdir": str(self.moved)}
         folder = self.dir / "proj"
         folder.mkdir()
-        _, ops = self.over_ssh_at("proj", folder)
+        env, ops = self.over_ssh_at("proj", folder)
         task = f"new-{self.tag}"
         self.assertEqual(self.verdict(command, task, **args), (True, "ok"))
         folder.rmdir()
@@ -2375,6 +2375,14 @@ class SessionFolder(Env):
         with mock.patch.object(ops, "_exec", first_pwd_times_out):
             self.assertEqual(self.verdict(command, task, **args), (False, "cwd_gone"))
         self.assertEqual(len(lost), 0)  # the terminal's folder refuses: no lookup goes out
+
+        # a shell that has told no full folder yet: only the host can say where terminal.cwd leads
+        env.cwd, os.environ["TERMINAL_CWD"] = "~", str(folder)
+        self.assertEqual(self.verdict(command, task), (False, "cwd_gone"))
+        env.cwd = "~"  # the lookup above left the shell in a full folder
+        with mock.patch.object(ops, "_exec", first_pwd_times_out):
+            self.assertEqual(self.verdict(command, task), (False, "error"))
+        self.assertEqual(len(lost), 1)
 
     def test_over_ssh_a_test_run_after_a_retargeted_link_credits_the_new_repo(self):
         link = self.linked()
