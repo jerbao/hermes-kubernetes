@@ -5,6 +5,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -3692,8 +3693,9 @@ def test_over_ssh_one_trip_tells_both_names_of_the_home_when_the_host_gives_them
         done = run(command, *args, **kwargs)
         if physical:
             return done
-        short = "".join(done.stdout.splitlines(keepends=True)[:2])  # no physical home
-        return mock.Mock(exit_code=done.exit_code, stdout=short)
+        short = done.stdout.splitlines(keepends=True)
+        del short[-2]  # the physical home, the last line between the two marks
+        return mock.Mock(exit_code=done.exit_code, stdout="".join(short))
 
     ops._exec.side_effect = answer
     want = real if cwd == "~" else real / "sub"
@@ -3791,3 +3793,255 @@ def test_over_ssh_a_folder_to_read_again_after_a_lost_turn_is_read_again_only_on
     before = reads()
     harmless_passes(regula, task)
     assert reads() == before
+
+
+HOME_RULES = {
+    "permissions": {"deny": ["Read(./secret.txt)", "mcp__a__b"]},
+    "hooks": {
+        "PreToolUse": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "echo '%s'"
+                        % json.dumps(
+                            {
+                                "hookSpecificOutput": {
+                                    "permissionDecision": "deny",
+                                    "permissionDecisionReason": "deny here",
+                                }
+                            }
+                        ),
+                    }
+                ]
+            }
+        ]
+    },
+}
+
+
+@pytest.mark.parametrize("host", ["answers", "silent"])
+@pytest.mark.parametrize("order", ["physical-first", "link-first"])
+@pytest.mark.parametrize("where", HOMES)
+def test_over_ssh_the_rules_read_by_one_name_of_the_home_hold_for_the_other(
+    regula, hermes, monkeypatch, ssh_shell, where, order, host
+):
+    real, home = linked_home(hermes, monkeypatch)
+    sub = where.removeprefix("~").lstrip("/")
+    repo = denying(real / sub)
+    settings = repo / ".claude" / "settings.json"
+    settings.write_text(json.dumps(HOME_RULES))
+    env, ops, task = both_built(hermes, monkeypatch, ssh_shell, hermes.start, hermes.moved)
+    env.cwd = where
+    turn(regula, task)
+    trust_under(regula, real.parent)
+    settings.write_text("{}")
+    regula._CACHE.clear()
+    assert (task, "~") in regula._RESOLVED  # the terminal's own `~` is already known
+    names = (real / sub, home / sub) if order == "physical-first" else (home / sub, real / sub)
+    readers = [f"first-{hermes.tag}", f"then-{hermes.tag}"]
+    try:
+        for reader, name in zip(readers, names, strict=True):
+            hermes.tt.record_session_cwd(reader, str(name))
+            turn(regula, reader)
+            settings.write_text(json.dumps(HOME_RULES))  # added between the two reads
+    finally:
+        for reader in readers:
+            hermes.tt.clear_session_cwd(reader)
+    if host == "silent":
+        silent(ops)
+    for tool, args, why in (
+        ("read_file", {"path": "secret.txt"}, "Read(./secret.txt)"),
+        ("mcp__a__b", {"q": 1}, "rule mcp__a__b"),
+        ("browser_navigate", {"url": "x"}, "(PreToolUse *)"),
+    ):
+        env.cwd = where  # no turn since the terminal came back
+        got = pre(regula, tool, args, task)
+        assert got and got["action"] == "block" and why in got["message"], (tool, got)
+
+
+def around_the_names(ops, change):
+    """`change(command, done)` for the query that asks both names of the home."""
+    run, changed = ops._exec._mock_wraps, []
+
+    def answer(command, *args, **kwargs):
+        if "cd ~ && pwd" not in command:
+            return run(command, *args, **kwargs)
+        command, out = change(command)
+        done = run(command, *args, **kwargs)
+        changed.append(command)
+        return mock.Mock(exit_code=done.exit_code, stdout=out(done.stdout))
+
+    ops._exec.side_effect = answer
+    return changed
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [("Welcome\n/motd\n", ""), ("", "bye\n"), ("", "/bye\n"), ("Welcome\n", "bye\n/bye\n")],
+    ids=["before", "after", "after-a-path", "both"],
+)
+def test_over_ssh_what_the_login_shell_prints_around_the_names_is_ignored(
+    regula, hermes, monkeypatch, ssh_shell, before, after
+):
+    real, home = linked_home(hermes, monkeypatch)
+    denying(real, "Read(./unrelated)")
+    repo = denying(real / "sub")
+    (repo / ".claude" / "settings.json").write_text(json.dumps(HOME_RULES))
+    env, ops, task = both_built(hermes, monkeypatch, ssh_shell, hermes.start, hermes.moved)
+    env.cwd = "~/sub"
+    turn(regula, task)
+    trust_under(regula, real.parent)
+    regula._CACHE.clear()
+    regula._RESOLVED.clear()
+    changed = around_the_names(ops, lambda c: (c, lambda out: before + out + after))
+    env.cwd = "~/sub"
+    turn(regula, task)
+    assert changed
+    for tool, args, why in (
+        ("read_file", {"path": "secret.txt"}, "Read(./secret.txt)"),
+        ("mcp__a__b", {"q": 1}, "rule mcp__a__b"),
+        ("browser_navigate", {"url": "x"}, "deny here"),
+    ):
+        env.cwd = "~/sub"
+        got = pre(regula, tool, args, task)
+        assert got and why in got["message"], (tool, got)
+
+
+def no_physical_home(command):
+    """The last `pwd -P` of the query fails on the host."""
+    failed, count = re.subn(r"(cd ~ && pwd && (?:\{ )?)pwd -P", r"\1false", command)
+    assert count == 1, command
+    return failed, lambda out: out
+
+
+def test_over_ssh_a_physical_home_that_cannot_be_told_does_not_lose_the_folder(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    _, env, ops, task = at_home(hermes, monkeypatch, ssh_shell, "~")
+    changed = around_the_names(ops, no_physical_home)
+    turn(regula, task)
+    assert changed
+    env.cwd = "~"
+    harmless_passes(regula, task)
+    env.cwd = "~"
+    secret_refused(regula, task)
+
+
+# a second line that looks absolute, and one that does not
+@pytest.mark.parametrize("name", ["real\nhome", "real\n/home"], ids=["relative", "absolute"])
+@pytest.mark.parametrize(
+    "linked, cwd, physical",
+    [
+        (True, "~", True),
+        (True, "~/x", True),
+        (False, "~/x", False),
+    ],
+    ids=["linked-home", "linked-home-link-out", "no-physical-home"],
+)
+def test_over_ssh_a_line_break_in_the_homes_name_does_not_free_a_denied_file(
+    regula, hermes, monkeypatch, ssh_shell, name, linked, cwd, physical
+):
+    base = Path(hermes.start).parent
+    real = base / name
+    real.parent.mkdir(exist_ok=True)
+    real.mkdir()
+    home = base / "user" if linked else real
+    if linked:
+        home.symlink_to(real)
+    monkeypatch.setenv("HOME", str(home))
+    # a folder denies only what a call judged in it may refuse: the wrong folder lets it pass
+    denying(real, *(("Read(./secret.txt)",) if cwd == "~" else ()), "Read(~/zzz/key)")
+    (real / "x").symlink_to(denying(base / "out", "Read(./secret.txt)", "Read(~/zzz/key)"))
+    env, ops, task = both_built(hermes, monkeypatch, ssh_shell, hermes.start, base / "out")
+    if not physical:
+        around_the_names(ops, no_physical_home)
+    env.cwd = cwd
+    turn(regula, task)
+    for path in ("~/zzz/key", "secret.txt"):
+        env.cwd = cwd
+        got = pre(regula, "read_file", {"path": path}, task)
+        assert got and got["action"] == "block", (path, got, regula._RESOLVED)
+        # with no `pwd -P` of the home, an absolute looking second line cannot be told from one
+        if physical or not name.endswith("/home"):
+            assert "cannot resolve session cwd" in got["message"], (path, got, regula._RESOLVED)
+
+
+@pytest.mark.parametrize("failed_by", ["a-lost-turn-of-its-folder", "a-lost-turn-at-a-tilde"])
+def test_over_ssh_rules_read_anew_are_no_longer_marked_to_be_read_again(
+    regula, hermes, monkeypatch, ssh_shell, failed_by
+):
+    folder, ops, task = stale_apart(hermes, monkeypatch, ssh_shell)
+    env = hermes.life.get_active_env(task)
+    turn(regula, task)
+    if failed_by == "a-lost-turn-at-a-tilde":
+        lose_a_turn_at_an_unresolved_tilde(regula, env, ops, task)
+        marks = regula._UNSURE
+    else:
+        lose_folder(ops, folder)
+        assert turn(regula, task) is None
+        marks = regula._STALE
+    assert str(folder) in marks
+    add_secret_deny(folder)
+    ops._exec.side_effect = None
+    env.cwd = str(folder)
+    reads = reads_of(regula, monkeypatch, folder)
+    rules_back(regula, task)
+    assert reads() == 1
+    assert str(folder) not in marks
+
+
+def test_over_ssh_new_rules_reach_only_the_other_names_of_their_repository(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    real, home = linked_home(hermes, monkeypatch)
+    denying(real, "Read(./other.txt)")
+    apart = denying(real.parent / "apart", "Read(./other.txt)")
+    env, _, task = both_built(hermes, monkeypatch, ssh_shell, real, hermes.moved)
+    names = {f"real-{hermes.tag}": real, f"link-{hermes.tag}": home, f"apart-{hermes.tag}": apart}
+    physical, link, _ = names
+    regula._CACHE.clear()  # the module outlives a test
+    try:
+        for reader, folder in names.items():
+            hermes.tt.record_session_cwd(reader, str(folder))
+            turn(regula, reader)
+        turn(regula, task)
+        before = dict(regula._CACHE)
+        assert set(before) == {str(real), str(home), str(apart), f"configured:{real}"}
+        add_secret_deny(real)
+        turn(regula, link)
+        assert regula._CACHE[str(real)] == ("", regula._CACHE[str(home)][1])
+        assert regula._CACHE[str(real)][1] != before[str(real)][1]
+        for key in (str(apart), f"configured:{real}"):
+            assert regula._CACHE[key] is before[key], key
+        reads = reads_of(regula, monkeypatch, real)
+        turn(regula, physical)
+        assert reads() == 1
+        assert regula._CACHE[str(real)][0]
+    finally:
+        for reader in names:
+            hermes.tt.clear_session_cwd(reader)
+
+
+def test_over_ssh_rules_one_name_just_read_are_not_read_again_by_the_other(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    real, home = linked_home(hermes, monkeypatch)
+    denying(real, "Read(./other.txt)")
+    env, ops, task = both_built(hermes, monkeypatch, ssh_shell, hermes.start, real)
+    link = f"link-{hermes.tag}"
+    regula._CACHE.clear()  # the module outlives a test
+    turn(regula, task)
+    lose_a_turn_at_an_unresolved_tilde(regula, env, ops, task)
+    assert str(real) in regula._UNSURE
+    ops._exec.side_effect = None
+    add_secret_deny(real)
+    hermes.tt.record_session_cwd(link, str(home))
+    try:
+        turn(regula, link)
+    finally:
+        hermes.tt.clear_session_cwd(link)
+    env.cwd = str(real)
+    reads = reads_of(regula, monkeypatch, real)
+    rules_back(regula, task)
+    assert reads() == 0

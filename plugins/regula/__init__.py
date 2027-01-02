@@ -52,6 +52,7 @@ _GLOB_TIMEOUT = 10
 _HOOK_SPARE = (
     10  # chosen, not measured: what the configured folder's check leaves for PreToolUse hooks
 )
+_ANSWER = "REGULA-PWD"  # the line around the folders `_abs` asks a shared remote terminal for
 _RESOLVED: dict[tuple[str, str], str] = {}
 _ASKED: dict[tuple[str, str], float | None] = {}  # deadline of the hook call that filled _RESOLVED
 _STATE_FILES = ("OFF", "SHADOW", "trust.json")
@@ -529,7 +530,8 @@ def _abs(
     # a shared remote terminal may stand in the target of a linked home: both names of it are kept
     both = not full and not _local() and not tool_session_cwd(task_id)
     if both:
-        tail += " && pwd -P"
+        pwd = f"echo {_ANSWER} && {pwd}"
+        tail += f" && {{ pwd -P || :; }} && echo {_ANSWER}"
     # a configured folder that is gone or cannot be read leaves where the terminal stands; a full path
     # the call names stands for itself
     at = (cwd if full else None) if named else _stands(task_id) if once else None
@@ -540,8 +542,13 @@ def _abs(
             raise
         code, out = None, ""
     lines = (out or "").rstrip("\n").split("\n")
+    if both and lines.count(_ANSWER) == 2:  # a login shell may print before and after it
+        first = lines.index(_ANSWER) + 1
+        lines = lines[first : lines.index(_ANSWER, first)]
     real = lines.pop() if both and code == 0 and len(lines) > 2 else ""
     path, home = (lines[-2], lines[-1]) if code == 0 and len(lines) >= 2 else ("", "")
+    if real and (len(lines) > 2 or not posixpath.isabs(real)):  # a line break in a name
+        path = ""
     if homed and code == 1:  # a deleted folder: where it was
         with _LOCK:
             at = _RESOLVED.get(key)
@@ -588,6 +595,18 @@ def _slot(cwd: str, at: str | None) -> str:
     return cwd if at in (None, cwd) else f"configured:{cwd}"
 
 
+def _keep(slot: str, stamp: str, found: project.Project) -> None:
+    """Cache what was just read; the caller holds `_LOCK`."""
+    # a link gives one repository two names: the other one must not answer with older rules
+    if posixpath.isabs(slot):
+        for k, v in list(_CACHE.items()):
+            if posixpath.isabs(k) and v[1].root == found.root and v[1] != found:
+                _CACHE[k] = ("", found)
+    _CACHE[slot] = (stamp, found)
+    _STALE.discard(slot)
+    _UNSURE.pop(slot, None)
+
+
 def _load(run: project.Runner, cwd: str, slot: str = "") -> project.Project | None:
     slot = slot or cwd
     docs = (f"{d}/{n}" for d in project.doc_roots() for n in project.DOC_NAMES)
@@ -622,8 +641,7 @@ def _load(run: project.Runner, cwd: str, slot: str = "") -> project.Project | No
                 _STALE.discard(slot)
         return None
     with _LOCK:
-        _CACHE[slot] = (stamp, found)
-        _STALE.discard(slot)
+        _keep(slot, stamp, found)
     return found
 
 
@@ -877,8 +895,7 @@ def _rules(
         raise project.ProjectError(f"{exc}; retry in {int(window) + 1}s") from exc
     if found is not None and not hit:
         with _LOCK:
-            _CACHE[slot] = ("", found)
-            _STALE.discard(slot)
+            _keep(slot, "", found)
             _FAILED.pop(key, None)
     if found is None:
         return None
