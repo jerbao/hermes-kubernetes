@@ -35,6 +35,8 @@ _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
 # keys (`_slot`) whose old rules may only add a block or an ask, after a refused reload of another owner's repository or a lost one where a shared remote terminal stands; trusted hooks of the loaded version still run
 _STALE: set[str] = set()
+# what was cached when a turn was lost without knowing where the shared remote terminal stood: a session without a recorded folder loads it again
+_UNSURE: dict[str, project.Project] = {}
 _FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
 _FAIL_TTL = 30  # cap of a cached failure's window
@@ -524,6 +526,10 @@ def _abs(
     # does without it, or a missing home would read as a deleted folder
     # the dot keeps a space at the end of the name from being trimmed on the way
     tail = " && echo ." if full else " && cd ~ && pwd"
+    # a shared remote terminal may stand in the target of a linked home: both names of it are kept
+    both = not full and not _local() and not tool_session_cwd(task_id)
+    if both:
+        tail += " && pwd -P"
     # a configured folder that is gone or cannot be read leaves where the terminal stands; a full path
     # the call names stands for itself
     at = (cwd if full else None) if named else _stands(task_id) if once else None
@@ -534,6 +540,7 @@ def _abs(
             raise
         code, out = None, ""
     lines = (out or "").rstrip("\n").split("\n")
+    real = lines.pop() if both and code == 0 and len(lines) > 2 else ""
     path, home = (lines[-2], lines[-1]) if code == 0 and len(lines) >= 2 else ("", "")
     if homed and code == 1:  # a deleted folder: where it was
         with _LOCK:
@@ -551,6 +558,8 @@ def _abs(
         _ASKED[key] = deadline
         if home:
             _RESOLVED[(task_id, "~")] = home
+            if posixpath.isabs(real):
+                _RESOLVED[(task_id, "~/.")] = real
     return path
 
 
@@ -595,6 +604,7 @@ def _load(run: project.Runner, cwd: str, slot: str = "") -> project.Project | No
     if hit and stamp and hit[0] == stamp:
         with _LOCK:
             _STALE.discard(slot)
+            _UNSURE.pop(slot, None)
         return hit[1]
     try:
         found = project.load(run, cwd)
@@ -743,8 +753,8 @@ def pre_llm_call(
             with _LOCK:
                 if at:
                     _STALE.add(at)
-                elif unexplained:  # it can be any folder already read
-                    _STALE.update(k for k in _CACHE if posixpath.isabs(k))
+                if unexplained:  # a link may have a new target: it can be any folder already read
+                    _UNSURE.update((k, v[1]) for k, v in _CACHE.items() if posixpath.isabs(k))
             raise
         finally:
             if at and raw:
@@ -811,7 +821,13 @@ def _stands(task_id: str, run: bool = False, deadline: float | None = None) -> s
         return None
     if at == "~" or at.startswith("~/"):
         # `~/.`: the key `~` holds the home as the shell names it, which a link makes another path
-        return _abs(task_id, "~/." if at == "~" else at, run, deadline, True)
+        got = _abs(task_id, "~/." if at == "~" else at, run, deadline, True)
+        if at != "~" or run:
+            return got
+        # not asked now: of the two names of the home, the one whose rules were read
+        home = _abs(task_id, "~", False)
+        with _LOCK:
+            return home if home in _CACHE and got not in _CACHE else got or home
     return at if posixpath.isabs(at) else None
 
 
@@ -840,8 +856,10 @@ def _rules(
         with _LOCK:
             hit = _CACHE.get(slot)
             # a session with a recorded folder keeps its old rules, whoever lost the reload
-            if cold_load and slot in _STALE and hit and (at or hit[1].foreign):
-                hit = None
+            if cold_load and hit:
+                unsure = at and _UNSURE.get(slot) is hit[1]
+                if unsure or slot in _STALE and (at or hit[1].foreign):
+                    hit = None
         found = hit[1] if hit else None
         if found is None and cold_load:
             # one load, no stamp call: stamp + load could pass Hermes' pre_tool_call limit

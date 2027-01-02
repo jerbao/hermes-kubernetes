@@ -162,7 +162,7 @@ def test_second_read_resolves_the_session_folder_not_home(
     after = want if cwd == "sub" else ops.env.cwd
     assert hooks._abs("t", cwd) == want
     assert ops.env.cwd == after and ops.lose == 0
-    assert hooks._RESOLVED == {("t", cwd): want, ("t", "~"): home}
+    assert hooks._RESOLVED == {("t", cwd): want, ("t", "~"): home, ("t", "~/."): home}
 
 
 @pytest.mark.parametrize("cwd, session, want", RELATIVE)
@@ -175,7 +175,7 @@ def test_two_lost_reads_cache_nothing_and_the_next_call_resolves(
         hooks._abs("t", cwd)
     assert ops.env.cwd == after and ops.lose == 0 and hooks._RESOLVED == {}
     assert hooks._abs("t", cwd) == want
-    assert hooks._RESOLVED == {("t", cwd): want, ("t", "~"): home}
+    assert hooks._RESOLVED == {("t", cwd): want, ("t", "~"): home, ("t", "~/."): home}
 
 
 def repos(*roots):
