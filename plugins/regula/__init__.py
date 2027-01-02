@@ -515,7 +515,9 @@ def _abs(
     # a remote ops._exec already cd's into env.cwd (tools/file_operations.py:229-239), so a relative cwd needs `pwd` only
     bare = target == shlex.quote(cwd) and cwd != "~" and not full
     cd = "" if bare and not _local() else f"cd {target} && "
-    run_pwd = _bounded(_runner(task_id, "/" if full else None), deadline)
+    # a `~` folder the terminal stands in may be gone, and a command cannot start there
+    homed = named and target.startswith("~")
+    run_pwd = _bounded(_runner(task_id, "/" if full or homed else None), deadline)
     # in a subshell: Hermes adopts the folder a command ends in, and a second read would start there
     pwd = "pwd" if tool_session_cwd(task_id) else "pwd -P"
     # one round trip also caches the home, so a later `~` check costs no extra cold call; a full path
@@ -533,6 +535,9 @@ def _abs(
         code, out = None, ""
     lines = (out or "").rstrip("\n").split("\n")
     path, home = (lines[-2], lines[-1]) if code == 0 and len(lines) >= 2 else ("", "")
+    if homed and code == 1:  # a deleted folder: where it was
+        with _LOCK:
+            at = _RESOLVED.get(key)
     if full:
         home = None
         if code == 1:
@@ -618,14 +623,16 @@ def _fire(
     session_id: str,
     cold: bool = False,
     deadline: float | None = None,
+    stands: str | None = None,
     **extra: Any,
 ) -> dict[str, str] | None:
+    """`stands`: what `_stands` already said for this call."""
     with _LOCK:
         if not _CACHE:
             return None
     if not _live(task_id):
         return None
-    stands = _stands(task_id, cold, deadline)
+    stands = stands or _stands(task_id, cold, deadline)
     cwd = _cwd(task_id)
     cwd = cwd and _abs(task_id, cwd, cold, deadline)
     slot = cwd and _slot(cwd, stands)
@@ -724,17 +731,20 @@ def pre_llm_call(
         if not _live(task_id):
             return None
         raw = _cwd(task_id)
-        at = None
+        at = ""
         try:
             at = _stands(task_id, True, deadline)
             cwd = at or (raw and _abs(task_id, raw, True, deadline))
             found = _load(_bounded(_runner(task_id, cwd), deadline), cwd) if cwd else None
         except Exception:
+            unexplained = at == ""
             at = at or _stands(task_id)  # the host did not explain `~/x`: its last answer
-            if at:
-                # old rules would miss a deny added there; the next call loads again or refuses
-                with _LOCK:
+            # old rules would miss a deny added there; the next call loads again or refuses
+            with _LOCK:
+                if at:
                     _STALE.add(at)
+                elif unexplained:  # it can be any folder already read
+                    _STALE.update(k for k in _CACHE if posixpath.isabs(k))
             raise
         finally:
             if at and raw:
@@ -790,7 +800,8 @@ def pre_llm_call(
 
 def _stands(task_id: str, run: bool = False, deadline: float | None = None) -> str | None:
     """Where a shared remote terminal is, when this session has no recorded folder: its calls may run
-    there, so the rules of that folder hold too. `run`: ask the host what `~` is when not known yet."""
+    there, so the rules of that folder hold too. `run`: ask the host where `~` or `~/x` is, once per hook;
+    without it, its last answer."""
     from tools.terminal_tool import tool_session_cwd
 
     if _local() or tool_session_cwd(task_id):
@@ -799,7 +810,8 @@ def _stands(task_id: str, run: bool = False, deadline: float | None = None) -> s
     if not isinstance(at, str):
         return None
     if at == "~" or at.startswith("~/"):
-        return _abs(task_id, at, run, deadline, True)
+        # `~/.`: the key `~` holds the home as the shell names it, which a link makes another path
+        return _abs(task_id, "~/." if at == "~" else at, run, deadline, True)
     return at if posixpath.isabs(at) else None
 
 
@@ -880,7 +892,12 @@ def _expander(task_id: str, deadline: float | None, optional: bool = False):
 
 
 def _hooks(
-    tool_name: str, args: Any, task_id: str, session_id: str, deadline: float | None = None
+    tool_name: str,
+    args: Any,
+    task_id: str,
+    session_id: str,
+    deadline: float | None = None,
+    stands: str | None = None,
 ) -> dict[str, str] | None:
     try:
         return _fire(
@@ -888,6 +905,7 @@ def _hooks(
             task_id,
             session_id,
             deadline=deadline,
+            stands=stands,
             tool_name=hooks.claude_name(tool_name),
             tool_input=args,
         )
@@ -958,8 +976,14 @@ def pre_verify(
 
 
 def _gate(
-    tool_name: str, args: Any, task_id: str, deadline: float, folder: str | None = None
+    tool_name: str,
+    args: Any,
+    task_id: str,
+    deadline: float,
+    folder: str | None = None,
+    look: Any = None,
 ) -> dict[str, str] | None:
+    """`look`: the `_stands` of this call, so the gate and the rules judge the same folder."""
     a = args if isinstance(args, dict) else {}
     if tool_name.startswith("mcp__") and tool_name.endswith("create_commit_status"):
         got = gate.signed(json.dumps(a, default=str))
@@ -1019,7 +1043,7 @@ def _gate(
                 "action": "block",
                 "message": f"{_FOLDER} {workdir} is relative; pass `workdir` as an absolute path",
             }
-        base = None if workdir else folder or _stands(task_id, True, deadline)
+        base = None if workdir else folder or (look or _stands)(task_id, True, deadline)
         if not base:
             raw = workdir or _cwd(task_id) or "."
             base = _abs(task_id, raw, _live(task_id), deadline, bool(workdir))
@@ -1100,7 +1124,8 @@ def pre_tool_call(
     gated = tool_name in _GATED
     if adrift := _adrift(tool_name, args, task_id):
         return {"action": "block", "message": adrift}
-    blocked = _gate(tool_name, args, task_id, deadline)
+    look = functools.cache(_stands)  # another session may move the terminal during this call
+    blocked = _gate(tool_name, args, task_id, deadline, None, look)
     if blocked:
         return blocked
     mcp = tool_name.startswith("mcp__")
@@ -1127,7 +1152,7 @@ def pre_tool_call(
                 tool_name, args if isinstance(args, dict) else {}, cwd=got[1], home=home, **extra
             )
 
-        at = _stands(task_id, True, deadline) if live else None
+        at = look(task_id, True, deadline) if live else None
         rules = _rules(task_id, live, deadline, at, at)
         verdict = decide(rules, deadline)
         if at and not (verdict and verdict[0] == "block"):
@@ -1167,6 +1192,7 @@ def pre_tool_call(
         log.warning("regula: permissions failed: %s", exc)
         verdict = rules = None
         try:
+            at = at or (_stands(task_id) if live else None)
             if old := _rules(task_id, False, None, at):
                 verdict = old[0].decide(
                     tool_name,
@@ -1198,7 +1224,7 @@ def pre_tool_call(
         return {"action": "block", "message": text}
     published = _publication(tool_name, args)
     # shortcut: on an ask rule PreToolUse hooks run before the user answers, so their side effects happen even if the call is then denied; move hooks after approval if Hermes exposes a post-approval hook
-    got = _hooks(tool_name, args, task_id, session_id, deadline)
+    got = _hooks(tool_name, args, task_id, session_id, deadline, at)
     if got and got["action"] == "block":
         return got
     if published:

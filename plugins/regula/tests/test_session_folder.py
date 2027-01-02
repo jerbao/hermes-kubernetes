@@ -1329,12 +1329,12 @@ def test_over_ssh_commit_and_pr_are_judged_in_both_folders(
         assert "could not evaluate" not in got["message"], (command, got)
     if configured_dirty:
         judged, real = [], regula._gate
-        monkeypatch.setattr(regula, "_gate", lambda *a: judged.append(a[4:]) or real(*a))
+        monkeypatch.setattr(regula, "_gate", lambda *a: judged.append(a[4]) or real(*a))
         for command in PUBLISH:
             args = {"command": command, "workdir": str(plain)}
             got = pre(regula, "terminal", args, task)
             assert not got or got["action"] == "approve", (command, got)
-        assert judged == [()] * len(PUBLISH)  # once each: no second folder
+        assert judged == [None] * len(PUBLISH)  # once each: no second folder
 
 
 def committing_apart(hermes, monkeypatch, ssh_shell):
@@ -3174,12 +3174,20 @@ def moving(regula, monkeypatch, env, folder, moment, nth):
     return seen
 
 
-# past the last trip or look of a hook nothing moves, and the case is a plain control
-MOVES = [("trip", n) for n in range(1, 6)] + [("stands", n) for n in range(1, 4)]
+# every trip and every look each hook makes: the move must really happen in each case
+MOVES = [
+    (hook, moment, n)
+    for hook, moment, count in (
+        ("turn", "trip", 5),
+        ("turn", "stands", 2),
+        ("call", "trip", 3),
+        ("call", "stands", 2),
+    )
+    for n in range(1, count + 1)
+]
 
 
-@pytest.mark.parametrize("moment, nth", MOVES)
-@pytest.mark.parametrize("hook", ["turn", "call"])
+@pytest.mark.parametrize("hook, moment, nth", MOVES)
 def test_over_ssh_a_terminal_moved_mid_hook_leaves_the_configured_folder_read_again_inside(
     regula, hermes, monkeypatch, ssh_shell, hook, moment, nth
 ):
@@ -3190,7 +3198,7 @@ def test_over_ssh_a_terminal_moved_mid_hook_leaves_the_configured_folder_read_ag
             turn(regula, task)
         else:
             harmless_passes(regula, task)
-    assert seen, moment
+    assert len(seen) >= nth, (moment, len(seen))
     env.cwd = str(conf)
     add_secret_deny(conf)
     secret_refused(regula, task)
@@ -3405,3 +3413,176 @@ def test_over_ssh_a_decision_that_raises_in_one_folder_leaves_the_others_search_
     assert raised
     assert got, "nothing hidden"
     assert [m["path"] for m in json.loads(got)["matches"]] == [str(other / "other.txt")]
+
+
+def silent(ops):
+    """The host answers nothing: a timeout, never the exit 1 of a folder that is gone."""
+    asked = []
+    ops._exec.side_effect = lambda command, *a, **k: (
+        asked.append(command) or mock.Mock(exit_code=124, stdout="")
+    )
+    return asked
+
+
+def trust_under(regula, base):
+    for _, found in list(regula._CACHE.values()):
+        if found.root.startswith(str(base)):
+            for item in regula.hooks.items(found):
+                regula.hooks.trust(item["id"])
+
+
+@pytest.mark.parametrize("where", HOMES)
+def test_over_ssh_a_linked_home_read_as_tilde_still_runs_the_hook_there(
+    regula, hermes, monkeypatch, ssh_shell, where
+):
+    base = Path(hermes.start).parent
+    real, home = base / "realhome", base / "user"
+    real.mkdir()
+    home.symlink_to(real)
+    monkeypatch.setenv("HOME", str(home))
+    hooked(real / where.removeprefix("~").lstrip("/"), "deny")
+    env, _, task = both_built(hermes, monkeypatch, ssh_shell, hermes.start, hermes.moved)
+    env.cwd = where
+    turn(regula, task)
+    trust_under(regula, base)
+    regula._CACHE.clear()
+    regula._RESOLVED.clear()
+    env.cwd = where
+    turn(regula, task)
+    env.cwd = where  # the terminal built again: `~` is what it reads until a command ends
+    got = pre(regula, "browser_navigate", {"url": "x"}, task)
+    assert got and "deny here" in got["message"], got
+
+
+@pytest.mark.parametrize("where", HOMES)
+def test_over_ssh_a_silent_host_keeps_the_mcp_deny_of_a_tilde(
+    regula, hermes, monkeypatch, ssh_shell, where
+):
+    repo, env, ops, task = at_home(hermes, monkeypatch, ssh_shell, where)
+    rules = {"permissions": {"deny": ["mcp__a__b"]}}
+    (repo / ".claude" / "settings.json").write_text(json.dumps(rules))
+    turn(regula, task)
+    env.cwd = where
+    got = pre(regula, "mcp__a__b", {"q": 1}, task)
+    assert got and "rule mcp__a__b" in got["message"], got
+    env.cwd = where
+    asked = silent(ops)
+    got = pre(regula, "mcp__a__b", {"q": 1}, task)
+    assert got and got["action"] == "block" and "rule mcp__a__b" in got["message"], (got, asked)
+
+
+@pytest.mark.parametrize("host", ["answers", "silent"])
+def test_over_ssh_a_deleted_tilde_folder_leaves_the_way_out(
+    regula, hermes, monkeypatch, ssh_shell, host
+):
+    conf = denying(Path(hermes.start), "Read(./other.txt)")
+    repo, env, ops, task = at_home(hermes, monkeypatch, ssh_shell, "~/sub")
+    turn(regula, task)
+    env.cwd = "~/sub"
+    assert pre(regula, "terminal", {"command": "ls"}, task) is None
+    shutil.rmtree(repo)
+    env.cwd = "~/sub"
+    if host == "silent":
+        silent(ops)
+    for tool, args in (
+        ("terminal", {"command": f"cd {hermes.moved}"}),  # judged only
+        ("read_file", {"path": str(conf / "harmless.txt")}),
+    ):
+        got = pre(regula, tool, args, task)
+        if host == "answers":
+            assert got is None, (tool, got)
+        else:
+            assert got and "could not be loaded" in got["message"], (tool, got)
+
+
+def test_over_ssh_a_terminal_entering_the_configured_folder_after_the_gate_is_judged_there(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    conf = unbooked(Path(hermes.start))
+    term = unbooked(Path(hermes.moved))
+    (term / "a.py").write_text("x = 1\n")
+    git(term, "add", "-A")
+    env, _, task = both_built(hermes, monkeypatch, ssh_shell, conf, term)
+    turn(regula, task)
+    real, judged = regula._gate, []
+
+    def gate(*args):
+        got = real(*args)
+        judged.append(got)
+        env.cwd = str(conf)
+        return got
+
+    monkeypatch.setattr(regula, "_gate", gate)
+    got = pre(regula, "terminal", {"command": "git commit -m x"}, task)  # judged only, never run
+    assert judged[0] is None, judged  # the terminal's own repository had nothing to refuse
+    assert got and got["message"].startswith("regula: commit blocked: shortcut"), got
+
+
+@pytest.mark.parametrize("where", ["terminal", "configured"])
+def test_over_ssh_a_terminal_moved_before_the_hooks_keeps_the_deny_hook(
+    regula, hermes, monkeypatch, ssh_shell, where
+):
+    conf = hooked(Path(hermes.start), "deny" if where == "configured" else None)
+    term = hooked(Path(hermes.moved), "deny" if where == "terminal" else None)
+    env, _, task = both_built(hermes, monkeypatch, ssh_shell, conf, term)
+    turn(regula, task)
+    trust_under(regula, Path(hermes.start).parent)
+    real, moved = regula._hooks, []
+
+    def run(*args):
+        env.cwd = str(conf)
+        moved.append(args)
+        return real(*args)
+
+    monkeypatch.setattr(regula, "_hooks", run)
+    got = pre(regula, "read_file", {"path": "x"}, task)
+    assert moved
+    assert got and "deny here" in got["message"], got
+
+
+@pytest.mark.parametrize("resolved", ["kept", "empty"])
+@pytest.mark.parametrize("where", HOMES)
+def test_over_ssh_a_turn_lost_at_a_tilde_never_resolved_reads_the_rules_again(
+    regula, hermes, monkeypatch, ssh_shell, where, resolved
+):
+    repo, env, ops, task = at_home(hermes, monkeypatch, ssh_shell, where)
+    env.cwd = str(repo)
+    turn(regula, task)  # cached under the full path, without asking what `~` is there
+    if resolved == "empty":
+        regula._RESOLVED.clear()
+    assert (task, "~/." if where == "~" else where) not in regula._RESOLVED
+    env.cwd = where
+    later = {"path": "later.txt"}
+    rules = {"permissions": {"deny": ["Read(./later.txt)"]}}
+    (repo / ".claude" / "settings.json").write_text(json.dumps(rules))
+    beside = f"beside-{hermes.tag}"
+    hermes.tt.record_session_cwd(beside, str(repo))
+    try:
+        asked = silent(ops)
+        assert turn(regula, task) is None
+        assert asked
+        # a session with its own folder keeps its cached rules while the host is silent
+        harmless_passes(regula, beside)
+        ops._exec.side_effect = None
+        env.cwd = where
+        got = pre(regula, "read_file", later, task)
+        assert got and "Read(./later.txt)" in got["message"], got
+    finally:
+        hermes.tt.clear_session_cwd(beside)
+
+
+def test_over_ssh_a_turn_lost_by_a_recorded_session_marks_no_folder(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    repo = denying(Path(hermes.moved))
+    _, ops, task = both_built(hermes, monkeypatch, ssh_shell, hermes.start, repo)
+    turn(regula, task)
+    beside = f"beside-{hermes.tag}"
+    hermes.tt.record_session_cwd(beside, str(repo))
+    try:
+        asked = silent(ops)
+        assert turn(regula, beside) is None
+        assert asked
+        harmless_passes(regula, task)
+    finally:
+        hermes.tt.clear_session_cwd(beside)
