@@ -33,7 +33,7 @@ _TOUCHED: dict[tuple[str, str], set[str]] = {}
 _SENT: dict[str, str] = {}
 _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
-# cwds whose old rules may only add a block or an ask, after a refused reload of another owner's repository or a lost one where a shared remote terminal stands; trusted hooks of the loaded version still run
+# keys (`_slot`) whose old rules may only add a block or an ask, after a refused reload of another owner's repository or a lost one where a shared remote terminal stands; trusted hooks of the loaded version still run
 _STALE: set[str] = set()
 _FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
@@ -567,14 +567,11 @@ def _entered(task_id: str, workdir: str, deadline: float) -> str:
     return workdir
 
 
-def _slot(task_id: str, cwd: str) -> str:
+def _slot(cwd: str, at: str | None) -> str:
     """Key of `cwd` in _CACHE, _RULES, _STALE and _FAILED. What was read of the configured folder with a
-    shared remote terminal elsewhere has its own, so it never answers for a call that runs there."""
-    from tools.terminal_tool import tool_session_cwd
-
-    if _local() or tool_session_cwd(task_id) or _stands(task_id) == cwd:
-        return cwd
-    return f"configured:{cwd}"
+    shared remote terminal elsewhere has its own, so it never answers for a call that runs there.
+    `at`: what `_stands` said when the hook began; another session may move the terminal meanwhile."""
+    return cwd if at in (None, cwd) else f"configured:{cwd}"
 
 
 def _load(run: project.Runner, cwd: str, slot: str = "") -> project.Project | None:
@@ -603,6 +600,11 @@ def _load(run: project.Runner, cwd: str, slot: str = "") -> project.Project | No
                 _STALE.add(slot)
         raise
     if found is None:
+        if slot != cwd:
+            # the configured folder is no longer a repository: its old rules must not refuse from outside
+            with _LOCK:
+                _CACHE.pop(slot, None)
+                _STALE.discard(slot)
         return None
     with _LOCK:
         _CACHE[slot] = (stamp, found)
@@ -623,10 +625,10 @@ def _fire(
             return None
     if not _live(task_id):
         return None
+    stands = _stands(task_id, cold, deadline)
     cwd = _cwd(task_id)
     cwd = cwd and _abs(task_id, cwd, cold, deadline)
-    stands = _stands(task_id)
-    slot = cwd and _slot(task_id, cwd)
+    slot = cwd and _slot(cwd, stands)
     found: dict[str, tuple[str, project.Project]] = {}
     with _LOCK:
         for folder, key in ((stands, stands), (cwd, slot)):
@@ -695,11 +697,9 @@ def post_tool_call(
         if not _CACHE:
             return
     try:
-        at = _stands(task_id)
-        cwd = at or _abs(task_id, _cwd(task_id) or "", False)
-        slot = at or (cwd and _slot(task_id, cwd))
+        cwd = _stands(task_id) or _abs(task_id, _cwd(task_id) or "", False)
         with _LOCK:
-            root = _CACHE[slot][1].root if slot in _CACHE else None
+            root = _CACHE[cwd][1].root if cwd in _CACHE else None
         if not root:
             return
         if path.startswith("~"):
@@ -724,12 +724,13 @@ def pre_llm_call(
         if not _live(task_id):
             return None
         raw = _cwd(task_id)
-        at = _stands(task_id)
+        at = None
         try:
+            at = _stands(task_id, True, deadline)
             cwd = at or (raw and _abs(task_id, raw, True, deadline))
-            slot = at or (cwd and _slot(task_id, cwd))
-            found = _load(_bounded(_runner(task_id, cwd), deadline), cwd, slot) if cwd else None
+            found = _load(_bounded(_runner(task_id, cwd), deadline), cwd) if cwd else None
         except Exception:
+            at = at or _stands(task_id)  # the host did not explain `~/x`: its last answer
             if at:
                 # old rules would miss a deny added there; the next call loads again or refuses
                 with _LOCK:
@@ -743,7 +744,7 @@ def pre_llm_call(
                     other = _abs(task_id, raw, True, until)
                     if other and other != at:
                         run = _bounded(_runner(task_id, other), until)
-                        _load(run, other, _slot(task_id, other))
+                        _load(run, other, _slot(other, at))
                 except Exception as exc:
                     log.warning("regula: rules of the configured folder not refreshed: %s", exc)
         if found is None:
@@ -787,24 +788,33 @@ def pre_llm_call(
         return None
 
 
-def _stands(task_id: str) -> str | None:
+def _stands(task_id: str, run: bool = False, deadline: float | None = None) -> str | None:
     """Where a shared remote terminal is, when this session has no recorded folder: its calls may run
-    there, so the rules of that folder hold too."""
+    there, so the rules of that folder hold too. `run`: ask the host what `~` is when not known yet."""
     from tools.terminal_tool import tool_session_cwd
 
     if _local() or tool_session_cwd(task_id):
         return None
     at = getattr(_active_env(task_id), "cwd", None)
-    return at if isinstance(at, str) and posixpath.isabs(at) else None
+    if not isinstance(at, str):
+        return None
+    if at == "~" or at.startswith("~/"):
+        return _abs(task_id, at, run, deadline, True)
+    return at if posixpath.isabs(at) else None
 
 
 def _rules(
-    task_id: str, cold_load: bool, deadline: float | None = None, folder: str | None = None
+    task_id: str,
+    cold_load: bool,
+    deadline: float | None = None,
+    folder: str | None = None,
+    at: str | None = None,
 ) -> tuple[permissions.Rules, str] | None:
+    """`folder`: the one to read, else the session's. `at`: what `_stands` said for this call."""
     raw = folder or _cwd(task_id)
     if not raw:
         return None
-    key = (task_id, folder or _slot(task_id, raw))
+    key = (task_id, _slot(raw, at))
     with _LOCK:
         failed = _FAILED.get(key)
     if cold_load and failed and (left := failed[2] - (time.monotonic() - failed[0])) > 0:
@@ -814,9 +824,12 @@ def _rules(
         cwd = folder or _abs(task_id, raw, cold_load, deadline)
         if not cwd:
             return None
-        slot = folder or _slot(task_id, cwd)
+        slot = _slot(cwd, at)
         with _LOCK:
-            hit = None if cold_load and slot in _STALE else _CACHE.get(slot)
+            hit = _CACHE.get(slot)
+            # a session with a recorded folder keeps its old rules, whoever lost the reload
+            if cold_load and slot in _STALE and hit and (at or hit[1].foreign):
+                hit = None
         found = hit[1] if hit else None
         if found is None and cold_load:
             # one load, no stamp call: stamp + load could pass Hermes' pre_tool_call limit
@@ -1006,7 +1019,7 @@ def _gate(
                 "action": "block",
                 "message": f"{_FOLDER} {workdir} is relative; pass `workdir` as an absolute path",
             }
-        base = None if workdir else folder or _stands(task_id)
+        base = None if workdir else folder or _stands(task_id, True, deadline)
         if not base:
             raw = workdir or _cwd(task_id) or "."
             base = _abs(task_id, raw, _live(task_id), deadline, bool(workdir))
@@ -1114,8 +1127,8 @@ def pre_tool_call(
                 tool_name, args if isinstance(args, dict) else {}, cwd=got[1], home=home, **extra
             )
 
-        at = _stands(task_id) if live else None
-        rules = _rules(task_id, live, deadline, at)
+        at = _stands(task_id, True, deadline) if live else None
+        rules = _rules(task_id, live, deadline, at, at)
         verdict = decide(rules, deadline)
         if at and not (verdict and verdict[0] == "block"):
             # the configured folder only adds refusals: one that cannot be read leaves the first answer
@@ -1123,7 +1136,7 @@ def pre_tool_call(
             try:
                 other = _abs(task_id, _cwd(task_id) or at, True, until)
                 if other and other != at:
-                    there = _rules(task_id, True, until)
+                    there = _rules(task_id, True, until, other, at)
                     # the other tools ignore a `workdir`
                     named = (
                         args.get("workdir")
@@ -1231,7 +1244,7 @@ def transform_tool_result(
         checks = []
         for folder in (None, at) if at else (None,):
             try:
-                if got := _rules(task_id, False, None, folder):
+                if got := _rules(task_id, False, None, folder, at):
                     checks.append(_hidden(*got, task_id))
             except Exception as exc:  # the other folder's rules still hide their results
                 log.debug("regula: search filter of one folder skipped: %s", exc)
@@ -1240,7 +1253,13 @@ def transform_tool_result(
         hidden = 0
 
         def denied(path: Any) -> bool:
-            return any(check(path) for check in checks)
+            for check in checks:
+                try:
+                    if check(path):
+                        return True
+                except Exception as exc:  # the other folder's rules still hide this result
+                    log.debug("regula: search filter of one folder failed: %s", exc)
+            return False
 
         if isinstance(data.get("matches"), list):
             keep = [

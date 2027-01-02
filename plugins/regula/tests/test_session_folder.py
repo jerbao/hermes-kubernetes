@@ -3146,3 +3146,262 @@ def test_over_ssh_a_terminal_outside_a_repository_gets_no_documents_of_the_confi
     assert turn(regula, task) is None
     got = pre(regula, "read_file", {"path": str(conf / "secret.txt")}, task)
     assert got and "Read(./secret.txt)" in got["message"], got
+
+
+def moving(regula, monkeypatch, env, folder, moment, nth):
+    """Another session's `cd` to `folder`, right after the nth `moment`: a trip to the host, or an answer
+    of _stands or _abs."""
+    seen = []
+
+    def arrive(got):
+        seen.append(None)
+        if len(seen) == nth:
+            env.cwd = str(folder)
+        return got
+
+    if moment == "trip":
+        runner = regula._runner
+
+        def patched(task_id, cwd):
+            run = runner(task_id, cwd)
+            return lambda command, timeout: arrive(run(command, timeout))
+
+        monkeypatch.setattr(regula, "_runner", patched)
+    else:
+        name = f"_{moment}"
+        real = getattr(regula, name)
+        monkeypatch.setattr(regula, name, lambda *a, **k: arrive(real(*a, **k)))
+    return seen
+
+
+# past the last trip or look of a hook nothing moves, and the case is a plain control
+MOVES = [("trip", n) for n in range(1, 6)] + [("stands", n) for n in range(1, 4)]
+
+
+@pytest.mark.parametrize("moment, nth", MOVES)
+@pytest.mark.parametrize("hook", ["turn", "call"])
+def test_over_ssh_a_terminal_moved_mid_hook_leaves_the_configured_folder_read_again_inside(
+    regula, hermes, monkeypatch, ssh_shell, hook, moment, nth
+):
+    conf, env, _, task = elsewhere(hermes, monkeypatch, ssh_shell)
+    with monkeypatch.context() as patch:
+        seen = moving(regula, patch, env, conf, moment, nth)
+        if hook == "turn":
+            turn(regula, task)
+        else:
+            harmless_passes(regula, task)
+    assert seen, moment
+    env.cwd = str(conf)
+    add_secret_deny(conf)
+    secret_refused(regula, task)
+    harmless_passes(regula, task)
+
+
+def both_built(hermes, monkeypatch, ssh_shell, conf, term):
+    """terminal.cwd and a shared terminal standing in ``term``, both already built."""
+    monkeypatch.setenv("TERMINAL_CWD", str(conf))
+    env, ops = ssh_shell(term)
+    return env, ops, f"second-{hermes.tag}"
+
+
+@pytest.mark.parametrize("moment", ["stands", "abs"])  # with rules cached it makes no trip
+def test_over_ssh_a_terminal_moved_mid_hook_still_runs_both_folders_hooks(
+    regula, hermes, monkeypatch, ssh_shell, moment
+):
+    conf = hooked(Path(hermes.start))
+    term = hooked(Path(hermes.moved))
+    env, _, task = both_built(hermes, monkeypatch, ssh_shell, conf, term)
+    turn(regula, task)
+    ran = []
+
+    def run(event, payload, loaded, *args, **kwargs):
+        ran.append((payload["cwd"], loaded.root))
+
+    monkeypatch.setattr(regula.hooks, "run", run)
+    seen = moving(regula, monkeypatch, env, conf, moment, 1)
+    assert pre(regula, "browser_navigate", {"url": "x"}, task) is None
+    assert seen
+    assert ran == [(str(term), str(term)), (str(conf), str(conf))]
+
+
+def at_home(hermes, monkeypatch, ssh_shell, where):
+    """A shared terminal whose folder reads ``where``, a `~` form, in a repository there."""
+    home = Path(hermes.start).parent / "user"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    repo = denying(home / where.removeprefix("~").lstrip("/"), "Read(./secret.txt)")
+    (repo / "CLAUDE.md").write_text("HOME-DOC\n")
+    env, ops, task = both_built(hermes, monkeypatch, ssh_shell, hermes.start, repo)
+    env.cwd = where
+    return repo, env, ops, task
+
+
+HOMES = ["~", "~/sub"]
+
+
+@pytest.mark.parametrize("tool, args", SECRET_CALLS[:2], ids=["read_file", "terminal"])
+@pytest.mark.parametrize("turned", [False, True], ids=["no-turn", "turn"])
+@pytest.mark.parametrize("where", HOMES)
+def test_over_ssh_a_terminal_reading_tilde_keeps_the_deny_of_that_folder(
+    regula, hermes, monkeypatch, ssh_shell, where, turned, tool, args
+):
+    _, env, _, task = at_home(hermes, monkeypatch, ssh_shell, where)
+    if turned:
+        got = turn(regula, task)
+        assert got and "HOME-DOC" in got["context"], got
+        env.cwd = where
+    got = pre(regula, tool, args, task)
+    assert got and got["message"].startswith("Blocked by project rule Read(./secret.txt)"), got
+
+
+def lose_home(ops):
+    lost = []
+
+    def lose(command, *args, **kwargs):
+        if "cd ~" in command:
+            lost.append(command)
+            return mock.Mock(exit_code=255, stdout="")
+        return mock.DEFAULT
+
+    ops._exec.side_effect = lose
+    return lost
+
+
+@pytest.mark.parametrize("where", HOMES)
+def test_over_ssh_a_tilde_the_host_does_not_explain_refuses(
+    regula, hermes, monkeypatch, ssh_shell, where
+):
+    _, env, ops, task = at_home(hermes, monkeypatch, ssh_shell, where)
+    lost = lose_home(ops)
+    assert turn(regula, task) is None
+    assert lost
+    for tool, args in (*SECRET_CALLS[:2], ("read_file", {"path": "harmless.txt"})):
+        env.cwd = where
+        got = pre(regula, tool, args, task)
+        assert got and got["action"] == "block", (tool, got)
+        assert "could not be loaded" in got["message"], (tool, got)
+    for command in ("git commit -m x", "git push"):
+        env.cwd = where
+        got = regula._gate("terminal", {"command": command}, task, time.monotonic() + 25)
+        assert got and got["message"].startswith(regula.gate.INFRA), (command, got)
+        assert "cannot resolve session cwd" in got["message"], (command, got)
+
+
+def test_over_ssh_a_turn_that_loses_a_tilde_does_not_keep_the_old_rules(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    # a bare `~` is asked once and cached, so only `~/sub` can be lost after a good turn
+    repo, env, ops, task = at_home(hermes, monkeypatch, ssh_shell, "~/sub")
+    turn(regula, task)
+    rules = {"permissions": {"deny": ["Read(./secret.txt)", "Read(./other.txt)"]}}
+    (repo / ".claude" / "settings.json").write_text(json.dumps(rules))
+    lost = lose_home(ops)
+    env.cwd = "~/sub"
+    assert turn(regula, task) is None
+    assert lost
+    ops._exec.side_effect = None
+    env.cwd = "~/sub"
+    got = pre(regula, "read_file", {"path": "other.txt"}, task)
+    assert got and got["action"] == "block", got
+
+
+@pytest.mark.parametrize("where", HOMES)
+def test_over_ssh_a_file_touched_in_a_resolved_tilde_counts_for_that_repository(
+    regula, hermes, monkeypatch, ssh_shell, where
+):
+    repo, env, _, task = at_home(hermes, monkeypatch, ssh_shell, where)
+    turn(regula, task)
+    env.cwd = where
+    regula.post_tool_call(
+        tool_name="read_file",
+        args={"path": "notes.txt"},
+        task_id=task,
+        session_id=task,
+        status="ok",
+        result="{}",
+    )
+    touched = {root: files for (key, root), files in regula._TOUCHED.items() if key == task}
+    assert touched == {str(repo): {"notes.txt"}}
+
+
+@pytest.mark.parametrize("owner", ["own", "another"])
+def test_over_ssh_a_reload_lost_without_a_record_and_the_recorded_session_beside_it(
+    regula, hermes, monkeypatch, ssh_shell, owner
+):
+    if owner == "another":
+        monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")  # a host safe.directory lifts the refusal
+    folder, ops, task = stale_apart(hermes, monkeypatch, ssh_shell)
+    beside = f"beside-{hermes.tag}"
+    hermes.tt.record_session_cwd(beside, str(folder))
+    try:
+        turn(regula, beside)
+        turn(regula, task)
+        assert cached(regula, folder)[1].foreign is (owner == "another")
+        add_secret_deny(folder)
+        lost = lose_folder(ops, folder)
+        assert turn(regula, task) is None
+        assert lost
+        refused_unloaded(regula, task)
+        harmless = pre(regula, "read_file", {"path": "harmless.txt"}, beside)
+        old = pre(regula, "read_file", {"path": "other.txt"}, beside)
+        assert old and "Read(./other.txt)" in old["message"], old
+        if owner == "another":
+            assert harmless and "could not be loaded" in harmless["message"], harmless
+        else:
+            assert harmless is None, harmless
+    finally:
+        hermes.tt.clear_session_cwd(beside)
+
+
+def test_over_ssh_a_configured_folder_no_longer_a_repository_stops_refusing_from_outside(
+    regula, hermes, monkeypatch, ssh_shell
+):
+    conf, _, _, task = elsewhere(hermes, monkeypatch, ssh_shell)
+    inside = f"inside-{hermes.tag}"
+    hermes.tt.record_session_cwd(inside, str(conf))
+    old = {"path": str(conf / "other.txt")}
+    try:
+        turn(regula, task)
+        for who in (task, inside):
+            got = pre(regula, "read_file", old, who)
+            assert got and "Read(./other.txt)" in got["message"], got
+        shutil.rmtree(conf / ".git")
+        shutil.rmtree(conf / ".claude")
+        turn(regula, task)
+        harmless_passes(regula, task, old["path"])
+        # what the session inside read is its own, until it reads again
+        got = pre(regula, "read_file", old, inside)
+        assert got and "Read(./other.txt)" in got["message"], got
+    finally:
+        hermes.tt.clear_session_cwd(inside)
+
+
+@pytest.mark.parametrize("raising", ["configured", "terminal"])
+def test_over_ssh_a_decision_that_raises_in_one_folder_leaves_the_others_search_filter(
+    regula, hermes, monkeypatch, ssh_shell, raising
+):
+    conf = denying(Path(hermes.start))
+    term = denying(Path(hermes.moved))
+    _, _, task = both_built(hermes, monkeypatch, ssh_shell, conf, term)
+    turn(regula, task)
+    broken, other = (conf, term) if raising == "configured" else (term, conf)
+    real, raised = regula.permissions.Rules.decide, []
+
+    def decide(self, tool_name, args, cwd=None, **kwargs):
+        if cwd == str(broken):
+            raised.append(args)
+            raise RuntimeError("cannot decide")
+        return real(self, tool_name, args, cwd=cwd, **kwargs)
+
+    monkeypatch.setattr(regula.permissions.Rules, "decide", decide)
+    matches = [{"path": str(other / "secret.txt")}, {"path": str(other / "other.txt")}]
+    got = regula.transform_tool_result(
+        tool_name="search_files",
+        args={"pattern": "TOP"},
+        result=json.dumps({"matches": matches}),
+        task_id=task,
+    )
+    assert raised
+    assert got, "nothing hidden"
+    assert [m["path"] for m in json.loads(got)["matches"]] == [str(other / "other.txt")]
