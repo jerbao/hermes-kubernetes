@@ -35,8 +35,6 @@ _CACHE: dict[str, tuple[str, project.Project]] = {}
 _RULES: dict[str, tuple[project.Project, permissions.Rules]] = {}
 # cwds whose old rules may only add a block or an ask, after a refused reload of another owner's repository or a lost one where a shared remote terminal stands; trusted hooks of the loaded version still run
 _STALE: set[str] = set()
-# cwds read only as the configured folder, with the terminal elsewhere: read again once a call runs there
-_SECOND: set[str] = set()
 _FAILED: dict[tuple[str, str], tuple[float, str, float]] = {}  # (when, error, window in s)
 _COLD_TIMEOUT = 10  # Hermes pre_tool_call limit is plugins.hook_callback_timeout, default 30 s (hermes_cli/plugins_dispatch.py:183)
 _FAIL_TTL = 30  # cap of a cached failure's window
@@ -569,22 +567,24 @@ def _entered(task_id: str, workdir: str, deadline: float) -> str:
     return workdir
 
 
-def _fresh(cwd: str, second: bool) -> None:
-    """The rules of `cwd` were just read; call under _LOCK, before they enter _CACHE."""
-    _STALE.discard(cwd)
-    if not second:
-        _SECOND.discard(cwd)
-    elif cwd not in _CACHE:
-        _SECOND.add(cwd)
+def _slot(task_id: str, cwd: str) -> str:
+    """Key of `cwd` in _CACHE, _RULES, _STALE and _FAILED. What was read of the configured folder with a
+    shared remote terminal elsewhere has its own, so it never answers for a call that runs there."""
+    from tools.terminal_tool import tool_session_cwd
+
+    if _local() or tool_session_cwd(task_id) or _stands(task_id) == cwd:
+        return cwd
+    return f"configured:{cwd}"
 
 
-def _load(run: project.Runner, cwd: str, second: bool = False) -> project.Project | None:
+def _load(run: project.Runner, cwd: str, slot: str = "") -> project.Project | None:
+    slot = slot or cwd
     docs = (f"{d}/{n}" for d in project.doc_roots() for n in project.DOC_NAMES)
     # a linked worktree reads an excluded own folder from the main checkout, `$m` in _STAMP
     main = (f'"$m"/{project.own_dir()}/{n}' for n in project.DOC_NAMES)
     watched = " ".join((*project.agent_dirs(), *docs, *main))
     with _LOCK:
-        hit = _CACHE.get(cwd)
+        hit = _CACHE.get(slot)
     stamp = ""
     # the stamp does not follow links, so another owner's repository is loaded again every turn
     if not (hit and hit[1].foreign):
@@ -592,7 +592,7 @@ def _load(run: project.Runner, cwd: str, second: bool = False) -> project.Projec
         stamp = out.strip() if code == 0 else ""
     if hit and stamp and hit[0] == stamp:
         with _LOCK:
-            _fresh(cwd, second)
+            _STALE.discard(slot)
         return hit[1]
     try:
         found = project.load(run, cwd)
@@ -600,13 +600,13 @@ def _load(run: project.Runner, cwd: str, second: bool = False) -> project.Projec
         # old rules would miss what another owner added; the next call loads again or refuses
         if hit and hit[1].foreign:
             with _LOCK:
-                _STALE.add(cwd)
+                _STALE.add(slot)
         raise
     if found is None:
         return None
     with _LOCK:
-        _fresh(cwd, second)
-        _CACHE[cwd] = (stamp, found)
+        _CACHE[slot] = (stamp, found)
+        _STALE.discard(slot)
     return found
 
 
@@ -626,10 +626,11 @@ def _fire(
     cwd = _cwd(task_id)
     cwd = cwd and _abs(task_id, cwd, cold, deadline)
     stands = _stands(task_id)
+    slot = cwd and _slot(task_id, cwd)
     found: dict[str, tuple[str, project.Project]] = {}
     with _LOCK:
-        for folder in (stands, cwd):
-            if folder and (hit := _CACHE.get(folder)):
+        for folder, key in ((stands, stands), (cwd, slot)):
+            if folder and (hit := _CACHE.get(key)):
                 # one repository runs its hooks once
                 found.setdefault(hit[1].root, (folder, hit[1]))
     ask, notes = None, []
@@ -694,9 +695,11 @@ def post_tool_call(
         if not _CACHE:
             return
     try:
-        cwd = _abs(task_id, _cwd(task_id) or "", False)
+        at = _stands(task_id)
+        cwd = at or _abs(task_id, _cwd(task_id) or "", False)
+        slot = at or (cwd and _slot(task_id, cwd))
         with _LOCK:
-            root = _CACHE[cwd][1].root if cwd in _CACHE else None
+            root = _CACHE[slot][1].root if slot in _CACHE else None
         if not root:
             return
         if path.startswith("~"):
@@ -720,27 +723,29 @@ def pre_llm_call(
     try:
         if not _live(task_id):
             return None
-        cwd = _cwd(task_id)
-        cwd = cwd and _abs(task_id, cwd, True, deadline)
+        raw = _cwd(task_id)
         at = _stands(task_id)
         try:
-            second = bool(at and at != cwd)
-            found = _load(_bounded(_runner(task_id, cwd), deadline), cwd, second) if cwd else None
+            cwd = at or (raw and _abs(task_id, raw, True, deadline))
+            slot = at or (cwd and _slot(task_id, cwd))
+            found = _load(_bounded(_runner(task_id, cwd), deadline), cwd, slot) if cwd else None
         except Exception:
-            if at and at == cwd:
+            if at:
+                # old rules would miss a deny added there; the next call loads again or refuses
                 with _LOCK:
                     _STALE.add(at)
             raise
         finally:
-            if at and at != cwd:
-                # its rules hold for this session's calls too, so a rule added there must be seen
+            if at and raw:
+                # the configured folder gives only rules, so a rule added there must be seen too
+                until = deadline - _HOOK_SPARE
                 try:
-                    _load(_bounded(_runner(task_id, at), deadline - _HOOK_SPARE), at)
+                    other = _abs(task_id, raw, True, until)
+                    if other and other != at:
+                        run = _bounded(_runner(task_id, other), until)
+                        _load(run, other, _slot(task_id, other))
                 except Exception as exc:
-                    # old rules would miss a deny added there; the next call loads again or refuses
-                    with _LOCK:
-                        _STALE.add(at)
-                    log.warning("regula: rules where the terminal stands not refreshed: %s", exc)
+                    log.warning("regula: rules of the configured folder not refreshed: %s", exc)
         if found is None:
             return None
         with _LOCK:
@@ -799,8 +804,9 @@ def _rules(
     raw = folder or _cwd(task_id)
     if not raw:
         return None
+    key = (task_id, folder or _slot(task_id, raw))
     with _LOCK:
-        failed = _FAILED.get((task_id, raw))
+        failed = _FAILED.get(key)
     if cold_load and failed and (left := failed[2] - (time.monotonic() - failed[0])) > 0:
         raise project.ProjectError(f"{failed[1]}; retry in {int(left) + 1}s")
     began = time.monotonic()
@@ -808,10 +814,9 @@ def _rules(
         cwd = folder or _abs(task_id, raw, cold_load, deadline)
         if not cwd:
             return None
-        second = (_stands(task_id) or cwd) != cwd
+        slot = folder or _slot(task_id, cwd)
         with _LOCK:
-            old = cwd in _STALE or (cwd in _SECOND and not second)
-            hit = None if cold_load and old else _CACHE.get(cwd)
+            hit = None if cold_load and slot in _STALE else _CACHE.get(slot)
         found = hit[1] if hit else None
         if found is None and cold_load:
             # one load, no stamp call: stamp + load could pass Hermes' pre_tool_call limit
@@ -821,23 +826,23 @@ def _rules(
         if cost < _FAIL_MIN_COST:
             raise project.ProjectError(f"{exc}; retry now") from exc
         with _LOCK:
-            last = _FAILED.get((task_id, raw))
+            last = _FAILED.get(key)
             if last and time.monotonic() - last[0] > last[2] + _FAIL_TTL:
                 last = None  # an old failure is not a repeat
             window = min(_FAIL_TTL, max(2 * cost, 2 * last[2] if last else 0))
-            _FAILED[(task_id, raw)] = (time.monotonic(), str(exc), window)
+            _FAILED[key] = (time.monotonic(), str(exc), window)
         raise project.ProjectError(f"{exc}; retry in {int(window) + 1}s") from exc
     if found is not None and not hit:
         with _LOCK:
-            _fresh(cwd, second)
-            _CACHE[cwd] = ("", found)
-            _FAILED.pop((task_id, raw), None)
+            _CACHE[slot] = ("", found)
+            _STALE.discard(slot)
+            _FAILED.pop(key, None)
     if found is None:
         return None
     with _LOCK:
-        cached = _RULES.get(cwd)
+        cached = _RULES.get(slot)
         if not cached or cached[0] is not found:
-            cached = _RULES[cwd] = (found, permissions.Rules.from_project(found))
+            cached = _RULES[slot] = (found, permissions.Rules.from_project(found))
     return cached[1], cwd
 
 
@@ -1139,8 +1144,6 @@ def pre_tool_call(
                         second = None
                     if second and (not verdict or second[0] == "block"):
                         verdict = second
-                    if there and not (rules and rules[0].broken):
-                        rules = there if there[0].broken or not rules else rules
                     if not named:
                         blocked = _gate(tool_name, args, task_id, until, other)
                         if blocked and not blocked["message"].startswith(gate.INFRA):
@@ -1224,9 +1227,14 @@ def transform_tool_result(
         return None
     try:
         at = _stands(task_id)
-        found = [_rules(task_id, False), _rules(task_id, False, None, at) if at else None]
         data = json.loads(result)
-        checks = [_hidden(*got, task_id) for got in found if got]
+        checks = []
+        for folder in (None, at) if at else (None,):
+            try:
+                if got := _rules(task_id, False, None, folder):
+                    checks.append(_hidden(*got, task_id))
+            except Exception as exc:  # the other folder's rules still hide their results
+                log.debug("regula: search filter of one folder skipped: %s", exc)
         if not checks or not isinstance(data, dict):
             return None
         hidden = 0
